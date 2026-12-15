@@ -11,6 +11,7 @@ import { RequirementGuide } from './components/RequirementGuide'
 import { SelfUpdateDialog } from './components/SelfUpdateDialog'
 import { ThemeChooser } from './components/ThemeChooser'
 import { GpuPanel } from './components/GpuPanel'
+import { JobNewsPanel, useJobNews } from './components/JobNewsPanel'
 import { SettingsDialog } from './components/SettingsDialog'
 import { TopBar } from './components/TopBar'
 import { AppPage } from './pages/AppPage'
@@ -42,6 +43,8 @@ export function App() {
   const [installId, setInstallId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [gpuOpen, setGpuOpen] = useState(false)
+  /** The list of finished jobs (the top bar's bell) is open. */
+  const [newsOpen, setNewsOpen] = useState(false)
   /** The Maintenance page is showing (reached from the top bar; Back and Esc return to the home page). */
   const [maintenanceOpen, setMaintenanceOpen] = useState(false)
   const maintenanceNow = useRef(false)
@@ -70,6 +73,25 @@ export function App() {
   const arrow = useRef<'previous' | 'next' | null>(null)
 
   useEffect(() => void init(), [init])
+
+  // The news list of finished jobs: read once, and a notification about several jobs opens it. Listening first; a click
+  // that came before this page had loaded is asked for once (and the flag is cleared by asking).
+  const initNews = useJobNews((s) => s.init)
+  useEffect(() => {
+    initNews()
+    const show = (): void => {
+      setSettingsOpen(false)
+      setGpuOpen(false)
+      setInstallId(null)
+      setNewsOpen(true)
+    }
+    const off = on('jobnews:openPanel', () => {
+      void invoke('jobnews:takeOpenPanel').catch(() => undefined)
+      show()
+    })
+    void invoke('jobnews:takeOpenPanel').then((wanted) => wanted && show(), () => undefined)
+    return off
+  }, [initNews])
 
   const selected = apps.find((a) => a.app.id === selectedId) ?? null
   const installing = apps.find((a) => a.app.id === installId) ?? null
@@ -119,6 +141,7 @@ export function App() {
       if (!last) return
       setSettingsOpen(false)
       setInstallId(null)
+      setNewsOpen(false)
       open(last.appId)
       // An empty message only opens the page (the quick-launch box sends one for an app that needs its page).
       for (const r of list) if (r.message) toast.error(r.message)
@@ -334,6 +357,7 @@ export function App() {
         onGpu={() => setGpuOpen(true)}
         onMaintenance={openMaintenance}
         onRentals={openRentals}
+        onNews={() => setNewsOpen(true)}
         searchRef={search}
         onSearchKeyDown={onSearchKey}
         onSearchFocus={() => setSearchFocused(true)}
@@ -388,6 +412,15 @@ export function App() {
       />
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
       {gpuOpen && <GpuPanel onClose={() => setGpuOpen(false)} />}
+      {newsOpen && (
+        <JobNewsPanel
+          onClose={() => setNewsOpen(false)}
+          onOpenApp={(id) => {
+            setNewsOpen(false)
+            open(id)
+          }}
+        />
+      )}
       <RequirementGuide />
       <SelfUpdateDialog />
       {needsTheme && <ThemeChooser />}

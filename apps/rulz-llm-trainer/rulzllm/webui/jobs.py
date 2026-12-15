@@ -771,14 +771,29 @@ class JobManager:
             return
         # read, compare and write as one step under the module's record lock: a record another writer of this process
         # puts there meanwhile (another job's start) waits for it, and is then never overwritten with ours
+        forced = False
         with self._lock, _record_write_lock:
             cur = self.record()
             if cur and all(cur.get(k) == rec.get(k) for k in ("pid", "create_time", "started")):
+                forced = bool(cur.get("forced"))
                 cur.update(exit_code=int(code), ended=time.time())
                 try:
                     _write_record_locked(self.record_path, _record_tmp(self.record_path), cur)
                 except OSError:
                     pass
+        if self.kind == "training":  # the launcher's note (never raises; nothing without a launcher folder)
+            self._job_note(rec, code, forced)
+
+    def _job_note(self, rec: dict, code: int, forced: bool) -> None:
+        """Leave the launcher a note that this training run ended (rulzllm/jobnotes.py): done or failed by its
+        status.json, a stopped or forced one nothing. Only for a run this WebUI watched end; one that ends after a
+        restart of the WebUI has no watcher and leaves none."""
+        try:
+            from .. import jobnotes
+            job_dir = rec.get("job_dir")
+            jobnotes.post_training_end(job_dir, rec, int(code), read_status(job_dir) if job_dir else None, forced)
+        except Exception:  # noqa: BLE001  (a note must never touch the job)
+            pass
 
     def start(self, job_dir: str | Path, config_text: str) -> dict:
         """Write `config.yaml` in the run folder and start the trainer. Refuses while a job runs (in this or another

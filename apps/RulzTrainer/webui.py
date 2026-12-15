@@ -44,6 +44,7 @@ from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnam
 from rulztrainer.train_queue import StartDeferred, TrainQueue
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
+from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
 from rulztrainer import modellink
@@ -281,6 +282,7 @@ _notify_cache: dict = {"stamp": None, "data": None}
 _notify_lock = threading.Lock()
 NOTIFIER = None  # rulz_notify.Notifier, created by notifier() on first use
 _FLEET_READER = None  # rulz_notify.FleetEventReader for fleet().home
+_FLEET_NOTES = None  # rulz_jobnotes.FleetNotes for fleet().home: the job notes' own reader, whether or not a channel exists
 _slow_sent: dict = {"key": None}  # (job folder, level, step) of the last run_slow message sent
 _queue_empty: dict = {"was": None}  # was the queue empty on the last tick (None: not seen yet; no message at startup)
 _cleanup_waited: dict = {"said": False}  # the queue's "models are being deleted, waiting" line was printed
@@ -1692,6 +1694,7 @@ def queue_tick() -> None:
 def _queue_tick_locked() -> None:
     note = None
     ended = None  # the event for a watched run that ended (not one out-of-memory recovery started again)
+    ended_run = None  # (job folder, process start time, pid, status.json) of that run, for its job note
     countdown = None
     became_empty = False
     with JOB.start_lock:
@@ -1700,6 +1703,8 @@ def _queue_tick_locked() -> None:
         pid = _job_pid()
         if running and pid is not None and JOB.job_dir is not None:
             JOB.watched.update(pid=pid, job_dir=JOB.job_dir)
+            if JOB.watched.get("created_pid") != pid:  # the process's start time: what makes this run this run
+                JOB.watched.update(created_pid=pid, created=_process_created(pid))
         elif JOB.watched.get("pid") is not None:
             seen, JOB.watched["pid"] = JOB.watched["pid"], None
             code = JOB.proc.poll() if JOB.proc is not None and JOB.proc.pid == seen else None
@@ -1715,6 +1720,8 @@ def _queue_tick_locked() -> None:
             restarted = bool(note) and ("started again" in note or "carried on from" in note)
             if not restarted:
                 ended = rulz_notify.run_end_event(Path(job_dir).name, ended_status, seen in JOB.killed_pids)
+                ended_run = (job_dir, JOB.watched.get("created") if JOB.watched.get("created_pid") == seen else None,
+                             seen, ended_status)
             running = _running()
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab); so does a Score
         # sample folders run on a GPU (4d)
@@ -1737,9 +1744,21 @@ def _queue_tick_locked() -> None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
     if ended is not None:
         notify_post(ended)
+        if ended_run is not None and VAST_INSTANCE is None:  # the launcher's note (never raises; nothing without a launcher folder)
+            rulz_jobnotes.post_local_end(ended, ended_run[0], ended_run[1], ended_run[2], ended_run[3])
     slow_notify()
     if became_empty:
         notify_post({"kind": "queue_empty", "source": "local", **({"countdown": countdown} if countdown else {})})
+
+
+def _process_created(pid: int):
+    """When a process started (seconds since 1970), or None when it cannot be read."""
+    try:
+        import psutil
+
+        return psutil.Process(pid).create_time()
+    except Exception:  # noqa: BLE001  (gone, access denied, psutil missing)
+        return None
 
 
 def slow_notify() -> None:
@@ -2998,16 +3017,38 @@ def fill_race_select(select, configs, painting: dict) -> None:
             painting["on"] = False
 
 
+RACE_HELD_TITLE = "Held-out subject scores"
+RACE_HELD_HINT = ("How much of the subject's starting error (face, hair and skin together) each configuration has "
+                  "removed on the held-out photos, the ones kept out of training. 0% = as at its first sweep; higher "
+                  "is better. Click a name in the legend to hide or show its line.")
+
+
 def race_sweep_gap_series(configs, job_dir=None, src: dict | None = None, left: dict | None = None):
-    """Compare each racer's subject gap on its own step axis; with src (a status with its clock fields) on its own
-    clock's seconds instead (pick_clock by the configuration's name; one without a usable clock is named in
-    `left`)."""
+    """Compare each racer's subject gap (training minus held-out, in points): _race_sweep_lines."""
+    def gap(row: dict) -> float | None:
+        train, held = (row.get("train") or {}).get("subject"), (row.get("held") or {}).get("subject")
+        return None if train is None or held is None else train - held
+
+    return _race_sweep_lines(configs, gap, job_dir, src, left)
+
+
+def race_sweep_held_series(configs, job_dir=None, src: dict | None = None, left: dict | None = None):
+    """Compare each racer's held-out subject score (the share of its starting error gone on the held-out photos, in
+    percent): _race_sweep_lines. A dropped racer keeps its own colour here, so every racer can be told apart. Empty
+    without held-out photos."""
+    return _race_sweep_lines(configs, lambda row: (row.get("held") or {}).get("subject"), job_dir, src, left,
+                             grey_dropped=False)
+
+
+def _race_sweep_lines(configs, value, job_dir=None, src: dict | None = None, left: dict | None = None,
+                      grey_dropped: bool = True):
+    """(series, legend) with one line per racer: 100 x value(sweep row), a row whose value is None left out, on the
+    racer's own step axis; with src (a status with its clock fields) on its own clock's seconds instead (pick_clock by
+    the configuration's name; one without a usable clock is named in `left`)."""
     series, legend = [], []
     for i, config in enumerate(configs):
         history = sweep_history(config, job_dir)
-        pts = [[int(r["step"]), round(100 * (r["train"]["subject"] - r["held"]["subject"]), 1)]
-               for r in history if (r.get("train") or {}).get("subject") is not None
-               and (r.get("held") or {}).get("subject") is not None]
+        pts = [[int(r["step"]), round(100 * v, 1)] for r in history if (v := value(r)) is not None]
         if pts and src is not None:
             group = str(config.get("config") or "")
             moved = trainclock.remap(pts, pick_clock(src, group))
@@ -3016,7 +3057,8 @@ def race_sweep_gap_series(configs, job_dir=None, src: dict | None = None, left: 
             pts = moved
         if pts:
             name = race_config_label(config)
-            color = "#A1A1AA" if config.get("dropped") else CHART_COLORS[i % len(CHART_COLORS)]
+            grey = grey_dropped and config.get("dropped")
+            color = "#A1A1AA" if grey else CHART_COLORS[i % len(CHART_COLORS)]
             series.append(_line(name, color, data=pts, showSymbol=True, symbolSize=4))
             legend.append(name)
     return series, legend
@@ -18983,6 +19025,10 @@ def fleet_loop() -> None:
             fleet_notify()
         except Exception as e:  # noqa: BLE001
             print(f"[notify] {type(e).__name__}", flush=True)
+        try:
+            fleet_job_notes()
+        except Exception as e:  # noqa: BLE001
+            print(f"[notify] {type(e).__name__}", flush=True)
         time.sleep(2.0)
 
 
@@ -18996,6 +19042,18 @@ def fleet_notify() -> None:
         _FLEET_READER = rulz_notify.FleetEventReader(fleet().home)
     for event in _FLEET_READER.poll():
         notify_post(event)
+
+
+def fleet_job_notes() -> None:
+    """The launcher's notes for the vast.ai runs that ended since the last look, through a reader of their own (the
+    channels' reader above is untouched). Only on a PC (a rental writes none) and only when the launcher's folder
+    exists; the first look replays nothing."""
+    global _FLEET_NOTES
+    if VAST_INSTANCE is not None or not rulz_jobnotes.events_folder_exists():
+        return
+    if _FLEET_NOTES is None:
+        _FLEET_NOTES = rulz_jobnotes.FleetNotes(fleet().home)
+    _FLEET_NOTES.poll()
 
 
 NOTIFY_URL_HINTS = {"ntfy": "https://ntfy.sh/your-topic (or the address of your own ntfy server and topic)",
@@ -19512,6 +19570,16 @@ class RegionBlock:
             self.rs_select = ui.select({}, label="Configuration", on_change=self._pick) \
                 .props("dense outlined").classes("w-64")
             self.ba_label = hint("")
+            with ui.column().classes("w-full gap-1") as self.held_box:
+                ui.label(RACE_HELD_TITLE).classes("text-sm font-medium")
+                hint(RACE_HELD_HINT)
+                self.held_chart = RzChart(chart_options(
+                    _axis("step", min="dataMin"), _axis("held-out subject learned %", scale=True), [], [])) \
+                    .classes("w-full h-72")
+                if self.box:
+                    self.held_chart._rz_box = self.box
+                self.charts.append(self.held_chart)
+                self.own.append(self.held_chart)
             with ui.column().classes("w-full gap-1") as self.rs_box:
                 with ui.column().classes("w-full gap-1") as self.gap_box:
                     hint("Gap between the training pictures and the held-out photos, sweep by sweep: how many "
@@ -19582,6 +19650,12 @@ class RegionBlock:
         if ba:
             self.ba_label.text = f"Block audit at step {ba.get('step')}: {ba.get('line') or ''}"
         self.rs_label.visible = bool(rs)
+        series, legend = race_sweep_held_series(configs, job_dir)
+        self.held_box.visible = bool(series)
+        if series:
+            self.held_chart.options["series"] = series
+            self.held_chart.options["legend"]["data"] = legend
+            self._style(self.held_chart)
         if not rs:
             self.rs_box.visible = False
             return
@@ -25669,6 +25743,14 @@ def build_page(local: bool = True):
                     ], rows=[], row_key="path", pagination=15).props("flat dense").classes("w-full text-xs")
                 lw_exp.visible = False
                 lw_state = {"sig": None}
+                with section(RACE_HELD_TITLE, "The race's configurations compared on the held-out photos only",
+                             "leaderboard") as race_held_exp:
+                    hint(RACE_HELD_HINT)
+                    race_held_chart = RzChart(chart_options(
+                        _axis("step", min="dataMin"), _axis("held-out subject learned %", scale=True), [], [])) \
+                        .classes("w-full h-72")
+                    charts.append(race_held_chart)
+                race_held_exp.visible = False
                 with section("Region watch", "How far each part of the pictures has been learned", "grid_view") as rw_exp:
                     rw_label = hint("")
                     rs_label = hint("").classes("whitespace-pre-line")
@@ -25782,6 +25864,8 @@ def build_page(local: bool = True):
                     configs = sorted((st.get("region_sweep_race") or {}).get("configs") or [],
                                      key=lambda c: c["index"])
                     rs_select.visible = bool(configs)
+                    if not configs:
+                        race_held_exp.visible = False
                     if configs:
                         fill_race_select(rs_select, configs, rs_painting)
                     rs = race_config_pick(configs, rs_select.value) if configs else st.get("region_sweep")
@@ -25838,6 +25922,13 @@ def build_page(local: bool = True):
                     rs_gap_chart.options["legend"]["data"] = legend
                     rs_gap_chart.update()
                     rs_gap_box.visible = any(len(sr["data"]) >= (1 if configs else 2) for sr in series)
+                    if configs:
+                        series, legend = race_sweep_held_series(configs, JOB.job_dir,
+                                                                *((st, left) if mode == "time" else ()))
+                        race_held_chart.options["series"] = series
+                        race_held_chart.options["legend"]["data"] = legend
+                        race_held_chart.update()
+                        race_held_exp.visible = bool(series)
                     drawn = False
                     for region, (cell, chart) in rs_region.items():
                         series, legend = sweep_region_series(history, region, rs.get("best"))
@@ -25869,7 +25960,7 @@ def build_page(local: bool = True):
                 for name, members, empty in (
                         ("overview", (queue_exp, near_dup_label, race_exp, probe_exp, loss_exp), ""),
                         ("images", (probe_img_exp, sample_exp), ""),
-                        ("details", (face_exp, grad_card, lw_exp, rw_exp),
+                        ("details", (race_held_exp, face_exp, grad_card, lw_exp, rw_exp),
                          "Nothing here for this run yet. This view fills in with what the run has switched on: the "
                          "samples' identity similarity, the gradient norm, the per-image loss watch and the region "
                          "watch."),
@@ -26200,7 +26291,7 @@ def build_page(local: bool = True):
                 mode = x_mode.value
                 clk = pick_clock(st) if mode == "time" else None
                 time_left.clear()
-                for chart in (probe_chart, loss_chart, grad_chart, face_chart, rs_gap_chart,
+                for chart in (probe_chart, loss_chart, grad_chart, face_chart, rs_gap_chart, race_held_chart,
                               *(c for _, c in rs_region.values())):
                     apply_x_mode(chart, mode)
 

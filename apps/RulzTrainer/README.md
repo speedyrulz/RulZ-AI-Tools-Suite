@@ -367,6 +367,11 @@ app folder (kept out of git): the URLs are secrets, so do not share that file. V
 `scripts/vast/rulz_fleet.py daemon` is running. A run the out-of-memory recovery started again is not reported as
 failed, and events from before you added the first channel are not sent late.
 
+*Launcher notifications:* when a run ends (done or failed, here or on a vast.ai instance the Fleet follows; not one you
+stopped, not one under a minute), the app also leaves a small job note, with no error text and no path, that the RulZ AI
+Tools Suite launcher shows as a Windows notification and in its news list. It needs the launcher and no channel. A vast.ai run that
+was lost is told at once as failed, also when the Fleet then carries it on; the carried-on run tells its own end.
+
 *When the queue is empty* (same section) can put this PC to sleep, hibernate it, shut it down or run a command you
 type. It works once: when the queue next runs empty, a 60 s countdown starts (a banner on the Monitor, with *Cancel*,
 and a message to channels that want "the queue is empty"), then the action runs and the setting goes back to *Do
@@ -1748,9 +1753,9 @@ Monitor page shows the sampling step.
 The Monitor shows one view at a time, under the run's numbers (status, stage, step, loss, learning rate, time left)
 and the machine's per-GPU VRAM and load, disk and memory, which stay in sight on every view: **Overview** (the queue,
 a race's table, the likeness chart and the loss with its smoothing slider), **Images** (the probe images and the
-samples by step; a race's configurations side by side), **Details** (the samples' identity similarity, the gradient
-norm, the per-image loss watch and the region watch, each when the run has it) and **Log & files**. The view you used
-last opens again. A **run strip** under the tabs shows the state, job, step, progress and time left on every tab, and
+samples by step; a race's configurations side by side), **Details** (a race's held-out subject
+scores, the samples' identity similarity, the gradient norm, the per-image loss watch and the region watch, each when
+the run has it) and **Log & files**. The view you used last opens again. A **run strip** under the tabs shows the state, job, step, progress and time left on every tab, and
 the browser tab's title carries the progress, so a background tab still tells you how far the run is. While a run is
 going, a second line in the strip tells a long step from a stuck one: how long the current stage has run, how far it
 is when the stage says (the face references, model downloads and the other loaders report it), the trainer's CPU use
@@ -2193,7 +2198,10 @@ learned on the training pictures than on the held-out photos, one line per regio
 together) thicker. A line that keeps rising is that region being memorised rather than learned. It needs held-out
 photos and sweeps of the training pictures. Under it each region has **its own chart**: the share of its starting
 error that is gone, in percent, on the training pictures (the region's colour) and on the held-out photos (grey,
-dashed), with a pin on the held-out subject's best sweep. A click on a name in a legend hides or shows its line. They
+dashed), with a pin on the held-out subject's best sweep. A click on a name in a legend hides or shows its line. In a
+race, a section of its own, **Held-out subject scores**, compares the configurations on the held-out photos only: one
+line per configuration with its held-out subject score at every sweep (from the first one), each in its own colour, the
+dropped ones too. It is in the Monitor's Details view, in a vast.ai run's details and in the new UI's Charts. The charts
 need no new setting: they appear with a run's second sweep, and for a run with sweeps but no region watch the section
 shows the charts without the per-picture table.
 

@@ -382,6 +382,9 @@ The **History** page lists every merge, bake, LoRA merge and sweep, newest first
 - **Remove from history** forgets a merge entry (the saved file stays). **Delete grid** moves a sweep's folder to the
   Recycle Bin.
 
+When a merge, LoRA merge, quantize, measuring or verify run ends (done or failed, not cancelled), the RulZ AI Tools
+Suite launcher shows a notification.
+
 ![The History page (made-up files)](docs/screenshots/12-history-dark.png)
 
 ## Requirements

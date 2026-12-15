@@ -71,7 +71,8 @@ time; works with any RulZ Coding Agent version.
   model on a rented computer or at OpenRouter), **Pause** (after the running task), **Stop queue**, **Clear finished**,
   and why it paused. Each request runs as an ordinary task that waits for you on approvals and questions.
 - **Is this OK?**: approval requests come up as a sheet over whatever you're looking at. **Allow**, **Allow for this
-  task** or **Don't allow**; the back button leaves the app rather than refusing by accident.
+  task** or **Don't allow**; the back button leaves the app rather than refusing by accident. A question that is asked
+  every time has no **Allow for this task** (needs RulZ Coding Agent 0.31.2).
 - **Steps** and **Files**: each step with its command and output, and each changed file as a diff. When the agent keeps
   a checklist for the task, a **Plan** above the steps shows each item as done, being worked on or not started, with
   "N of M done" (needs RulZ Coding Agent 0.20.0). When the task used

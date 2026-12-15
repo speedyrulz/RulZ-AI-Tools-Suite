@@ -1,7 +1,7 @@
 """RulzTrainer: a simple diffusion LoRA trainer with a WebUI."""
 import os as _os
 
-__version__ = "4.113.1"
+__version__ = "4.115.0"
 
 # No telemetry. onnxruntime's Linux builds (1.29 and later, loaded for InsightFace's face scoring) report a device ID
 # and machine details to Microsoft unless ORT_DISABLE_TELEMETRY is set, and Hugging Face's libraries send usage pings

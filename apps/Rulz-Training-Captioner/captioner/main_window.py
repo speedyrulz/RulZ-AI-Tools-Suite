@@ -1,6 +1,7 @@
 import os
 import subprocess
 import threading
+import time
 import uuid
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, Q
                                QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QToolBar, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
+import rulz_events
 from . import backend, check, config, edits, folder_settings, ignore_ui, placeholders, theme, vast, video
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
@@ -77,6 +79,7 @@ class MainWindow(QMainWindow):
         self.snapshots = {}  # path -> caption when it was queued, to spot edits made meanwhile
         self.job_group = None  # the captions one job writes are undone together
         self.job_saved = set()  # images whose caption the current job saved
+        self.job_note = None  # what the job note needs, set by _begin_job (None: no note for this end)
 
         self.grid = ImageGrid()
         self.grid.setModel(self.proxy)
@@ -484,6 +487,7 @@ class MainWindow(QMainWindow):
     def clear_list(self):
         if (self.model.items or self.adding) and QMessageBox.question(self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)") == QMessageBox.Yes:
             self.add_gen += 1  # images still being scanned are dropped too
+            self._no_job_note()
             if self.engine.active:
                 self.engine.drop(list(self.model.index_of))  # replies on their way are unwanted too
                 self.engine.cancel()  # nothing left to caption
@@ -812,6 +816,7 @@ class MainWindow(QMainWindow):
             if QMessageBox.question(self, "Stop servers", "Captioning is running on these servers. "
                                     "Stop captioning and the servers?") != QMessageBox.Yes:
                 return
+            self._no_job_note()
             self.engine.cancel()  # first, so the dropped connections count as stopped, not failed
         self.servers.cancel()
         self.servers.stop()
@@ -892,8 +897,43 @@ class MainWindow(QMainWindow):
         self.failures = self.warnings = 0
         self.job_group, self.job_saved = self.model.history.group(label), set()
         self.job_engine = engine
+        # for the job note (docs/job-notes-contract.md): when it began, how much work, which folder, which run
+        self.job_note = {"start": time.time(), "total": len(rows), "stopped": False, "id": uuid.uuid4().hex,
+                         "title": self._job_title([self.model.items[r]["path"] for r in rows])}
         self.a_stop.setEnabled(True)
         self._update_undo()
+
+    @staticmethod
+    def _job_title(paths):
+        """The name of the images' folder when they all share one, else "Captions". Never a path."""
+        try:
+            name = os.path.basename(os.path.commonpath([os.path.dirname(p) for p in paths]).rstrip("\\/"))
+        except ValueError:  # nothing, or different drives
+            name = ""
+        return name or "Captions"
+
+    def _no_job_note(self):
+        """The user ends this job (it then ends like a normal finish): nothing to tell them."""
+        if self.job_note:
+            self.job_note["stopped"] = True
+
+    def _post_job_note(self, reason):
+        """Leave the launcher a note that this job ended (never for a stop by the user, a recovery download or a
+        job that was not begun here). Never raises, never touches the job."""
+        try:
+            job, self.job_note = self.job_note, None
+            if not job or job["stopped"] or self.vast.recovering and self.job_engine is self.vast:
+                return
+            saved = len(self.job_saved)
+            failed = bool(reason) or (self.failures > 0 and saved == 0)  # captions kept as they were are not failures
+            now = time.time()
+            rulz_events.post_job_note(
+                "training-captioner", "failed" if failed else "done", job["title"],
+                rulz_events.job_key("training-captioner", job["start"], job["id"]),
+                where="vast" if self.job_engine is self.vast else "pc", at=now, seconds=now - job["start"],
+                done=saved, failed=self.failures)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _refuse_while_stopping(self):
         """Stop was pressed but the servers still owe answers: say so, instead of a click that does nothing."""
@@ -1106,6 +1146,7 @@ class MainWindow(QMainWindow):
     def stop_caption(self):
         if self.vast.active:
             return self._stop_vast()
+        self._no_job_note()
         self.engine.cancel()
         self.servers.cancel()
         self.pending_job = None
@@ -1194,6 +1235,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(msg, 8000)
         if notes or reason:
             self.log_dock.show()
+        self._post_job_note(reason)  # before the box below: it stays open until you are back at the PC
         if reason:
             self._log(reason.replace("\n\n", " "))
             QMessageBox.warning(self, "Caption on vast.ai" if remote else "Captioning stopped", reason)
@@ -1278,6 +1320,7 @@ class MainWindow(QMainWindow):
         box.addButton("Keep going", QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() in (destroy, stop):
+            self._no_job_note()
             self.vast.cancel("destroy" if box.clickedButton() is destroy else "stop")
             self.statusBar().showMessage("Ending the vast.ai run…")
 

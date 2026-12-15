@@ -660,11 +660,13 @@ export function approvalKey(action: ActionKind): string {
   }
 }
 
+/** Hidden code can be anything, so one OK never covers the next one: "Allow for this task" does not apply. */
+export const askedEveryTime = (action: ActionKind): boolean => action.type === 'command' && action.risk === 'hidden'
+
 /** Whether the owner must be asked, given the approval level and what they allowed for this task. */
 export function needsApproval(level: ApprovalLevel, action: ActionKind, allowedForTask: ReadonlySet<string>): boolean {
   if (action.type === 'read') return false
-  // Hidden code can be anything, so one OK never covers the next one.
-  if (action.type === 'command' && action.risk === 'hidden') return true
+  if (askedEveryTime(action)) return true
   if (allowedForTask.has(approvalKey(action))) return false
   switch (action.type) {
     case 'delete':

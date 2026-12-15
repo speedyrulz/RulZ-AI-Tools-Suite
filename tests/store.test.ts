@@ -230,6 +230,43 @@ describe('tray and quick-launch settings', () => {
     expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).warnIdleRentals).toBe(false)
   })
 
+  it('keeps jobNotifications when it is a boolean, and drops anything else', async () => {
+    for (const [saved, want] of [
+      [true, true],
+      [false, false],
+      ['no', undefined],
+      [1, undefined],
+      [null, undefined]
+    ]) {
+      await writeFile(join(dir, 'settings.json'), JSON.stringify({ jobNotifications: saved }))
+      const store = new Store(dir)
+      await store.init()
+      expect(store.getSettings().jobNotifications, String(saved)).toBe(want)
+      expect('jobNotifications' in store.getSettings()).toBe(want !== undefined)
+    }
+  })
+
+  it('keeps only known apps in jobNotificationsOff, each once, in catalog order', async () => {
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({ jobNotificationsOff: ['rulz-studio', 'evil-app', 'rulz-trainer', 'rulz-studio', 7, 'image-grid'] })
+    )
+    const store = new Store(dir)
+    await store.init()
+    expect(store.getSettings().jobNotificationsOff).toEqual(['rulz-trainer', 'rulz-studio'])
+    // Nothing known left, or not a list: the setting is absent.
+    await store.updateSettings({ jobNotificationsOff: ['evil-app'] })
+    expect('jobNotificationsOff' in store.getSettings()).toBe(false)
+    await store.updateSettings({ jobNotificationsOff: ['model-merger'] })
+    expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).jobNotificationsOff).toEqual(['model-merger'])
+    await store.updateSettings({ jobNotificationsOff: [] })
+    expect('jobNotificationsOff' in JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))).toBe(false)
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ jobNotificationsOff: 'rulz-trainer' }))
+    const again = new Store(dir)
+    await again.init()
+    expect('jobNotificationsOff' in again.getSettings()).toBe(false)
+  })
+
   it('keeps null for no shortcut, and an unusable one becomes null', async () => {
     const store = new Store(dir)
     await store.init()

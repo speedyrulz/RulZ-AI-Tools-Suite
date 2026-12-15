@@ -4,7 +4,7 @@ import { useKept } from './kept'
 import { buildOption } from './chartOptions'
 import {
   bleedRows, Column, configLabel, gradSpecs, gradSummary, identityChips, identitySpecs, Left, likenessSpecs, LOSS_WATCH_COLUMNS, lossSpecs, lossWatchLine, Metric,
-  pageOf, peopleRows, placeSpecs, probeChips, raceGapSpecs, raceKindOf, REGION_LABEL, REGION_WATCH_COLUMNS, sortRows, Spec, sweepConfigs, sweepGapSpecs,
+  pageOf, peopleRows, placeSpecs, probeChips, raceGapSpecs, raceHeldSpecs, raceKindOf, REGION_LABEL, REGION_WATCH_COLUMNS, sortRows, Spec, sweepConfigs, sweepGapSpecs,
   SweepRegion, sweepRegionSpecs, SweepSource, SWEEP_REGIONS, TableRow, timeNotes
 } from './chartsModel'
 import * as I from './icons'
@@ -207,6 +207,7 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
     if (mode === 'time' && racedClocks && !configs.length) return { specs: [], left: history.length ? { race_sweeps: ['this run'] } : {} }
     return place(configs.length ? raceGapSpecs(configs) : sweepGapSpecs(history))
   }, [st?.region_sweep, st?.region_sweep_race, st?.clock, st?.clock_racers, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const raceHeldP = useMemo(() => place(raceHeldSpecs(configs)), [st?.region_sweep_race, st?.clock, st?.clock_racers, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const regionCharts = useMemo(() => SWEEP_REGIONS.map((r) => {
     const group = configs.length ? (chosen?.config ?? null) : null
     const raw = sweepRegionSpecs(history, r, chosen?.best, group)
@@ -229,7 +230,7 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
   const like = likeP.specs
   const ident = identP.specs
   const sweepGap = sweepP.specs
-  const left = mergeLeft([lossP.left, gradP.left, likeP.left, identP.left, sweepP.left, ...regionCharts.map((r) => r.left)])
+  const left = mergeLeft([lossP.left, gradP.left, likeP.left, identP.left, sweepP.left, raceHeldP.left, ...regionCharts.map((r) => r.left)])
   const hasLoss = loss.some((s) => s.data.length)
   const hasAny = !!(st?.losses?.length || probes.length || record?.probes || st?.face_scores || gs || lw || rw || chosen)
   const racers = st?.race?.names ?? []
@@ -301,6 +302,12 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
       {st && st.race && racers.length > 0 && (
         <Section title="Configuration race" sub="Every configuration with its state and latest scores. Drop and Continue from are on the Overview.">
           <DataTable label="Configuration race" columns={RACE_COLUMNS} rows={raceRows(st)} pageSize={false} />
+        </Section>
+      )}
+
+      {raceHeldP.specs.length > 0 && (
+        <Section title="Held-out subject scores" sub="The race's configurations compared on the held-out photos only: how much of the subject's starting error (face, hair and skin together) each one has removed. 0% is its first sweep; higher is better.">
+          <SeriesChart label="Held-out subject scores" specs={raceHeldP.specs} mode={mode} y={{ min: undefined, decimals: 1, suffix: '%' }} xFromZero empty="" />
         </Section>
       )}
 

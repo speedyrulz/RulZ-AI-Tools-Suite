@@ -14,6 +14,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["RULZ_VAST_HOME"] = tempfile.mkdtemp(prefix="rulz_vast_tests_")
 
 
+# job notes (rulz_events.py): none is written into the real %APPDATA%\RulZ AI Tools Suite\events; a test of notes sets
+# RULZ_EVENTS_DIR to a folder of its own
+os.environ["RULZ_EVENTS_DIR"] = ""
+
+
+@pytest.fixture(autouse=True)
+def _no_job_notes(monkeypatch):
+    monkeypatch.setenv("RULZ_EVENTS_DIR", "")
+
+
 @pytest.fixture(autouse=True)
 def _fresh_sweep_state(monkeypatch):
     """The region sweep keeps a batch size cut by a GPU memory error and a picture cache for the whole process: each

@@ -3484,6 +3484,8 @@ def cmd_daemon(fleet: Fleet, args) -> int:
     settings_file = HERE.parents[1] / ".rulz_settings.json"
     notifier = notify.Notifier(lambda: notify.load(settings_file))
     reader = notify.FleetEventReader(fleet.home)
+    from rulztrainer import jobnotes  # the launcher's job notes: a reader of their own, whether or not a channel exists
+    job_notes = jobnotes.FleetNotes(fleet.home)
     try:
         while True:
             fleet.step(args.every)
@@ -3496,6 +3498,7 @@ def cmd_daemon(fleet: Fleet, args) -> int:
                         notifier.post(entry)
             except Exception as e:  # noqa: BLE001  (a bad channel must not stop the daemon)
                 print(f"[fleet] notify: {type(e).__name__}", file=sys.stderr, flush=True)
+            job_notes.poll()  # never raises; nothing without the launcher's folder or a Fleet that ran
             time.sleep(1.0)
     except KeyboardInterrupt:
         return 0
