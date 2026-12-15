@@ -226,25 +226,29 @@ def seek_keyframe(info: VideoInfo, start: float) -> float:
     return min(k, start)
 
 
-def reencode_input(info: VideoInfo, start: float) -> list[str]:
+def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: bool = False) -> list[str]:
     """The options in front of a re-encode's `-i <source>`: the input seek, and a clock shift when
-    ffmpeg wouldn't count from the keyframe.
+    ffmpeg wouldn't count from the keyframe. video, audio: what the command reads from this input.
 
     The output side (-ss start - seek_keyframe, -t) trims exactly, so aiming early is harmless, but
     aiming late loses a whole GOP: decoding then starts at the next keyframe. Output time 0 has to
-    stay on the keyframe (the fps filter lays its frames on a grid counted from there).
+    stay on the keyframe (the fps filter lays its frames on a grid counted from there), so
+    -itsoffset makes up for an aim that moved. Two kinds of file need an earlier one:
     - FLV and AVI can land on the second keyframe when the clip is in the first GOP. Read those
       clips from the start of the file, with no seek.
-    - MPEG-TS and MPEG-PS (.mpg, .vob) land on the last packet whose dts is not past the aim. With a
-      lot of reordering (HEVC from x265, open-GOP H.264, at 30 fps or less) the keyframe's dts is
-      further before its pts than ffmpeg's own early aim, so the seek lands just after the keyframe.
-      Aim a frame before its dts.
-      ffmpeg's clock can't be trusted for them either: where it starts depends on the tracks the
-      command reads (and on ffmpeg's version), and a .mpg's first sound packets after a seek get wrong
-      times, which it takes for a jump in the file and "corrects" by shifting everything after them,
-      0.14 s for instance. -copyts keeps the file's own clock, the one the marks are in, and
-      -itsoffset puts 0 on the keyframe. -noaccurate_seek: with -copyts the input side would trim by
-      the unshifted clock and drop everything."""
+    - MPEG-TS lands on the last packet whose dts is not past the aim. With a lot of reordering (HEVC
+      from x265, open-GOP H.264, at 30 fps or less) the keyframe's dts is further before its pts
+      than ffmpeg's own early aim, so the seek lands just after the keyframe. Aim a frame before
+      its dts. ffmpeg counts an MPEG-TS from -ss or from the first packet of the tracks the command
+      reads, whichever is later; sound and picture can start seconds apart (a lossless cut).
+
+    In an MPEG-PS (.mpg, .vob) the first sound packets after a seek get wrong times. ffmpeg takes that
+    for a jump in the file and shifts everything after it, 0.14 s for instance: the clip loses its last
+    frames or starts early. -copyts turns that correction off and keeps the file's own clock, which
+    -itsoffset puts at 0 on the keyframe. (-noaccurate_seek: the input side would trim by the unshifted
+    clock and drop everything. -stats_period: with -copyts ffmpeg reports progress counted from its
+    first report, so have that one early.) A file whose clock really jumps (joined recordings) needs the
+    correction, so this is only for files the keyframe scan found no jump in."""
     k = info.keyframe_at(start)
     if k is None:
         k = seek_keyframe(info, start)
@@ -252,21 +256,30 @@ def reencode_input(info: VideoInfo, start: float) -> list[str]:
     # it in the last decimals.)
     container = info.container.split(",")
     fmt0 = info.fmt_start_time
-    zero = seek_keyframe(info, start)                # output time 0
-    ss = max(zero - fmt0, 0.0)                       # (-ss counts from the container's start)
+    zero = max(seek_keyframe(info, start) - fmt0, 0.0)    # output time 0, on -ss's clock
     if "flv" in container or "avi" in container:
         first = info.keyframes[0] if info.keyframes else info.start_time
         if k <= max(first, info.start_time) + 1e-4:
-            return ["-itsoffset", f"{-ss:.6f}"] if ss > 1e-6 else []
-    if "mpegts" in container or "mpeg" in container:
-        late = k - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
-        ss -= max(late + info.frame_duration, 0.0)
-        # No seek before the file's start (even -ss 0 is one, and at a low frame rate it lands after the
-        # first keyframe), nor before the keyframe scan: the dts isn't known, and the clip is read from
-        # the start anyway.
-        seek = ["-ss", f"{ss:.6f}"] if ss > 0 and info.keyframes else []
-        return ["-copyts", "-noaccurate_seek", "-itsoffset", f"{-zero:.6f}", *seek]
-    return ["-ss", f"{ss:.6f}"]
+            return ["-itsoffset", f"{-zero:.6f}"] if zero > 1e-6 else []
+    ss = counts_from = zero
+    late = k - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
+    early = max(zero - max(late + info.frame_duration, 0.0), 0.0)
+    if "mpeg" in container and info.keyframes and not info.clock_jumps:
+        return ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset", f"{-(zero + fmt0):.6f}",
+                *(["-ss", f"{early:.6f}"] if early > 0 else [])]
+    if "mpegts" in container:
+        ss = early
+        if not info.keyframes:
+            ss = 0.0      # not scanned yet: the dts isn't known, and the clip is read from the start anyway
+        starts = [info.start_time] if video else []
+        if audio:
+            starts.append(fmt0 if info.audio_start_time is None else info.audio_start_time)
+        counts_from = max(ss, min(starts) - fmt0)
+    shift = counts_from - zero
+    seek = ["-ss", f"{ss:.6f}"]
+    if "mpegts" in container and ss <= 0:
+        seek = []     # (even -ss 0 is a seek, and at a low frame rate it lands after the first keyframe)
+    return [*(["-itsoffset", f"{shift:.6f}"] if abs(shift) > 1e-6 else []), *seek]
 
 
 def build_command(info: VideoInfo, start: float, end: float,
@@ -329,7 +342,8 @@ def build_command(info: VideoInfo, start: float, end: float,
         k = seek_keyframe(info, start)
         if hwaccel:
             cmd += ["-hwaccel", "cuda"]
-        cmd += [*reencode_input(info, start), "-i", src,
+        sound = s.audio != "none" and info.has_audio
+        cmd += [*reencode_input(info, start, audio=sound), "-i", src,
                 "-ss", f"{max(start - k, 0.0):.6f}", "-t", f"{duration:.6f}"]
 
     if s.mode == "lossless":
@@ -346,7 +360,7 @@ def build_command(info: VideoInfo, start: float, end: float,
         filters = video_filters(info, s)
         if filters:
             cmd += ["-vf", ",".join(filters)]
-        if s.audio == "none" or not info.has_audio:
+        if not sound:
             cmd += ["-an"]
         else:
             cmd += ["-map", "0:a:0?"]
@@ -694,7 +708,7 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
         enc += ["-itsoffset", f"{offset + 0.0005:.6f}"]
     enc += ["-i", "pipe:0"]
     if audio:
-        enc += [*reencode_input(info, start), "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}"]
+        enc += [*reencode_input(info, start, video=False, audio=True), "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}"]
     enc += ["-map", "0:v:0", "-c:v", s.codec, "-preset", s.preset,
             "-rc", "vbr", "-cq", str(s.cq), "-b:v", "0", "-pix_fmt", "yuv420p",
             "-g", str(gop_frames(info, s))]
@@ -798,7 +812,9 @@ class ExportJob(QObject):
     def _on_stdout(self):
         data = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
         for m in re.finditer(r"out_time_us=(\d+)", data):
-            self.progress.emit(min(int(m.group(1)) / 1e6 / self.duration, 1.0))
+            us = int(m.group(1))
+            if us < 2 ** 62:     # (with -copyts ffmpeg writes "no time yet" as a huge number)
+                self.progress.emit(min(us / 1e6 / self.duration, 1.0))
         if "progress=end" in data:
             self.progress.emit(1.0)
 

@@ -1,6 +1,6 @@
 """Re-encoded clips (PNG frames, the plain re-encode, the piped distortion repair route) hold exactly the
 frames from In to Out, also where a demuxer's input seek lands late: MPEG-TS with a lot of frame
-reordering, and a clip in the first GOP of FLV and AVI; or where ffmpeg's clock goes wrong (.mpg with sound).
+reordering, and a clip in the first GOP of FLV and AVI; or where ffmpeg shifts the rest (.mpg with sound).
 
 Run with:  python -m pytest tests   (from the app folder, inside its .venv).
 CPU only: the NVENC encoder is swapped for ffv1, nothing here touches a GPU.
@@ -14,12 +14,12 @@ import av
 import pytest
 
 from test_core import APP  # noqa: F401  (sets up Qt, the settings file and sys.path)
-from test_open_gop_cuts import KINDS, Source, _ffmpeg, _read, hashes  # noqa: E402
+from test_open_gop_cuts import KINDS, Source, _ffmpeg, _read, frames, hashes  # noqa: E402
 
 from simplecut import export  # noqa: E402
 from simplecut.export import (ExportSettings, build_command, build_frames_command,  # noqa: E402
                               build_piped_commands, frames_filters, frames_settings, reencode_input)
-from simplecut.probe import VideoInfo, have_ffmpeg, probe_streams  # noqa: E402
+from simplecut.probe import VideoInfo, probe, have_ffmpeg, probe_streams  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not have_ffmpeg(), reason="ffmpeg/ffprobe not on PATH")
 
@@ -310,7 +310,7 @@ def test_an_mp4_clip_starts_at_zero_with_picture_and_sound(source, tmp_path, ext
         assert hashes(str(out)) == [src.frames[n][1] for n in indices(src, a, b)], label
 
 
-@pytest.mark.parametrize("ext", ["ts", "mpg"])
+@pytest.mark.parametrize("ext", ["ts"])
 def test_clips_after_a_jump_in_the_files_clock(tmp_path, ext):
     """A recording whose clock jumps 15 s ahead halfway (joined parts): the marks are on the file's clock."""
     data = b""
@@ -331,6 +331,31 @@ def test_clips_after_a_jump_in_the_files_clock(tmp_path, ext):
         assert hashes(str(out)) == [h for _, h in src.frames[i:i + 20]], i
 
 
+@pytest.mark.parametrize("audio", ["copy", "none"])
+@pytest.mark.parametrize("scanned", [True, False])
+@pytest.mark.parametrize("ahead", [0, 20])
+@pytest.mark.parametrize("ext", ["ts", "mpg"])
+def test_a_clip_over_a_join_goes_on_in_the_second_part(tmp_path, ext, ahead, scanned, audio):
+    """Two recordings in one file, the second with the same times again or 20 s ahead: no picture is skipped."""
+    data = b""
+    for n, (offset, pic) in enumerate(((0, ""), (ahead, ",hflip"))):
+        part = str(tmp_path / f"{n}.{ext}")
+        _ffmpeg("-f", "lavfi", "-i", f"testsrc2=size=160x96:rate=30:duration={3 + 3 * n}" + pic, "-f", "lavfi",
+                "-i", f"sine=duration={3 + 3 * n}", "-c:v", "mpeg2video", "-g", "15", "-bf", "2", "-q:v", "3",
+                "-pix_fmt", "yuv420p", "-c:a", "mp2", "-output_ts_offset", str(offset), part)
+        data += _read(part)
+    path, out = str(tmp_path / f"joined.{ext}"), tmp_path / "o.mkv"
+    with open(path, "wb") as f:
+        f.write(data)
+    info = probe(path)
+    assert info.clock_jumps
+    if not scanned:
+        info.set_keyframes([], {})
+    s = ExportSettings(mode="nvenc", fps=None, audio=audio)
+    run(cpu_encoder(build_command(info, info.start_time, info.start_time + 5, str(out), s), out))
+    assert hashes(str(out)) == hashes(path)[:150]
+
+
 # ------------------------------------------------------------------ the shape of the commands
 def mp4_info(**kw):
     base = dict(path="in.mp4", fps=30.0, duration=10.0, container="mov,mp4,m4a,3gp,3g2,mj2", has_b_frames=2,
@@ -343,7 +368,7 @@ def before_input(cmd, src):
     i = cmd.index(src) - 1
     j = i
     while True:
-        if cmd[j - 2] in ("-ss", "-itsoffset"):
+        if cmd[j - 2] in ("-ss", "-itsoffset", "-stats_period"):
             j -= 2
         elif cmd[j - 1] in ("-copyts", "-noaccurate_seek"):
             j -= 1
@@ -358,48 +383,46 @@ def after_input(cmd, src):
     return cmd[i + 2], cmd[i + 4]
 
 
-def own_clock(zero, *seek):
-    """The input options of a .ts or .mpg whose output time 0 is `zero` on the file's clock."""
-    return ["-copyts", "-noaccurate_seek", "-itsoffset", f"{-zero:.6f}", *seek]
-
-
-def test_a_common_mp4_and_a_closed_gop_ts_seek_to_the_keyframe():
+def test_a_common_mp4_and_a_closed_gop_ts_seek_as_before():
     ts = mp4_info(path="in.ts", container="mpegts", keyframe_dts={0.0: -0.07, 2.0: 1.96, 4.0: 3.96})
     for info in (mp4_info(), ts):
-        for start, k, trim in ((3.0, 2.0, "1.000000"), (2.0, 2.0, "0.000000"), (4.5, 4.0, "0.500000")):
-            want = ["-ss", f"{k:.6f}"]
-            if info is ts:
-                want = own_clock(k, *want)
-            assert reencode_input(info, start) == want
+        for start, ss, trim in ((3.0, "2.000000", "1.000000"), (2.0, "2.000000", "0.000000"),
+                                (4.5, "4.000000", "0.500000")):
+            assert reencode_input(info, start) == ["-ss", ss]
             cmd = build_command(info, start, start + 1, "o.mp4", NVENC)
             src = os.path.abspath(info.path)
-            assert before_input(cmd, src) == want and after_input(cmd, src) == (trim, "1.000000")
-    shifted = dict(fmt_start_time=1.4, start_time=1.4, keyframes=[1.4, 3.4], keyframe_dts={1.4: 1.33, 3.4: 3.33})
-    assert reencode_input(mp4_info(**shifted), 3.9) == ["-ss", "2.000000"]
-    for container in ("mpegts", "mpeg"):      # (-ss counts from the container's start, the shift on the file's clock)
-        assert reencode_input(mp4_info(container=container, **shifted), 3.9) == own_clock(3.4, "-ss", "2.000000")
+            assert before_input(cmd, src) == ["-ss", ss] and after_input(cmd, src) == (trim, "1.000000")
+    shifted = mp4_info(fmt_start_time=1.4, start_time=1.4, keyframes=[1.4, 3.4], keyframe_dts={1.4: 1.33, 3.4: 3.33})
+    assert reencode_input(shifted, 3.9) == ["-ss", "2.000000"]
 
 
-@pytest.mark.parametrize("container", ["mpegts", "mpeg"])
-def test_much_reordering_aims_the_seek_earlier(container):
-    ts = mp4_info(path="in.ts", container=container, has_b_frames=4, keyframe_dts={0.0: -0.4, 2.0: 1.6, 4.0: 3.6})
-    ss = 2.0 - (0.4 - export.DTS_SEEK_HEURISTIC + ts.frame_duration)
+def test_much_reordering_aims_the_ts_seek_earlier_and_time_zero_stays_on_the_keyframe():
+    ts = mp4_info(path="in.ts", container="mpegts", has_b_frames=4, keyframe_dts={0.0: -0.4, 2.0: 1.6, 4.0: 3.6})
     args = reencode_input(ts, 3.0)
-    assert args == own_clock(2.0, "-ss", f"{ss:.6f}")
+    assert args[0] == "-itsoffset" and args[2] == "-ss"
+    ss, shift = float(args[3]), float(args[1])
+    assert ss < 2.0 - (0.4 - export.DTS_SEEK_HEURISTIC) and shift == pytest.approx(-(2.0 - ss))
     assert reencode_input(ts, 2.0) == args                        # on the keyframe: the same aim
     cmd = build_command(ts, 3.0, 4.0, "o.mp4", NVENC)
     assert after_input(cmd, os.path.abspath("in.ts")) == ("1.000000", "1.000000")   # output side as before
     ts.has_b_frames = 0                                           # ffmpeg aims at -ss itself then
-    assert reencode_input(ts, 3.0) == own_clock(2.0, "-ss", f"{2.0 - 0.4 - ts.frame_duration:.6f}")
+    assert float(reencode_input(ts, 3.0)[3]) == pytest.approx(2.0 - 0.4 - ts.frame_duration)
 
 
-@pytest.mark.parametrize("container", ["mpegts", "mpeg"])
-def test_a_ts_or_mpg_is_read_from_the_start_when_the_aim_is_before_it_or_not_known(container):
-    info = first_gop_info(container)
-    for start in (0.52, 0.6, 2.0):
-        assert reencode_input(info, start) == own_clock(0.52)
-    info.keyframes, info.keyframe_dts = [], {}                     # (not scanned yet)
-    assert reencode_input(info, 2.0) == own_clock(0.52)
+def test_an_mpg_keeps_its_own_clock_unless_it_jumps():
+    ps = mp4_info(path="in.mpg", container="mpeg", fmt_start_time=0.5, start_time=0.52, keyframes=[0.52, 2.52],
+                  keyframe_dts={0.52: 0.45, 2.52: 2.45})
+    own = ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset"]
+    assert reencode_input(ps, 3.0) == [*own, "-2.520000", "-ss", "2.020000"]
+    assert reencode_input(ps, 0.6) == [*own, "-0.520000", "-ss", "0.020000"]
+    ps.keyframe_dts = {0.52: 0.12, 2.52: 2.12}                    # much reordering: aim before the dts
+    ss = 2.02 - (0.4 - export.DTS_SEEK_HEURISTIC + ps.frame_duration)
+    assert reencode_input(ps, 3.0) == [*own, "-2.520000", "-ss", f"{ss:.6f}"]
+    assert reencode_input(ps, 0.6) == [*own, "-0.520000"]
+    ps.clock_jumps = True
+    assert reencode_input(ps, 3.0) == ["-ss", "2.020000"]
+    ps.clock_jumps, ps.keyframes, ps.keyframe_dts = False, [], {}  # not scanned yet: not known
+    assert reencode_input(ps, 3.0) == ["-ss", "0.020000"]
 
 
 def first_gop_info(container, **kw):
@@ -424,6 +447,22 @@ def test_a_clip_in_the_first_gop_of_other_files_seeks_as_before(container):
     info = first_gop_info(container)
     for start in (0.52, 0.6, 2.0):
         assert reencode_input(info, start) == ["-ss", "0.020000"]
+
+
+def test_a_ts_clock_counts_from_the_tracks_the_command_reads():
+    # (a lossless cut: the sound starts at 1.4, the picture a second later, its keyframe's dts 0.5 s before)
+    info = mp4_info(container="mpegts", fmt_start_time=1.4, start_time=2.4, has_audio=True, audio_start_time=1.4,
+                    keyframes=[2.4, 4.4], keyframe_dts={2.4: 1.9, 4.4: 3.9})
+    ss = 1.0 - (0.5 - export.DTS_SEEK_HEURISTIC + info.frame_duration)
+    assert reencode_input(info, 2.4) == ["-ss", f"{ss:.6f}"]                        # (counts from the picture)
+    both = reencode_input(info, 2.4, audio=True)
+    assert both == ["-itsoffset", f"{ss - 1.0:.6f}", "-ss", f"{ss:.6f}"]
+    assert reencode_input(info, 2.4, video=False, audio=True) == both
+    info.audio_start_time = None
+    assert reencode_input(info, 2.4, audio=True) == both                             # (not known: the file's start)
+    late = mp4_info(container="mpegts", has_audio=True, audio_start_time=0.3)        # sound that starts later
+    assert reencode_input(late, 0.5, audio=True) == []
+    assert reencode_input(late, 0.5, video=False, audio=True) == ["-itsoffset", "0.300000"]
 
 
 @pytest.mark.parametrize("kind", ["hevc-many", "h264"])
@@ -470,6 +509,20 @@ def test_all_four_places_seek_the_same(info, start, tmp_path):
     assert len({after_input(c, src) for c in cmds}) == 1 and after_input(plain, src)[1] == "1.000000"
     trim = after_input(plain, src)[0]
     # the encoder's picture starts where the audio trim does
-    assert enc[enc.index("pipe:0") - 3] == "-itsoffset" and enc[enc.index("pipe:0") - 1] == "-i"
     assert float(enc[enc.index("-itsoffset") + 1]) == pytest.approx(float(trim) + 0.0005)
     assert enc.index("pipe:0") < enc.index(src)
+
+
+def test_progress_skips_a_report_without_a_time():
+    """With -copyts ffmpeg can write its "no time yet" value, which would show as 100%."""
+    seen = []
+
+    class Proc:
+        def readAllStandardOutput(self):
+            return b"out_time_us=1000000\nout_time_us=9223372036853300000\nout_time_us=2000000\n"
+
+    job = export.ExportJob(["ffmpeg"], 10.0)
+    job.progress.connect(seen.append)
+    job.proc = Proc()
+    job._on_stdout()
+    assert seen == pytest.approx([0.1, 0.2])

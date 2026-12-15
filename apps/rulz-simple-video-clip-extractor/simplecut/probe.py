@@ -43,6 +43,7 @@ class VideoInfo:
     container: str = ""
     has_audio: bool = False
     audio_codec: str = ""
+    audio_start_time: float | None = None   # first pts of the audio in seconds (None: not known)
     rotation: int = 0              # clockwise degrees the source asks players to apply
     has_b_frames: int = 0          # decoder reorder delay (frames); 0 = no B-frames
     rate: str = ""                 # exact frame rate as ffprobe gives it, e.g. "30000/1001"
@@ -57,12 +58,14 @@ class VideoInfo:
     # shown before that keyframe but stored after it; only keyframes with such frames (open GOPs)
     open_cuts: dict[float, float] = field(default_factory=dict)
     hidden_end: float | None = None   # pts of the keyframe an MP4's edit list hides at its end
+    clock_jumps: bool = False         # the picture's times jump somewhere (joined recordings)
 
     def set_keyframes(self, kfs: list[float], dts: dict[float, float]):
         """Take what scan_keyframes() found."""
         self.keyframes, self.keyframe_dts = kfs, dts
         self.open_cuts = getattr(dts, "open_cuts", {})
         self.hidden_end = getattr(dts, "hidden_end", None)
+        self.clock_jumps = getattr(dts, "clock_jumps", False)
         if self.hidden_end is not None and self.hidden_end > self.start_time:
             # (the stream's own duration still counts the hidden frame)
             self.duration = min(self.duration, self.hidden_end - self.start_time)
@@ -126,6 +129,8 @@ def probe_streams(path: str) -> VideoInfo:
         elif s.get("codec_type") == "audio" and not info.has_audio:
             info.has_audio = True
             info.audio_codec = s.get("codec_name", "")
+            if s.get("start_time") not in (None, "", "N/A"):
+                info.audio_start_time = float(s["start_time"])
     if vstream is None:
         raise ValueError("No video stream found")
 
@@ -193,6 +198,7 @@ class KeyframeTimes(dict):
         super().__init__()
         self.open_cuts: dict[float, float] = {}
         self.hidden_end: float | None = None
+        self.clock_jumps = False
 
 
 def scan_keyframes(path: str, on_start=None, cancelled=None) -> tuple[list[float], dict[float, float]]:
@@ -225,6 +231,7 @@ def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict
     # after them: what is left at the end of the file lies past the visible end.
     hidden: list[tuple[float, bool]] = []
     shown = False
+    last_dts = None
     for line in out.splitlines():
         parts = line.strip().split(",")
         if len(parts) < 3:
@@ -232,6 +239,12 @@ def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict
         pts, dts, flags = parts[0], parts[1], parts[2]
         is_key, is_hidden = "K" in flags, "D" in flags
         shown = shown or not is_hidden
+        if dts not in ("", "N/A"):
+            # (the limits ffmpeg itself uses to call it a jump: 0.1 s back, 10 s ahead)
+            t = float(dts)
+            if last_dts is not None and not last_dts - 0.1 <= t <= last_dts + 10:
+                kfs.clock_jumps = True
+            last_dts = t
         if not (is_key or is_hidden or hidden or lead_key is not None):
             continue
         has_pts, has_dts = pts not in ("", "N/A"), dts not in ("", "N/A")
