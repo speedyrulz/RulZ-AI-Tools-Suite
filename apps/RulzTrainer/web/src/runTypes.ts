@@ -410,6 +410,8 @@ export interface SavedAnswer {
   states: { name: string; size: number }[]
   zips: { loras: string | null; logs: string | null; probes: string | null; samples: string | null }
   comfyui: boolean
+  /** Send to RulZ Studio is offered: this page is on this PC, and the launcher is set up (docs/send-to-contract.md). */
+  send_studio?: boolean
   /** The files are on a vast.ai instance (a fleet run). */
   remote?: boolean
 }
@@ -437,4 +439,12 @@ export interface ComfyCopyAnswer {
   targets?: string[]
   copied?: string[]
   note?: string
+}
+
+/** POST /runs/{id}/send-to-studio: the copy's answer, plus what was asked of the launcher. */
+export interface SendStudioAnswer extends ComfyCopyAnswer {
+  sent?: boolean
+  /** The name ComfyUI lists the copy by (below its loras folder). */
+  lora?: string
+  message?: string
 }

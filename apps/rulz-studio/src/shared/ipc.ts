@@ -2,6 +2,7 @@
 // channel `studio:<group>.<name>` (e.g. 'studio:queue.submit') with the arguments in order; events are sent on
 // `studio:event.<name>`. The orchestrator owns this file.
 import type { PhonePairing, PhoneStatus } from './phone'
+import type { SendArrival } from './sendTo'
 import type {
   BatchRequest,
   CheckpointGroup,
@@ -150,6 +151,15 @@ export interface StudioApi {
     /** 1024..65535; listening moves to the new port at once. */
     setPort(port: number): Promise<PhoneStatus>
   }
+  /** "Send to": a LoRA another RulZ app handed over (docs/send-to-contract.md). Window only: none of these is open to the phone. */
+  sendTo: {
+    /** What arrived and is not done yet, oldest first. The page asks after it started, and again at each `on.sendTo`. */
+    pending(): Promise<SendArrival[]>
+    /** The page has dealt with this hand-over (added, shown, or dismissed by the user): the main process forgets it. */
+    done(id: string): Promise<void>
+    /** The LoRAs of a server (the first online one when none is given), read again: not from the 30 s cache. */
+    loras(serverId?: string): Promise<LoraInfo[]>
+  }
   on: {
     jobs(cb: (jobs: Job[]) => void): () => void // full list, throttled to at most 5 per second
     preview(cb: (frame: PreviewFrame) => void): () => void
@@ -159,6 +169,8 @@ export interface StudioApi {
     tests(cb: (tests: TestStatus[]) => void): () => void
     /** Phone access changed (on/off, Tailscale, a phone connected or left). */
     phoneStatus(cb: (status: PhoneStatus) => void): () => void
+    /** Something new may be waiting in sendTo.pending(); the window also came forward. */
+    sendTo(cb: () => void): () => void
   }
 }
 

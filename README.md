@@ -78,6 +78,12 @@ its result and counts, never an error, a path or a prompt. In Settings, **Notify
 each app has its own switch, and **Send a test notification** checks that Windows shows it. Notifications need the
 launcher to be running: keep it in the tray to get them with its window closed.
 
+**Send to.** An app can hand its pictures, a dataset folder or a LoRA to the next one: Image Crawler, Image Organizer and
+Image Tournament to Image Preparer, Image Preparer to Training Captioner, Training Captioner to RulZ AI Trainer, and RulZ
+AI Trainer to RulZ Studio. The **Send to** button starts the launcher if it is not running; the launcher always asks
+first, naming both apps and what would be opened, and then opens it there. Nothing is moved, copied or changed. Both apps
+need a version with Send to; the launcher says so when the receiving one has to be updated.
+
 An app that runs from its install folder shows a green **Running** dot on its card, row, tile and page, whoever started
 it. The launcher looks again every 10 seconds while its window is showing (not while it is hidden, minimized or in the
 tray); one look covers every app, because listing a PC's programs takes a few seconds on a busy machine. An app the

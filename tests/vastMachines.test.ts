@@ -491,6 +491,20 @@ describe('the lock', () => {
     expect(existsSync(file)).toBe(false)
   })
 
+  it('a lock that Windows is still deleting (a short refusal) is waited out', async () => {
+    let refusals = 0
+    hooks.open = (p) => {
+      if (p === lock && refusals < 3) {
+        refusals++
+        throw fileError('EPERM')
+      }
+    }
+    await setIgnored(file, ADD(58), { ...fast, lockWaitMs: 5000 })
+    expect(refusals).toBe(3)
+    expect((await readMachines(file)).ignored).toEqual([58])
+    expect(leftovers()).toEqual([])
+  })
+
   it('waits before every retry: after a stale takeover, a failed rename and a lock that is gone', async () => {
     const pause = { lockWaitMs: 2000, lockRetryMs: 60 }
     const opens: number[] = []

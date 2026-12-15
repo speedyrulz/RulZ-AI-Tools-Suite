@@ -12,6 +12,10 @@ extraResources:
     to: icon.ico
   - from: recipes
     to: recipes
+  # Says to the launcher that this app can receive a LoRA (Send to): it looks for <install>\resources\rulz-receive.json,
+  # next to the app.asar (extraResources are never packed into it). A version number would not tell.
+  - from: build/rulz-receive.json
+    to: rulz-receive.json
 win:
   icon: build/icon.ico
   target:

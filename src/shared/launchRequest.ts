@@ -41,6 +41,28 @@ export function trayStart(o: { trayArg: boolean; trayMode: boolean | undefined; 
   return o.trayArg && o.trayMode === true && o.trayOk
 }
 
+/** The switch of the shared folder's launcher.lnk: look at what the apps want to send (docs/send-to-contract.md). */
+export const SEND_FLAG = '--rulz-send'
+
+/** True when a command line has `--rulz-send` anywhere. */
+export function parseSendArg(argv: readonly string[]): boolean {
+  return argv.some((a) => typeof a === 'string' && a.toLowerCase() === SEND_FLAG)
+}
+
+/** "Look at the waiting Send to requests": what a second copy started with `--rulz-send` hands over. */
+export interface SendData {
+  send: true
+}
+
+/** A start asked for from outside the window: an app's id, null for a plain open, or a look at the Send to requests. */
+export type OutsideRequest = string | null | SendData
+
+/** True for the data of a second copy started with `--rulz-send`. */
+export function isSendData(data: unknown): data is SendData {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false
+  return Object.prototype.hasOwnProperty.call(data, 'send') && (data as Record<string, unknown>).send === true
+}
+
 /** What a second copy hands to the first through the single-instance lock. */
 export interface LaunchData {
   launch: string

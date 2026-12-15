@@ -10,6 +10,8 @@ from unittest import mock
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["RULZ_SEND_DIR"] = ""  # Send to looks nowhere: never the real %APPDATA%\RulZ AI Tools Suite folder
+os.environ["RULZ_EVENTS_DIR"] = ""
 
 import cv2
 import numpy as np

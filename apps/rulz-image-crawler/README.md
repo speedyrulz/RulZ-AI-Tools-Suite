@@ -216,6 +216,15 @@ byte; others stay JPEG (quality 95) or become PNG. Nothing in the folder is ever
 never changed. Expect about 3 s per picture on the GPU (about 3.5 s with crop). Exports can only be started from
 this PC itself.
 
+**Send to Image Preparer**: on a finished search, **Send to Image Preparer** asks the RulZ AI Tools Suite launcher
+to open the search's kept pictures in [RulZ Image Preparer](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Preparer).
+The launcher asks you first, and nothing is moved or copied. It sends every picture the training export would keep
+(none hidden behind a larger copy), whatever **Show confidence** says; a cancelled or failed search can be sent too,
+and the message says its list is incomplete. A search that is still running cannot be sent. The button shows only on
+a page opened on this PC and only when the suite launcher is installed (it keeps a shortcut in
+`%APPDATA%\RulZ AI Tools Suite\send`; `RULZ_SEND_DIR` names another folder, or blank for none). At most 20,000
+pictures go at once.
+
 **Confidence** is the model's own probability for its yes/no answer, so clear-cut images score ~1.00 and
 borderline ones lower; the slider is most useful for subtle prompts.
 
@@ -265,7 +274,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 360 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 496 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 154 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```

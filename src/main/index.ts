@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, Notification, protocol, safeStorage, screen, shell } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, nativeTheme, net, Notification, protocol, safeStorage, screen, shell } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -8,13 +8,18 @@ import { cleanAccelerator } from '@shared/accelerator'
 import { findApp } from '@shared/catalog'
 import {
   cleanLaunchData,
+  isSendData,
   isTrayData,
   parseLaunchArg,
+  parseSendArg,
   parseTrayArg,
+  SEND_FLAG,
   trayStart,
   type LaunchData,
+  type SendData,
   type TrayData
 } from '@shared/launchRequest'
+import type { SendQuestion } from '@shared/sendTo'
 import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
@@ -32,6 +37,7 @@ import { HOTKEY_TAKEN, QuickKey } from './quickKey'
 import { Rentals } from './rentals'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
+import { sendFolder, SendTo } from './sendTo'
 import { Store } from './store'
 import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
@@ -44,6 +50,8 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 // Started from the taskbar's jump list (--rulz-launch=<app>): start that app without a window (see launchRequests.ts).
 const launchAtStart = parseLaunchArg(process.argv)
+// Started by the shortcut the apps' Send to buttons use (--rulz-send): ask about what they sent, without a window.
+const sendAtStart: SendData | null = !launchAtStart && parseSendArg(process.argv) ? { send: true } : null
 // Started at sign-in (--rulz-tray): stay in the tray without a window, if the tray is on (decided in main()).
 const trayArg = parseTrayArg(process.argv)
 
@@ -51,9 +59,11 @@ const trayArg = parseTrayArg(process.argv)
 // additionalData: Chromium adds and reorders switches in the argv the first copy receives.
 const primary = launchAtStart
   ? app.requestSingleInstanceLock({ launch: launchAtStart } satisfies LaunchData)
-  : trayArg
-    ? app.requestSingleInstanceLock({ tray: true } satisfies TrayData)
-    : app.requestSingleInstanceLock()
+  : sendAtStart
+    ? app.requestSingleInstanceLock(sendAtStart)
+    : trayArg
+      ? app.requestSingleInstanceLock({ tray: true } satisfies TrayData)
+      : app.requestSingleInstanceLock()
 if (!primary) app.quit()
 
 // Listening from the start: a jump list click that arrives while this copy is still starting is held until it is ready.
@@ -61,7 +71,8 @@ if (!primary) app.quit()
 const requests = new LaunchRequests()
 if (primary) {
   app.on('second-instance', (_e, _argv, _cwd, data) => {
-    if (!isTrayData(data)) requests.request(cleanLaunchData(data))
+    if (isSendData(data)) requests.request({ send: true })
+    else if (!isTrayData(data)) requests.request(cleanLaunchData(data))
   })
 }
 
@@ -422,6 +433,85 @@ async function main(): Promise<void> {
     settings: () => store.getSettings(),
     log
   })
+
+  // ---- Send to: an app leaves a request and starts launcher.lnk; the launcher asks and hands over (sendTo.ts) ----
+  /**
+   * The question, in front of everything and without the launcher's window (which may be in the tray). Its owner is a
+   * window that is never shown but always on top: Windows keeps an owned dialog above its owner, so the question is on
+   * top as well. A BaseWindow has no page, and gets no broadcasts. It goes with the question.
+   */
+  let sendOwner: BaseWindow | null = null
+  const askSend = async (q: SendQuestion, signal: AbortSignal): Promise<boolean> => {
+    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+    const owner = new BaseWindow({
+      x: Math.round(area.x + area.width / 2),
+      y: Math.round(area.y + area.height / 2),
+      width: 1,
+      height: 1,
+      show: false,
+      frame: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      title: 'RulZ AI Tools Suite'
+    })
+    sendOwner = owner
+    try {
+      const { response } = await dialog.showMessageBox(owner, {
+        type: 'question',
+        title: 'RulZ AI Tools Suite',
+        message: q.message,
+        detail: q.detail,
+        buttons: q.buttons,
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        signal
+      })
+      return response === 0 && !signal.aborted
+    } finally {
+      sendOwner = null
+      if (!owner.isDestroyed()) owner.destroy()
+    }
+  }
+  const sendDir = sendFolder({ mode: sysMode, env: process.env, appData: app.getPath('appData'), userData })
+  // The apps that a dev or test run starts look where this run leaves its files, and never reach the real launcher.
+  if (sysMode !== 'real') process.env.RULZ_SEND_DIR = sendDir ?? ''
+  const sendTo = new SendTo({
+    folder: sendDir,
+    shortcut: {
+      target: process.execPath,
+      // As the jump list's items: a dev run needs the app's folder, a run with its own profile that profile.
+      args: `${jumpListArgsPrefix({
+        appPath: app.isPackaged ? null : app.getAppPath(),
+        userDataDir: app.commandLine.getSwitchValue('user-data-dir').trim() ? userData : null
+      })}${SEND_FLAG}`,
+      read: (path) => {
+        try {
+          const l = shell.readShortcutLink(path)
+          return { target: l.target, args: l.args ?? '' }
+        } catch {
+          return null
+        }
+      },
+      write: (path, to) => {
+        // 'create' also overwrites (see shortcuts.ts).
+        if (!shell.writeShortcutLink(path, 'create', { ...to, description: 'Send to, from the apps of RulZ AI Tools Suite' })) {
+          log('The Send to shortcut was not made.')
+        }
+      }
+    },
+    now: () => Date.now(),
+    timers,
+    ask: askSend,
+    receiveProblem: (id, kind) => apps.receiveProblem(id, kind),
+    isRunning: (id) => apps.runsNow(id),
+    ownStart: (id) => apps.ownStart(id),
+    start: (id) => apps.launch(id),
+    log
+  })
+  // At every start, also one without a window: the apps offer Send to only when the shortcut is there.
+  void sendTo.prepare()
+
   const mainVisible = (): boolean =>
     !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
 
@@ -553,7 +643,8 @@ async function main(): Promise<void> {
     // The app runs on its own, so the launcher can go (to the tray, when it is on). Not while an install is still
     // running: quitting would cancel it. Nor during a Destroy on the Rentals page: its outcome would be lost. Only the
     // Launch button: starts from the tray, the quick box or the jump list don't.
-    const busy = (): boolean => apps.hasActiveJobs() || rentals.destroyRunning() > 0
+    // Nor while something sent from an app is asked about or handed over.
+    const busy = (): boolean => apps.hasActiveJobs() || rentals.destroyRunning() > 0 || sendTo.active
     if (store.getSettings().closeOnLaunch && !busy()) {
       // One at a time, and called off when the window is brought back in the meantime (see showWindow).
       if (launchCloseTimer) clearTimeout(launchCloseTimer)
@@ -714,8 +805,10 @@ async function main(): Promise<void> {
     if (choice !== 1) return false
     // Nothing is closed yet, so an answer to this second question can still keep the launcher as it was.
     if (askAgain({ decision, destroyRun }, { hasJobs: apps.hasActiveJobs(), destroyRun: rentals.destroyRunning() })) return confirmQuit()
-    // Certain from here on: no new Destroy (nor install, see cancelAll), and nothing more is asked.
+    // Certain from here on: no new Destroy (nor install, see cancelAll), and nothing more is asked or handed over, also
+    // not during the up to 15 s the jobs take to stop.
     rentals.close()
+    sendTo.close()
     if (decision === 'ask-destroy') {
       quitting = true
       return true
@@ -740,6 +833,8 @@ async function main(): Promise<void> {
     quitting = true
     rentals.close()
     requests.markQuitting()
+    // An open question counts as No; a hand-over nobody was started for is deleted (flushed in will-quit below).
+    sendTo.close()
   })
 
   /** The window and everything that comes with it. Once: every path that shows the launcher comes here. */
@@ -786,6 +881,11 @@ async function main(): Promise<void> {
     // Closed for real (the tray off, or a real quit): the quick-launch box goes too, so no window keeps a launcher
     // without its main window running. In 'closed', not 'close': the question above may still keep the window.
     win.on('closed', () => quickBox.destroy())
+    // An open Send to question likewise. Its owner still counts as a window, so the quit does not come by itself.
+    win.on('closed', () => {
+      sendTo.close()
+      if (sendOwner && !trayActive()) app.quit()
+    })
     // Only the session that really ends: query-session-end can be followed by the user cancelling the shut-down, with
     // no event to say so, and the launcher would then quit on the next close instead of hiding. Neither is stopped.
     win.on('session-end', endSession)
@@ -805,6 +905,7 @@ async function main(): Promise<void> {
   app.on('will-quit', () => {
     rentals.dispose()
     jobNews.dispose()
+    sendTo.close()
     quickKey.stop()
     try {
       globalShortcut.unregisterAll()
@@ -826,27 +927,34 @@ async function main(): Promise<void> {
       // again, which schedules an update. One task later, so the callbacks of that write have run. Within the same
       // 2-second bound.
       () =>
-        Promise.all([tracker?.flush(), usage.flush()])
-          .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
-          .then(() => jumpList?.flush()),
+        Promise.all([
+          Promise.all([tracker?.flush(), usage.flush()])
+            .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+            .then(() => jumpList?.flush()),
+          sendTo.flush()
+        ]),
       () => app.exit(0)
     )
   )
   // With the tray, closing windows never ends the launcher (Alt+F4 on the quick box of a tray start has no main window
   // to fall back on); only a quit does. A quit that went through (or an ended session) still ends here.
   app.on('window-all-closed', () => {
+    // Without a window (a start from the jump list or from Send to) the only one that closes is the owner of a Send to
+    // question: LaunchRequests quits when everything is done.
+    if (requests.state === 'headless') return
     if (!trayActive() || realQuit || quitting) app.quit()
   })
 
-  // A normal start opens the window. A start from the jump list starts its app without one, and one from the login
-  // item stays in the tray (see launchRequests.ts); the requests of second copies held since the start are handled now.
+  // A normal start opens the window. A start from the jump list starts its app without one, one from an app's Send to
+  // button asks without one, and one from the login item stays in the tray (see launchRequests.ts); the requests of second copies held since the start are handled now.
   // The tray start needs the tray icon first: without it, it is a normal start.
-  const asksTray = trayArg && !launchAtStart
+  const asksTray = trayArg && !launchAtStart && !sendAtStart
   const trayMode = store.getSettings().trayMode
   const resident = trayStart({ trayArg: asksTray, trayMode, trayOk: asksTray && trayMode === true && ensureTray() })
   requests.start(
     {
       launch: (id) => apps.launch(id),
+      send: (refuse) => sendTo.run(refuse),
       openWindow,
       hasWindow: () => !!mainWindow && !mainWindow.isDestroyed(),
       showWindow: () => {
@@ -869,7 +977,7 @@ async function main(): Promise<void> {
       },
       log: (e) => console.warn(e)
     },
-    launchAtStart,
+    launchAtStart ?? sendAtStart,
     resident
   )
 }

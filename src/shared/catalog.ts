@@ -67,6 +67,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulzTrainer',
+    receives: { file: 'rulz-receive.json', kinds: ['folder'] },
     webui: { port: 7870, trayName: 'RulZ AI Trainer' },
     gpuHeavy: true,
     needsTorch: true,
@@ -481,6 +482,7 @@ export const CATALOG: CatalogApp[] = [
       }
     ],
     folderName: 'Rulz Training Captioner',
+    receives: { file: 'rulz-receive.json', kinds: ['folder'] },
     gpuHeavy: true,
     longJob: true,
     notes: [
@@ -631,6 +633,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Image Preparer',
+    receives: { file: 'rulz-receive.json', kinds: ['folder', 'pictures'] },
     notes: [
       'Setup installs the app’s Python packages (about 250 MB).',
       'Best quality JPEG mode is optional: the first time you pick it, the app offers to install CUDA PyTorch ' +
@@ -873,6 +876,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'nvidia', optional: true, note: 'The ComfyUI servers it sends work to need a graphics card; the video recipes need an RTX 50 card' }
     ],
     folderName: 'RulZ Studio',
+    receives: { file: 'resources\\rulz-receive.json', kinds: ['lora'] },
     notes: [
       'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. Studio never starts or stops a server; use RulZ ComfyUI Launcher for that.',
       'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio. Pictures are kept in the library folder you choose (by default RulZ Studio in your Pictures folder), each with a settings file.',

@@ -9,7 +9,7 @@ from PySide6.QtCore import QStringListModel, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget
 
-from .. import attributes
+from .. import attributes, rulz_sendto
 from .. import search as search_module
 from ..search import search
 from . import theme
@@ -155,6 +155,11 @@ class PhotosPage(QWidget):
         self.sel_bar.add(button("Copy to folder…", "open_folder",
                                 tooltip="Copy or move these photos to a folder on this PC")
                          ).clicked.connect(lambda: self._transfer(self.grid.selected_tiles()))
+        self.send_btn = self.sel_bar.add(button("Send to Image Preparer", "open_folder",
+                                                tooltip="Ask the launcher to open these photos in RulZ Image Preparer. "
+                                                        "Nothing is moved or copied."))
+        self.send_btn.clicked.connect(lambda: self.ctx.send_to_preparer([t.data.path for t in self.grid.selected_tiles()]))
+        self.send_btn.setVisible(False)  # only while the launcher is there: looked at when the selection changes
         self.xmp_btn = self.sel_bar.add(button("Write XMP sidecars", "tag",
                                                tooltip="Write the names in these photos to .xmp files next to them, "
                                                        "for other photo programs"))
@@ -376,6 +381,7 @@ class PhotosPage(QWidget):
     def _sel_changed(self):
         tiles = self.grid.selected_tiles() if self.grid.selected else []
         self.sel_bar.update_count(len(self.grid.selected))
+        self.send_btn.setVisible(rulz_sendto.available())
         self.fav_btn.setText("Remove favourite" if tiles and all(t.fav for t in tiles) else "Favourite")
 
     def _favorite(self, tiles: list):

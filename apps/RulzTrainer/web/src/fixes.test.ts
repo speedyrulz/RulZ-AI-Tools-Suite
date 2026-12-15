@@ -25,6 +25,7 @@ describe('lorablocks', () => {
     const b = lorablocks([{ title: 'Final', files: [f('a')] }, { title: 'Experts', files: [f('h'), f('l')] }, { title: 'Best', files: [f('b')] }])
     expect(b.map((x) => x.title)).toEqual(['LoRA files', 'Experts'])
     expect(b[0].groups[0].files.map((x) => x.name)).toEqual(['a', 'b'])
+    expect(b.map((x) => x.groups[0].pair)).toEqual([false, true]) // (a pair is the server's own group of several files, not the merged singles)
   })
 })
 

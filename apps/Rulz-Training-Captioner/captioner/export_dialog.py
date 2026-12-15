@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHB
                                QLineEdit, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from . import export
+from . import export, rulz_sendto
 
 REPEATS_NOTE = ("A folder with a repeat count above 1 is exported as N_name (for example 10_anna). RulZ Trainer "
                 "reads those names only when its Folder repeats setting is on (it is off by default); Kohya and "
@@ -54,7 +54,14 @@ class ExportWorker(QThread):
 class ExportDialog(QDialog):
     """`items` is [(image path, caption as it is now, flagged by the caption check)] for the whole list,
     `selected` the set of paths that are selected. `state` is the remembered `export` setting; `save_state(dict)`
-    and `save_trainer(path)` are called to remember things. `busy` says a captioning run is going."""
+    and `save_trainer(path)` are called to remember things. `busy` says a captioning run is going.
+
+    Send to (docs/send-to-contract.md): the window sets `send_to(folder)`, which asks the launcher to open the exported
+    folder in RulZ AI Trainer and returns what to tell the user (or None when it could not), and `live()`, which says
+    (captioning is running now, images that failed to caption). Without `send_to` there is no button."""
+
+    send_to = None
+    live = None
 
     def __init__(self, items, selected, trainer_dir="", state=None, save_state=None, save_trainer=None,
                  selected_only=False, busy=False, app_dir=None, parent=None):
@@ -150,11 +157,23 @@ class ExportDialog(QDialog):
         self.show_btn = QPushButton("Show in Explorer")
         self.show_btn.setVisible(False)
         self.show_btn.clicked.connect(lambda: show_in_explorer(self.finished_path))
+        self.send_btn = QPushButton("Send to RulZ AI Trainer")  # a secondary button, like Show in Explorer
+        self.send_btn.setToolTip("Asks the launcher to open this dataset folder in RulZ AI Trainer. Nothing is moved "
+                                 "or copied.")
+        self.send_btn.setVisible(False)
+        self.send_btn.clicked.connect(self.send_clicked)
+        self.send_label = QLabel()
+        self.send_label.setObjectName("hint")
+        self.send_label.setWordWrap(True)
+        self.send_label.setVisible(False)
+        self._busy_at_open = busy
+        self._send_note = ""
         self.close_btn = QPushButton("Cancel")
         self.close_btn.clicked.connect(self.reject)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         buttons.addWidget(self.show_btn)
+        buttons.addWidget(self.send_btn)
         buttons.addWidget(self.close_btn)
         buttons.addWidget(self.export_btn)
 
@@ -165,7 +184,7 @@ class ExportDialog(QDialog):
         for w in (self.r_all, self.r_selected, self.flagged_box, self.meta_box):
             lay.addWidget(w)
         lay.addWidget(self.table, 1)
-        for w in (self.summary, self.notes, self.error, self.bar, self.result_label):
+        for w in (self.summary, self.notes, self.error, self.bar, self.result_label, self.send_label):
             lay.addWidget(w)
         lay.addLayout(buttons)
 
@@ -367,6 +386,7 @@ class ExportDialog(QDialog):
         self.result_label.setText("\n".join(lines))
         self.result_label.setVisible(True)
         self.show_btn.setVisible(True)
+        self._offer_send()
         self.summary.setText("")
         self.export_btn.setEnabled(False)
         self._set_controls(False)  # one export per dialog: Close it and open it again for another
@@ -374,6 +394,40 @@ class ExportDialog(QDialog):
         self._primary(self.close_btn, True)
         self.export_btn.setVisible(False)
         self.error.setText("")
+
+    def _offer_send(self):
+        """After a finished export: the Send to button (only when the window can send and the launcher is there), and
+        a warning when the dataset may be incomplete."""
+        if self.send_to is None or not rulz_sendto.available():
+            return
+        running, failed = self._live_state()
+        why = []
+        if running or self._busy_at_open:
+            why.append("captioning was still running")
+        if failed:
+            why.append(f"{failed:,} image(s) failed to caption")
+        self._send_note = f"The dataset may be incomplete: {' and '.join(why)}." if why else ""
+        self.send_label.setText(self._send_note)
+        self.send_label.setVisible(bool(why))
+        self.send_btn.setEnabled(True)
+        self.send_btn.setVisible(True)
+
+    def _live_state(self):
+        try:
+            running, failed = self.live() if self.live else (False, 0)
+            return bool(running), int(failed)
+        except Exception:  # noqa: BLE001 - a hint only
+            return False, 0
+
+    def send_clicked(self):
+        """Ask the launcher to open the exported folder in RulZ AI Trainer (it asks the user first)."""
+        if self.send_to is None or not self.finished_path:
+            return
+        told = self.send_to(self.finished_path)
+        if told:
+            self.send_label.setText("\n".join(t for t in (self._send_note, told) if t))
+            self.send_label.setVisible(True)
+            self.send_btn.setEnabled(False)  # the launcher is asking already; after a failure the button stays usable
 
     @staticmethod
     def _primary(btn, on):

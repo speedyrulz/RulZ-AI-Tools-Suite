@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
@@ -203,6 +205,62 @@ def show_in_explorer(path: str) -> None:
         subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
     elif os.path.isdir(os.path.dirname(path)):
         os.startfile(os.path.dirname(path))
+
+
+def launcher_env(environ=None, frozen: bool | None = None, bundle: str | None = None) -> dict:
+    """The environment a program that this app starts for Send to gets. In the packaged app (PyInstaller) the process
+    environment carries the bundle's own variables (`_MEIPASS2`, `_PYI_*`) and its folders on PATH; none of that is
+    handed on, so the program that opens the launcher never looks for DLLs or Python files in this app's bundle. A
+    source run hands on its environment as it is."""
+    env = dict(os.environ if environ is None else environ)
+    if getattr(sys, "frozen", False) if frozen is None else frozen:
+        for key in [k for k in env if k.upper() == "_MEIPASS2" or k.upper().startswith("_PYI_")]:
+            del env[key]
+        ours = {os.path.normcase(os.path.abspath(x)) for x in (
+            bundle if bundle is not None else getattr(sys, "_MEIPASS", None), os.path.dirname(sys.executable)) if x}
+        for key in [k for k in env if k.upper() == "PATH"]:
+            keep = [d for d in env[key].split(os.pathsep)
+                    if d and not any(os.path.normcase(os.path.abspath(d)) == o
+                                     or os.path.normcase(os.path.abspath(d)).startswith(o + os.sep) for o in ours)]
+            env[key] = os.pathsep.join(keep)
+    return env
+
+
+def _set_dll_directory(path) -> None:
+    """Win32 SetDllDirectoryW (None resets it). Does nothing off Windows."""
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.kernel32.SetDllDirectoryW(path)
+
+
+def run_explorer(link, popen=None, set_dll_directory=None) -> None:
+    """Open the launcher's shortcut through Explorer, never the launcher itself (a launcher started by this app would be
+    its child, and quitting the app could end the launcher and everything the launcher started). Explorer gets the
+    cleaned environment and the Windows folder as its working folder, not this app's bundle. In the packaged app
+    PyInstaller's bootloader has set the process's DLL search folder to the bundle, and programs it starts inherit
+    that; it is reset for the moment of the start and put back at once (PyInstaller's own advice for subprocesses)."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
+    explorer = Path(root) / "explorer.exe"
+    if sys.platform != "win32" or not root or not explorer.is_file():
+        raise OSError("explorer.exe not found")
+    flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW
+    bundle = getattr(sys, "_MEIPASS", None) if getattr(sys, "frozen", False) else None
+    dll = set_dll_directory or _set_dll_directory
+    if bundle:
+        dll(None)
+    try:
+        (popen or subprocess.Popen)([str(explorer), str(link)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags,
+                                    env=launcher_env(), cwd=root)
+    finally:
+        if bundle:
+            dll(bundle)
+
+
+def start_explorer(link) -> None:
+    """What Send to uses to open the launcher's shortcut (the tests replace this, and the window can be given its own)."""
+    run_explorer(link)
 
 
 def open_default(path: str) -> None:

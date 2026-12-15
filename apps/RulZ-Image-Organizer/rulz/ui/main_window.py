@@ -3,20 +3,21 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
                                QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from .. import config, search
+from .. import config, rulz_sendto, search
 from ..ai import settings as ai_settings
 from ..ai.jobs import AIController, Job
 from ..db import Database
 from ..faces import FaceEngine
-from . import dialogs, theme
+from . import common, dialogs, theme
 from .ai_panel import AIJobDialog
 from .albums_page import AlbumsPage
 from .common import plural
@@ -26,12 +27,17 @@ from .photos_page import PhotosPage
 from .thumbs import ThumbLoader
 from .toast import Toast, past_tense
 from .viewer import ViewerPage
-from .worker import ScanController
+from .worker import FILE_JOBS, ScanController
 
 UI_DB_TIMEOUT = 5          # seconds a UI write waits for the scanner before saying the library is busy
 REFRESH_MS = 350           # refresh delay after a change
 SCAN_REFRESH_MS = 10_000   # at most this often while a scan is running
 AI_REFRESH_MS = 3_000      # at most this often while AI results come in
+
+
+class _SendBridge(QObject):
+    """Carries the answer of a look at files (made on a thread of its own) back to the window's thread."""
+    checked = Signal(object)  # (photos that are there, how many are gone, how many Send to cannot take)
 
 
 class MainWindow(QMainWindow):
@@ -58,6 +64,11 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._scan_stats: dict | None = None  # library counts at the last refresh during a scan
         self._note = ""  # how the last copy / move went, shown under the library counts for a while
+        self._send_start = None  # opens the launcher's shortcut for Send to; None is Explorer (tests give their own)
+        self._send_checking = False  # the selected files are being looked at before Send to asks the launcher
+        self._closed = False  # the window was closed: what a look at files finds is dropped
+        self._send_bridge = _SendBridge()
+        self._send_bridge.checked.connect(self._send_checked)
 
         self.root = QStackedWidget()
         self.setCentralWidget(self.root)
@@ -551,6 +562,86 @@ class MainWindow(QMainWindow):
                 lines.append(f"…and {more:,} more")
             dialogs.info(self, "Copy to folder", f"{summary}\n\n" + "\n".join(lines))
 
+    # ---- Send to (docs/send-to-contract.md): hand photos or a finished training set to the Image Preparer ---------
+    def send_to_preparer(self, paths: list[str]) -> bool:
+        """Ask the launcher to open these photos in the Image Preparer: it asks first, and nothing is moved or copied.
+        Files that are gone are left out, and so are those the launcher would refuse (a network path, a name Windows
+        does not allow, a type the contract does not list); the message says how many. False when nothing was asked."""
+        paths = list(dict.fromkeys(paths))
+        if not paths or self._send_checking:  # a second click while the files are looked at does nothing
+            return False
+        # The text rule and the count come first: they ask no drive anything. Only then the files are looked at, on a
+        # thread of their own (a sleeping or dead drive would hang the window), and the rest goes on in _send_checked.
+        sendable = [p for p in paths if rulz_sendto.path_problem("pictures", p) is None]
+        refused = len(paths) - len(sendable)
+        if len(sendable) > rulz_sendto.MAX_PICTURES:
+            dialogs.info(self, "Send to Image Preparer", f"Send to takes up to {rulz_sendto.MAX_PICTURES:,} photos at a "
+                                                         "time. Select fewer photos.")
+            return False
+        if not sendable:
+            return self._send_checked(([], 0, refused))
+        self._send_checking = True
+        self._say(f"Looking at {plural(len(sendable), 'photo')} before asking the launcher…")
+
+        def look():
+            here = [p for p in sendable if os.path.isfile(p)]
+            try:
+                self._send_bridge.checked.emit((here, len(sendable) - len(here), refused))
+            except RuntimeError:  # the window is gone: nobody is waiting
+                pass
+        threading.Thread(target=look, daemon=True).start()
+        return True
+
+    def _send_checked(self, result) -> bool:
+        """What the look at the files found: (photos that are there, how many are gone, how many Send to cannot take).
+        Asks the launcher with the photos that are there. False when nothing was asked."""
+        self._send_checking = False
+        if self._closing or self._closed:
+            return False
+        sendable, gone, refused = result
+        left = []
+        if gone:
+            left.append(f"{plural(gone, 'photo')} left out because the file is gone")
+        if refused:
+            left.append(f"{plural(refused, 'photo')} left out because Send to cannot take that file")
+        if not sendable:
+            self._clear_note()  # "Looking at ..." is over
+            dialogs.info(self, "Send to Image Preparer", "None of these photos can be sent."
+                         + ("\n\n" + "; ".join(left) + "." if left else ""))
+            return False
+        self._clear_note()
+        told = self._send("pictures", sendable)
+        if told is None:
+            return False
+        self._say(told + (f" ({'; '.join(left)})" if left else ""))
+        return True
+
+    def send_training_set(self, folder: str) -> str | None:
+        """Ask the launcher to open a finished training set (the folder it was saved in) in the Image Preparer. Returns
+        what to tell the user, or None when it could not be asked (the reason is shown)."""
+        if not os.path.isdir(folder):
+            dialogs.info(self, "Send to Image Preparer", f"The folder {folder} is not there any more.")
+            return None
+        told = self._send("folder", [folder])
+        if told is not None:
+            self._say(told)
+        return told
+
+    def _send(self, kind: str, paths: list[str]) -> str | None:
+        try:
+            rulz_sendto.send("image-organizer", "image-preparer", kind, paths,
+                             start=self._send_start or (lambda link: common.start_explorer(link)))
+        except rulz_sendto.SendError as e:
+            dialogs.info(self, "Send to Image Preparer", str(e))
+            return None
+        return "Asked the launcher to open this in Image Preparer"
+
+    def _say(self, text: str):
+        self._note = text
+        self._note_timer.start()
+        if not self.scanner.running:
+            self._refresh_status()
+
     # ---- exports and sidecar jobs ------------------------------------------------------------------
     def export_training(self, person_id: int) -> bool:
         """Ask for the folder and options, then export one picture per face of this person for LoRA training in
@@ -613,7 +704,11 @@ class MainWindow(QMainWindow):
             text += f"\n\nSaved in {saved_in}"
         if lines:
             text += "\n\n" + "\n".join(lines)
-        dialogs.info(self, title, text)
+        if saved_in and title == FILE_JOBS["export_training"] and rulz_sendto.available():
+            # a finished training set (something was written): it can go to the Image Preparer from here
+            dialogs.info(self, title, text, send=("Send to Image Preparer", lambda: self.send_training_set(saved_in)))
+        else:
+            dialogs.info(self, title, text)
 
     def _clear_note(self):
         self._note = ""
@@ -870,4 +965,5 @@ class MainWindow(QMainWindow):
             return
         if not self._closing:
             config.settings().setValue("geometry", self.saveGeometry())
+        self._closed = True
         super().closeEvent(e)

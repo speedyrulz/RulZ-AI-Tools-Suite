@@ -7,6 +7,7 @@ import { shell } from 'electron'
 import { CATALOG, findApp, launchEnv, SUITE_REPO } from '@shared/catalog'
 import { requirementRefLabel } from '@shared/requirements'
 import { isNewApp } from '@shared/seen'
+import { receivesKind } from '@shared/sendTo'
 import { cleanMore, cleanNotes, cleanNotesFor, firstNoteLine, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
 import { chooseVersions, filesOnlyInInstalled, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix, VERSIONS_LISTED } from '@shared/versions'
 import type { LogLine } from '@shared/ipc'
@@ -20,6 +21,7 @@ import type {
   LatestInfo,
   ReadmeDoc,
   RequirementId,
+  SendKind,
   ShortcutOptions,
   StopInfo,
   StopResult,
@@ -1904,6 +1906,57 @@ export class AppManager {
       },
       () => undefined
     )
+  }
+
+  // ---------- Send to (see sendTo.ts) ----------
+
+  /** Why the app cannot be sent something of this kind now (a sentence for its page), or null when it can. */
+  async receiveProblem(appId: string, kind: SendKind): Promise<string | null> {
+    const app = this.app(appId)
+    const info = this.o.store.getInstalled(appId)
+    if (!info) return `${app.name} isn't installed. Install it, then send again.`
+    if (this.busy(appId)) return `Wait for ${app.name} to finish installing, updating or uninstalling, then send again.`
+    if (info.needsSetup) return `${app.name}'s setup didn't finish. Use Repair to run it again.`
+    // Not existsSync: a drive that does not answer would stop the whole launcher, and the caller has a time limit.
+    const there = await stat(info.launchPath).then(
+      () => true,
+      (e) => !['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')
+    )
+    if (!there) return `${info.launchPath} is missing. Reinstall ${app.name}.`
+    // Only a version that can receive has this file (a source install's version is a commit, which does not tell).
+    let data: unknown = null
+    if (app.receives) {
+      try {
+        data = JSON.parse(await readFile(join(info.dir, app.receives.file), 'utf8'))
+      } catch {
+        // Not there (an older version) or not readable.
+      }
+    }
+    return receivesKind(data, kind) ? null : `Update ${app.name} first, then send again.`
+  }
+
+  /**
+   * The launcher's own last start of the app: how long ago it was (ms), whether what it started still runs, and how long
+   * another start would still be dropped as a repeat (see launch). All null, false and 0 without one.
+   */
+  ownStart(appId: string): { ago: number | null; alive: boolean; repeatLeft: number } {
+    const last = this.startedAt.get(appId)
+    const ago = last === undefined ? null : performance.now() - last
+    return { ago, alive: this.isRunning(appId), repeatLeft: ago === null ? 0 : Math.max(0, LAUNCH_REPEAT_MS - ago) }
+  }
+
+  /**
+   * Whether the app runs now, whoever started it: one look of its own at its folder (`found` is only kept while the
+   * window shows). Null when that can't be told: the programs can't be listed, or the app was located by its .bat file,
+   * whose programs are not known to be the app's.
+   */
+  async runsNow(appId: string): Promise<boolean | null> {
+    if (this.running.has(appId)) return true
+    const target = this.targetOf(appId)
+    if (!target) return false
+    if (!targetUsable(target) || (!target.managed && !target.exe)) return null
+    const procs = await this.tools.list(targetDirs(target))
+    return procs ? (this.ownPrograms(procs, [target]).get(appId)?.length ?? 0) > 0 : null
   }
 
   /** Forgets when each app was last started and sends the views again, also when the file could not be written. */

@@ -7,10 +7,24 @@ os.environ.setdefault("QT_QPA_PLATFORM", "minimal")  # no window needed; "offscr
 # settings and prompts go to a throwaway folder, never the user's %APPDATA%\RulzCaptioner
 os.environ["RULZ_CAPTIONER_DIR"] = tempfile.mkdtemp(prefix="rulz-captioner-tests-")
 os.environ["RULZ_EVENTS_DIR"] = ""  # job notes go nowhere unless a test gives them a folder
+os.environ["RULZ_SEND_DIR"] = ""  # Send to looks nowhere (never the real %APPDATA%\RulZ AI Tools Suite folder)
 os.environ["RULZ_VAST_MACHINES_FILE"] = os.path.join(os.environ["RULZ_CAPTIONER_DIR"], "vast-machines.json")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: E402
+
+from captioner import rulz_sendto  # noqa: E402
+
+
+class StartedExplorer(BaseException):  # not an Exception: send() would turn that into "could not open"
+    pass
+
+
+def _refuse(link):
+    raise StartedExplorer(f"a test tried to start explorer.exe with {link}")
+
+
+rulz_sendto._start_explorer = _refuse  # for the whole run: no test starts explorer.exe, the launcher or an app
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])  # widgets (window, dialog) need a QApplication

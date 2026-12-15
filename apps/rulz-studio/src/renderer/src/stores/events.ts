@@ -5,6 +5,7 @@ import { flushPendingSave, useCreate } from './create'
 import { useEdit } from './edit'
 import { useGallery } from './gallery'
 import { useJobs } from './jobs'
+import { useSendTo } from './sendTo'
 import { useServers } from './servers'
 import { useTests } from './tests'
 import { initVideo, useVideo } from './video'
@@ -44,6 +45,8 @@ export function startEvents(): () => void {
       }
     }),
     on.tests((tests) => useTests.getState().setTests(tests)),
+    // A LoRA another RulZ app handed over (Send to): taken only after the stores are loaded (see SendTo.start)
+    on.sendTo(() => void useSendTo.getState().pull()),
     on.libraryAdded((items) => {
       useCreate.getState().onLibraryAdded(items)
       useGallery.getState().onLibraryAdded(items)

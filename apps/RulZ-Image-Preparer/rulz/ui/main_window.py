@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import stat
 import time
 from collections import deque
 from pathlib import Path
@@ -15,9 +16,9 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
-from .. import ai_jpeg, ai_mask, config, imageio
+from .. import ai_jpeg, ai_mask, config, imageio, rulz_sendto
 from ..filters import ADJUSTMENTS, BALANCED, BEST, process
-from . import theme
+from . import receive, theme
 from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready, finish_downloads
 from .auto_crop import AutoCropDialog, finish_searches
 from .controls import AdjustRow, ModeSwitch
@@ -47,19 +48,49 @@ NEAR_SCREENS = 2  # cards this many screens above and below the visible ones kee
 THUMB_KEYS = ("color",)  # thumbnails are too small to show JPEG blocks or fine detail (see _thumb_key)
 
 
-def _images_in(folder: Path) -> list[Path]:
-    """Every picture file in the folder and its subfolders (not following folder links). The folder listing
+def _is_junction(entry: os.DirEntry) -> bool:
+    """True when the folder `entry` is a Windows junction. Python does not call a junction a symlink, so a walk
+    follows it, and has to look out for one that leads back to a parent folder (_leads_back). Only folders are asked. Other reparse points (OneDrive placeholders) are not junctions."""
+    try:
+        return entry.is_junction()  # Python 3.12 and later
+    except AttributeError:
+        # Before 3.12: the reparse tag comes with the listing on Windows, so no extra look at the disk
+        return getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
+def _leads_back(entry: os.DirEntry, folder: str, followed: set[str]) -> bool:
+    """True when the junction `entry` in `folder` must not be walked: it leads to a folder around it or to one that was
+    walked already (`followed`, real paths), so the walk would go round until the path is too long. Else its target is
+    noted in `followed`."""
+    target = os.path.normcase(os.path.realpath(entry.path))
+    here = os.path.normcase(os.path.realpath(folder))
+    if target in followed or here == target or here.startswith(os.path.join(target, "")):
+        return True
+    followed.add(target)
+    return False
+
+
+def _images_in(folder: Path, stop=None) -> list[Path]:
+    """Every picture file in the folder and its subfolders (not following folder symlinks; junctions are followed
+    unless they lead back). The folder listing
     already says what is a file (rglob plus a look at each file took seconds for a few thousand pictures);
-    a link counts when it leads to a file, as before."""
+    a link counts when it leads to a file, as before. `stop`, an Event, ends the listing early (with what was
+    found so far) when it is set: it is looked at between folders and between files."""
     found, todo = [], [folder]
+    followed = {os.path.normcase(os.path.realpath(folder))}
     while todo:
+        if stop is not None and stop.is_set():
+            break
+        folder_now = todo.pop()
         try:
-            entries = list(os.scandir(todo.pop()))
+            entries = list(os.scandir(folder_now))
         except OSError:  # unreadable subfolder: skipped, like rglob did
             continue
         for e in entries:
+            if stop is not None and stop.is_set():
+                return found
             try:
-                if e.is_dir() and not e.is_symlink():
+                if e.is_dir() and not e.is_symlink() and not (_is_junction(e) and _leads_back(e, folder_now, followed)):
                     todo.append(e.path)
                 elif imageio.is_image(e.name) and e.is_file():
                     found.append(Path(e.path))
@@ -195,6 +226,17 @@ class MainWindow(QMainWindow):
         self._thumb_side = _thumb_side()
         self._saver: SaveAll | None = None
         self._closing = False
+        # Send to (see start_receiving): what other apps hand over is taken on a thread of its own, held here until
+        # nothing is in the way, then added a few hundred pictures per turn of the event loop.
+        self._recv_timer: QTimer | None = None
+        self._intake = receive.Intake(lambda folder, stop: _images_in(folder, stop))
+        self._intake.listed.connect(self._on_listed)
+        self._arrived: list[receive.Incoming] = []
+        self._adding: list[list] = []  # [what arrived, pictures still to add, how many were added]
+        self._notes: list[str] = []
+        self._add_timer = QTimer(self, interval=0, timeout=self._add_chunk)
+        self._dialogs = 0  # system dialogs open: Qt does not always list those as modal windows
+        self._send_start = None  # opens the launcher's shortcut for Send to; None is Explorer (tests give their own)
         # Only the cards on screen and a couple of screens either side keep their preview picture (3,000 of
         # them took ~300 MB); the others are made again when they come near. Scrolling starts this, at most
         # every 40 ms (a timer that restarts on every scroll step would wait until the scrolling stops).
@@ -352,15 +394,22 @@ class MainWindow(QMainWindow):
     # ---- adding images ---------------------------------------------------
     def _browse(self):
         start = str(config.settings().value(OPEN_DIR_KEY, str(Path.home() / "Pictures")))
-        files, _ = QFileDialog.getOpenFileNames(self, "Add images", start, FILE_FILTER)
+        self._dialogs += 1
+        try:
+            files, _ = QFileDialog.getOpenFileNames(self, "Add images", start, FILE_FILTER)
+        finally:
+            self._dialogs -= 1
         if files:
             config.settings().setValue(OPEN_DIR_KEY, str(Path(files[0]).parent))
             self.add_paths(files)
 
-    def add_paths(self, paths):
+    def add_paths(self, paths, listed=False):
+        """Add pictures, and the pictures in folders, to the list; how many were new. `listed`: `paths` are picture
+        files already checked and listed (what another app handed over), so they are neither expanded nor asked of
+        the disk again."""
         added = 0
         folders: dict = {}
-        for path in self._expand(paths):
+        for path in (map(Path, paths) if listed else self._expand(paths)):
             key = path_key(path, folders)  # resolving each file would take ~2 ms a picture on Windows
             if key in self._known:
                 continue
@@ -388,6 +437,85 @@ class MainWindow(QMainWindow):
                 yield from sorted(_images_in(p))
             elif p.is_file() and imageio.is_image(p):
                 yield p
+
+    # ---- Send to: pictures handed over by other RulZ apps -------------------------------------------------
+    def start_receiving(self, interval_ms: int = 2000) -> bool:
+        """Look in this app's inbox now and every 2 seconds (docs/send-to-contract.md). Called by the app once the
+        window is up, never by the constructor: a window made by a test or a script looks nowhere. False when this
+        process has no send folder."""
+        if self._recv_timer is not None or not rulz_sendto.can_receive():
+            return self._recv_timer is not None
+        self._recv_timer = QTimer(self, interval=interval_ms, timeout=self._recv_tick)
+        self._recv_timer.start()
+        QTimer.singleShot(0, self._recv_tick)
+        return True
+
+    def _recv_tick(self):
+        if self._closing:
+            return
+        if self._adding and not self._add_timer.isActive() and not self._busy():
+            self._add_timer.start()  # paused by a dialog or a save: go on now
+        self._apply_arrivals()
+        self._intake.look()  # takes what is there at once, busy or not, and never waits for a listing
+
+    def _on_listed(self, inc):
+        if self._closing:
+            return  # taken, but the window is going: there is nobody to show it to
+        self._arrived.append(inc)
+        self._apply_arrivals()
+
+    def _busy(self) -> bool:
+        """Something is going on that what arrived must not break into: a save, a dialog, a menu."""
+        from PySide6.QtWidgets import QApplication
+
+        return (self._saver is not None or self._dialogs > 0 or QApplication.activeModalWidget() is not None
+                or QApplication.activePopupWidget() is not None)
+
+    def _apply_arrivals(self):
+        if self._closing or not self._arrived or self._busy():
+            return
+        batch, self._arrived = self._arrived, []
+        for inc in batch:
+            if inc.problem:
+                self._notes.append(inc.problem)
+            else:
+                self._adding.append([inc, list(inc.paths), 0])
+        self._bring_forward()
+        if self._adding:
+            self._add_timer.start()
+        else:
+            self._flush_notes()
+
+    def _add_chunk(self):
+        if self._closing or not self._adding or self._busy():
+            self._add_timer.stop()  # nothing left, or a dialog or a save came up: the next look goes on
+            return
+        job = self._adding[0]
+        chunk, job[1] = job[1][:receive.ADD_CHUNK], job[1][receive.ADD_CHUNK:]
+        job[2] += self.add_paths(chunk, listed=True)
+        if job[1]:
+            return
+        self._adding.pop(0)
+        self._notes.append(receive.message(job[0], job[2]))
+        if not self._adding:
+            self._add_timer.stop()
+            self._flush_notes()
+
+    def _flush_notes(self):
+        if self._notes:
+            self.statusBar().showMessage("  ".join(self._notes), 20000)
+            self._notes = []
+
+    def _bring_forward(self):
+        """Raise the window; Windows may only flash its taskbar button instead of taking the focus."""
+        from PySide6.QtWidgets import QApplication
+
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        QApplication.alert(self, 0)
 
     def _on_thumb(self, it: ImageItem, result):
         if isinstance(result, Exception):
@@ -751,7 +879,11 @@ class MainWindow(QMainWindow):
         if uses_ai and not ensure_ready(self):
             return
         start = str(config.settings().value(SAVE_DIR_KEY, "") or self.items[0].path.parent)
-        out = QFileDialog.getExistingDirectory(self, "Save all processed images to…", start)
+        self._dialogs += 1
+        try:
+            out = QFileDialog.getExistingDirectory(self, "Save all processed images to…", start)
+        finally:
+            self._dialogs -= 1
         if not out:
             return
         config.settings().setValue(SAVE_DIR_KEY, out)
@@ -790,6 +922,8 @@ class MainWindow(QMainWindow):
         relabel = QTimer(dlg, interval=1000, timeout=lambda: current["name"] and dlg.setLabelText(label()))
         relabel.start()
         dlg.canceled.connect(saver.cancel)
+        cancelled = {"yes": False}  # the dialog forgets it was cancelled once the saver's last progress resets it
+        dlg.canceled.connect(lambda: cancelled.update(yes=True))
 
         def finished(saved, errors):
             relabel.stop()
@@ -800,14 +934,28 @@ class MainWindow(QMainWindow):
             msg = f"Saved {saved} of {len(jobs)} image(s) to\n{out_dir}"
             if errors:
                 msg += "\n\nProblems:\n" + "\n".join(f"• {n}: {e}" for n, e in errors[:10])
+            if cancelled["yes"]:
+                msg += "\n\nYou cancelled, so the pictures after the last one saved are not in the folder."
+            # Send to: only when something was saved, and only when the suite launcher is there
+            can_send = saved > 0 and rulz_sendto.available()
+            if can_send and (errors or cancelled["yes"]):
+                msg += "\n\nThe folder is incomplete. Send to Training Captioner sends the whole folder."
             box = QMessageBox(QMessageBox.Warning if errors else QMessageBox.Information, "Save all", msg,
                               parent=self)
             open_btn = box.addButton("Open folder", QMessageBox.ActionRole)
+            send_btn = box.addButton("Send to Training Captioner", QMessageBox.ActionRole) if can_send else None
+            if send_btn is not None:
+                send_btn.setToolTip("Opens the whole folder in RulZ Training Captioner: also files that were "
+                                    "already in it before this save.")
             box.addButton(QMessageBox.Ok)
+            box.setDefaultButton(QMessageBox.Ok)  # Enter closes the box; sending is always a deliberate click
             box.exec()
-            opened = box.clickedButton() is open_btn
+            clicked = box.clickedButton()
+            opened = clicked is open_btn
             box.deleteLater()
             dlg.deleteLater()
+            if send_btn is not None and clicked is send_btn:
+                self._send_to_captioner(out_dir)
             if opened:
                 from PySide6.QtCore import QUrl
                 from PySide6.QtGui import QDesktopServices
@@ -819,11 +967,28 @@ class MainWindow(QMainWindow):
         self._saver = saver
         saver.start()
 
+    def _send_to_captioner(self, folder: Path):
+        """Ask the launcher to open the folder in Training Captioner: it asks first, and nothing is moved or copied."""
+        try:
+            rulz_sendto.send(receive.APP_ID, "training-captioner", "folder", [str(Path(folder))], start=self._send_start)
+        except rulz_sendto.SendError as e:
+            QMessageBox.warning(self, "Send to Training Captioner", str(e))
+            return
+        self.statusBar().showMessage("Asked the launcher to open this in Training Captioner", 10000)
+
     def closeEvent(self, e):
         self._closing = True  # Save all's "Saved…" message, even one already queued, isn't shown any more
+        if self._recv_timer is not None:
+            self._recv_timer.stop()
+        self._add_timer.stop()
+        self._arrived.clear()  # taken from the inbox but not shown yet: lost with the window, nothing to crash on
+        self._adding.clear()
         if self._saver is not None and self._saver.isRunning():
             self._saver.cancel()
             self._saver.wait()
+        # The inbox workers are told to stop and given about a second: one stuck on a disconnected drive is left
+        # behind (a daemon thread that emits nothing), so closing never hangs on it.
+        self._intake.stop()
         finish_searches()  # Auto crop searches still ending after their screen closed
         finish_downloads()  # and AI downloads cancelled a moment ago
         self._render_timer.stop()

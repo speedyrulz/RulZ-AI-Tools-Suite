@@ -333,6 +333,11 @@ export function Dialog({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content
+          // A click on a Send to message (a LoRA arrived while this window is open) must not close this window
+          onInteractOutside={(e) => {
+            const target = e.target
+            if (target instanceof Element && target.closest('[data-send-notice]')) e.preventDefault()
+          }}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[92vh] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             size === 'xl' ? 'w-[min(1180px,calc(100vw-32px))]' : 'w-[min(520px,calc(100vw-32px))]'

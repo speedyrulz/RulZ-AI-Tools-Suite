@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Toaster, toast } from 'sonner'
 import { NavRail } from './components/shell/NavRail'
+import { SendToNotices } from './components/shell/SendToNotices'
 import { TopBar } from './components/shell/TopBar'
 import { TooltipProvider } from './components/ui'
 import { setNotifier } from './lib/notify'
@@ -13,6 +14,7 @@ import { TestPage } from './pages/TestPage'
 import { VideoPage } from './pages/VideoPage'
 import { useApp, type Page } from './stores/app'
 import { bootStores, startEvents } from './stores/events'
+import { useSendTo } from './stores/sendTo'
 
 function CurrentPage({ page }: { page: Page }) {
   switch (page) {
@@ -41,7 +43,8 @@ export function App() {
   useEffect(() => {
     setNotifier({ error: (m) => void toast.error(m), info: (m) => void toast(m) })
     const stop = startEvents()
-    void bootStores()
+    // A LoRA that another RulZ app handed over is taken only once everything is loaded (Create's start replaces the LoRAs)
+    void bootStores().then(() => useSendTo.getState().start())
     return stop
   }, [])
 
@@ -72,6 +75,7 @@ export function App() {
           </main>
         </div>
       </div>
+      <SendToNotices />
       <Toaster theme={theme ?? 'dark'} position="bottom-right" richColors />
     </TooltipProvider>
   )
