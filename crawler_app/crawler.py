@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, urlsplit
 
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
@@ -19,6 +20,9 @@ from .urls import (
     normalize_image_url,
     normalize_page_url,
     original_candidates,
+    remove_dot_segments,
+    resolve_url,
+    url_origin,
     whatwg_clean,
 )
 
@@ -117,10 +121,14 @@ def redirect_target(url: str, status: int, headers: dict[str, str]) -> str | Non
     loc = headers.get("location")
     if not (300 <= status < 400) or status == 304 or not loc:
         return None
+    try:
+        loc = loc.encode("latin-1").decode("utf-8")  # header bytes arrive as Latin-1; browsers read them as UTF-8
+    except UnicodeError:
+        pass
     loc = whatwg_clean(loc)
     if not loc:  # only spaces or control characters: not a redirect to the same address over and over
         raise ValueError("an empty Location")
-    target = urljoin(whatwg_clean(url), loc)
+    target = resolve_url(url, loc)
     p = urlsplit(target)
     p.port  # noqa: B018 - raises ValueError for a port that is not a number
     return target
@@ -133,13 +141,19 @@ async def guarded_get(
     """api.get(url) (context.request), with redirects followed here instead of by Playwright, so that no hop goes to
     an address `guard` refuses (RiskyAddress), nor is redirected to one `allowed` (robots.txt) says no to
     (RobotsBlocked; the caller has checked `url` itself). Other errors are Playwright's. The caller disposes the
-    answer."""
+    answer. `timeout` (ms) is for all hops together, as Playwright's own is; asking `allowed` doesn't count."""
+    left = kwargs.pop("timeout", None)
     for hop in range(MAX_REDIRECTS + 1):
         if guard is not None and guard(url):
             raise RiskyAddress(url)
         if hop and allowed is not None and not await allowed(url):
             raise RobotsBlocked(url)
+        if left:
+            kwargs["timeout"] = left
+        asked_at = time.monotonic()
         resp = await api.get(url, max_redirects=0, **kwargs)
+        if left:
+            left = max(1.0, left - (time.monotonic() - asked_at) * 1000)
         try:
             target = redirect_target(url, resp.status, resp.headers)
         except ValueError:  # a Location nobody can read: a failed fetch, never an exception past the caller
@@ -419,8 +433,8 @@ class RobotsRules:
     def can_fetch(self, url: str) -> bool:
         if self.disallow_all:
             return False
-        p = urlsplit(url)
-        target = _normalize_pct((p.path or "/") + ("?" + p.query if p.query else ""))
+        p = urlsplit(whatwg_clean(url))
+        target = _normalize_pct(remove_dot_segments(p.path) + ("?" + p.query if p.query else ""))
         best_len, allow = -1, True
         for is_allow, length, pat in self._rules:
             if (length > best_len or (length == best_len and is_allow)) and _wild_match(pat, target):
@@ -448,8 +462,7 @@ class Robots:
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def _parser(self, url: str) -> RobotsRules | None:
-        p = urlsplit(url)
-        origin = f"{p.scheme}://{p.netloc}"
+        origin = url_origin(url)
         if origin in self._parsers:
             return self._parsers[origin]
         # The crawl and the picture downloads (redirects) ask at the same time: one fetch, one note per site.
