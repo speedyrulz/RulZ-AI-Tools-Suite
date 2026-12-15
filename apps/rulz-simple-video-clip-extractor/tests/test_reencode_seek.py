@@ -19,7 +19,7 @@ from test_open_gop_cuts import KINDS, Source, _ffmpeg, _read, frames, hashes  # 
 from simplecut import export  # noqa: E402
 from simplecut.export import (ExportSettings, build_command, build_frames_command,  # noqa: E402
                               build_piped_commands, frames_filters, frames_settings, reencode_input)
-from simplecut.probe import VideoInfo, probe, have_ffmpeg, probe_streams  # noqa: E402
+from simplecut.probe import VideoInfo, have_ffmpeg, probe, probe_streams, scan_keyframes  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not have_ffmpeg(), reason="ffmpeg/ffprobe not on PATH")
 
@@ -348,7 +348,7 @@ def test_a_clip_over_a_join_goes_on_in_the_second_part(tmp_path, ext, ahead, sca
     with open(path, "wb") as f:
         f.write(data)
     info = probe(path)
-    assert info.clock_jumps
+    assert not info.steady_clock
     if not scanned:
         info.set_keyframes([], {})
     s = ExportSettings(mode="nvenc", fps=None, audio=audio)
@@ -409,9 +409,42 @@ def test_much_reordering_aims_the_ts_seek_earlier_and_time_zero_stays_on_the_key
     assert float(reencode_input(ts, 3.0)[3]) == pytest.approx(2.0 - 0.4 - ts.frame_duration)
 
 
+def test_a_jump_in_the_sound_alone_is_found(tmp_path):
+    """The picture runs on and the sound's times jump 12 s ahead: the clip's sound must not stop there."""
+    path, out = str(tmp_path / "in.vob"), tmp_path / "o.mkv"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x96:rate=30:duration=6", "-f", "lavfi", "-i", "sine=duration=6:sample_rate=48000",
+            "-c:v", "mpeg2video", "-g", "15", "-bf", "2", "-q:v", "3", "-pix_fmt", "yuv420p", "-c:a", "ac3", "-f", "vob", path)
+    assert probe(path).steady_clock
+    data, i, n = bytearray(_read(path)), 0, 0
+    while (i := data.find(b"\x00\x00\x01\xbd", i)) >= 0:                   # the PES packets of the AC-3 sound
+        if data[i + 7] & 0x80:
+            p = data[i + 9:i + 14]
+            pts = (p[0] >> 1 & 7) << 30 | p[1] << 22 | p[2] >> 1 << 15 | p[3] << 7 | p[4] >> 1
+            if pts > 2.5 * 90000:
+                pts, n = pts + 12 * 90000, n + 1
+                data[i + 9:i + 14] = bytes([p[0] & 0xF1 | pts >> 30 << 1, pts >> 22 & 255, pts >> 14 & 254 | 1,
+                                            pts >> 7 & 255, pts << 1 & 254 | 1])
+        i += 4
+    assert n > 5
+    with open(path, "wb") as f:
+        f.write(data)
+    info = probe(path)
+    assert info.keyframes and not info.steady_clock
+    run(cpu_encoder(build_command(info, info.start_time + 1, info.start_time + 4, str(out), NVENC), out))
+    r = run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(out)])
+    assert float(r.stdout.decode().split()[-1].strip(",")) > 2.7
+
+
+def test_the_scan_with_the_clock_check_finds_the_same_keyframes(source):
+    path = source("mpeg2", "mpg").path
+    plain, checked = scan_keyframes(path), scan_keyframes(path, clock=True)
+    assert checked == plain and checked[1].open_cuts == plain[1].open_cuts
+    assert checked[1].steady_clock and not plain[1].steady_clock
+
+
 def test_an_mpg_keeps_its_own_clock_unless_it_jumps():
     ps = mp4_info(path="in.mpg", container="mpeg", fmt_start_time=0.5, start_time=0.52, keyframes=[0.52, 2.52],
-                  keyframe_dts={0.52: 0.45, 2.52: 2.45})
+                  keyframe_dts={0.52: 0.45, 2.52: 2.45}, steady_clock=True)
     own = ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset"]
     assert reencode_input(ps, 3.0) == [*own, "-2.520000", "-ss", "2.020000"]
     assert reencode_input(ps, 0.6) == [*own, "-0.520000", "-ss", "0.020000"]
@@ -419,9 +452,9 @@ def test_an_mpg_keeps_its_own_clock_unless_it_jumps():
     ss = 2.02 - (0.4 - export.DTS_SEEK_HEURISTIC + ps.frame_duration)
     assert reencode_input(ps, 3.0) == [*own, "-2.520000", "-ss", f"{ss:.6f}"]
     assert reencode_input(ps, 0.6) == [*own, "-0.520000"]
-    ps.clock_jumps = True
+    ps.steady_clock = False
     assert reencode_input(ps, 3.0) == ["-ss", "2.020000"]
-    ps.clock_jumps, ps.keyframes, ps.keyframe_dts = False, [], {}  # not scanned yet: not known
+    ps.steady_clock, ps.keyframes, ps.keyframe_dts = True, [], {}  # not scanned yet: not known
     assert reencode_input(ps, 3.0) == ["-ss", "0.020000"]
 
 
@@ -515,14 +548,13 @@ def test_all_four_places_seek_the_same(info, start, tmp_path):
 
 def test_progress_skips_a_report_without_a_time():
     """With -copyts ffmpeg can write its "no time yet" value, which would show as 100%."""
-    seen = []
+    report = b"out_time_us=1000000\r\nout_time_us=9223372036853300000\r\nout_time_us=2000000\r\nprogress=end\r\n"
 
-    class Proc:
-        def readAllStandardOutput(self):
-            return b"out_time_us=1000000\nout_time_us=9223372036853300000\nout_time_us=2000000\n"
-
-    job = export.ExportJob(["ffmpeg"], 10.0)
-    job.progress.connect(seen.append)
-    job.proc = Proc()
-    job._on_stdout()
-    assert seen == pytest.approx([0.1, 0.2])
+    for cut in range(len(report)):            # (the pipe can hand over any part of it)
+        parts, seen = [report[:cut], report[cut:]], []
+        job = export.ExportJob(["ffmpeg"], 10.0)
+        job.progress.connect(seen.append)
+        job.proc = type("Proc", (), {"readAllStandardOutput": lambda self: parts.pop(0)})()
+        job._on_stdout()
+        job._on_stdout()
+        assert seen == pytest.approx([0.1, 0.2, 1.0]), cut

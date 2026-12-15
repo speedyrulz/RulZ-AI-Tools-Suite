@@ -58,14 +58,14 @@ class VideoInfo:
     # shown before that keyframe but stored after it; only keyframes with such frames (open GOPs)
     open_cuts: dict[float, float] = field(default_factory=dict)
     hidden_end: float | None = None   # pts of the keyframe an MP4's edit list hides at its end
-    clock_jumps: bool = False         # the picture's times jump somewhere (joined recordings)
+    steady_clock: bool = False        # scanned, and neither picture nor sound jumps in time (.mpg, .vob only)
 
     def set_keyframes(self, kfs: list[float], dts: dict[float, float]):
         """Take what scan_keyframes() found."""
         self.keyframes, self.keyframe_dts = kfs, dts
         self.open_cuts = getattr(dts, "open_cuts", {})
         self.hidden_end = getattr(dts, "hidden_end", None)
-        self.clock_jumps = getattr(dts, "clock_jumps", False)
+        self.steady_clock = getattr(dts, "steady_clock", False)
         if self.hidden_end is not None and self.hidden_end > self.start_time:
             # (the stream's own duration still counts the hidden frame)
             self.duration = min(self.duration, self.hidden_end - self.start_time)
@@ -106,7 +106,7 @@ def probe(path: str) -> VideoInfo:
     """Stream info and keyframes. The app calls the two halves separately so the video can be
     shown before the (slower) keyframe scan finishes."""
     info = probe_streams(path)
-    info.set_keyframes(*scan_keyframes(path))
+    info.set_keyframes(*scan_keyframes(path, clock=needs_clock_check(info)))
     return info
 
 
@@ -198,10 +198,16 @@ class KeyframeTimes(dict):
         super().__init__()
         self.open_cuts: dict[float, float] = {}
         self.hidden_end: float | None = None
-        self.clock_jumps = False
+        self.steady_clock = False
 
 
-def scan_keyframes(path: str, on_start=None, cancelled=None) -> tuple[list[float], dict[float, float]]:
+def needs_clock_check(info: VideoInfo) -> bool:
+    """Whether a re-encode wants to know if the file's clock jumps (MPEG-PS, see reencode_input)."""
+    return "mpeg" in info.container.split(",")
+
+
+def scan_keyframes(path: str, on_start=None, cancelled=None,
+                   clock: bool = False) -> tuple[list[float], dict[float, float]]:
     """Keyframe timestamps: walk the packets of the first video stream (reads the whole file).
 
     Returns the sorted keyframe pts and a pts -> dts map (a KeyframeTimes). -fflags +genpts fills
@@ -209,20 +215,47 @@ def scan_keyframes(path: str, on_start=None, cancelled=None) -> tuple[list[float
     those frames; files that do store pts give the same list either way.
 
     cancelled() returning True before ffprobe starts raises KeyframeScanCancelled (on_start(proc)
-    still lets a caller kill a running ffprobe).
+    still lets a caller kill a running ffprobe). clock: also see if the times jump (steady_clock).
     """
     if cancelled is not None and cancelled():
         raise KeyframeScanCancelled
-    return _scan_keyframes_ffprobe(path, on_start)
+    return _scan_keyframes_ffprobe(path, on_start, clock)
 
 
-def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict[float, float]]:
+def _video_packets(lines: list[str]) -> tuple[list[str], bool]:
+    """The first video stream's packets, without their first two fields, of a listing of all packets
+    ("type,stream,pts,dts,flags"); and whether its times and the first sound track's run on steadily."""
+    rows = [x.split(",", 2) for x in lines]
+    rows = [r for r in rows if len(r) == 3 and r[0] in ("video", "audio") and r[1].isdigit()]
+    steady, video = True, []
+    for kind in ("video", "audio"):
+        first = min((int(r[1]) for r in rows if r[0] == kind), default=None)
+        mine = [r[2] for r in rows if r[0] == kind and int(r[1]) == first]
+        last = None
+        for x in mine:
+            dts = x.split(",")[1]
+            if dts in ("", "N/A"):
+                continue
+            t = float(dts)
+            # (the limits ffmpeg itself uses to call it a jump: 0.1 s back, 10 s ahead)
+            if last is not None and not last - 0.1 <= t <= last + 10:
+                steady = False
+            last = t
+        if kind == "video":
+            video = mine
+    return video, steady
+
+
+def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False) -> tuple[list[float], dict[float, float]]:
     out = _run([
-        "ffprobe", "-v", "error", "-fflags", "+genpts", "-select_streams", "v:0",
-        "-show_entries", "packet=pts_time,dts_time,flags",
+        "ffprobe", "-v", "error", "-fflags", "+genpts", *([] if clock else ["-select_streams", "v:0"]),
+        "-show_entries", f"packet={'codec_type,stream_index,' if clock else ''}pts_time,dts_time,flags",
         "-of", "csv=p=0", path,
     ], on_start)
     kfs = KeyframeTimes()
+    lines = out.splitlines()
+    if clock:
+        lines, kfs.steady_clock = _video_packets(lines)
     # The keyframe whose leading packets (stored after it, shown before it) are being read, and the
     # dts of the last one seen. They follow their keyframe directly; the first packet after them
     # ends the run. A packet without the time needed ends it too, with nothing recorded.
@@ -231,20 +264,13 @@ def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict
     # after them: what is left at the end of the file lies past the visible end.
     hidden: list[tuple[float, bool]] = []
     shown = False
-    last_dts = None
-    for line in out.splitlines():
+    for line in lines:
         parts = line.strip().split(",")
         if len(parts) < 3:
             continue
         pts, dts, flags = parts[0], parts[1], parts[2]
         is_key, is_hidden = "K" in flags, "D" in flags
         shown = shown or not is_hidden
-        if dts not in ("", "N/A"):
-            # (the limits ffmpeg itself uses to call it a jump: 0.1 s back, 10 s ahead)
-            t = float(dts)
-            if last_dts is not None and not last_dts - 0.1 <= t <= last_dts + 10:
-                kfs.clock_jumps = True
-            last_dts = t
         if not (is_key or is_hidden or hidden or lead_key is not None):
             continue
         has_pts, has_dts = pts not in ("", "N/A"), dts not in ("", "N/A")

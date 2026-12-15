@@ -264,7 +264,7 @@ def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: boo
     ss = counts_from = zero
     late = k - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
     early = max(zero - max(late + info.frame_duration, 0.0), 0.0)
-    if "mpeg" in container and info.keyframes and not info.clock_jumps:
+    if "mpeg" in container and info.keyframes and info.steady_clock:
         return ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset", f"{-(zero + fmt0):.6f}",
                 *(["-ss", f"{early:.6f}"] if early > 0 else [])]
     if "mpegts" in container:
@@ -778,6 +778,7 @@ class ExportJob(QObject):
         self.proc.finished.connect(self._on_finished)
         self.proc.errorOccurred.connect(self._on_error)
         self._err_tail: list[str] = []
+        self._out = b""    # the start of a progress line whose end hasn't arrived
         self._attempt = 0
         self.cancelled = False
         self.done = False
@@ -790,6 +791,7 @@ class ExportJob(QObject):
     def start(self):
         self.cmd = self.cmds[self._attempt]
         self._err_tail = []
+        self._out = b""
         self.proc.start(self.cmd[0], self.cmd[1:])
 
     def cancel(self):
@@ -810,7 +812,8 @@ class ExportJob(QObject):
             self._end(False)
 
     def _on_stdout(self):
-        data = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
+        lines, nl, self._out = (self._out + bytes(self.proc.readAllStandardOutput())).rpartition(b"\n")
+        data = lines.decode("utf-8", "replace")
         for m in re.finditer(r"out_time_us=(\d+)", data):
             us = int(m.group(1))
             if us < 2 ** 62:     # (with -copyts ffmpeg writes "no time yet" as a huge number)
