@@ -569,6 +569,8 @@ The Monitor's saved files (`JobFiles`, through `job_loras` and `group_job_loras`
 "states": [{"name", "size"}], "zips": {"loras", "logs", "probes", "samples"}, "comfyui": bool}`. `url` downloads the
 file (`files`, as an attachment); each `zips` entry is the URL of that ZIP (`/api/v1/runs/{id}/zip/<kind>`) or null when
 there is nothing to put in it; `comfyui` says whether Copy to ComfyUI works here (not on a vast.ai instance).
+`send_studio` (bool, since the Send to release) says whether Send to RulZ Studio is offered: `comfyui` is true, the page is
+on this PC (`security.is_local_viewer`), and the launcher's shortcut is there (see "Send to" at the end).
 
 ### `GET /api/v1/runs/{id}/config`
 
@@ -3606,3 +3608,49 @@ or a race configuration (sub-run id). 404 for an unknown run. Measures pictures 
   found." when the bar has nothing); no "Back to the classic UI" button on the page. Guided's GPU list says
   "Recommendations are for:". A run's Settings view titles the summary group "Job and output folder".
 - **Phone:** the GPU bar wraps with short GPU names; the Datasets folder path wraps.
+
+## Send to (docs/send-to-contract.md): folders from other RulZ apps, and a LoRA to RulZ Studio
+
+The suite's launcher hands things between apps through files (`docs/send-to-contract.md`). This app **receives** a
+`folder` (`rulz-receive.json` at the app root: `{"version": 1, "kinds": ["folder"]}`) and **sends** a `lora` to
+`rulz-studio`. Both live in `rulztrainer/sendto.py` (`SendTo`, one per WebUI process) on top of the shared module
+`rulztrainer/rulz_sendto.py` (a byte-identical copy; `scripts/vast/rulz_send.py` is Send to vast.ai and is not part of it).
+The route module is `rulztrainer/app/sendtoroutes.py` (named so because `sendroutes.py` / `/api/v1/sends` are Send to
+vast.ai). `Hooks.sendto` is the service, or `None`: the `__main__` block makes one only on Windows and not on a vast.ai
+instance, so nothing of Send to is imported anywhere else.
+
+- **Poller.** One thread of the server (`rulz-sendto`), started by `app.on_startup` and stopped by `app.on_shutdown`
+  (never at import, never in `mount`, never per page), looks in `<send>\inbox\rulz-trainer` every 2 s and takes the files
+  at once into an in-memory inbox: at most 10 entries, equal folders merged. It is off the event loop; a look stuck on a
+  dead drive blocks nothing else and `stop()` gives up after 1 s. Without the launcher's send folder it finds nothing,
+  quietly. The inbox is kept while a training runs, and a page opened later still sees an unanswered entry.
+- **`GET /api/v1/sendto`** (no token; always 200): `{"local": bool, "receiving": bool, "inbox": [{"id", "sender", "from",
+  "path", "problem"}], "version": int}`. `path` is the folder, or null for a hand-over that failed its check (then
+  `problem` is the message to show). A page that is not on this PC (a Tailscale device, a proxy header) gets
+  `local: false` and an **empty** inbox: it sees neither the path nor an id. Without Send to: `receiving: false`.
+- **`POST /api/v1/sendto/inbox/{id}/use`** (token, local only, `register_local_only`; body `{}`): the entry is **taken
+  out of the inbox first** (so two tabs at once add the folder once), the folder goes through the same gate and the same
+  `add_dataset_folder` as `POST /train/datasets`, and the answer is `{"ok": true, "added": <the folder as the dataset list
+  keeps it>, "message": "Added <added> to the datasets ticked for the next run. Your other datasets and settings are
+  unchanged."}`. 400 `dataset` with the app's own refusal text (for example the datasets folder itself) or an error
+  of the add: the entry **comes back** unchanged, to be dismissed. 409 `gone` when another window answered first.
+  The route changes no draft value: the **page ticks** the folder itself (`tickDataset` on the draft's `datasets`, flushed,
+  then Train is shown), so the other ticked datasets and every other setting stay as they are.
+- **`POST /api/v1/sendto/inbox/{id}/dismiss`** (token, local only): `{"ok": true, "already": bool}`; 200 also when it was gone.
+- **`POST /api/v1/runs/{id}/send-to-studio`** `{"name", "how"?: "replace"|"both"}` (token, local only): refuse first, then
+  the same copy as `POST /runs/{id}/comfyui` (same settings, same 409 `exists` / `comfyui_folder`), then the request to
+  the launcher. Answer: the copy's `{"result", "targets", "copied", "note"}` plus `"sent": true`, `"lora"` (the path of the
+  copy relative to the folder called `loras` in the configured ComfyUI folder, with `/`; the configured folder when none is
+  called loras; "Keep both" sends the new name) and `"message": "Asked the launcher to open this in RulZ Studio"`. The
+  request's `paths` is the run's own file (an absolute local path), not the copy. 409 `refused` (nothing was copied) for
+  more or fewer than one file or one file of an expert pair ("needs both files"), the families `comfycopy.family_note` names
+  (fibo2, pan2) with what to do instead, a fine-tune delta file (suffix `_finetune`, metadata `rulztrainer_finetune` =
+  `deltas`, or `.delta` tensors; an *extracted* LoRA of a fine-tune is a LoRA and goes), a file with no LoRA layers or
+  that cannot be read, and a folder the contract cannot name. 409 `send_to` when the launcher is not set up, or when the
+  request failed **after** the copy ("<name> was copied to ComfyUI, but it was not sent to RulZ Studio. ..."). A page that is
+  not on this PC gets 403 `local_only`; the route is in `LOCAL_ONLY_ROUTES`. Files of a vast.ai run must be downloaded first.
+- **Pages.** The shell shows each entry on every page of the app: "Folder sent from <app>: <path>" with the secondary
+  "Use as dataset" and the ghost "Dismiss" (no primary button); an entry with a `problem` shows that text and Dismiss. The
+  inbox is read every 2 s while the page is in view. The Files list shows "Send to RulZ Studio" (secondary) beside Copy to
+  ComfyUI when `saved.send_studio` is true; on a file of an expert pair it is disabled with the reason. The classic page does
+  the same from `webui.py` (`build_sent_folders`, `JobFiles.send_to_studio`).

@@ -227,20 +227,18 @@ def clarity(run: Run, hooks: Hooks) -> dict:
     return {"ok": True, **done}
 
 
-def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
-    """Copy to ComfyUI, as the classic Files box does (rulztrainer.comfycopy). name: a file's name or a pair's stem.
-    how: None (a conflict answers 409 `exists`), "replace" or "both"."""
-    from rulztrainer import comfycopy
-
+def _comfy_row(run: Run, hooks: Hooks, name, how, what: str) -> tuple[Path, list[Path]]:
+    """The run's folder and the files of the row `name` names (a file's name or a pair's stem), for Copy to ComfyUI and
+    Send to RulZ Studio, which copy the same files the same way."""
     if hooks.instance is not None and hooks.instance():
         raise state_error("There is no ComfyUI beside a vast.ai instance.")
     if not isinstance(name, str) or not name:
         raise bad("name: the file to copy.")
     if how not in (None, "replace", "both"):
         raise bad("how: replace or both.")
-    folder = _files_run(run, "Copy to ComfyUI")
-    loras = _need(hooks.job_loras, "Copy to ComfyUI")(folder)
-    rows = _need(hooks.group_job_loras, "Copy to ComfyUI")(loras)
+    folder = _files_run(run, what)
+    loras = _need(hooks.job_loras, what)(folder)
+    rows = _need(hooks.group_job_loras, what)(loras)
     row = next((r for r in rows if Path(str(r["key"])).name == name or any(Path(f).name == name for f in r["files"])),
                None)
     # a race configuration (release 4e): only a row whose every file is attributed to it (subruns.own_file), checked
@@ -249,20 +247,32 @@ def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
         row = None
     if row is None:
         raise ApiError(404, "run", "No such LoRA file in this run.")
-    files = [Path(f) for f in row["files"]]
+    return folder, [Path(f) for f in row["files"]]
+
+
+def _job_arch(folder: Path) -> str:
+    """The model family of a job folder's config.yaml ("" when it cannot be read)."""
+    try:
+        from rulztrainer.config import TrainConfig
+
+        return TrainConfig.load(folder / "config.yaml").arch_name()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
+    """Copy to ComfyUI, as the classic Files box does (rulztrainer.comfycopy). name: a file's name or a pair's stem.
+    how: None (a conflict answers 409 `exists`), "replace" or "both"."""
+    from rulztrainer import comfycopy
+
+    folder, files = _comfy_row(run, hooks, name, how, "Copy to ComfyUI")
     settings = comfycopy.load_settings(_need(lambda: hooks.comfy_settings_path, "ComfyUI settings")() or "")
     target_folder = settings["comfy_loras"].strip()
     if not target_folder:
         raise ApiError(409, "comfyui_folder", "Set the ComfyUI LoRA folder first (Settings > ComfyUI).")
     if not Path(target_folder).is_dir():
         raise ApiError(409, "comfyui_folder", f"Not a folder: {target_folder}. Set the ComfyUI LoRA folder again.")
-    arch = ""
-    try:
-        from rulztrainer.config import TrainConfig
-
-        arch = TrainConfig.load(folder / "config.yaml").arch_name()
-    except Exception:  # noqa: BLE001
-        arch = ""
+    arch = _job_arch(folder)
     pairs = [(src, comfycopy.target_path(target_folder, arch, src.name, settings["comfy_subfolders"]))
              for src in files]
     results: list[tuple[str, Path]] = []
@@ -307,6 +317,44 @@ def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
     copied = [t for r, t in results if r != "same"]
     return {"ok": True, "result": "copied" if copied else "same", "targets": [str(t) for _, t in results],
             "copied": [str(t) for t in copied], "note": comfycopy.family_note(arch)}
+
+
+def studio_service(hooks: Hooks):
+    """The Send to service (rulztrainer.sendto.SendTo) when this server can hand a LoRA to RulZ Studio: on this PC with
+    the suite launcher set up. 409 `send_to` otherwise."""
+    svc = getattr(hooks, "sendto", None)
+    if svc is None or not svc.can_send():
+        raise ApiError(409, "send_to", "Send to needs the RulZ AI Tools Suite launcher on this PC. Open the launcher "
+                       "once, then try again.")
+    return svc
+
+
+def send_to_studio(run: Run, hooks: Hooks, name, how) -> dict:
+    """Send to RulZ Studio (docs/send-to-contract.md): the same copy as Copy to ComfyUI (the same settings, the same
+    `exists` question and `how` answers), then a request that names the run's own file and the name ComfyUI lists the
+    copy by. What ComfyUI cannot load as saved, an expert pair and a file that is not on this PC are refused before
+    anything is copied. A failed send after a good copy says so: the file is in ComfyUI either way."""
+    from rulztrainer import comfycopy
+
+    svc = studio_service(hooks)
+    from rulztrainer.sendto import SendToError  # (only where Send to is on: never imported on a vast.ai instance)
+
+    folder, files = _comfy_row(run, hooks, name, how, "Send to RulZ Studio")
+    why = svc.studio_refusal(files, _job_arch(folder))
+    if why is None and len(files) == 1:
+        why = svc.path_problem(files[0])
+    if why is not None:
+        raise ApiError(409, "refused", why)
+    copied = comfyui(run, hooks, name, how)  # (its 409s, `exists` and `comfyui_folder`, are the UI's questions too)
+    src = files[0]
+    try:
+        settings = comfycopy.load_settings(_need(lambda: hooks.comfy_settings_path, "ComfyUI settings")() or "")
+        lora = svc.lora_name(settings["comfy_loras"].strip(), copied["targets"][0])
+        svc.send_lora(src, lora)
+    except SendToError as e:
+        raise ApiError(409, "send_to", f"{Path(copied['targets'][0]).name} was copied to ComfyUI, but it was not sent "
+                       f"to RulZ Studio. {e.text}") from None
+    return {**copied, "sent": True, "lora": lora, "message": svc.asked_text()}
 
 
 # ---------------------------------------------------------------- the queue

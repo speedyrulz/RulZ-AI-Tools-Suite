@@ -65,10 +65,32 @@ describe('the rules against the shared fixture', () => {
 
 describe("the apps' copies", () => {
   it('has the same Python module in every app that sends or receives', async () => {
-    const files = ['apps/RulZ-Image-Preparer/rulz/rulz_sendto.py', 'apps/rulz-image-crawler/crawler_app/rulz_sendto.py']
+    const files = [
+      'apps/RulZ-Image-Preparer/rulz/rulz_sendto.py',
+      'apps/rulz-image-crawler/crawler_app/rulz_sendto.py',
+      'apps/RulZ-Image-Organizer/rulz/rulz_sendto.py',
+      'apps/Rulz-Training-Captioner/captioner/rulz_sendto.py',
+      'apps/RulzTrainer/rulztrainer/rulz_sendto.py'
+    ]
     const [first, ...rest] = await Promise.all(files.map(async (f) => (await readFile(join(__dirname, '..', f), 'utf8')).replace(/\r\n/g, '\n')))
     expect(first.length).toBeGreaterThan(500)
     for (const other of rest) expect(other).toBe(first)
+  })
+
+  it('says in every receiving app what the catalog says', async () => {
+    // Where the file is in the repository (RulZ Studio's is put into resources by its installer).
+    const files: Record<string, string> = {
+      'image-preparer': 'apps/RulZ-Image-Preparer/rulz-receive.json',
+      'training-captioner': 'apps/Rulz-Training-Captioner/rulz-receive.json',
+      'rulz-trainer': 'apps/RulzTrainer/rulz-receive.json',
+      'rulz-studio': 'apps/rulz-studio/build/rulz-receive.json'
+    }
+    const receivers = CATALOG.filter((a) => a.receives)
+    expect(receivers.map((a) => a.id).sort()).toEqual(Object.keys(files).sort())
+    for (const a of receivers) {
+      const said = JSON.parse(await readFile(join(__dirname, '..', files[a.id]), 'utf8')) as unknown
+      expect(said, a.id).toEqual({ version: 1, kinds: a.receives?.kinds })
+    }
   })
 })
 

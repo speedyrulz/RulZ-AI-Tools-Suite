@@ -2303,6 +2303,11 @@ def job_cpu_percent(now: float | None = None) -> float | None:
 
 
 VAST_INSTANCE = machine.vast_instance()  # None unless this is a vast.ai instance
+# Send to (docs/send-to-contract.md): the rulztrainer.sendto.SendTo of this WebUI process, made by the __main__ block on a
+# Windows PC (never on a vast.ai instance or Linux, where nothing of it is imported), else None. Folders other RulZ apps
+# hand over wait in its inbox; a LoRA goes to RulZ Studio through it. Tests set it to a service of their own.
+SENDTO = None
+_page_local = False  # the page being built is open on this PC (set by build_page: Send to is offered to such a page only)
 
 
 def set_progress(text: str, frac=None) -> None:
@@ -6726,6 +6731,13 @@ class JobFiles:
                     .tooltip("Copy the picked LoRA into your ComfyUI models/loras folder")
                 self.comfy_gear = ui.button(icon="settings", on_click=self.open_comfy_settings, color=None) \
                     .props("flat dense round").tooltip("ComfyUI LoRA folder")
+            self.studio = None
+            if SENDTO is not None and _page_local:  # Send to RulZ Studio: a page on this PC only, and a launcher to ask
+                self.studio = ui.button("Send to RulZ Studio", icon="send", on_click=self.send_to_studio, color=None) \
+                    .props("flat no-caps").classes("rz-file-btn") \
+                    .tooltip("Copy the picked LoRA into ComfyUI as Copy to ComfyUI does, then ask the launcher to open "
+                             "it in RulZ Studio")
+                self.studio.visible = SENDTO.can_send()
             self.all = ui.button("All LoRAs (.zip)", icon="folder_zip", on_click=lambda: self.download_zip("loras"),
                                  color=None).props("flat no-caps").classes("rz-file-btn") \
                 .tooltip("Every LoRA file in the job folder in one archive")
@@ -6752,6 +6764,8 @@ class JobFiles:
     def show(self, job_dir) -> None:
         """List the files of this job folder (None: no run); cheap to call on every poll."""
         self.job_dir = Path(job_dir) if job_dir else None
+        if getattr(self, "studio", None) is not None:  # (the launcher may be set up, or removed, while the page is open)
+            self.studio.visible = SENDTO is not None and SENDTO.can_send()
         loras = job_loras(self.job_dir)
         has_logs = bool(self.job_dir and (self.job_dir / "status.json").is_file())
         images = {kind: len(job_images(self.job_dir, kind)) if has_logs else 0 for kind in JOB_IMAGE_KINDS}
@@ -6764,7 +6778,7 @@ class JobFiles:
         options = {r["key"]: r["label"] for r in rows}
         self.pick.set_options(options, value=self.pick.value if self.pick.value in options else
                               (next(iter(options)) if options else None))
-        for btn in (self.one, self.all, self.comfy_copy):
+        for btn in (self.one, self.all, self.comfy_copy, getattr(self, "studio", None)):
             if btn is not None:
                 btn.enabled = bool(loras)
         self.logs.enabled = has_logs
@@ -6805,7 +6819,9 @@ class JobFiles:
         except Exception:
             return ""
 
-    async def copy_to_comfy(self):
+    async def copy_to_comfy(self, after=None):
+        """Copy the picked LoRA into ComfyUI. `after(target)`, when given (Send to RulZ Studio), is awaited once the
+        copy is there: copied, or already there as the same file."""
         from rulztrainer import comfycopy
 
         files = self.picked_files()
@@ -6826,12 +6842,14 @@ class JobFiles:
             try:
                 result = await run.io_bound(comfycopy.copy_lora, src, target)
             except FileExistsError:
-                self.ask_replace(src, target, arch)
+                self.ask_replace(src, target, arch, after)
                 return
             except OSError as e:
                 ui.notify(f"Could not copy {src.name}: {e}", type="negative")
                 return
             self.report_copy(result, target, arch)
+            if after is not None:
+                await after(target)
             return
         try:
             differ, same = await run.io_bound(pair_conflicts, pairs)
@@ -6889,16 +6907,16 @@ class JobFiles:
         if note:
             ui.notify(note, type="info")
 
-    def ask_replace(self, src: Path, target: Path, arch: str) -> None:
+    def ask_replace(self, src: Path, target: Path, arch: str, after=None) -> None:
         with ui.dialog() as dlg, ui.card().classes("w-[28rem] max-w-full gap-3"):
             ui.label("A different file is already there").classes("rz-setting-title")
             hint(f"{target.name} in {target.parent} has other contents than the LoRA you picked. Replace it, keep "
                  "both (the new copy gets a number), or cancel.")
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
-                ui.button("Keep both", on_click=lambda: self.finish_copy(dlg, src, target, arch, "both")) \
+                ui.button("Keep both", on_click=lambda: self.finish_copy(dlg, src, target, arch, "both", after)) \
                     .props("flat no-caps")
-                ui.button("Replace", on_click=lambda: self.finish_copy(dlg, src, target, arch, "replace")) \
+                ui.button("Replace", on_click=lambda: self.finish_copy(dlg, src, target, arch, "replace", after)) \
                     .props("flat no-caps")
         dlg.open()
 
@@ -6951,8 +6969,9 @@ class JobFiles:
                 return
         self.report_copy_many(results, arch)
 
-    async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str):
-        """Keep both or Replace (awaited by the click handler, so its notices reach this page)."""
+    async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str, after=None):
+        """Keep both or Replace (awaited by the click handler, so its notices reach this page). `after(target)`: as in
+        copy_to_comfy; a Keep both gives it the copy's own new name."""
         from rulztrainer import comfycopy
 
         dlg.close()
@@ -6964,6 +6983,52 @@ class JobFiles:
             ui.notify(f"Could not copy {src.name}: {e}", type="negative")
             return
         self.report_copy(result, target, arch)
+        if after is not None:
+            await after(target)
+
+    # ---- Send to RulZ Studio (docs/send-to-contract.md): the copy above, then a request for the launcher
+
+    def studio_problem(self, files: list[Path]) -> str | None:
+        """Why the picked LoRA cannot go to RulZ Studio (what ComfyUI cannot load as saved, an expert pair, a folder the
+        contract cannot name), with what to do instead; None when it can. Reads the file's header: off the event loop."""
+        why = SENDTO.studio_refusal(files, self.job_family())
+        return why if why is not None or len(files) != 1 else SENDTO.path_problem(files[0])
+
+    async def send_to_studio(self):
+        """Send to RulZ Studio: refuse what cannot go, run Copy to ComfyUI (the same settings, replace question and
+        notices), and when the copy is there ask the launcher to open it in Studio."""
+        files = self.picked_files()
+        if SENDTO is None or self.job_dir is None or not files:
+            return
+        if not SENDTO.can_send():
+            ui.notify("Send to needs the RulZ AI Tools Suite launcher on this PC. Open the launcher once, then try again.",
+                      type="warning")
+            return
+        why = await run.io_bound(self.studio_problem, files)
+        if why:
+            ui.notify(why, type="warning", multi_line=True)
+            return
+        src = files[0]
+
+        async def send(target: Path) -> None:
+            await self.send_copied(src, target)
+
+        await self.copy_to_comfy(after=send)
+
+    async def send_copied(self, src: Path, target: Path) -> None:
+        """The copy at `target` is in ComfyUI: ask the launcher to open it in RulZ Studio, by the name ComfyUI lists."""
+        from rulztrainer import comfycopy
+        from rulztrainer.sendto import SendToError
+
+        try:
+            folder = comfycopy.load_settings(self.comfy_settings_path())["comfy_loras"].strip()
+            lora = SENDTO.lora_name(folder, target)
+            await run.io_bound(SENDTO.send_lora, src, lora)
+        except SendToError as e:
+            ui.notify(f"{target.name} was copied to ComfyUI, but it was not sent to RulZ Studio. {e.text}",
+                      type="negative", multi_line=True)
+            return
+        ui.notify(SENDTO.asked_text(), type="positive")
 
     def open_comfy_settings(self):
         from rulztrainer import comfycopy
@@ -14853,6 +14918,58 @@ async def _save_folder_flow(kind: str, held: list, *, noun: str, current, defaul
     after()
 
 
+def build_sent_folders(use, interval: float = 2.0):
+    """The classic page's "Folder sent from <app>" lines (Send to, docs/send-to-contract.md): a folder another RulZ app
+    handed over through the launcher waits in SENDTO's inbox, and each page on this PC shows it with Use as dataset and
+    Dismiss until someone answers, also while a training runs. The first answer counts for every tab and both UIs: the
+    entry leaves the inbox, so the other pages drop the line at their next look (every `interval` seconds, and when this
+    page is built). Nothing in the form changes before a click. `use(path)`: async, adds the folder to the datasets
+    ticked on the Train tab and returns (ok, the text to show); on a refusal the entry stays, to be dismissed."""
+    from rulztrainer import sendto as rz_sendto
+
+    box = ui.column().classes("rz-page gap-2 w-full")
+    shown = {"version": None}
+
+    def refresh() -> None:
+        if SENDTO is None or shown["version"] == SENDTO.version:
+            return
+        shown["version"] = SENDTO.version
+        box.clear()
+        with box:
+            for entry in SENDTO.entries(True):
+                with ui.row().classes("rz-banner info items-center gap-3 w-full"):
+                    ui.label(rz_sendto.banner_text(entry)).classes("flex-1 rz-sent-line")
+                    if entry["path"]:
+                        ui.button("Use as dataset", icon="add", color=None,
+                                  on_click=lambda _=None, i=entry["id"]: answer(i, True)) \
+                            .props("outline dense no-caps")
+                    ui.button("Dismiss", color=None, on_click=lambda _=None, i=entry["id"]: answer(i, False)) \
+                        .props("flat dense no-caps")
+
+    async def answer(entry_id: str, accept: bool) -> None:
+        if not accept:
+            SENDTO.dismiss(entry_id)  # (gone already: another tab was first, and the line goes at the refresh)
+            refresh()
+            return
+        entry = SENDTO.claim(entry_id)  # the first answer wins, whichever tab or UI it comes from
+        if entry is None:
+            ui.notify(rz_sendto.ALREADY_ANSWERED, type="info")
+            refresh()
+            return
+        try:
+            ok, text = await use(entry["path"])
+        except Exception as e:  # noqa: BLE001  (the entry comes back, so the folder is not lost)
+            ok, text = False, f"The folder could not be added: {e}"
+        if not ok:
+            SENDTO.restore(entry)
+        ui.notify(text, type="positive" if ok else "warning", multi_line=True)
+        refresh()
+
+    refresh()
+    ui.timer(interval, while_connected(refresh))
+    return box
+
+
 def save_move_banner(kind: str, noun: str, journal, resume, cancel, after):
     """A banner with Resume / Cancel for a move that was cut off. Returns update(): shows it while the journal says
     so. journal() -> the leftover journal dict or None; resume() / cancel() run off the page's thread."""
@@ -21621,8 +21738,9 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
 
 
 def build_page(local: bool = True):
-    global _native_dialogs
+    global _native_dialogs, _page_local
     _native_dialogs = HAS_DISPLAY and local  # read while the widgets are built below
+    _page_local = local  # (the same: JobFiles offers Send to RulZ Studio to a page on this PC only)
     d = TrainConfig()
     gpus = _gpus()
     f = Form()
@@ -21790,6 +21908,13 @@ def build_page(local: bool = True):
 
     run_strip.on("click", lambda: goto("Monitor"))
     machine_chip.on("click", lambda: goto("Monitor"))
+
+    sent_hooks: dict = {}  # "use": the Train tab's way to take in a folder another RulZ app sent (set when it is built)
+    if SENDTO is not None and local:  # Send to: shown to a page on this PC only
+        async def use_sent_folder(path: str):
+            return await sent_hooks["use"](path)
+
+        build_sent_folders(use_sent_folder)
 
     with ui.tab_panels(tabs, value=tab_monitor if job_running else tab_wizard).classes("w-full rz-panels") \
             .props("keep-alive"):
@@ -22514,6 +22639,21 @@ def build_page(local: bool = True):
                                     return
                                 w["datasets"].selected = [*w["datasets"].selected, rel]
                                 await refresh_datasets()
+
+                        async def use_sent_folder(path: str):
+                            """Use as dataset (Send to): the folder joins the list as Add a folder does, is ADDED to the
+                            datasets ticked here (the others stay ticked, no other setting changes), and the Train tab
+                            comes up. A refusal (the datasets folder itself) is the app's own text."""
+                            ok, why, rel = await run.io_bound(add_picked_dataset_folder, path)
+                            if not ok:
+                                return False, why
+                            if not any(_same_path(p, rel) for p in w["datasets"].selected):
+                                w["datasets"].selected = [*w["datasets"].selected, rel]
+                            await refresh_datasets()
+                            goto("Train")
+                            return True, SENDTO.added_text(rel)
+
+                        sent_hooks["use"] = use_sent_folder
 
                         async def hf_added(paths):
                             if paths:
@@ -28386,6 +28526,7 @@ def new_ui_hooks():
                        if vastui is not None and VAST_INSTANCE is None else None),
                  send=(_sendroutes.from_services(vastui.SERVICES, vastui.WATCH, __version__, warnings=start_warnings)
                        if vastui is not None and VAST_INSTANCE is None else None),
+                 sendto=SENDTO,  # Send to (docs/send-to-contract.md): None unless this is the Windows PC's WebUI
                  # ---- phase 4 release 4d (Compare extras: the classic Compare settings, Experiments, seed soup)
                  record_config=lambda rec, runs: record_config(rec, runs),
                  compare_table=lambda runs: compare_table(runs),
@@ -28436,6 +28577,14 @@ if __name__ in {"__main__", "__mp_main__"}:
 
     app.on_startup(lambda: threading.Thread(target=queue_loop, name="rulz-queue", daemon=True).start())
     app.on_startup(sweep_download_tmp)  # downloads left by clients that went away mid-send
+    if VAST_INSTANCE is None and sys.platform == "win32":
+        # Send to: one poller for the whole server (not one per page) looks in the launcher's inbox every 2 s, in a
+        # thread of its own, and ends with the server. Where there is no launcher folder it finds nothing, quietly.
+        from rulztrainer.sendto import SendTo
+
+        SENDTO = SendTo()
+        app.on_startup(SENDTO.start)
+        app.on_shutdown(SENDTO.stop)
     # the memory plan's first count builds a model on the meta device, which spends seconds setting torch's meta
     # kernels up once: done here, off the page, so the wizard's first refresh does not stall
     app.on_startup(lambda: threading.Thread(target=adapter_extra_gb, args=(TrainConfig(),), name="rulz-memplan",

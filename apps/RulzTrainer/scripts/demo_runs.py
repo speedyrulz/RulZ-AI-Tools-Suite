@@ -81,6 +81,8 @@ def env_for(root: Path) -> dict:
     return {"RULZ_TRAINER_HOME": str(root / "home"), "RULZ_VAST_HOME": str(root / "vast"),
             "RULZ_VAST_MACHINES_FILE": str(root / "vast" / "vast-machines.json"), "PYTHONUTF8": "1",
             "CUDA_VISIBLE_DEVICES": "-1", "HF_HUB_OFFLINE": "1",  # (4d: a backstop; the hub client is a fake anyway)
+            # set and blank: the demo has no launcher to ask and no inbox to look in (Send to, job notes)
+            "RULZ_SEND_DIR": "", "RULZ_EVENTS_DIR": "",
             **{name: "" for name in KEY_VARIABLES}}
 
 

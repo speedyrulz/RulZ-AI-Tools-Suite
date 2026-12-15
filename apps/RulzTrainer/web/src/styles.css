@@ -178,3 +178,8 @@ button { font: inherit; color: inherit; }
 
 /* the connection ended for good */
 .rz-lost { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin: var(--space-3) var(--space-4) 0; padding: var(--space-2\.5) var(--space-4); border-radius: var(--radius-lg); border: 1px solid var(--danger-border); background: var(--banner-bg); color: var(--banner-text); font: var(--text-ui); }
+/* folders other RulZ apps sent (Send to): a line with Use as dataset and Dismiss, until answered */
+.rz-sentlist { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-3) var(--space-4) 0; }
+.rz-sent { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2\.5) var(--space-4); border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); font: var(--text-ui); }
+.rz-sent__text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .rz-sent { flex-wrap: wrap; } .rz-sent__text { flex-basis: 100%; } }

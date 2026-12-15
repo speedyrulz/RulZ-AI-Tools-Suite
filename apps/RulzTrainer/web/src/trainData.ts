@@ -104,6 +104,12 @@ export interface DatasetsState {
   add: (path: string) => Promise<string | null>
 }
 
+const DATASETS_CHANGED = 'rulz:datasets-changed'
+/** Tell every open dataset list that the server's list changed (Use as dataset added a folder). */
+export function datasetsChanged(): void {
+  window.dispatchEvent(new Event(DATASETS_CHANGED))
+}
+
 export function useDatasets(): DatasetsState {
   // the last list is drawn at once (back from another tab) and read again behind it; a late answer of a page left behind never replaces a newer one
   const [st, setSt] = useState<{ list: DatasetInfo[] | null; unavailable: boolean; loading: boolean }>(() => ({ list: datasetsKept?.list ?? null, unavailable: false, loading: !datasetsKept }))
@@ -120,6 +126,11 @@ export function useDatasets(): DatasetsState {
       .catch(() => { if (n === seq.current) setSt((s) => ({ list: s.list, unavailable: true, loading: false })) })
   }, [])
   useEffect(() => load(), [load])
+  // a folder was added from elsewhere in the app (a folder another RulZ app sent): the list is read again
+  useEffect(() => {
+    window.addEventListener(DATASETS_CHANGED, load)
+    return () => window.removeEventListener(DATASETS_CHANGED, load)
+  }, [load])
   const add = useCallback(async (path: string): Promise<string | null> => {
     try {
       await sendJson('POST', '/api/v1/train/datasets', { path })
