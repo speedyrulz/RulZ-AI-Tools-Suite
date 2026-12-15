@@ -43,7 +43,6 @@ class VideoInfo:
     container: str = ""
     has_audio: bool = False
     audio_codec: str = ""
-    audio_start_time: float | None = None   # first pts of the audio in seconds (None: not known)
     rotation: int = 0              # clockwise degrees the source asks players to apply
     has_b_frames: int = 0          # decoder reorder delay (frames); 0 = no B-frames
     rate: str = ""                 # exact frame rate as ffprobe gives it, e.g. "30000/1001"
@@ -127,8 +126,6 @@ def probe_streams(path: str) -> VideoInfo:
         elif s.get("codec_type") == "audio" and not info.has_audio:
             info.has_audio = True
             info.audio_codec = s.get("codec_name", "")
-            if s.get("start_time") not in (None, "", "N/A"):
-                info.audio_start_time = float(s["start_time"])
     if vstream is None:
         raise ValueError("No video stream found")
 
