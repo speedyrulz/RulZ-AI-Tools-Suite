@@ -3,13 +3,14 @@
 id: minimax_h3
 name: MiniMax H3 (video + audio)
 kind: video
-updated: 2026-12-12
+updated: 2026-12-14
 summary: >-
   H3 is CFG-distilled: plain flow-match training slowly erases the distillation (washed colour, clipped highlights,
   broken motion and audio), so keep the training adapter on, train only blocks 20-49 on stills, and save often because
   the best checkpoint comes early and then erodes. A person is best taught from 20-70 varied still photos with close-ups
   (images beat video-only for likeness); clips and voice are separate, harder jobs, and RulZ AI Trainer trains the
-  video only (the audio is silent and never in the loss). Rank 16 at 1e-4 is the best-supported start; the optimizer
+  video only (the audio is silent and never in the loss). If you add clips, start at 73 frames (about 3 s) and 512 px
+  beside 1024 px stills. Rank 16 at 1e-4 is the best-supported start; the optimizer
   and the training guard (adapter vs contrastive-guidance loss) are disputed.
 model_preset: MiniMax-H3-FL2VA
 model_path: MiniMaxAI/MiniMax-H3
@@ -44,6 +45,15 @@ facts:
   - text: "Clips: 24 fps, frame counts of 17n+5 (RulZ AI Trainer snaps to them). 25 fps data gives fast uncanny motion; trim clips to the exact length instead of letting a tool cut them mid-word. Above 512 px video is low value; add 1024 stills for detail."
     confidence: CONF
     sources: [bano_h3_clips_2026_09, bano_h3_adapters_2026_08]
+  - text: "Clip resolution: 256 px clips beside 1024 px stills is the most common mix (two regular users; one says 512 takes about 3 times as long and adds the stills because 256 loses detail). 384 to 512 can look better: one user got much better results from 512 clips than from 256 clips alone (and good ones from 256 clips plus 1024 stills), another advises 512 at most and found 384 better than 256. 200 clips at 512 px gave one user the style but no likeness at all, and the advice there was about 5 clips at 384 px plus 15 stills at 1024 px: stills teach the face, clips the movement. Community reports, no controlled comparison, not measured in RulZ AI Trainer."
+    confidence: DISP
+    sources: [h3_clip_size_2026_12]
+  - text: "Clip length: the valid frame counts up to about 5 seconds are 22, 39, 56, 73, 90, 107 and 124 (17n+5). Users mostly train clips of about 3 to 5 seconds (73 to 124 frames at 24 fps); two used 73 frames. One user's results improved a lot after cutting the maximum from 124 to 75 frames, but the dataset, resolution and captions changed in the same step. Another calls 107 frames the practical limit at 512 px and ran out of memory at times at 124. Community reports, not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [h3_clip_size_2026_12]
+  - text: "In RulZ AI Trainer each video file is one clip that starts at the file's first frame (train_video_mode fps). A file longer than train_frames loses the rest, so cut it to start at the good part; a file shorter than train_frames is stretched over them and trains as slow motion, so make every clip at least that long (73 frames = 3.04 s at 24 fps)."
+    confidence: DOC
+    sources: [doc_trainer_clips_2026_12]
   - text: "RulZ AI Trainer trains clips against a SILENT audio track (the audio rows are a cached zero-waveform latent and never in the loss). Voice and sound cannot be trained or judged here; musubi-tuner's docs advise captions that state the silence for stills."
     confidence: DOC
     sources: [doc_trainer_3_28]
@@ -256,11 +266,11 @@ adjust:
     when: {videos_min: 1}
     set:
       lora_blocks: {value: all, why: "The restriction to blocks 20-49 protects motion when training on stills only; clips teach motion themselves.", confidence: GUESS, sources: [bano_h3_blocks_2026_09, doc_trainer_3_28]}
-      train_frames: {value: 39, why: "39 frames (17n+5, about 1.6 s at 24 fps) is the clip length that was run and checked in RulZ AI Trainer.", confidence: MEAS, sources: [meas_h3_clips_2026_11]}
-      video_resolution: {value: 512, why: "Above 512 px video is low value and a clip costs many stills; add 1024 stills for detail.", confidence: REP, sources: [bano_h3_clips_2026_09, meas_h3_clips_2026_11]}
+      train_frames: {value: 73, why: "73 frames (17n+5, about 3 s at 24 fps) is the short end of the 3 to 5 second clips users train. RulZ AI Trainer itself has only run 39 frames (1.6 s) at 512 px, so 73 is untested here.", confidence: REP, sources: [h3_clip_size_2026_12, meas_h3_clips_2026_11]}
+      video_resolution: {value: 512, why: "512 is the top of what users recommend: above it video is low value and a clip costs many stills. 256 to 384 trains faster and also works when 1024 px stills carry the detail (disputed).", confidence: DISP, sources: [bano_h3_clips_2026_09, h3_clip_size_2026_12, meas_h3_clips_2026_11]}
       probe_frames: {value: 22, why: "22 frames was run for clip probes (middle frame scored).", confidence: MEAS, sources: [meas_h3_clips_2026_11]}
-      sample_frames: {value: 39, why: "Clip samples at the training length were run.", confidence: MEAS, sources: [meas_h3_clips_2026_11]}
-    note: "Clips are trained without audio (silent) and the face crops, region weights and probes act on the stills of a mixed set only. Keep a few stills in the set. Trim clips to exactly 24 fps and the right length."
+      sample_frames: {value: 39, why: "39-frame clip samples were run; shorter than the 73 training frames, which keeps previews affordable.", confidence: MEAS, sources: [meas_h3_clips_2026_11]}
+    note: "Clips are trained without audio (silent) and the face crops, region weights and probes act on the stills of a mixed set only. Keep stills in the set, with close-ups, at 1024 px: they teach the face. Cut clips to 24 fps, starting at the good part and at least 73 frames (3.04 s) long: a shorter one is stretched into slow motion. Out of memory: lower video_resolution to 384 before cutting train_frames to 39. Only need the face and build? Stills alone may be enough."
   - id: ref2va
     when: {variant: ref2va}
     set:
@@ -279,8 +289,9 @@ adjust:
   - id: clips_low_vram
     when: {videos_min: 1, vram_max_gb: 24}
     set:
-      train_frames: {value: 22, why: "A 39-frame clip needed 27.6 GB on a 32 GB card even with 7 blocks kept; 22 frames (17+5) is the shortest clip that has motion.", confidence: GUESS, sources: [meas_h3_clips_2026_11]}
-      video_resolution: {value: 384, why: "A clip costs many stills; 384 px was the low-resolution video stage some users used.", confidence: REP, sources: [bano_h3_mix_2026_09]}
+      train_frames: {value: 39, why: "39 frames (1.6 s) at 384 px is a little over half the video tokens of the 39-frame, 512 px run measured on a 32 GB card (27.6 GB there). Not tested on 24 GB.", confidence: GUESS, sources: [meas_h3_clips_2026_11]}
+      video_resolution: {value: 384, why: "A clip costs many stills; 384 px was the low-resolution video stage some users used, and one found it better than 256.", confidence: REP, sources: [bano_h3_mix_2026_09, h3_clip_size_2026_12]}
+    note: "24 GB or less: 39 frames at 384 px, so clips need only 39 frames (1.6 s). Still out of memory: video_resolution 256, then train_frames 22 (0.9 s)."
 evaluate:
   strength: "1.0 (0.7-1.2). A LoRA trained with a guidance loss looks over-applied at 1.0, so try 0.7-0.85; at weight 1.0 one ref2va character leaned toward the camera."
   sampler: "ComfyUI H3 pipeline; Euler with the beta scheduler gave better skin than res_multistep (a 20-step Euler beta57 was used for a sound-trained style LoRA). Turn EasyCache off: it chops the schedule tail and looks like a failed LoRA. Render at 0.5 MP and upscale (SeedVR2) for more coherent motion and likeness, or at the 1 MP canvas."
@@ -626,6 +637,20 @@ sources:
     people: null
     url: null
     note: "400-step clip run and 100-step clip probes; stills runs on the H3 family used AdamW at 1e-4; block swap, real footage and ComfyUI loading were not tested."
+  h3_clip_size_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3 and banodoco Discord #minimax_h3_training"
+    date: "2026-12"
+    people: 10
+    url: null
+    note: "Clips at 256 px with 1024 px stills (two users), 384 to 512 preferred by two others, 320 px and 73 frames for motion by one; 200 clips at 512 px without likeness; maximum length cut from 124 to 75 frames by one; 124 frames near the memory limit at 512 px for one. Reports from 2026-08 to 2026-12."
+  doc_trainer_clips_2026_12:
+    kind: official
+    where: "RulZ AI Trainer config.py and clips.py"
+    date: "2026-12"
+    people: null
+    url: null
+    note: "train_frames snaps to 17n+5 on H3; fps mode reads real time from the clip's start and spreads a video that is too short over the frame count."
   h3_steps_2026_12:
     kind: community
     where: "AI Toolkit Discord #minimax_h3"
