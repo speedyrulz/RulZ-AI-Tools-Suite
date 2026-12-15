@@ -12,7 +12,9 @@ so each scene can be marked or listed with one key. A
 silence around the playhead while you place In and Out. The
 [Distortion repair](#distortion-repair) window brings the lens, perspective and
 horizon corrections of RulZ Image Distortion Repair to every clip and frame you
-export.
+export. Recordings joined into one .ts, .m2ts, .mpg or .vob file (their clock
+jumps at the join) are found when the video opens, and the app offers a fixed
+copy (stream copy into MKV, next to the original) with one continuous clock.
 
 | Dark | Light |
 | --- | --- |
@@ -619,6 +621,8 @@ clips exported before this fix, this repairs one without touching the video:
 - `simplecut/timeline.py` — timeline widget (marks, fixed-length box)
 - `simplecut/cropview.py` — video preview with interactive crop box
 - `simplecut/export.py` — ffmpeg command builder + async job
+- `simplecut/joins.py` — joined recordings: finding the parts of a file and the
+  copy with one continuous clock
 - `simplecut/scenes.py` — scene-cut detection: the scan, picking cuts, storage
 - `simplecut/waveform.py` — the sound waveform: reading the envelope, its
   storage and the strip under the timeline
