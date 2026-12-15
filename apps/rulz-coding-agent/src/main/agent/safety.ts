@@ -288,8 +288,11 @@ function shellStatements(text: string): string[] {
 function splitCommand(command: string): { statements: Statement[]; names: string } {
   const shell: string[] = []
   const code: string[] = []
-  if (PIPED_CODE.test(command)) code.push(command)
-  else {
+  if (PIPED_CODE.test(command)) {
+    // What comes before the pipe can be a PowerShell delete of its own, so it is read both ways.
+    code.push(command)
+    shell.push(command)
+  } else {
     let at = 0
     const head = new RegExp(ONE_LINER.source, ONE_LINER.flags)
     for (let m = head.exec(command); m; m = head.exec(command)) {
@@ -450,14 +453,16 @@ const SETS_LOCATION = /\$\{?(?:\w+:)?(?:pwd|psscriptroot)\}?\s*[-+]?=(?!=)|\$psd
 /**
  * For a command that deletes: whether a statement that deletes takes the drive or a parent folder
  * straight from the current folder ('above'), or the command may work such a place out on the way ('unclear').
+ * `exact` is false when the split into statements can be wrong, so a target only looks written out.
  */
-function pathCut(command: string, deleting: Statement[], names: string): 'above' | 'unclear' | null {
+function pathCut(command: string, deleting: Statement[], names: string, exact: boolean): 'above' | 'unclear' | null {
   const top = topInCode(names)
   for (const s of deleting) {
     const text = withPlainLocation(s.text)
     if (ABOVE_HERE.some((re) => re.test(text)) || (s.code && top.test(text))) return 'above'
   }
-  if (!MOVES_LOCATION.test(command) && !SETS_LOCATION.test(command) && deleting.every((s) => !s.code && WRITTEN_OUT.test(s.text))) return null
+  // `\"` in the delete itself is an escaped quote in bash (`rm "x\";$(...)"`), so its text may go on after the split.
+  if (exact && !MOVES_LOCATION.test(command) && !SETS_LOCATION.test(command) && deleting.every((s) => !s.code && WRITTEN_OUT.test(s.text) && !s.text.includes('\\"'))) return null
   const text = withPlainLocation(command)
   const unclear =
     (LOCATION_ANYWHERE.test(text) && CUT_ANYWHERE.test(text)) || MAYBE_ABOVE.test(text) || ABOVE_HERE.some((re) => re.test(text)) || (deleting.some((s) => s.code) && top.test(text))
@@ -606,7 +611,9 @@ export function classifyCommand(command: string, root: string): CommandVerdict {
   if (deletes && outside.length && !parentOfFile) {
     return { verdict: 'refuse', reason: `It would delete something outside the project folder (${outside[0]}).` }
   }
-  const cut = deletes ? pathCut(text, deleting, split.names) : null
+  // An escaped quote (`"x`";$(...)"`) loses its escape in normalizeCommand, so the split may cut a text in two; a decoded script may hold one too.
+  const exact = !/[`^]["'\u2018-\u201f]/.test(command) && text === normalizeCommand(command)
+  const cut = deletes ? pathCut(text, deleting, split.names, exact) : null
   if (cut === 'above') {
     return { verdict: 'refuse', reason: 'It would delete something outside the project folder (the drive, your user folder or a parent folder, worked out while it runs).' }
   }

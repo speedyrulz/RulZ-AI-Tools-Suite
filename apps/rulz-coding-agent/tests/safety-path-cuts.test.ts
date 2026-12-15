@@ -473,3 +473,16 @@ describe('found by the last review', () => {
     expect(verdict(called)).toMatchObject({ verdict: 'ask', kind: 'delete' })
   })
 })
+
+describe('found by the security check of the commit', () => {
+  it('is not misled by an escaped quote inside a target', () => {
+    alwaysAsked('Remove-Item "x`";$($pwd.Path.Substring(0,3))" -Recurse')
+    for (const cmd of [raw`rm -rf "x\";$(echo ${'$'}{PWD:0:3})"`]) alwaysAsked(cmd)
+  })
+  it('sees a PowerShell delete in front of code piped into Python or Node', () => {
+    for (const cmd of [`(Get-Item C:\\).Delete($true); 'print(1)' | python -`, `(Get-Item .).Parent.Delete($true); 'print(1)' | node`])
+      expect(verdict(cmd), cmd).toMatchObject({ verdict: 'refuse' })
+    expect(verdict(`(Get-Item dist).Delete($true); 'print(1)' | python -`)).toMatchObject({ verdict: 'ask', kind: 'delete' })
+    expect(verdict(`'import json; print(json.dumps({}))' | python -`)).toEqual({ verdict: 'ok' })
+  })
+})
