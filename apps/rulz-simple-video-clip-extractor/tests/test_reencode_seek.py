@@ -16,7 +16,7 @@ import pytest
 from test_core import APP  # noqa: F401  (sets up Qt, the settings file and sys.path)
 from test_open_gop_cuts import KINDS, Source, _ffmpeg, _read, frames, hashes  # noqa: E402
 
-from simplecut import export  # noqa: E402
+from simplecut import export, probe as probemod  # noqa: E402
 from simplecut.export import (ExportSettings, build_command, build_frames_command,  # noqa: E402
                               build_piped_commands, frames_filters, frames_settings, reencode_input)
 from simplecut.probe import VideoInfo, have_ffmpeg, probe, probe_streams, scan_keyframes  # noqa: E402
@@ -272,12 +272,12 @@ def pitch(path, at):
 RISE = "aevalsrc='0.5*sin(2*PI*(1000*t+500*t*t))':s=48000"       # (the pitch rises by 1000 Hz a second)
 
 
-@pytest.mark.parametrize("ext,audio", [("ts", "copy"), ("ts", "aac"), ("flv", "copy"), ("flv", "aac"), ("mpg", "aac")])
+@pytest.mark.parametrize("ext,audio", [("ts", "copy"), ("ts", "aac"), ("flv", "copy"), ("flv", "aac"), ("mpg", "aac"), ("vob", "copy")])
 def test_the_sound_is_the_one_heard_at_that_moment(tmp_path, ext, audio):
     """The sound's own pitch tells which moment it is from."""
     path = str(tmp_path / f"rise.{ext}")
-    if ext == "mpg":
-        codecs = ["-c:v", "mpeg2video", "-g", "15", "-bf", "2", "-q:v", "3", "-c:a", "mp2"]
+    if ext in ("mpg", "vob"):
+        codecs = ["-c:v", "mpeg2video", "-g", "15", "-bf", "2", "-q:v", "3", "-c:a", "mp2" if ext == "mpg" else "ac3"]
     else:
         codecs = ["-c:v", "libx264", "-g", "24", "-bf", "3", "-x264-params", "open-gop=1:b-adapt=0:scenecut=0", "-c:a", "aac"]
     _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x96:rate=30:duration=4", "-f", "lavfi", "-i", RISE + ":d=4",
@@ -287,7 +287,9 @@ def test_the_sound_is_the_one_heard_at_that_moment(tmp_path, ext, audio):
         a, b = src.frames[i][0], src.frames[i + 30][0]
         want = pitch(path, a - src.info.fmt_start_time + 0.5)
         out = tmp_path / "o.mkv"
-        run(cpu_encoder(build_command(src.info, a, b, str(out), s), out))
+        cmd = build_command(src.info, a, b, str(out), s)
+        assert cmd[cmd.index("-c:a") + 1] == audio
+        run(cpu_encoder(cmd, out))
         assert hashes(str(out)) == [h for _, h in src.frames[i:i + 30]], i
         assert pitch(out, 0.5) == pytest.approx(want, abs=15), i          # (15 Hz: 15 ms)
         assert pitch(piped_clip(src, a, b, tmp_path / "p.mkv", s), 0.5) == pytest.approx(want, abs=15), i
@@ -302,7 +304,12 @@ def test_an_mp4_clip_starts_at_zero_with_picture_and_sound(source, tmp_path, ext
         b, out = end_of(src, a, 30), tmp_path / f"{label}.mp4"
         cmd = build_command(src.info, a, b, str(out), s)
         i, j = cmd.index("-c:v"), cmd.index("-g") + 2
-        run(cmd[:i] + ["-c:v", "libx264", "-qp", "0", "-bf", "2", "-pix_fmt", "yuv420p"] + cmd[j:])
+        x264 = ["-c:v", "libx264", "-bf", "2", "-pix_fmt", "yuv420p", "-qp"]
+        run(cmd[:i] + [*x264, "18"] + cmd[j:])            # (with B-frames, as NVENC writes; -qp 0 has none)
+        assert probe_streams(str(out)).has_b_frames
+        times = [t for t, _ in frames(str(out))]
+        assert len(times) == len(indices(src, a, b)) and abs(times[0]) < 0.001, label
+        run(cmd[:i] + [*x264, "0"] + cmd[j:])
         r = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time,duration", "-of", "csv=p=0", str(out)])
         got = {x.split(",")[0]: tuple(map(float, x.split(",")[1:3])) for x in r.stdout.decode().split()}
         assert abs(got["video"][0]) < 0.001 and abs(got["audio"][0]) < 0.026, (label, got)
@@ -433,6 +440,19 @@ def test_a_jump_in_the_sound_alone_is_found(tmp_path):
     run(cpu_encoder(build_command(info, info.start_time + 1, info.start_time + 4, str(out), NVENC), out))
     r = run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(out)])
     assert float(r.stdout.decode().split()[-1].strip(",")) > 2.7
+
+
+def test_the_clock_check_knows_a_steady_file(monkeypatch):
+    def steady(*packets):
+        monkeypatch.setattr(probemod, "_run", lambda *a, **k: "\n".join(f"{p},___" for p in packets))
+        return scan_keyframes("x", clock=True)[1].steady_clock
+
+    assert steady("video,0,1.1,1.0", "audio,1,0.9,0.9", "video,0,1.2,1.04", "audio,1,1.3,1.3", "video,0,N/A,N/A")
+    assert steady("video,0,1,1", "audio,1,1,1", "audio,2,50,50", "video,0,2,2")        # a track no export reads
+    assert not steady("video,0,1,1", "video,0,0.8,0.8")                                # back
+    assert not steady("video,0,1,1", "video,0,12,12")                                  # ahead
+    assert not steady("video,0,1,1", "audio,1,1,1", "video,0,1.1,1.1", "audio,1,0.8,0.8")
+    assert not steady("video,0,1,1", "audio,1,13,13", "video,0,1.1,1.1", "audio,1,13.1,13.1")   # far apart
 
 
 def test_the_scan_with_the_clock_check_finds_the_same_keyframes(source):

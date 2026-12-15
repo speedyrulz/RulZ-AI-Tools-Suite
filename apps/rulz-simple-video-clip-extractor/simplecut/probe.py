@@ -224,25 +224,26 @@ def scan_keyframes(path: str, on_start=None, cancelled=None,
 
 def _video_packets(lines: list[str]) -> tuple[list[str], bool]:
     """The first video stream's packets, without their first two fields, of a listing of all packets
-    ("type,stream,pts,dts,flags"); and whether its times and the first sound track's run on steadily."""
+    ("type,stream,pts,dts,flags"); and whether its times and the first sound track's run on steadily,
+    by the limits ffmpeg itself uses: 0.1 s back in a track, 10 s between any two packets."""
     rows = [x.split(",", 2) for x in lines]
     rows = [r for r in rows if len(r) == 3 and r[0] in ("video", "audio") and r[1].isdigit()]
+    first = {kind: min((int(r[1]) for r in rows if r[0] == kind), default=None) for kind in ("video", "audio")}
     steady, video = True, []
-    for kind in ("video", "audio"):
-        first = min((int(r[1]) for r in rows if r[0] == kind), default=None)
-        mine = [r[2] for r in rows if r[0] == kind and int(r[1]) == first]
-        last = None
-        for x in mine:
-            dts = x.split(",")[1]
-            if dts in ("", "N/A"):
-                continue
-            t = float(dts)
-            # (the limits ffmpeg itself uses to call it a jump: 0.1 s back, 10 s ahead)
-            if last is not None and not last - 0.1 <= t <= last + 10:
-                steady = False
-            last = t
+    last: dict[str, float] = {}      # per track
+    before = None                    # the packet before, of either
+    for kind, stream, rest in rows:
+        if int(stream) != first[kind]:
+            continue
         if kind == "video":
-            video = mine
+            video.append(rest)
+        dts = rest.split(",")[1]
+        if dts in ("", "N/A"):
+            continue
+        t = float(dts)
+        if before is not None and (abs(t - before) > 10 or t < last.get(kind, t) - 0.1):
+            steady = False
+        last[kind] = before = t
     return video, steady
 
 
