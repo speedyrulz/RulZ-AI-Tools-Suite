@@ -131,6 +131,21 @@ LOG = logging.getLogger("rulz_fleet")
 STATE_READ_TRIES = 10  # reads of state.json (50 ms apart) before it counts as damaged: Windows refuses a read mid-replace
 
 
+def state_shape_ok(data: dict) -> bool:
+    """Whether the parts _read fills in have the types it expects (a hand edit or a damaged write can leave
+    {"queue": null}: that is a damaged file too, not something to crash on)."""
+    kinds = {"instances": dict, "ignored": list, "queue": dict, "watches": list, "settings": dict, "readers": dict}
+    if any(name in data and not isinstance(data[name], kind) for name, kind in kinds.items()):
+        return False
+    queue = data.get("queue") or {}
+    if any(name in queue and not isinstance(queue[name], list) for name in ("waiting", "active", "recent")):
+        return False
+    settings = data.get("settings") or {}
+    if "download" in settings and not isinstance(settings["download"], dict):
+        return False
+    return not ("seq" in data and (not isinstance(data["seq"], int) or isinstance(data["seq"], bool)))
+
+
 WINDOWS = os.name == "nt"
 
 
@@ -651,7 +666,7 @@ class Fleet:
         key = (st.st_mtime_ns, st.st_size)
         if self._pull_cache and self._pull_cache[0] == key:
             return self._pull_cache[1]
-        data = self._read_json(self.state_file, {})
+        data = self._settings_state()
         settings = data.get("settings") if isinstance(data, dict) else None
         found = {k: settings.get(k) for k in ("pulls_dir", "pulls_roots", "move")} if isinstance(settings, dict) else {}
         if time.time() - st.st_mtime > 2:
@@ -725,12 +740,20 @@ class Fleet:
     def _moving(self, fresh: bool = False) -> bool:
         """A live process owns a move journal. fresh: read the state file now (not the cached copy)."""
         if fresh:
-            data = self._read_json(self.state_file, {})
+            data = self._settings_state()
             settings = data.get("settings") if isinstance(data, dict) else None
             move = settings.get("move") if isinstance(settings, dict) else None
         else:
             move = self._pull_settings().get("move")
         return storage.journal_live(move, "downloads")
+
+    def _settings_state(self) -> dict:
+        """The state file as it is, without the lock, for the download-folder settings: state.json.bak (the last
+        good write) when state.json is damaged, so a pull never goes to the default folder instead of the chosen one."""
+        status, data = self._load_state_file(self.state_file)
+        if status == "bad":
+            status, data = self._load_state_file(self.bak_file)
+        return data if status == "ok" and isinstance(data, dict) else {}
 
     # ---------------------------------------------------------------- storage
 
@@ -750,9 +773,9 @@ class Fleet:
                 continue
             try:
                 data = json.loads(raw.decode("utf-8"))
-            except ValueError:  # includes UnicodeDecodeError
+            except (ValueError, RecursionError):  # ValueError includes UnicodeDecodeError; RecursionError: deep nesting
                 return "bad", None
-            return ("ok", data) if isinstance(data, dict) else ("bad", None)
+            return ("ok", data) if isinstance(data, dict) and state_shape_ok(data) else ("bad", None)
         return "bad", None
 
     def _read(self) -> dict:
@@ -803,10 +826,9 @@ class Fleet:
             data = self._read()
             if self.state_problem:  # never write defaults over a state file that exists but could not be read
                 raise StateDamaged(self.state_problem)
-            from_bak = self.state_from_bak
-            yield data
-            if from_bak:  # keep the damaged file (a copy: state.json is never missing) before replacing it
+            if self.state_from_bak:  # keep the damaged file (a copy) before anything acts on the restored state
                 self._keep_damaged_state()
+            yield data
             self._write_json(self.state_file, data)
             try:
                 self._write_json(self.bak_file, data)  # the last good copy
@@ -2924,7 +2946,7 @@ class Fleet:
             if self.ticker is not None:
                 try:
                     self.recover()
-                except StateDamaged:  # let go, so the next hold (once the file is fixed) recovers first
+                except BaseException:  # let go (a damaged state file, say), so the next hold recovers first
                     self.ticker.close()
                     self.ticker = None
                     raise
@@ -3023,7 +3045,7 @@ class Fleet:
                     note = None
                 except (Refused, SystemExit, remote.Unreachable, OSError, ValueError) as e:
                     note = str(e) or type(e).__name__
-                    transient = isinstance(e, (SystemExit, remote.Unreachable, OSError)) or (
+                    transient = isinstance(e, (SystemExit, remote.Unreachable, OSError, StateDamaged)) or (
                         isinstance(e, Refused) and isinstance(e.__cause__, (SystemExit, remote.Unreachable, OSError)))
             def mark(r):
                 if transient:

@@ -271,10 +271,11 @@ def test_b2_stale_staging_folders_of_a_crashed_pull_are_removed(tmp_path):
     dead = 2 ** 22 + 12345
     while storage.pid_alive(dead):
         dead += 1
-    old_pid = dest / f"{remote.PARTIAL_PREFIX}{dead}-aaaa"
-    old_day = dest / f"{remote.PARTIAL_PREFIX}{os.getpid()}-bbbb"
-    fresh = dest / f"{remote.PARTIAL_PREFIX}{os.getpid()}-cccc"
-    for p in (old_pid, old_day, fresh):
+    old_pid = dest / f"{remote.PARTIAL_PREFIX}{dead}-aaaaaaaa"
+    old_day = dest / f"{remote.PARTIAL_PREFIX}{os.getpid()}-bbbbbbbb"
+    fresh = dest / f"{remote.PARTIAL_PREFIX}{os.getpid()}-cccccccc"
+    mine = dest / ".rulz_partial-archive"  # (review) a folder extract did not name is never removed
+    for p in (old_pid, old_day, fresh, mine):
         (p / "job").mkdir(parents=True)
         (p / "job" / "x").write_bytes(b"x")
     long_ago = time.time() - 2 * 24 * 3600
@@ -282,6 +283,7 @@ def test_b2_stale_staging_folders_of_a_crashed_pull_are_removed(tmp_path):
     remote.extract(io.BytesIO(tar_of([("job/a.log", b"a")])), dest)
     assert not old_pid.exists() and not old_day.exists()  # dead pid; a live pid but over a day old
     assert fresh.exists()  # a live pull's folder (fresh, live pid) is left alone
+    assert (mine / "job" / "x").read_bytes() == b"x"
     assert (dest / "job" / "a.log").read_bytes() == b"a"
 
 
@@ -334,3 +336,123 @@ def test_b3_a_fetch_that_returns_nothing_still_counts_everything(tmp_path):
     world.tick()
     result = world.fleet.pull_now(world.fleet.find_run("a")["key"], ["best", "loras"])
     assert result["fetched"] == 2
+
+
+# ---------------------------------------------------------------- review fixes (Codex, 2026-12-14)
+
+
+@pytest.mark.parametrize("bad", [b'{"queue": null}', b'{"queue": {"waiting": 3}}', b'{"settings": []}',
+                                 b"[" * 100000 + b"]" * 100000], ids=["null", "list", "settings", "deep"])
+def test_review_a_wrongly_shaped_or_too_deep_state_counts_as_damaged(tmp_path, bad):
+    fleet = new_fleet(tmp_path)
+    with fleet.edit() as st:
+        st["queue"]["waiting"].append({"id": "e1", "job": "keep-me"})
+    fleet.state_file.write_bytes(bad)
+    assert [e["job"] for e in fleet.read()["queue"]["waiting"]] == ["keep-me"]  # from the backup, no crash
+    fleet.bak_file.unlink()
+    with pytest.raises(rulz_fleet.StateDamaged):
+        with fleet.edit():
+            pass
+    assert fleet.state_file.read_bytes() == bad
+
+
+def test_review_the_damaged_file_is_copied_before_the_edit_acts(tmp_path, monkeypatch):
+    fleet = new_fleet(tmp_path)
+    with fleet.edit() as st:
+        st["queue"]["paused"] = True
+    fleet.state_file.write_bytes(b"{")
+    ran = []
+    monkeypatch.setattr(rulz_fleet.shutil, "copy2", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(rulz_fleet.StateDamaged, match="could not be copied"):
+        with fleet.edit():
+            ran.append(1)  # (a dispatch started from here would run with nothing saved)
+    assert ran == [] and fleet.state_file.read_bytes() == b"{"
+
+
+def test_review_download_settings_come_from_the_backup_when_the_state_is_damaged(tmp_path):
+    fleet = new_fleet(tmp_path)
+    chosen = tmp_path / "my downloads"
+    chosen.mkdir()
+    with fleet.edit() as st:
+        st["settings"]["pulls_dir"] = str(chosen)
+    fleet.state_file.write_bytes(b"{")
+    other = new_fleet(tmp_path)  # no cache
+    assert other.pulls == chosen
+
+
+def test_review_hold_lets_go_when_recovery_fails(tmp_path, monkeypatch):
+    fleet = new_fleet(tmp_path)
+
+    def boom():
+        raise RuntimeError("broke")
+
+    monkeypatch.setattr(fleet, "recover", boom)
+    with pytest.raises(RuntimeError):
+        fleet.hold()
+    assert fleet.ticker is None
+
+
+def test_review_any_failure_to_put_a_file_in_place_keeps_the_staged_copy(tmp_path):
+    dest = tmp_path / "d"
+    dest.mkdir()
+    (dest / "job").write_bytes(b"a file where the folder would go")
+    with pytest.raises(OSError, match="rulz_partial"):
+        remote.extract(io.BytesIO(tar_of([("job/a.log", b"new")])), dest)
+    staged = list(dest.glob(".rulz_partial-*/job/a.log"))
+    assert len(staged) == 1 and staged[0].read_bytes() == b"new"
+
+
+def test_review_a_hard_link_copy_keeps_the_time_and_counts_as_a_file(tmp_path):
+    dest = tmp_path / "d"
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        info = tarfile.TarInfo("job/a.png")
+        info.size, info.mtime = 3, 1_600_000_000
+        tar.addfile(info, io.BytesIO(b"png"))
+        link = tarfile.TarInfo("job/b.png")
+        link.type, link.linkname, link.mtime = tarfile.LNKTYPE, "job/a.png", 1_600_000_000
+        tar.addfile(link)
+    files = []
+    remote.extract(io.BytesIO(out.getvalue()), dest, progress=lambda b, f: files.append(f),
+                   allowed=["job/a.png", "job/b.png"])
+    assert int((dest / "job" / "b.png").stat().st_mtime) == 1_600_000_000
+    assert sum(files) == 2
+
+
+def test_review_a_symlink_through_a_folder_link_cannot_lead_outside(tmp_path):
+    dest, outside = tmp_path / "d", tmp_path / "outside"
+    dest.mkdir()
+    outside.mkdir()
+    if _folder_link(dest / "jump", outside) is None:
+        pytest.skip("cannot make a folder link here")
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo("job/evil")
+        info.type, info.linkname = tarfile.SYMTYPE, "../jump/x"
+        tar.addfile(info)
+    with pytest.raises((tarfile.TarError, OSError)):
+        remote.extract(io.BytesIO(out.getvalue()), dest)
+    assert not (dest / "job" / "evil").exists() and not os.path.islink(dest / "job" / "evil")
+
+
+def test_review_a_lora_test_pull_with_a_missing_file_is_not_marked_pulled(tmp_path):
+    import webui
+
+    class RR:
+        def fleet_move_in_progress(self):
+            return None
+
+        def pull_plan(self, files, dest):
+            return files
+
+        def fetch(self, remote_, base, files, dest, progress=None):
+            return files[1:]
+
+    pulls = tmp_path / "pulls"
+    dest = pulls / "7" / "_tests" / "t20261214-000000-abcd"
+    dest.mkdir(parents=True)
+    listing = {"base": "/out", "files": [{"path": "a.png", "size": 1}, {"path": "b.png", "size": 1}]}
+    target = type("R", (), {"agent_json": lambda self, *a: listing})()
+    with pytest.raises(OSError, match="did not arrive"):
+        webui.lt_pull_once(target, dest, 7, "t20261214-000000-abcd", rr=RR(), pulls=pulls)
+    assert not (webui.lt_read_json(dest / webui.LT_REMOTE_MARK) or {}).get("pulled")

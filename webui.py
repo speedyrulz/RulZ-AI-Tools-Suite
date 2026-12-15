@@ -15817,7 +15817,9 @@ def lt_remote_pull(remote, dest: Path, tid: str, rr=None, pulls: Path | None = N
         raise LtPullRefused("Unsafe test listing: no base folder.")
     todo = rr.pull_plan(files, Path(dest).resolve())
     if todo:
-        rr.fetch(remote, listing["base"], [f["path"] for f in todo], Path(dest).resolve())
+        missing = rr.fetch(remote, listing["base"], [f["path"] for f in todo], Path(dest).resolve())
+        if missing:  # listed but not sent (gone since the listing): not marked pulled, so the next pull tries again
+            raise OSError(f"{len(missing)} file(s) of test {tid} did not arrive from the instance; try again.")
     return len(todo)
 
 
