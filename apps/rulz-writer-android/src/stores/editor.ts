@@ -70,9 +70,11 @@ export interface EditorState {
   restoreVersion: (path: string, text: string) => Promise<string | null>
   keepMine: () => Promise<void>
   useDisk: () => void
-  /** Loads the computer's version, dropping unsaved edits (unless more was typed while it was being read). */
+  /** Loads the computer's version, dropping unsaved edits (unless more was typed while it was being read). A
+   *  replacement being saved is settled first. */
   loadFromDisk: () => Promise<void>
   restoreDraft: () => void
+  /** Forgets the offered draft and reads the file again (it may have changed while the offer waited). */
   discardDraft: () => void
   /** After a reconnect: send what is unsaved, or pick up changes made while away. */
   resync: () => Promise<void>
@@ -113,8 +115,14 @@ async function drafts(): Promise<DraftMap> {
   return draftsCache
 }
 
-function persistDrafts(): void {
+/** Writes the drafts to Preferences after a pause of 500 ms (typing), or at once (`now`). Never throws. */
+function persistDrafts(now = false): void {
   if (draftWrite) clearTimeout(draftWrite)
+  draftWrite = null
+  if (now) {
+    if (draftsCache) void savePref('drafts', draftsCache)
+    return
+  }
   draftWrite = setTimeout(() => {
     draftWrite = null
     if (draftsCache) void savePref('drafts', draftsCache)
@@ -131,13 +139,19 @@ async function flushDrafts(): Promise<void> {
 
 const computerId = (): string => currentComputer()?.id ?? ''
 
-async function storeDraft(b: Buffer): Promise<void> {
+/**
+ * Keeps (or forgets) the draft of `b`. Ordinary typing is written to Preferences after a pause; it is written at once
+ * when `urgent` (an undo or redo, a replacement taken back out) or when the text differs from a save in flight. Those
+ * texts differ from what the computer is about to hold: if the app were killed before a delayed write, Preferences
+ * would keep an older draft (or none), the restart would find the computer's text, and nothing would be offered.
+ */
+async function storeDraft(b: Buffer, urgent = false): Promise<void> {
   const map = await drafts()
   const key = draftKey(b.folder, b.path, computerId())
   // Kept while the phone holds anything the computer has not confirmed (see mustKeep), not only unsaved text.
   if (mustKeep(b)) map[key] = { text: b.text, baseHash: b.baseHash, savedAt: Date.now() }
   else delete map[key]
-  persistDrafts()
+  persistDrafts(urgent || (b.saving !== null && b.saving !== b.text))
 }
 
 /** Forgets the draft of a file that is gone (deleted on the computer). */
@@ -202,7 +216,8 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       revision++
       const next = update((x) => edit(x, r.text))
       if (!next) return
-      void storeDraft(next)
+      // Written at once: an undo during a save in flight is a text the computer will not hold.
+      void storeDraft(next, true)
       schedule(AUTOSAVE_MS)
     }
 
@@ -226,8 +241,9 @@ export function createEditor(now: () => number = Date.now): EditorStore {
 
     /**
      * Reads the file again and applies it. The result is dropped when anything moved on during the read: another
-     * file or computer, a newer read, a save that changed the base, or typing. With typing the owner's text stays
-     * and the "changed on the computer" banner shows. `discard` (the owner chose to load the computer's text)
+     * file or computer, a newer read, a save that changed the base, or typing that left something to keep. With
+     * typing the owner's text stays and the "changed on the computer" banner shows; typing undone back to the saved
+     * text does not stop the read. `discard` (the owner chose to load the computer's text)
      * replaces unsaved text that was there when the read began.
      */
     const refetch = async (b0: Buffer, discard: boolean): Promise<void> => {
@@ -247,11 +263,13 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       // A draft waits for the owner's answer: the screen stays as it was offered and the draft is never forgotten
       // here. Restoring it saves on the base it was offered on, so a change on the computer shows as a conflict.
       if (get().offer) return
-      if (revision !== rev0) {
+      if (revision !== rev0 && mustKeep(now)) {
         // The owner typed while this was being read: their text stays, and they decide.
         if (isDirty(now) && file.hash !== now.baseHash) set({ buffer: { ...now, changedOnDisk: 'changed' } })
         return
       }
+      // Typing undone back to the saved text during the read leaves nothing to keep: the read applies like any other,
+      // so a change on the computer never hides behind a clean buffer on the old hash.
       if (mustKeep(now) && !discard) {
         // Unsaved text or a conflict waiting for an answer is never replaced; the banner shows for unsaved text.
         if (isDirty(now) && file.hash !== now.baseHash) set({ buffer: { ...now, changedOnDisk: 'changed' } })
@@ -504,6 +522,9 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         if (!b0 || b0.readOnly || !editable()) return false
         const previous = b0.text
         const historyBefore = history
+        // A snapshot asked for before (Keep mine) and not used yet belongs to the owner's text again if the
+        // replacement is taken back out.
+        const snapshotBefore = b0.snapshotNext
         // This operation owns the save until it is settled; saveNow() and release() wait for `done`.
         const token = ++opSeq
         let settle = (): void => undefined
@@ -523,6 +544,12 @@ export function createEditor(now: () => number = Date.now): EditorStore {
           if (!mine()) return false
           const b = get().buffer
           const saved = !!b && b.path === b0.path && b.savedText === text && !b.conflict && !b.error && !b.unconfirmed
+          if (saved && b && !isDirty(b) && b.saving === null) {
+            // Settled and confirmed (also when nothing was sent, the text being the saved one already): the snapshot
+            // asked for is used up, and a draft of the text it replaced is not the owner's any more.
+            if (b.snapshotNext) set({ buffer: { ...b, snapshotNext: false } })
+            void forgetDraft(b.folder, b.path)
+          }
           if (!saved && b && b.path === b0.path && b.text === text) {
             // The save failed or conflicted: the AI text goes back out of the buffer (the job card still has it),
             // so it is not autosaved later and Reject or another alternative still work. The error stays: the job
@@ -532,9 +559,11 @@ export function createEditor(now: () => number = Date.now): EditorStore {
             revision++
             setHistory(historyBefore)
             clearTimer()
-            const rolled = { ...b, text: previous, snapshotNext: false }
+            // The snapshot asked for before is the owner's again, unless a save landed meanwhile (it used it up).
+            const rolled = { ...b, text: previous, snapshotNext: snapshotBefore && b.baseHash === b0.baseHash }
             set({ buffer: rolled })
-            void storeDraft(rolled)
+            // Written at once: after a lost answer the computer may hold the replacement, not this text.
+            void storeDraft(rolled, true)
             if (isDirty(rolled) && !rolled.conflict) schedule(RETRY_MS)
           }
           return saved
@@ -587,6 +616,10 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       },
 
       loadFromDisk: async () => {
+        const c = claim()
+        // A replacement being saved is settled first (kept, or taken back out); then the computer's text is read.
+        await settleOp(c)
+        if (!owns(c)) return
         const b = get().buffer
         if (b) await refetch(b, true)
       },
@@ -608,7 +641,10 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       discardDraft: () => {
         const b = get().buffer
         set({ offer: null })
-        if (b) void forgetDraft(b.folder, b.path)
+        if (!b) return
+        void forgetDraft(b.folder, b.path)
+        // A change on the computer while the offer waited was not read (the screen stays as offered): read it now.
+        void refetch(b, false)
       },
 
       resync: async () => {

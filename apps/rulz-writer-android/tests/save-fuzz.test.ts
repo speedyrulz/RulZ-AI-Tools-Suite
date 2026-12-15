@@ -6,9 +6,24 @@ import type { NovelChange, NovelSaveRequest, NovelTextFile } from '../src/shared
 // writer changing the file, and the answers to requests (ok, refused, thrown with or without having written, or left
 // hanging) in random order. After everything settles, the owner's latest text must be on the computer, in a conflict
 // on screen, in a draft on the phone, or kept by the computer (its history snapshot, or replaced by another writer
-// after it got there). Replay one seed with FUZZ_SEED=<n>.
+// after it got there). A snapshot or another writer counts only when it came after the owner's latest change to that
+// text (a change that left something unconfirmed on the phone), so an owner who goes back to a text wants it as the
+// file, not in the history.
+//
+// Half the runs end with the app killed: Preferences freeze at that moment (pending timers and writes of the dead
+// editor never land), each request in flight may or may not reach the computer, and a fresh editor opens the file the
+// way a restart would. The owner's latest text must then be on the computer or offered as a draft. Typing is saved to
+// Preferences after a 500 ms pause by design, so the kill comes 500 ms after the last step, except when the owner's
+// text came from an undo, a redo or a replacement taken back out (rollback): the editor writes those at once, and
+// they get no grace. When the editor settles clean on the owner's text (nothing unconfirmed), the phone holds that
+// text as the computer's, so its stamp is dropped. With FUZZ_STALE=1, runs that are not killed also check that a clean
+// editor (nothing unsaved, no conflict, offer or banner) shows what the computer holds; that check still finds causes
+// outside round 4 (seeds 2597, 3962, 5718, 7317, 11865), so it is off by default.
+// Replay one seed with FUZZ_SEED=<n>.
 
 const prefs: Record<string, unknown> = {}
+/** The app was killed: Preferences no longer change, and the dead editor reaches nothing. */
+const dead = { now: false }
 /** The drafts map the editor holds in memory (the object loadPref handed it). */
 let liveDrafts: Record<string, { text: string }> | null = null
 vi.mock('../src/lib/native', () => ({
@@ -17,7 +32,9 @@ vi.mock('../src/lib/native', () => ({
     if (key === 'drafts') liveDrafts = v as typeof liveDrafts
     return v
   },
-  savePref: async (key: string, value: unknown) => void (prefs[key] = structuredClone(value))
+  savePref: async (key: string, value: unknown) => {
+    if (!dead.now) prefs[key] = structuredClone(value)
+  }
 }))
 vi.mock('../src/stores/link', () => ({ currentComputer: () => ({ id: 'pc1' }) }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
@@ -29,6 +46,7 @@ vi.mock('../src/lib/remote', () => ({
   link: {
     invoke: (channel: string, ...args: unknown[]) =>
       new Promise((resolve, reject) => {
+        if (dead.now) return reject(new Error('The app was killed.'))
         hooks.onInvoke?.(channel, args)
         calls.push({ channel, args, resolve, reject })
       }),
@@ -37,7 +55,7 @@ vi.mock('../src/lib/remote', () => ({
 }))
 
 const { createEditor, resetDraftCache } = await import('../src/stores/editor')
-const { draftKey } = await import('../src/lib/autosave')
+const { draftKey, mustKeep } = await import('../src/lib/autosave')
 
 const FOLDER = 'C:\\Novels\\Ferry'
 const PATH = 'manuscript/a.md'
@@ -81,6 +99,8 @@ const ACTIONS: [string, number][] = [
   ['useDisk', 1]
 ]
 const TOTAL = ACTIONS.reduce((s, [, w]) => s + w, 0)
+/** Typed letters: enough that a typed text rarely equals an earlier one by accident. */
+const LETTERS = 'abcdefgh'
 
 interface Outcome {
   problems: string[]
@@ -91,6 +111,7 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
   vi.useFakeTimers()
   vi.clearAllTimers()
   calls.length = 0
+  dead.now = false
   resetDraftCache()
   liveDrafts = null
   for (const k of Object.keys(prefs)) delete prefs[k]
@@ -104,29 +125,51 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
   // The pretend computer: one file, the base-hash rule, change events (also for its own writes) delivered in order.
   let disk = 'A'
   const events: NovelChange[] = []
-  /** Texts the computer keeps in its history: what a save with a snapshot replaced. */
-  const snapshotted = new Set<string>()
-  /** Texts the computer held that another writer replaced: not the phone's loss, even when the owner goes back to one. */
-  const released = new Set<string>()
+  /** A clock for the order of the owner's changes, snapshots and other writers. */
+  let clock = 0
+  /** Texts the computer keeps in its history (what a save with a snapshot replaced), and when. */
+  const snapshotted = new Map<string, number>()
+  /** Texts the computer held that another writer replaced, and when: not the phone's loss. */
+  const released = new Map<string, number>()
+  /** When the owner last made each text theirs while the phone held something unconfirmed. */
+  const ownerStamp = new Map<string, number>()
+  /** FUZZ_TRACE=1: the state after each step, for reading one seed's log. */
+  const trace = (): string => {
+    const st = store.getState()
+    const B = st.buffer
+    const buf = B ? { text: B.text, saved: B.savedText, base: B.baseHash, saving: B.saving, conflict: !!B.conflict, unconfirmed: B.unconfirmed } : null
+    const pref = (prefs.drafts as Record<string, { text: string }> | undefined)?.[KEY]?.text ?? null
+    return `owner ${JSON.stringify(ownerText)} (${ownerHow}) buffer ${JSON.stringify(buf)} offer ${!!st.offer} applying ${st.applying} draft in memory ${JSON.stringify(liveDrafts?.[KEY]?.text ?? null)}, in Preferences ${JSON.stringify(pref)}, disk ${JSON.stringify(disk)}`
+  }
+  /** Kept by the computer after the owner's latest change to it. */
+  const keptAfter = (t: string): boolean => {
+    const at = ownerStamp.get(t) ?? -1
+    return (snapshotted.get(t) ?? -1) > at || (released.get(t) ?? -1) > at
+  }
   let others = 0
   const write = (req: NovelSaveRequest): boolean => {
     if (req.baseHash !== hashOf(disk)) return false
-    if (req.snapshot) snapshotted.add(disk)
+    if (req.snapshot) snapshotted.set(disk, ++clock)
     disk = req.text
     events.push({ kind: 'text', folder: FOLDER, path: PATH, hash: hashOf(disk) })
     return true
   }
 
-  // The owner's model: the text they last produced, independent of what the buffer shows.
-  let ownerText = 'A'
+  // The owner's model: the text they last produced, independent of what the buffer shows. Null after the owner chose
+  // the computer's text (Throw it away, Use the computer's text): nothing of the phone's to keep until they change it.
+  let ownerText: string | null = 'A'
+  /** How the owner's text came about: an undo, a redo or a rollback gets no grace before a kill (see the top). */
+  let ownerHow = 'open'
   /** Counts the times the editor let go of the file (its buffer went away): a replacement belongs to one session. */
   let session = 0
   const store = createEditor(() => Date.now())
   store.subscribe((now, before) => {
     if (before.buffer && !now.buffer) session++
+    const b = now.buffer
+    if (b && ownerText !== null && b.text === ownerText && !mustKeep(b) && !now.offer) ownerStamp.delete(ownerText)
   })
-  const safe = (t: string, drafts: Record<string, { text: string }> | null | undefined): boolean => {
-    if (disk === t || snapshotted.has(t) || released.has(t)) return true
+  const safe = (t: string | null, drafts: Record<string, { text: string }> | null | undefined): boolean => {
+    if (t === null || disk === t || keptAfter(t)) return true
     if (drafts?.[KEY]?.text === t) return true
     const b = store.getState().buffer
     return !!b && !!b.conflict && b.text === t
@@ -137,6 +180,10 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
       problem(`${why}: the owner's text ${JSON.stringify(ownerText)} is lost (not on the computer, not in a draft, no conflict)`)
     }
     ownerText = to
+    ownerHow = why
+    // A change that leaves the phone holding nothing unconfirmed is the computer's text as far as the phone knows.
+    const b = store.getState().buffer
+    if (b && b.text === to && mustKeep(b)) ownerStamp.set(to, ++clock)
   }
   const ownerAct = (why: string, fn: () => void): void => {
     const before = store.getState().buffer?.text
@@ -228,7 +275,7 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
     switch (action) {
       case 'type': {
         if (!b) break
-        const t = b.text.length > 3 && rand() < 0.4 ? b.text.slice(0, -1) : b.text + (rand() < 0.5 ? 'a' : 'b')
+        const t = b.text.length > 3 && rand() < 0.4 ? b.text.slice(0, -1) : b.text + LETTERS[pick(LETTERS.length)]
         line = `type ${JSON.stringify(t)}`
         ownerAct('type', () => s.edit(t))
         break
@@ -249,6 +296,7 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
           rep.settled = true
           // (A stale accept cannot succeed without its text being sent in a later session: onInvoke checks that.)
           if (ok) setOwner(text, before, `accept ${text}`)
+          else if (rep.sends > 0 && rep.session === session) ownerHow = 'rollback'
         })
         break
       }
@@ -261,6 +309,7 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
         track(`restore ${text}`, s.restoreVersion(PATH, text), (why) => {
           rep.settled = true
           if (why === null) setOwner(text, before, `restore ${text}`)
+          else if (rep.sends > 0 && rep.session === session) ownerHow = 'rollback'
         })
         break
       }
@@ -284,7 +333,7 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
         track('resync', s.resync())
         break
       case 'change': {
-        released.add(disk)
+        released.set(disk, ++clock)
         disk = `X${++others}`
         events.push({ kind: 'text', folder: FOLDER, path: PATH, hash: hashOf(disk) })
         line = `another writer saves ${disk}`
@@ -318,10 +367,8 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
       case 'discardDraft':
         if (!s.offer) break
         s.discardDraft()
-        // The owner chose to drop the draft: the text on screen (the computer's, as read) is what they go on from,
-        // and it is the computer's text, not one the phone must keep.
-        ownerText = store.getState().buffer?.text ?? ownerText
-        released.add(ownerText)
+        // The owner chose to drop the draft: from now on the computer's text is theirs, nothing of the phone's to keep.
+        ownerText = null
         break
       case 'keepMine':
         if (!b?.conflict) break
@@ -331,29 +378,68 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
         if (!b?.conflict) break
         s.useDisk()
         // The owner chose the computer's text: nothing of the phone's to keep.
-        ownerText = store.getState().buffer?.text ?? ownerText
-        released.add(ownerText)
+        ownerText = null
         break
     }
-    log.push(`${step}. ${line}`)
     await micro()
+    log.push(`${step}. ${line}${TRACE ? `  | ${trace()}` : ''}`)
   }
 
-  // Half the runs end with the app killed: the editor lets go, in-flight writes may still land, answers are lost.
+  // Half the runs end with the app killed (see the top of the file).
   step = steps + 1
   const killed = rand() < 0.5
   if (killed) {
-    log.push(`${step}. the app is killed`)
-    lastNav = { kind: 'drop', result: true }
-    store.getState().drop()
+    const grace = !['undo', 'redo', 'rollback'].includes(ownerHow)
+    if (grace) {
+      // The draft of typing is written after a 500 ms pause by design.
+      await vi.advanceTimersByTimeAsync(500)
+      await micro()
+    }
+    log.push(`${step}. the app is killed${grace ? ' (500 ms after the last step)' : ''}`)
+    /** An Accept or Restore still being saved: when the computer holds its text, that is what the owner asked for. */
+    const unsettled = new Set([...reps].filter(([, r]) => !r.settled && r.session === session).map(([t]) => t))
+    const frozen = structuredClone(prefs)
+    dead.now = true
+    // Each request in flight may or may not have reached the computer; the dead editor hears no answer.
+    for (const c of calls.splice(0)) {
+      if (c.channel === 'novel:saveFile' && rand() < 0.5) {
+        const req = c.args[0] as NovelSaveRequest
+        log.push(`   in flight: save ${JSON.stringify(req.text)} on ${req.baseHash}: ${write(req) ? 'written' : 'not written (base moved)'}`)
+      }
+      c.reject(new Error('The app was killed.'))
+    }
+    for (let i = 0; i < 5; i++) await micro()
+    vi.clearAllTimers()
+    // The computer applies changes still on their way; then the app starts again and opens the file.
+    events.length = 0
+    resetDraftCache()
+    for (const k of Object.keys(prefs)) delete prefs[k]
+    Object.assign(prefs, frozen)
+    dead.now = false
+    hooks.onInvoke = undefined
+    liveDrafts = null
+    const fresh = createEditor(() => Date.now())
+    const reopened = fresh.getState().open(FOLDER, PATH)
+    await micro()
+    const read = calls.splice(0)
+    for (const c of read) answer(c, true)
+    const ok = await reopened
+    await micro()
+    const offer = fresh.getState().offer
+    log.push(`${step + 1}. restart: the computer holds ${JSON.stringify(disk)}, offer ${JSON.stringify(offer?.draft.text ?? null)}`)
+    if (!ok) problem('the file did not open after the restart')
+    if (ownerText !== null && disk !== ownerText && offer?.draft.text !== ownerText && !keptAfter(ownerText) && !unsettled.has(disk)) {
+      problem(`after a kill the owner's text ${JSON.stringify(ownerText)} is lost: the computer holds ${JSON.stringify(disk)}, offer ${JSON.stringify(offer?.draft.text ?? null)}`)
+    }
+    fresh.getState().drop()
+    for (const t of tracked) if (!t.settled) problem(`${t.what} never finished after the kill`)
+    vi.clearAllTimers()
+    return { problems, log }
   }
   // The computer answers everything honestly and the timers run until nothing is left.
   let quiet = false
   for (let round = 0; round < 60 && !quiet; round++) {
-    while (events.length) {
-      const e = events.shift()!
-      if (!killed) store.getState().onChange(e)
-    }
+    while (events.length) store.getState().onChange(events.shift()!)
     while (calls.length) answer(calls.shift()!, true)
     await micro()
     quiet = calls.length === 0 && events.length === 0 && vi.getTimerCount() === 0
@@ -372,18 +458,27 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
   if (!safe(ownerText, persisted)) {
     problem(`the owner's text ${JSON.stringify(ownerText)} is lost: the computer holds ${JSON.stringify(disk)}, draft ${JSON.stringify(persisted?.[KEY]?.text ?? null)}, conflict ${!!end.buffer?.conflict}`)
   }
+  // A clean editor (nothing to keep, no offer, conflict or banner) shows what the computer holds, on its hash.
+  const eb = end.buffer
+  if (STALE && eb && !eb.readOnly && !end.offer && !mustKeep(eb) && eb.changedOnDisk === 'none' && (eb.text !== disk || eb.baseHash !== hashOf(disk))) {
+    problem(`the editor shows ${JSON.stringify(eb.text)} on ${eb.baseHash} as saved while the computer holds ${JSON.stringify(disk)}`)
+  }
   store.getState().drop()
   hooks.onInvoke = undefined
   return { problems, log }
 }
 
-/** Seeds that found bugs on the code before round 3 and lie outside the default range: always run. */
-const PINNED = [3581, 14212]
+/** Seeds that found bugs, always run (also with a small FUZZ_COUNT). Round 4 (8 letters, kill model): 212 found an
+ *  undo during a save in flight lost by a kill, 109 a rolled-back Accept lost by a kill. (Seeds of earlier rounds no
+ *  longer replay the same sequence.) */
+const PINNED = [109, 212]
 const COUNT = Number(process.env.FUZZ_COUNT ?? 2000)
 const SEEDS = process.env.FUZZ_SEED
   ? [Number(process.env.FUZZ_SEED)]
   : [...Array.from({ length: COUNT }, (_, i) => i + 1), ...PINNED.filter((s) => s > COUNT)]
 const STEPS = Number(process.env.FUZZ_STEPS ?? 40)
+const TRACE = !!process.env.FUZZ_TRACE
+const STALE = !!process.env.FUZZ_STALE
 
 afterAll(() => {
   vi.useRealTimers()
@@ -403,5 +498,5 @@ describe('random save sequences against a pretend computer', () => {
       .join('\n')
     if (failed.length) console.log(`failing seeds: ${failed.map((f) => f.seed).join(', ')}`)
     expect(report, `${failed.length} of ${SEEDS.length} seeds failed`).toBe('')
-  }, 60_000)
+  }, 60_000 + SEEDS.length * 40)
 })

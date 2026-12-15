@@ -435,3 +435,251 @@ describe('the Undo and Redo buttons follow what undo and redo accept', () => {
     store.getState().drop()
   })
 })
+
+// Round 4: what a restart would see (Preferences as written, not the drafts map in memory), refreshes that must not
+// hide a change on the computer, and the replacement's loose ends.
+
+/** The draft as written to Preferences (what survives the app being killed now). */
+const persistedDraft = () => (prefs.drafts as Record<string, { text: string; baseHash: string }> | undefined)?.[draftKey(FOLDER, PATH, 'pc1')]
+
+/** The app is killed now (nothing more reaches Preferences), then started again and opens the file the computer holds. */
+async function restart(disk: string, hash: string) {
+  resetDraftCache()
+  calls.length = 0
+  return opened(disk, hash)
+}
+
+describe('round 4, A: a draft that differs from what the computer is about to hold is written at once', () => {
+  it('writes the text of an undo during a save in flight to Preferences without the debounce', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().edit('AB')
+    const s = store.getState().saveNow()
+    await flush()
+    const typed = take('novel:saveFile')
+    expect(sent(typed).text).toBe('AB')
+    store.getState().undo()
+    await flush()
+    // The computer writes AB; the app is killed before any debounced write.
+    expect(persistedDraft()).toMatchObject({ text: 'A' })
+    void s
+    store.getState().drop()
+    const again = await restart('AB', 'h2')
+    expect(again.getState().offer).toMatchObject({ draft: { text: 'A' } })
+  })
+
+  it('writes the rolled-back text of a replacement whose save threw to Preferences without the debounce', async () => {
+    const store = await opened('A', 'h1')
+    const accept = store.getState().applyText('R')
+    await flush()
+    // The computer wrote R, but the answer was lost.
+    take('novel:saveFile').reject(new Error('Lost the connection.'))
+    expect(await accept).toBe(false)
+    await flush()
+    expect(store.getState().buffer?.text).toBe('A')
+    expect(persistedDraft()).toMatchObject({ text: 'A' })
+    store.getState().drop()
+    const again = await restart('R', 'h2')
+    expect(again.getState().offer).toMatchObject({ draft: { text: 'A' } })
+  })
+
+  it('writes typing that differs from a save in flight to Preferences without the debounce', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().edit('AB')
+    const s = store.getState().saveNow()
+    await flush()
+    const typed = take('novel:saveFile')
+    store.getState().edit('ABC')
+    await flush()
+    expect(persistedDraft()).toMatchObject({ text: 'ABC' })
+    store.getState().drop()
+    typed.reject(new Error('Lost the connection.'))
+    await s
+  })
+
+  it('keeps ordinary typing debounced', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().edit('AB')
+    await flush()
+    expect(persistedDraft()).toBeUndefined()
+    store.getState().drop()
+  })
+})
+
+describe('round 4, B: throwing a draft away while the computer changed the file', () => {
+  it('reads the file again, so the editor shows what the computer holds', async () => {
+    prefs.drafts = { [draftKey(FOLDER, PATH, 'pc1')]: { text: 'Draft.', baseHash: 'h1', savedAt: 1 } }
+    const store = await opened('Disk.', 'h1')
+    expect(store.getState().offer?.draft.text).toBe('Draft.')
+    store.getState().onChange({ kind: 'text', folder: FOLDER, path: PATH, hash: 'h2' })
+    await flush()
+    // The refresh is skipped while the offer waits for an answer.
+    for (const r of pending('novel:readFile')) {
+      calls.splice(calls.indexOf(r), 1)
+      r.resolve(file('Changed.', 'h2'))
+    }
+    await flush()
+    expect(store.getState().buffer?.text).toBe('Disk.')
+    store.getState().discardDraft()
+    await flush()
+    for (const r of pending('novel:readFile')) {
+      calls.splice(calls.indexOf(r), 1)
+      r.resolve(file('Changed.', 'h2'))
+    }
+    await flush()
+    expect(store.getState().offer).toBeNull()
+    expect(store.getState().buffer).toMatchObject({ text: 'Changed.', savedText: 'Changed.', baseHash: 'h2', changedOnDisk: 'none' })
+    store.getState().drop()
+  })
+})
+
+describe('round 4, C: an undo back to the saved text while an automatic refresh reads the file', () => {
+  it('still takes the computer’s changed text (never a clean buffer on an old hash)', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().onChange({ kind: 'text', folder: FOLDER, path: PATH, hash: 'h2' })
+    await flush()
+    const read = take('novel:readFile')
+    store.getState().edit('AC')
+    store.getState().undo()
+    expect(store.getState().buffer).toMatchObject({ text: 'A', savedText: 'A' })
+    read.resolve(file('B', 'h2'))
+    await flush()
+    for (const r of pending('novel:readFile')) {
+      calls.splice(calls.indexOf(r), 1)
+      r.resolve(file('B', 'h2'))
+    }
+    await flush()
+    const b = store.getState().buffer!
+    const shown = (b.text === 'B' && b.baseHash === 'h2') || b.changedOnDisk === 'changed'
+    expect(shown).toBe(true)
+    expect(b).toMatchObject({ text: 'B', baseHash: 'h2' })
+    store.getState().drop()
+  })
+
+  it('keeps typing that is still unsaved and shows the banner', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().onChange({ kind: 'text', folder: FOLDER, path: PATH, hash: 'h2' })
+    await flush()
+    const read = take('novel:readFile')
+    store.getState().edit('AC')
+    read.resolve(file('B', 'h2'))
+    await flush()
+    expect(store.getState().buffer).toMatchObject({ text: 'AC', baseHash: 'h1', changedOnDisk: 'changed' })
+    store.getState().drop()
+  })
+})
+
+describe('round 4, D1: a replacement that rolls back after Keep mine', () => {
+  it('keeps the snapshot that Keep mine asked for', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().edit('Mine.')
+    const s = store.getState().saveNow()
+    await flush()
+    take('novel:saveFile').resolve({ ok: false, reason: 'conflict', diskHash: 'h9', diskText: 'Theirs.' })
+    await s
+    expect(store.getState().buffer?.conflict).not.toBeNull()
+    const kept = store.getState().keepMine()
+    await flush()
+    const mine = take('novel:saveFile')
+    expect(sent(mine)).toMatchObject({ text: 'Mine.', baseHash: 'h9', snapshot: true })
+    const accept = store.getState().applyText('R')
+    await flush()
+    // Keep mine's save is lost (not written); the replacement goes out next and is refused.
+    mine.reject(new Error('Lost the connection.'))
+    await kept
+    await flush()
+    const rep = take('novel:saveFile')
+    expect(sent(rep)).toMatchObject({ text: 'R', baseHash: 'h9', snapshot: true })
+    rep.resolve({ ok: false, reason: 'error', error: 'Disk full.' })
+    expect(await accept).toBe(false)
+    expect(store.getState().buffer).toMatchObject({ text: 'Mine.', snapshotNext: true })
+    const retry = store.getState().saveNow()
+    await flush()
+    const again = take('novel:saveFile')
+    expect(sent(again)).toMatchObject({ text: 'Mine.', baseHash: 'h9', snapshot: true })
+    again.resolve({ ok: true, hash: 'h10' })
+    await retry
+    store.getState().drop()
+  })
+
+  it('asks for no second snapshot when Keep mine’s save landed before the replacement was taken back out', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().edit('Mine.')
+    const s = store.getState().saveNow()
+    await flush()
+    take('novel:saveFile').resolve({ ok: false, reason: 'conflict', diskHash: 'h9', diskText: 'Theirs.' })
+    await s
+    const kept = store.getState().keepMine()
+    await flush()
+    const mine = take('novel:saveFile')
+    const accept = store.getState().applyText('R')
+    await flush()
+    mine.resolve({ ok: true, hash: 'h10' })
+    await kept
+    await flush()
+    const rep = take('novel:saveFile')
+    // The replacement replaces Mine. on the computer: it asks for its own snapshot.
+    expect(sent(rep)).toMatchObject({ text: 'R', baseHash: 'h10', snapshot: true })
+    rep.resolve({ ok: false, reason: 'error', error: 'Disk full.' })
+    expect(await accept).toBe(false)
+    expect(store.getState().buffer).toMatchObject({ text: 'Mine.', savedText: 'Mine.', baseHash: 'h10', snapshotNext: false })
+    store.getState().edit('Mine. More.')
+    const next = store.getState().saveNow()
+    await flush()
+    const typed = take('novel:saveFile')
+    expect(sent(typed).snapshot).toBeUndefined()
+    typed.resolve({ ok: true, hash: 'h11' })
+    await next
+    store.getState().drop()
+  })
+})
+
+describe('round 4, D2: a replacement equal to the saved text', () => {
+  it('sends nothing, asks for no snapshot later and forgets the draft of the text it replaced', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().edit('AB')
+    await flush()
+    expect(draftOf()).toMatchObject({ text: 'AB' })
+    expect(await store.getState().applyText('A')).toBe(true)
+    await flush()
+    expect(pending('novel:saveFile')).toHaveLength(0)
+    expect(store.getState().buffer).toMatchObject({ text: 'A', savedText: 'A', snapshotNext: false })
+    expect(draftOf()).toBeUndefined()
+    // The next typing is an ordinary save.
+    store.getState().edit('AC')
+    const s = store.getState().saveNow()
+    await flush()
+    const req = take('novel:saveFile')
+    expect(sent(req)).toMatchObject({ text: 'AC', baseHash: 'h1' })
+    expect(sent(req).snapshot).toBeUndefined()
+    req.resolve({ ok: true, hash: 'h2' })
+    await s
+    store.getState().drop()
+  })
+})
+
+describe('round 4, D3: "Use the computer’s text" while a replacement is being saved', () => {
+  it('loads the computer’s text once the replacement is settled', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().edit('AB')
+    store.getState().onChange({ kind: 'text', folder: FOLDER, path: PATH, hash: 'h2' })
+    expect(store.getState().buffer?.changedOnDisk).toBe('changed')
+    const accept = store.getState().applyText('R')
+    await flush()
+    const rep = take('novel:saveFile')
+    expect(sent(rep)).toMatchObject({ text: 'R', baseHash: 'h1' })
+    const load = store.getState().loadFromDisk()
+    await flush()
+    rep.resolve({ ok: false, reason: 'conflict', diskHash: 'h2', diskText: 'X' })
+    expect(await accept).toBe(false)
+    await flush()
+    for (const r of pending('novel:readFile')) {
+      calls.splice(calls.indexOf(r), 1)
+      r.resolve(file('X', 'h2'))
+    }
+    await load
+    await flush()
+    expect(store.getState().buffer).toMatchObject({ text: 'X', savedText: 'X', baseHash: 'h2', conflict: null, changedOnDisk: 'none' })
+    expect(store.getState().applying).toBe(false)
+    store.getState().drop()
+  })
+})
