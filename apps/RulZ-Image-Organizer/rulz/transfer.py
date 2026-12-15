@@ -167,7 +167,10 @@ def _take_name(src: str, dest: str, name: str, taken: set[str], sidecars: set[st
     the ``.xmp`` names that are spoken for, by a file in the folder or by a photo this batch put there. A name whose
     sidecar is one of them is not free: the photo would get a sidecar that belongs to another picture."""
     for cand in _candidates(name):
-        if cand.lower() in taken or (sidecars is not None and _sidecar_name(cand) in sidecars):
+        if cand.lower() in taken:
+            continue
+        if sidecars is not None and (_sidecar_name(cand) in sidecars or os.path.lexists(
+                os.path.join(dest, os.path.splitext(cand)[0] + ".xmp"))):  # on disk: made since the folder was listed
             continue
         final = os.path.join(dest, cand)
         try:
