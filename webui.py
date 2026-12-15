@@ -44,6 +44,7 @@ from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnam
 from rulztrainer.train_queue import StartDeferred, TrainQueue
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
+from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
 from rulztrainer import modellink
@@ -281,6 +282,7 @@ _notify_cache: dict = {"stamp": None, "data": None}
 _notify_lock = threading.Lock()
 NOTIFIER = None  # rulz_notify.Notifier, created by notifier() on first use
 _FLEET_READER = None  # rulz_notify.FleetEventReader for fleet().home
+_FLEET_NOTES = None  # rulz_jobnotes.FleetNotes for fleet().home: the job notes' own reader, whether or not a channel exists
 _slow_sent: dict = {"key": None}  # (job folder, level, step) of the last run_slow message sent
 _queue_empty: dict = {"was": None}  # was the queue empty on the last tick (None: not seen yet; no message at startup)
 _cleanup_waited: dict = {"said": False}  # the queue's "models are being deleted, waiting" line was printed
@@ -1692,6 +1694,7 @@ def queue_tick() -> None:
 def _queue_tick_locked() -> None:
     note = None
     ended = None  # the event for a watched run that ended (not one out-of-memory recovery started again)
+    ended_run = None  # (job folder, process start time, pid, status.json) of that run, for its job note
     countdown = None
     became_empty = False
     with JOB.start_lock:
@@ -1700,6 +1703,8 @@ def _queue_tick_locked() -> None:
         pid = _job_pid()
         if running and pid is not None and JOB.job_dir is not None:
             JOB.watched.update(pid=pid, job_dir=JOB.job_dir)
+            if JOB.watched.get("created_pid") != pid:  # the process's start time: what makes this run this run
+                JOB.watched.update(created_pid=pid, created=_process_created(pid))
         elif JOB.watched.get("pid") is not None:
             seen, JOB.watched["pid"] = JOB.watched["pid"], None
             code = JOB.proc.poll() if JOB.proc is not None and JOB.proc.pid == seen else None
@@ -1715,6 +1720,8 @@ def _queue_tick_locked() -> None:
             restarted = bool(note) and ("started again" in note or "carried on from" in note)
             if not restarted:
                 ended = rulz_notify.run_end_event(Path(job_dir).name, ended_status, seen in JOB.killed_pids)
+                ended_run = (job_dir, JOB.watched.get("created") if JOB.watched.get("created_pid") == seen else None,
+                             seen, ended_status)
             running = _running()
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab); so does a Score
         # sample folders run on a GPU (4d)
@@ -1737,9 +1744,21 @@ def _queue_tick_locked() -> None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
     if ended is not None:
         notify_post(ended)
+        if ended_run is not None and VAST_INSTANCE is None:  # the launcher's note (never raises; nothing without a launcher folder)
+            rulz_jobnotes.post_local_end(ended, ended_run[0], ended_run[1], ended_run[2], ended_run[3])
     slow_notify()
     if became_empty:
         notify_post({"kind": "queue_empty", "source": "local", **({"countdown": countdown} if countdown else {})})
+
+
+def _process_created(pid: int):
+    """When a process started (seconds since 1970), or None when it cannot be read."""
+    try:
+        import psutil
+
+        return psutil.Process(pid).create_time()
+    except Exception:  # noqa: BLE001  (gone, access denied, psutil missing)
+        return None
 
 
 def slow_notify() -> None:
@@ -18983,6 +19002,10 @@ def fleet_loop() -> None:
             fleet_notify()
         except Exception as e:  # noqa: BLE001
             print(f"[notify] {type(e).__name__}", flush=True)
+        try:
+            fleet_job_notes()
+        except Exception as e:  # noqa: BLE001
+            print(f"[notify] {type(e).__name__}", flush=True)
         time.sleep(2.0)
 
 
@@ -18996,6 +19019,18 @@ def fleet_notify() -> None:
         _FLEET_READER = rulz_notify.FleetEventReader(fleet().home)
     for event in _FLEET_READER.poll():
         notify_post(event)
+
+
+def fleet_job_notes() -> None:
+    """The launcher's notes for the vast.ai runs that ended since the last look, through a reader of their own (the
+    channels' reader above is untouched). Only on a PC (a rental writes none) and only when the launcher's folder
+    exists; the first look replays nothing."""
+    global _FLEET_NOTES
+    if VAST_INSTANCE is not None or not rulz_jobnotes.events_folder_exists():
+        return
+    if _FLEET_NOTES is None:
+        _FLEET_NOTES = rulz_jobnotes.FleetNotes(fleet().home)
+    _FLEET_NOTES.poll()
 
 
 NOTIFY_URL_HINTS = {"ntfy": "https://ntfy.sh/your-topic (or the address of your own ntfy server and topic)",

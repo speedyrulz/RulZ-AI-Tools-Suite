@@ -376,13 +376,14 @@ class Notifier:
 class FleetEventReader:
     """New lines of <fleet_home>/events.jsonl behind a cursor kept in <fleet_home>/notify_cursor.json, read and moved
     under notify.lock, so two processes (the WebUI and a daemon) never send the same event. With no cursor yet it
-    starts at the last event: history is not replayed."""
+    starts at the last event: history is not replayed. A second reader with its own cursor_name and lock_name (the
+    job notes' one, jobnotes.py) keeps its own place and never moves this one's."""
 
-    def __init__(self, fleet_home):
+    def __init__(self, fleet_home, cursor_name: str = "notify_cursor.json", lock_name: str = "notify.lock"):
         self.home = Path(fleet_home)
         self.events_file = self.home / "events.jsonl"
-        self.cursor_file = self.home / "notify_cursor.json"
-        self.lock = QueueLock(self.home / "notify.lock")
+        self.cursor_file = self.home / cursor_name
+        self.lock = QueueLock(self.home / lock_name)
         self._seen_stat = None
 
     def _events(self) -> list[dict]:

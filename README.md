@@ -367,6 +367,10 @@ app folder (kept out of git): the URLs are secrets, so do not share that file. V
 `scripts/vast/rulz_fleet.py daemon` is running. A run the out-of-memory recovery started again is not reported as
 failed, and events from before you added the first channel are not sent late.
 
+*Launcher notifications:* when a run ends (done or failed, here or on a vast.ai instance the Fleet follows; not one you
+stopped, not one under a minute), the app also leaves a small job note, with no error text and no path, that the RulZ AI
+Tools Suite launcher shows as a Windows notification and in its news list. It needs the launcher and no channel.
+
 *When the queue is empty* (same section) can put this PC to sleep, hibernate it, shut it down or run a command you
 type. It works once: when the queue next runs empty, a 60 s countdown starts (a banner on the Monitor, with *Cancel*,
 and a message to channels that want "the queue is empty"), then the action runs and the setting goes back to *Do
