@@ -189,9 +189,9 @@ def open_cut(info: VideoInfo, end: float) -> float | None:
     file: the frames shown just before that keyframe are stored after it and need it to decode
     (open GOPs: HEVC from x265, some H.264, MPEG-2). None when nothing is stored like that.
 
-    AVI stores no pts. The ones ffprobe makes up show these frames correctly for MPEG-2 and MPEG-4
-    Part 2 only; with H.264 or HEVC in AVI the cut stays in front of the keyframe."""
-    if "avi" in info.container.split(",") and info.codec not in ("mpeg2video", "mpeg4"):
+    AVI stores no pts. For MPEG-2 and MPEG-4 Part 2 the ones ffprobe makes up show these frames correctly,
+    for H.264 and HEVC the scan finds them in the video itself (probe.scan_keyframes)."""
+    if "avi" in info.container.split(",") and info.codec not in ("mpeg2video", "mpeg4", "h264", "hevc"):
         return None
     k = out_keyframe(info, end)
     return None if k is None else info.open_cuts.get(k)
@@ -226,6 +226,15 @@ def seek_keyframe(info: VideoInfo, start: float) -> float:
     return min(k, start)
 
 
+def keeps_own_clock(info: VideoInfo) -> bool:
+    """Whether ffmpeg has to be kept from correcting the file's clock (-copyts). In an MPEG-PS (.mpg, .vob)
+    the first sound packets after a seek get wrong times. ffmpeg takes that for a jump in the file and
+    shifts everything after it, 0.14 s for instance: the clip loses its last frames or starts early. A file
+    whose clock really jumps (joined recordings) needs the correction, so this is only for files the
+    keyframe scan found no jump in."""
+    return "mpeg" in info.container.split(",") and bool(info.keyframes) and info.steady_clock
+
+
 def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: bool = False) -> list[str]:
     """The options in front of a re-encode's `-i <source>`: the input seek, and a clock shift when
     ffmpeg wouldn't count from the keyframe. video, audio: what the command reads from this input.
@@ -242,13 +251,10 @@ def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: boo
       its dts. ffmpeg counts an MPEG-TS from -ss or from the first packet of the tracks the command
       reads, whichever is later; sound and picture can start seconds apart (a lossless cut).
 
-    In an MPEG-PS (.mpg, .vob) the first sound packets after a seek get wrong times. ffmpeg takes that
-    for a jump in the file and shifts everything after it, 0.14 s for instance: the clip loses its last
-    frames or starts early. -copyts turns that correction off and keeps the file's own clock, which
-    -itsoffset puts at 0 on the keyframe. (-noaccurate_seek: the input side would trim by the unshifted
-    clock and drop everything. -stats_period: with -copyts ffmpeg reports progress counted from its
-    first report, so have that one early.) A file whose clock really jumps (joined recordings) needs the
-    correction, so this is only for files the keyframe scan found no jump in."""
+    For an MPEG-PS (see keeps_own_clock) -copyts keeps the file's own clock, which -itsoffset puts at 0
+    on the keyframe. (-noaccurate_seek: the input side would trim by the unshifted clock and drop
+    everything. -stats_period: with -copyts ffmpeg reports progress counted from its first report, so
+    have that one early.)"""
     k = info.keyframe_at(start)
     if k is None:
         k = seek_keyframe(info, start)
@@ -264,7 +270,7 @@ def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: boo
     ss = counts_from = zero
     late = k - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
     early = max(zero - max(late + info.frame_duration, 0.0), 0.0)
-    if "mpeg" in container and info.keyframes and info.steady_clock:
+    if keeps_own_clock(info):
         return ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset", f"{-(zero + fmt0):.6f}",
                 *(["-ss", f"{early:.6f}"] if early > 0 else [])]
     if "mpegts" in container:
@@ -312,6 +318,8 @@ def build_command(info: VideoInfo, start: float, end: float,
                 # index says, so the keyframe's own dts still lets it through. Half a frame
                 # earlier ends before it and keeps the frame before.
                 cut -= info.frame_duration / 2
+            elif "mpeg" in info.container.split(","):
+                cut -= 0.001       # (times rounded to a microsecond can let the keyframe through)
             duration = max(cut - start, 0.0)
     cmd = ["ffmpeg", "-y", "-hide_banner", "-nostats", "-progress", "pipe:1"]
     total_rot = (info.rotation + s.rotation) % 360
@@ -332,6 +340,8 @@ def build_command(info: VideoInfo, start: float, end: float,
             cmd += ["-i", src, "-t", f"{duration + max(ss, 0.0):.6f}"]
         else:
             nudge = lossless_seek_nudge(info) - ts_seek_shift(info, start)
+            if keeps_own_clock(info):     # (the same options as for a re-encode, see reencode_input)
+                cmd += ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset", f"{-start:.6f}"]
             cmd += ["-ss", f"{ss + nudge:.6f}", "-i", src, "-t", f"{duration - nudge:.6f}"]
     else:
         # Seek the input only to the keyframe at/before the start (fast; see reencode_input), then trim
