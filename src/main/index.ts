@@ -20,6 +20,7 @@ import {
   type TrayData
 } from '@shared/launchRequest'
 import type { SendQuestion } from '@shared/sendTo'
+import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
@@ -30,6 +31,8 @@ import { hasUserDataDir, JumpList, jumpListArgsPrefix, jumpListItem, jumpListMod
 import { JobNews, jobNewsFile, jobNotesFolder } from './jobNews'
 import { LaunchRequests } from './launchRequests'
 import { Maintenance } from './maintenance'
+import { SettingsBackup } from './settingsBackup'
+import { settingsPlaces } from './settingsPlaces'
 import { latestPhoneApp } from './phoneApp'
 import { nvidiaStatus } from './process'
 import { QuickBox } from './quickBox'
@@ -686,10 +689,10 @@ async function main(): Promise<void> {
   const maintenance = new Maintenance({
     userData,
     views: () => apps.views(),
-    anyBusy: () => apps.hasActiveJobs(),
+    anyBusy: () => apps.busyFor('cleanup'),
     trash: (path) => shell.trashItem(path),
     open: (path) => shell.openPath(path),
-    setLock: (on) => apps.setCleanupLock(on),
+    setLock: (on) => apps.setLock('cleanup', on),
     env: process.env,
     home: homedir(),
     emitRow: (row) => broadcast('maintenance:row', row),
@@ -705,6 +708,43 @@ async function main(): Promise<void> {
   handle('maintenance:cleanupList', () => maintenance.cleanupList())
   handle('maintenance:cleanup', (confirmId, ids) => maintenance.cleanup(confirmId, ids))
   handle('maintenance:openFolder', (path) => maintenance.openKept(path))
+  // Back up and restore settings (see settingsBackup.ts). What comes from the window is checked there; none of these throws.
+  const places = settingsPlaces({ real: sysMode === 'real', env: process.env, home: homedir(), appData: app.getPath('appData'), userData, temp: app.getPath('temp') })
+  const settingsBackup = new SettingsBackup({
+    ...places,
+    spec: SETTINGS_SPEC,
+    launcherVersion: app.getVersion(),
+    now: () => Date.now(),
+    views: () => places.views(apps.views()),
+    runsNow: (id) => apps.runsNow(id),
+    anyBusy: () => apps.busyFor('settings'),
+    setLock: (on) => apps.setLock('settings', on),
+    holdLaunch: (ids) => apps.holdLaunch(ids),
+    saveDialog: async (name) => {
+      const r = await dialog.showSaveDialog(mainWindow!, {
+        title: 'Save your settings',
+        defaultPath: join(app.getPath('documents'), name),
+        filters: [{ name: 'RulZ settings', extensions: ['json'] }]
+      })
+      return r.canceled || !r.filePath ? null : r.filePath
+    },
+    openDialog: async () => {
+      const r = await dialog.showOpenDialog(mainWindow!, {
+        title: 'Open a settings backup',
+        defaultPath: app.getPath('documents'),
+        filters: [{ name: 'RulZ settings', extensions: ['json'] }],
+        properties: ['openFile']
+      })
+      return r.canceled ? null : (r.filePaths[0] ?? null)
+    },
+    log
+  })
+  handle('settingsBackup:save', () => settingsBackup.backup())
+  handle('settingsBackup:open', () => settingsBackup.preview())
+  handle('settingsBackup:check', (confirmId) => settingsBackup.check(confirmId))
+  handle('settingsBackup:restore', (confirmId, choices) => settingsBackup.restore(confirmId, choices))
+  handle('settingsBackup:undoView', () => settingsBackup.undoView())
+  handle('settingsBackup:undo', (confirmId, closedByOwner) => settingsBackup.undo(confirmId, closedByOwner))
   handle('apps:log', (id) => apps.getLog(id))
 
   // The Rentals page. What comes from the window is checked in rentals.ts (ids, the confirm id); none of these throws.
