@@ -1,11 +1,11 @@
 import { create } from 'zustand'
 
-export type View = 'projects' | 'workspace' | 'settings' | 'adventures' | 'adventure-new' | 'adventure-play'
+export type View = 'projects' | 'workspace' | 'settings' | 'adventures' | 'adventure-new' | 'adventure-play' | 'capture'
 export type Tab = 'write' | 'bible' | 'state' | 'check' | 'interview' | 'guided'
 
 interface UiState {
   view: View
-  /** Where Settings goes back to. */
+  /** Where Settings and the capture page go back to. */
   previous: View
   tab: Tab
   /** The scene being written. */
@@ -37,8 +37,8 @@ export const useUi = create<UiState>((set, get) => ({
   focus: false,
   setFocus: (focus) => set({ focus }),
   // Focus mode only lasts inside the workspace's Write tab: going anywhere else (Settings included) ends it.
-  go: (view) => set((s) => ({ view, focus: false, previous: view === 'settings' ? s.view : s.previous, tab: view === 'workspace' && s.view !== 'workspace' ? 'write' : s.tab })),
-  back: () => set({ focus: false, view: get().view === 'settings' ? get().previous : get().view === 'adventure-new' || get().view === 'adventure-play' ? 'adventures' : 'projects' }),
+  go: (view) => set((s) => ({ view, focus: false, previous: (view === 'settings' || view === 'capture') && s.view !== view ? s.view : s.previous, tab: view === 'workspace' && s.view !== 'workspace' ? 'write' : s.tab })),
+  back: () => set({ focus: false, view: get().view === 'settings' || get().view === 'capture' ? get().previous : get().view === 'adventure-new' || get().view === 'adventure-play' ? 'adventures' : 'projects' }),
   setTab: (tab) => set({ tab, focus: false }),
   setScene: (sceneId) => set({ sceneId }),
   setCharacter: (characterId) => set({ characterId }),

@@ -6,6 +6,7 @@ import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { link } from './lib/remote'
 import { isNative, onBackButton, onPairingLink, onResume } from './lib/native'
+import { Capture } from './pages/Capture'
 import { Computers, Connecting } from './pages/Computers'
 import { Projects } from './pages/Projects'
 import { Adventures, AdventureNew } from './pages/Adventures'
@@ -14,9 +15,11 @@ import { listenForAdventureChanges, useAdventure } from './stores/adventure'
 import { Settings } from './pages/Settings'
 import { leaveProject, Workspace } from './pages/Workspace'
 import { useAlerts } from './stores/alerts'
+import { useCapture } from './stores/capture'
 import { isDarkTheme, useApp } from './stores/app'
 import { listenForFileChanges, resyncEditors, useEntry, useScene } from './stores/editor'
 import { listenForGuidedChanges, useGuided } from './stores/guided'
+import { useGoals } from './stores/goals'
 import { useInterview } from './stores/interview'
 import { anyJobRunning, useJobs } from './stores/jobs'
 import { useLink } from './stores/link'
@@ -34,6 +37,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useAlerts.getState().init()
   void useJobs.getState().init()
   void useInterview.getState().init()
+  void useCapture.getState().init()
+  void useGoals.getState().init()
   listenForProjectChanges()
   listenForFileChanges()
   listenForAdventureChanges()
@@ -71,6 +76,11 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   onPairingLink((url) => {
     // A tapped notification (rulzwriter://open/...): the app is already where the job is.
     if (/^rulzwriter:\/\/open\b/i.test(url)) return
+    // The "Quick note" shortcut: the capture screen, empty.
+    if (/^rulzwriter:\/\/capture\b/i.test(url)) {
+      useUi.getState().go('capture')
+      return
+    }
     const parsed = parsePairingLink(url)
     if (parsed) askToPair(parsed)
   })
@@ -123,12 +133,15 @@ export function App() {
     useJobs.getState().clear()
     useAdventure.getState().close()
     useGuided.getState().reset()
-    useUi.setState({ view: 'projects', sceneId: null, focus: false })
+    // The capture screen stays: a shared note may arrive before the computer has been found.
+    useUi.setState((s) => ({ view: s.view === 'capture' ? 'capture' : 'projects', sceneId: null, focus: false }))
   }, [currentId])
 
   let page
   if (!loaded) page = <div className="flex h-full items-center justify-center text-sm text-faint">Starting…</div>
   else if (!currentId) page = <Computers />
+  // The capture screen works without the computer: the note waits on the phone.
+  else if (view === 'capture') page = <Capture />
   else if (!ready) page = <Connecting />
   else if (view === 'settings') page = <Settings />
   else if (view === 'adventures') page = <Adventures />

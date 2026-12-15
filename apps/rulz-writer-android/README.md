@@ -50,6 +50,16 @@ choose a path or type an action, and use the map to return to earlier passages. 
   be saved or the scene is in conflict.
 - **Focus mode** (0.16.0): the button at the top of the Write page hides the bars while you write; the small button in
   the corner, or Android's back button, brings them back.
+- **Read aloud** (0.17.0): the speaker button on the Write page reads the scene, or the selected text, with the
+  phone's own voice. The bar above the buttons has the speed and **Stop**; reading stops when you leave the scene or
+  the app. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
+- **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**.
+  Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at
+  the end with the date and time. When the computer can't be reached, the note waits on the phone and is added when
+  it is back; the Projects page shows the notes still waiting. A note is never added twice.
+- **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows
+  today's words and how many days in a row you met it. Words you type in scenes count once the computer has saved
+  them; accepted AI text and restored versions don't count. Counted on the phone only.
 - **Chapters and scenes**: status, rename, move up and down, add, delete (deleted scenes and chapters go to the
   project's trash on the computer; **Trash** restores them), edit a scene's beats.
 - **Write with AI**: Continue, Draft scene, Dialogue, Expand, Condense and Rewrite (tighter, more vivid, change tone,
@@ -79,7 +89,7 @@ choose a path or type an action, and use the map to return to earlier passages. 
   **OpenRouter** with **Free** or **Paid**; your text goes to OpenRouter when you choose one.
 - **Settings**: the model of the open project; notifications when a job finishes while the app is in the background,
   **Stay connected in the background** (Android shows a small ongoing notification for it); this phone's look, text
-  size and line spacing for writing and reading (0.16.0), and name; switch or forget computers.
+  size and line spacing for writing and reading (0.16.0), the writing goal (0.17.0), and name; switch or forget computers.
 
 ## Limits
 

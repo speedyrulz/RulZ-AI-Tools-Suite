@@ -4,4 +4,6 @@
     <string name="title_activity_main">RulZ Writer</string>
     <string name="package_name">com.rulz.writer.android</string>
     <string name="custom_url_scheme">com.rulz.writer.android</string>
+    <string name="shortcut_quick_note_short">Quick note</string>
+    <string name="shortcut_quick_note_long">Quick note</string>
 </resources>
