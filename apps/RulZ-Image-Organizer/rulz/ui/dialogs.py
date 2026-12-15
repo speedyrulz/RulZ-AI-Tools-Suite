@@ -61,34 +61,12 @@ def ask_text(parent, title: str, prompt: str, text: str = "", ok_text: str = "Sa
     return edit.text().strip() if dlg.exec() == QDialog.Accepted else None
 
 
-def confirm(parent, title: str, text: str, ok_text: str = "OK", danger: bool = False,
-            cancel_text: str = "Cancel") -> bool:
+def confirm(parent, title: str, text: str, ok_text: str = "OK", danger: bool = False) -> bool:
     dlg = _Base(parent, title)
     lb = QLabel(text)
     lb.setWordWrap(True)
     dlg.lay.addWidget(lb)
-    dlg.add_buttons(ok_text, danger=danger, cancel_text=cancel_text)
-    return dlg.exec() == QDialog.Accepted
-
-
-def ask_delete_sidecars(parent) -> bool:
-    """Sidecars were turned off: True to delete the ones RulZ wrote. Keeping them is the default."""
-    dlg = _Base(parent, "Remove the sidecars?", 460)
-    lb = QLabel("RulZ stops writing XMP sidecars. Delete the sidecar files RulZ already wrote next to your photos? "
-                "Sidecars from other programs are never touched.")
-    lb.setWordWrap(True)
-    dlg.lay.addWidget(lb)
-    row = QHBoxLayout()
-    row.addStretch(1)
-    delete = button("Delete them", danger=True)
-    delete.clicked.connect(dlg.accept)
-    keep = button("Keep them", primary=True)
-    keep.setDefault(True)
-    keep.clicked.connect(dlg.reject)
-    row.addWidget(delete)
-    row.addWidget(keep)
-    dlg.lay.addSpacing(6)
-    dlg.lay.addLayout(row)
+    dlg.add_buttons(ok_text, danger=danger)
     return dlg.exec() == QDialog.Accepted
 
 
@@ -212,14 +190,15 @@ def _export_base(db: Database) -> str:
 
 class _ExportDialog(_Base):
     """The folder row shared by the two export dialogs; the person's own folder under the last export folder is the
-    default."""
+    default. A folder can be on an unreachable network drive, so it is looked at (is it in the library?) only when
+    the dialog opens (the default, once) and when Export is pressed, never while options change."""
 
     def __init__(self, parent, db: Database, person: Person, title: str, width: int = 520):
         super().__init__(parent, title, width)
         self.db = db
         self.person = person
         self.result_value = None
-        base = _export_base(db)
+        self._base = base = _export_base(db)
         who = export.safe_name(person.name, "Unnamed")
         self.path = QLineEdit(os.path.normpath(os.path.join(base, who)) if base else "")
         self.path.setReadOnly(True)
@@ -227,7 +206,7 @@ class _ExportDialog(_Base):
         self.path.setPlaceholderText("Choose a folder…")
         self.browse_btn = button("Browse…", "open_folder")
         self.browse_btn.clicked.connect(self._browse)
-        self.path.textChanged.connect(lambda *_: self._update())
+        self.path.textChanged.connect(lambda *_: self._path_changed())
         self.lay.addWidget(label("Save in this folder (made if it isn't there):", "Muted"))
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -252,15 +231,29 @@ class _ExportDialog(_Base):
         return ("That folder is part of your library: the exported copies would be added to it as new photos. "
                 "Choose a folder outside your library folders.") if inside else ""
 
-    def _path_ok(self) -> bool:
-        problem = self.path_problem()
+    def _has_path(self) -> bool:
+        return bool(self.path.text().strip())
+
+    def _path_changed(self):
+        self.path_error.hide()  # looked at again when Export is pressed
+        self._update()
+
+    def _check_path(self) -> bool:
+        """Export was pressed: the folder must be outside the library. Looked at once, with a wait cursor (a
+        network folder can take a while to answer)."""
+        if not self._has_path():
+            return False
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            problem = self.path_problem()
+        finally:
+            QApplication.restoreOverrideCursor()
         self.path_error.setText(problem)
         self.path_error.setVisible(bool(problem))
-        return bool(self.path.text().strip()) and not problem
+        return not problem
 
     def _browse(self):
-        start = self.path.text() if os.path.isdir(self.path.text() or "") else _export_base(self.db) \
-            or os.path.expanduser("~")
+        start = self.path.text().strip() or self._base or os.path.expanduser("~")
         folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the export", start)
         if folder:
             self.path.setText(os.path.normpath(folder))
@@ -333,11 +326,11 @@ class TrainingExportDialog(_ExportDialog):
             n = 0
         self.count.setText(f"About {plural(n, 'image')} will be made.")
         self.ok.setText("Export")
-        self.ok.setEnabled(self._path_ok() and n > 0)
+        self.ok.setEnabled(self._has_path() and n > 0)
 
     def _accept(self):
         dest = self.path.text().strip()
-        if not dest or not self._path_ok():
+        if not dest or not self._check_path():
             return
         self._remember(dest)
         self.result_value = (dest, self.options())
@@ -369,11 +362,11 @@ class FamilyExportDialog(_ExportDialog):
         n = self.person.photo_count
         self.count.setText(f"{plural(n, 'photo')} will be copied.")
         self.ok.setText(f"Copy {plural(n, 'photo')}")
-        self.ok.setEnabled(self._path_ok() and n > 0)
+        self.ok.setEnabled(self._has_path() and n > 0)
 
     def _accept(self):
         dest = self.path.text().strip()
-        if not dest or not self._path_ok():
+        if not dest or not self._check_path():
             return
         self._remember(dest)
         self.result_value = dest

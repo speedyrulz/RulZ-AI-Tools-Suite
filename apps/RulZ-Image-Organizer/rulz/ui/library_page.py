@@ -2,15 +2,14 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 import threading
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem,
-                               QProgressBar, QScrollArea, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QProgressBar,
+                               QScrollArea, QSlider, QVBoxLayout, QWidget)
 
-from .. import config, xmp
-from . import dialogs, theme, worker
+from .. import config, transfer
+from . import dialogs, theme
 from .ai_panel import AICard
 from .common import Segmented, button, label, plural
 
@@ -134,27 +133,20 @@ class LibraryPage(QWidget):
         grp.lay.addLayout(row)
         lay.addWidget(grp)
 
-        # XMP sidecars ---------------------------------------------------------------
-        xmp_card = Card("Other photo programs")
-        self.xmp_box = QCheckBox("Write XMP sidecars for other photo programs")
-        self.xmp_box.toggled.connect(self._xmp_toggled)
-        xmp_card.lay.addWidget(self.xmp_box)
-        xmp_card.lay.addWidget(label("A small .xmp file next to each photo with the names of the people in it, so "
-                                     "Lightroom, digiKam and others can read them. Photos themselves are never "
-                                     "changed, and a sidecar made by another program is never overwritten.",
-                                     "Muted", wrap=True))
+        # XMP sidecars, written only when asked --------------------------------------
+        xmp_card = Card("Other photo programs",
+                        "Write a small .xmp file next to each photo with the names of the people in it (and 5 stars "
+                        "for favourites), so Lightroom, digiKam and others can read them. Written only when you ask: "
+                        "here for the whole library, or from the selection bar on Photos and a person's page. Your "
+                        "photos are never changed, and RulZ never deletes a sidecar or overwrites one from another "
+                        "program.")
         row = QHBoxLayout()
-        self.xmp_all_btn = button("Write sidecars for all photos now", "refresh")
-        self.xmp_all_btn.clicked.connect(lambda: ctx.scanner.write_all_sidecars())
-        row.addWidget(self.xmp_all_btn)
+        self.xmp_btn = button("Write XMP sidecars…", "tag")
+        self.xmp_btn.clicked.connect(self._write_sidecars)
+        row.addWidget(self.xmp_btn)
         row.addStretch(1)
         xmp_card.lay.addLayout(row)
-        self.xmp_status = label("", "Muted", wrap=True)
-        xmp_card.lay.addWidget(self.xmp_status)
         lay.addWidget(xmp_card)
-        self._off_pending = False
-        ctx.scanner.sidecars_done.connect(self.xmp_status.setText)
-        ctx.scanner.ended.connect(self._job_ended)
 
         # AI tagging and search ----------------------------------------------------
         self.ai_card = AICard(ctx)
@@ -225,12 +217,8 @@ class LibraryPage(QWidget):
         self.slider.setValue(round(db.match_threshold() * 100))
         self.slider.blockSignals(False)
         self._slider_moved(self.slider.value(), save=False)
-        self.xmp_box.blockSignals(True)
-        self.xmp_box.setChecked(xmp.enabled(db))
-        self.xmp_box.blockSignals(False)
-        self._xmp_buttons()
         self.ai_card.refresh()
-        if not self.ctx.scanner.busy:
+        if not self.ctx.scanner.running:
             self.status.setText(self.ctx.scanner.last_message or "Up to date.")
 
     def _style_folder(self, it: QListWidgetItem, exists: bool) -> None:
@@ -283,6 +271,12 @@ class LibraryPage(QWidget):
         path = QFileDialog.getExistingDirectory(self, "Add a folder with photos", os.path.expanduser("~\\Pictures"))
         if not path:
             return
+        # An export that is running or waiting writes there: the scan would take its files in as new photos.
+        if any(transfer.contains(path, dest) for dest in self.ctx.scanner.export_destinations()):
+            dialogs.info(self, "An export is writing there",
+                         "An export is writing to that folder (or a folder inside it) right now. Add the folder "
+                         "when the export has finished.")
+            return
         err = self.ctx.db.add_folder(path)
         if err:
             dialogs.info(self, "Already added", err)
@@ -331,50 +325,13 @@ class LibraryPage(QWidget):
             self._save_timer.stop()
             self.ctx.db.set_setting("match_threshold", f"{self.slider.value() / 100:.2f}")
 
-    def _xmp_buttons(self):
-        self.xmp_all_btn.setEnabled(self.xmp_box.isChecked() and not self.ctx.scanner.busy)
-
-    def _xmp_toggled(self, on: bool):
-        """Sidecars on or off. On: offer to write them for every photo now (else only later changes are written).
-        Off: ask whether to delete the ones RulZ wrote (they are kept unless the user says so)."""
-        try:
-            self.ctx.db.set_setting(xmp.SETTING, "1" if on else "0")
-        except sqlite3.OperationalError:
-            self.xmp_box.blockSignals(True)
-            self.xmp_box.setChecked(not on)
-            self.xmp_box.blockSignals(False)
-            dialogs.info(self, "Library is busy", "RulZ is saving scan results right now. Please try again in a "
-                                                  "moment.")
-            return
-        if on:
-            self.xmp_status.setText("")
-            if dialogs.confirm(self, "Write sidecars now?",
-                               "Write a sidecar for every photo that has a named person or is a favourite? "
-                               "Otherwise RulZ writes them only when a photo's names change.",
-                               ok_text="Write them now", cancel_text="Not now"):
-                self.ctx.scanner.write_all_sidecars()
-            else:
-                self.ctx.scanner.seed_sidecars()
-        else:
-            # Nothing waits on the UI thread: the running job is asked to stop, the box stays off-limits, and the
-            # question comes when the job has really ended.
-            self.xmp_box.setEnabled(False)
-            if self.ctx.scanner.cancel_sidecars():
-                self._off_pending = True
-            else:
-                self._xmp_off_done()
-        self._xmp_buttons()
-
-    def _job_ended(self, job: str):
-        if self._off_pending and job in worker.SIDECAR_JOBS:
-            self._off_pending = False
-            QTimer.singleShot(0, self._xmp_off_done)  # after the controller has started what is queued
-
-    def _xmp_off_done(self):
-        self.xmp_box.setEnabled(True)
-        if dialogs.ask_delete_sidecars(self):
-            self.ctx.scanner.remove_sidecars()
-        self._xmp_buttons()
+    def _write_sidecars(self):
+        if dialogs.confirm(self, "Write XMP sidecars",
+                           "Write a sidecar for every photo with a named person or a favourite? A sidecar RulZ "
+                           "wrote before is brought up to date; a sidecar from another program, or one another "
+                           "program changed, is left alone. Nothing is deleted.",
+                           ok_text="Write sidecars"):
+            self.ctx.write_sidecars()
 
     def _regroup(self):
         self.flush_settings()
@@ -382,21 +339,18 @@ class LibraryPage(QWidget):
 
     # ---- scan status -----------------------------------------------------------
     def _scan_state(self):
-        running = self.ctx.scanner.busy  # the quiet sidecar sync does not lock Scan now or Apply and regroup
+        running = self.ctx.scanner.running
         self.scan_btn.setEnabled(not running)
         # Pause only does something for a scan: a regroup can't be paused, and pausing during a folder removal
         # would drop the scan that follows it.
         thread = self.ctx.scanner.thread
         self.stop_btn.setVisible(running and thread is not None and thread.job == "scan")
         self.regroup_btn.setEnabled(not running)
-        self._xmp_buttons()
         self.progress.setVisible(running)
         if running:
             self.progress.setRange(0, 0)
 
     def _progress(self, done: int, total: int, msg: str):
-        if not self.ctx.scanner.busy:
-            return  # the quiet sidecar sync shows nothing here
         self.status.setText(msg)
         if total:
             self.progress.setRange(0, total)
@@ -406,6 +360,5 @@ class LibraryPage(QWidget):
 
     def _finished(self, msg: str):
         self._scan_state()
-        if msg:  # (the quiet sidecar sync ends with no message of its own)
-            self.status.setText(msg)
+        self.status.setText(msg)
         self.refresh()

@@ -124,12 +124,8 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                 # moves over to the new detection (_replace_faces).
                 db.conn.executemany("UPDATE photos SET size=?, mtime=?, fp=?, faces_done=0, error=NULL WHERE id=?",
                                     [(size, mtime, fp, photo_id) for photo_id, size, mtime, fp in updated])
-                # A photo with no date of its own has its file time as taken_at (that equality is the "undated"
-                # marker): when the file time moves, taken_at moves along.
-                db.conn.executemany("UPDATE photos SET taken_at=CASE WHEN taken_at=mtime THEN ? ELSE taken_at END, "
-                                    "mtime=? WHERE id=?", [(m, m, i) for m, i in touched])
-                db.conn.executemany("UPDATE photos SET path=?, taken_at=CASE WHEN taken_at=mtime THEN ? "
-                                    "ELSE taken_at END, mtime=? WHERE id=?", [(p, m, m, i) for p, m, i in moved])
+                db.conn.executemany("UPDATE photos SET mtime=? WHERE id=?", touched)
+                db.conn.executemany("UPDATE photos SET path=?, mtime=? WHERE id=?", moved)
                 db.conn.executemany("INSERT OR IGNORE INTO photos(folder_id, path, size, mtime, fp, taken_at) "
                                     "VALUES(?,?,?,?,?,?)", new_rows)
             changed += len(updated) + len(new_rows)

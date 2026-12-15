@@ -353,6 +353,9 @@ class PersonPage(QWidget):
         menu_action(em, "open_folder", "Export training set…", lambda: self.ctx.export_training(self.person_id))
         self.family_action = menu_action(em, "open_folder", "Export for family tree…",
                                          lambda: self.ctx.export_family(self.person_id))
+        em.addSeparator()
+        self.xmp_action = menu_action(em, "tag", "Write XMP sidecars",
+                                      lambda: self.ctx.write_sidecars(person_id=self.person_id))
         self.export_btn.setMenu(em)
         for b in (self.rename_btn, self.merge_btn, self.hide_btn, self.export_btn, more):
             head.addWidget(b)

@@ -155,6 +155,10 @@ class PhotosPage(QWidget):
         self.sel_bar.add(button("Copy to folder…", "open_folder",
                                 tooltip="Copy or move these photos to a folder on this PC")
                          ).clicked.connect(lambda: self._transfer(self.grid.selected_tiles()))
+        self.xmp_btn = self.sel_bar.add(button("Write XMP sidecars", "tag",
+                                               tooltip="Write the names in these photos to .xmp files next to them, "
+                                                       "for other photo programs"))
+        self.xmp_btn.clicked.connect(lambda: self._sidecars(self.grid.selected_tiles()))
         self.fav_btn = self.sel_bar.add(button("Favourite", "heart",
                                                tooltip="Mark these photos as favourites (or take them off again)"))
         self.fav_btn.clicked.connect(lambda: self._favorite(self.grid.selected_tiles()))
@@ -347,6 +351,7 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("tag"), "Copy path", lambda: QGuiApplication.clipboard().setText(tile.data.path))
         picked = self.grid.selected_tiles() if tile.key in self.grid.selected else [tile]
         m.addAction(theme.icon("open_folder"), "Copy to folder…", lambda: self._transfer(picked))
+        m.addAction(theme.icon("tag"), "Write XMP sidecars", lambda: self._sidecars(picked))
         m.addSeparator()
         all_fav = all(t.fav for t in picked)
         m.addAction(theme.icon("heart_fill" if all_fav else "heart"),
@@ -388,6 +393,11 @@ class PhotosPage(QWidget):
         ids = [t.key for t in tiles]
         if ids and self.ctx.copy_photos(ids, {t.key: t.data.path for t in tiles}):
             self.grid.clear_selection()
+
+    def _sidecars(self, tiles: list):
+        ids = [t.key for t in tiles]
+        if ids:
+            self.ctx.write_sidecars(ids)
 
     def _selected_paths(self) -> list[str]:
         return [t.data.path for t in self.grid.selected_tiles()]

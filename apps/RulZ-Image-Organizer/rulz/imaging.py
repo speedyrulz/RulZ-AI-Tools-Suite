@@ -41,9 +41,14 @@ class LoadedImage:
 
 def _profile_to_srgb(im: Image.Image, icc: bytes) -> Image.Image:
     """Convert from the photo's embedded colour profile to sRGB, from the picture's own mode (a CMYK photo must
-    go through its CMYK profile before it is turned into RGB). Best effort: the picture is returned as it is when
-    the profile is missing, is sRGB already, doesn't fit the mode or can't be read."""
-    if im.mode not in ("RGB", "CMYK", "L"):
+    go through its CMYK profile before it is turned into RGB). Transparency is kept for the white background that
+    comes after: a palette picture becomes RGBA first (its colours are RGB), RGBA goes through as RGBA, and a grey
+    picture with alpha has its alpha set aside while the grey goes through its profile. Best effort: the picture is
+    returned as it is (palette pictures as RGBA) when the profile is sRGB already, doesn't fit the mode or can't be
+    read."""
+    if im.mode in ("P", "PA"):
+        im = im.convert("RGBA")
+    if im.mode not in ("RGB", "RGBA", "CMYK", "L", "LA"):
         return im
     try:
         import io
@@ -53,7 +58,14 @@ def _profile_to_srgb(im: Image.Image, icc: bytes) -> Image.Image:
         src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
         if ImageCms.getProfileDescription(src).strip().lower().startswith("srgb"):
             return im
-        return ImageCms.profileToProfile(im, src, ImageCms.createProfile("sRGB"), outputMode="RGB")
+        dst = ImageCms.createProfile("sRGB")
+        if im.mode == "LA":
+            alpha = im.getchannel("A")
+            out = ImageCms.profileToProfile(im.convert("L"), src, dst, outputMode="RGB").convert("RGBA")
+            out.putalpha(alpha)
+            return out
+        mode = "RGBA" if im.mode == "RGBA" else "RGB"
+        return ImageCms.profileToProfile(im, src, dst, outputMode=mode)
     except Exception:  # noqa: BLE001 - a broken profile must not stop the export
         return im
 
@@ -141,6 +153,15 @@ def local_datetime(ts: float) -> datetime:
         return datetime.fromtimestamp(ts)
     utc = _EPOCH + timedelta(seconds=ts)
     return utc + timedelta(seconds=_offset_seconds(utc.month, utc.day, utc.hour, utc.minute))
+
+
+def read_taken_at(path: str) -> float | None:
+    """The date the photo was taken, from the EXIF in the file now (None: no date in it, or it can't be read)."""
+    try:
+        with Image.open(path) as im:
+            return _exif_date(im.getexif())
+    except Exception:  # noqa: BLE001 - not a picture any more, unreadable: no date
+        return None
 
 
 def _exif_date(exif) -> float | None:

@@ -122,12 +122,12 @@ CREATE TABLE IF NOT EXISTS album_photos(
     PRIMARY KEY(album_id, photo_id)
 );
 CREATE INDEX IF NOT EXISTS ix_album_photos_photo ON album_photos(photo_id);
--- XMP sidecars (see xmp.py): a fingerprint of what was last written for a photo. No foreign key: it is only a memory.
-CREATE TABLE IF NOT EXISTS xmp_state(
-    photo_id INTEGER PRIMARY KEY,
-    sig TEXT NOT NULL,                       -- fingerprint of what was written ("foreign:..." if another program's)
-    ppath TEXT, spath TEXT,                  -- the photo's path and the sidecar's path when it was written
-    ssize INTEGER, smtime INTEGER            -- the sidecar's size and mtime (ns) after writing
+-- XMP sidecars (see xmp.py): the SHA-256 of the exact bytes RulZ last wrote at each sidecar path. A sidecar is only
+-- ever replaced while it still hashes to this; no foreign key: the photo can go, the file stays.
+CREATE TABLE IF NOT EXISTS xmp_written(
+    path TEXT PRIMARY KEY COLLATE NOCASE,
+    sha256 TEXT NOT NULL,
+    written_at REAL
 );
 -- Undo history (see undo.py): the user's last 50 steps. Values are untyped, so BLOBs and REALs stay exact.
 CREATE TABLE IF NOT EXISTS undo_steps(
@@ -166,8 +166,6 @@ COLUMN_MIGRATIONS = [
     ("photos", "favorite", "INTEGER NOT NULL DEFAULT 0"),
     ("undo_changes", "fp", ""),  # 1.10.0 test builds made the undo log without these
     ("undo_changes", "pdone", ""),
-    ("xmp_state", "ppath", "TEXT"), ("xmp_state", "spath", "TEXT"),  # 1.11.0 test builds had only the fingerprint
-    ("xmp_state", "ssize", "INTEGER"), ("xmp_state", "smtime", "INTEGER"),
 ]
 
 # Run after the columns above exist (SCHEMA runs before them, so it can't name a migrated column).
@@ -307,6 +305,18 @@ class Database(UndoMixin):
                 if "duplicate column" not in str(e).lower():
                     raise
         self.conn.executescript(AFTER_MIGRATIONS)
+        self._forget_old_sidecar_state()
+
+    def _forget_old_sidecar_state(self) -> None:
+        """1.11.0 test builds kept an ``xmp_state`` table and an on/off setting for automatic sidecars: neither is
+        used any more. Removed when present, best effort: a busy library keeps them until a later start."""
+        try:
+            if self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='xmp_state'").fetchone():
+                self.conn.execute("DROP TABLE IF EXISTS xmp_state")
+            if self.conn.execute("SELECT 1 FROM settings WHERE key='xmp_sidecars'").fetchone():
+                self.conn.execute("DELETE FROM settings WHERE key='xmp_sidecars'")
+        except sqlite3.Error:
+            pass
 
     # ---- 1.10.0: ids are never handed out again ---------------------------------------------------------------
     def upgrade_ids(self, backup: Path | str | bool = True) -> str:

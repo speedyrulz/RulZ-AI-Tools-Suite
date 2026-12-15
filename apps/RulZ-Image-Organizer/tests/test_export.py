@@ -4,7 +4,6 @@ import os
 from datetime import datetime
 
 import numpy as np
-import pytest
 from PIL import Image
 
 from rulz import export, imaging
@@ -15,18 +14,31 @@ EMB = np.ones(128, np.float32) / np.sqrt(128)
 
 
 def _photo(db, folder, name, size=(1600, 1200), taken=None, shade=120, save=True):
+    """A photo on disk and in the library as the scan saw it (its real size and time). ``taken``: also written to
+    the file as its EXIF date (the family export reads the date from the file)."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
     if save:
-        Image.new("RGB", size, (shade, 90, 160)).save(path, quality=90)
+        exif = Image.Exif()
+        if taken is not None:
+            exif[306] = datetime.fromtimestamp(taken).strftime("%Y:%m:%d %H:%M:%S")
+        Image.new("RGB", size, (shade, 90, 160)).save(path, quality=90, exif=exif)
     fid = db.one("SELECT id FROM folders WHERE path=?", (str(folder),))
     if fid is None:
         db.add_folder(str(folder))
         fid = db.one("SELECT id FROM folders WHERE path=?", (str(folder),))
+    st = path.stat() if path.exists() else None
     pid = db.x("INSERT INTO photos(folder_id, path, size, mtime, fp, width, height, taken_at, faces_done) "
                "VALUES(?,?,?,?,?,?,?,?,1)",
-               (fid[0], str(path), 1, 1.0, f"fp-{name}", size[0], size[1], taken)).lastrowid
+               (fid[0], str(path), st.st_size if st else 1, st.st_mtime if st else 1.0, f"fp-{name}", size[0],
+                size[1], taken)).lastrowid
     return pid, path
+
+
+def _rescanned(db, pid, path):
+    """The library row follows the file, as a scan would (a file changed on purpose by a test)."""
+    st = os.stat(path)
+    db.x("UPDATE photos SET size=?, mtime=? WHERE id=?", (st.st_size, st.st_mtime, pid))
 
 
 def _face(db, pid, person, box=(0.4, 0.3, 0.2, 0.25), by="user", ignored=False):
@@ -212,6 +224,7 @@ def test_missing_and_unreadable_files_are_skipped_and_listed(db, tmp_path):
     person, made = _anna(db, tmp_path, 3)
     os.remove(made[0][1])
     made[1][1].write_bytes(b"not a picture")
+    _rescanned(db, made[1][0], made[1][1])  # the scan saw it, but it can't be opened as a picture
     res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions())
     assert (res.written, res.skipped) == (1, 2)
     assert dict(res.reasons) == {"file missing": 1, "unreadable": 1}
@@ -462,30 +475,13 @@ def test_photos_waiting_to_be_read_again_are_left_out_and_counted(db, tmp_path):
     _face(db, p2, person)
     db.x("UPDATE photos SET faces_done=0 WHERE id=?", (p2,))  # replaced on disk: faces not read from it yet
     res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions())
-    assert res.written == 1 and res.reasons[export.WAITING] == 1
-    assert "1 skipped (1 waiting to be re-read)" in res.summary()
-    assert not res.problems  # not an error
+    assert res.written == 1 and res.reasons["changed since the last scan"] == 1
+    assert "1 skipped (1 changed since the last scan)" in res.summary()
+    assert res.problems == [(str(tmp_path / "pics" / "b.jpg"), "it changed since the last scan: scan first")]
     res = export.export_family_tree(db, person, str(tmp_path / "t"))
-    assert res.written == 1 and res.reasons[export.WAITING] == 1
+    assert res.written == 1 and res.reasons["changed since the last scan"] == 1
     assert _files(tmp_path / "t", ".jpg") == sorted(_files(tmp_path / "t", ".jpg"))
     assert not any("b.jpg" in n for n in os.listdir(tmp_path / "t"))
-
-
-def test_a_photo_without_its_own_date_is_undated_not_dated_by_its_file_time(db, tmp_path):
-    person = db.create_person("Anna")
-    pid, _ = _photo(db, tmp_path / "pics", "a.jpg", taken=1_700_000_000.0)
-    _face(db, pid, person)
-    db.x("UPDATE photos SET mtime=?, taken_at=? WHERE id=?", (1_700_000_000.0, 1_700_000_000.0, pid))  # scanner's fallback
-    res = export.export_family_tree(db, person, str(tmp_path / "t"))
-    assert res.written == 1
-    assert _files(tmp_path / "t", ".jpg")[0] == "Anna_undated_a.jpg" or "Anna_undated_a.jpg" in os.listdir(tmp_path / "t")
-    with open(tmp_path / "t" / "photos.csv", encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.reader(f))
-    assert rows[1][1] == ""  # no date taken in the CSV
-    # a real date (different from the file's time) is still used
-    db.x("UPDATE photos SET mtime=5.0 WHERE id=?", (pid,))
-    export.export_family_tree(db, person, str(tmp_path / "t2"))
-    assert any(n.startswith("Anna_2023-") for n in os.listdir(tmp_path / "t2"))
 
 
 def test_a_cancelled_family_export_makes_no_portrait_but_writes_the_csv(db, tmp_path):
@@ -591,3 +587,177 @@ def test_csv_with_a_surrogate_cell_is_written_not_raised(db, tmp_path):
     export._write_csv(res, [["a\udc80.jpg", "", "C:\\x\udcff", "", ""]], set())
     assert res.extras == ["photos.csv"] and not res.problems
     assert "a" in (tmp_path / "o" / "photos.csv").read_text(encoding="utf-8-sig")
+
+
+# ---- round 3 -------------------------------------------------------------------------------------------------------
+def test_photos_changed_since_the_scan_or_unreadable_then_are_left_out_of_both_exports(db, tmp_path):
+    person = db.create_person("Anna")
+    made = {}
+    for name in ("ok", "size", "time", "error", "missing"):
+        pid, path = _photo(db, tmp_path / "pics", f"{name}.jpg")
+        _face(db, pid, person)
+        made[name] = (pid, path)
+    with open(made["size"][1], "ab") as f:
+        f.write(b"edited")                                    # replaced or edited since the last scan
+    st = made["time"][1].stat()
+    os.utime(made["time"][1], (st.st_atime, st.st_mtime + 30))
+    db.x("UPDATE photos SET error='OSError: broken' WHERE id=?", (made["error"][0],))
+    os.remove(made["missing"][1])
+    for run in (lambda: export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions()),
+                lambda: export.export_family_tree(db, person, str(tmp_path / "t"))):
+        res = run()
+        assert res.written == 1 and res.skipped == 4
+        assert dict(res.reasons) == {"changed since the last scan": 2, "couldn't be read at the last scan": 1,
+                                     "file missing": 1}
+        listed = {os.path.basename(p): why for p, why in res.problems}
+        assert "scan first" in listed["size.jpg"] and "scan first" in listed["time.jpg"]
+        assert "couldn't be read" in listed["error.jpg"] and "missing" in listed["missing.jpg"]
+    assert [n for n in os.listdir(tmp_path / "t") if n.endswith(".jpg") and n != "portrait.jpg"] == ["Anna_undated_ok.jpg"]
+
+
+def test_the_portrait_is_not_made_from_a_photo_changed_since_the_scan(db, tmp_path):
+    person = db.create_person("Anna")
+    pid, path = _photo(db, tmp_path / "pics", "a.jpg", size=(1500, 1000))
+    face = _face(db, pid, person, (0.3, 0.3, 0.2, 0.3))
+    db.set_cover(person, face)
+    with open(path, "ab") as f:
+        f.write(b"edited")
+    res = export.export_family_tree(db, person, str(tmp_path / "t"))
+    assert "portrait.jpg" not in os.listdir(tmp_path / "t")
+    assert any("portrait.jpg" in why and "scan first" in why for _, why in res.problems)
+
+
+def test_the_family_date_is_read_from_the_exif_when_it_is_exported(db, tmp_path):
+    person = db.create_person("Anna")
+    pid, path = _photo(db, tmp_path / "pics", "a.jpg", taken=datetime(2001, 2, 3, 4, 5, 6).timestamp())
+    _face(db, pid, person)
+    plain, _ = _photo(db, tmp_path / "pics", "b.jpg")       # no EXIF date at all
+    _face(db, plain, person)
+    # what the library says does not matter: the scan's file-time stand-in, or anything else
+    db.x("UPDATE photos SET taken_at=? WHERE id=?", (datetime(2020, 1, 1).timestamp(), pid))
+    db.x("UPDATE photos SET taken_at=mtime WHERE id=?", (plain,))
+    res = export.export_family_tree(db, person, str(tmp_path / "t"))
+    assert res.written == 2
+    names = _files(tmp_path / "t", ".jpg")
+    assert "Anna_2001-02-03_a.jpg" in names and "Anna_undated_b.jpg" in names
+    with open(tmp_path / "t" / "photos.csv", encoding="utf-8-sig", newline="") as f:
+        rows = {r[0]: r for r in csv.reader(f)}
+    assert rows["Anna_2001-02-03_a.jpg"][1] == "2001-02-03 04:05:06" and rows["Anna_undated_b.jpg"][1] == ""
+    assert imaging.read_taken_at(str(tmp_path / "nothing.jpg")) is None
+
+
+def test_export_temp_files_are_random_and_only_ours_are_removed(db, tmp_path, monkeypatch):
+    person, made = _anna(db, tmp_path, 1)
+    out = tmp_path / "o"
+    out.mkdir()
+    theirs = out / ".Anna_0001.jpg.rulz-part"     # the fixed name older versions used: not ours to remove
+    theirs.write_bytes(b"someone else's")
+    monkeypatch.setattr(export, "_save_jpeg", lambda im, dest: (_ for _ in ()).throw(OSError(28, "disk full")))
+    res = export.export_training_set(db, person, str(out), TrainingOptions())
+    assert res.written == 0 and res.reasons["not written"] == 1
+    assert sorted(os.listdir(out)) == [theirs.name] and theirs.read_bytes() == b"someone else's"
+    made_temps = []
+    real = export.transfer.tempfile.mkstemp
+    monkeypatch.setattr(export.transfer.tempfile, "mkstemp", lambda **kw: made_temps.append(kw) or real(**kw))
+    monkeypatch.setattr(export, "_save_jpeg", lambda im, dest: im.save(dest, "JPEG"))
+    res = export.export_training_set(db, person, str(out), TrainingOptions())
+    assert res.written == 1 and made_temps and made_temps[0]["dir"] == str(out)
+    assert sorted(os.listdir(out)) == [theirs.name, "Anna_0001.jpg"]
+
+
+def test_an_export_stops_when_its_folder_is_added_to_the_library(db, tmp_path):
+    person, made = _anna(db, tmp_path, 3)
+    out = tmp_path / "out"
+    calls = []
+
+    def progress(n, total, msg):
+        calls.append(n)
+        if len(calls) == 2:   # while the second photo is written the user adds a folder that holds the export
+            db.add_folder(str(tmp_path / "out"))
+
+    res = export.export_training_set(db, person, str(out), TrainingOptions(), progress=progress)
+    assert res.stopped and any(export.ADDED == why for _, why in res.problems)
+    written = _files(out, ".jpg")
+    assert len(written) == res.written == 2   # the third photo is not written
+    db.x("DELETE FROM folders WHERE path=?", (str(out),))
+    tree = tmp_path / "tree"
+    calls.clear()
+
+    def progress2(n, total, msg):
+        calls.append(n)
+        if len(calls) == 2:
+            db.add_folder(str(tree))
+
+    res = export.export_family_tree(db, person, str(tree), progress=progress2)
+    assert res.stopped and any(export.ADDED == why for _, why in res.problems)
+    names = os.listdir(tree)
+    assert "portrait.jpg" not in names and "photos.csv" not in names and len(names) == res.written == 2
+
+
+def test_the_family_export_reads_the_library_once_at_the_start(db, tmp_path):
+    person, (p1, f1), (p2, f2), face1 = _tree(db, tmp_path)
+    bob = db.one("SELECT id FROM people WHERE name='Bob'")[0]
+    p3, _ = _photo(db, tmp_path / "pics", "c.jpg", size=(1500, 1000))
+    _face(db, p3, person, (0.3, 0.3, 0.2, 0.3))
+    _face(db, p3, bob, (0.7, 0.3, 0.1, 0.2))
+
+    def progress(n, total, msg):
+        if n == 1:   # while the files are copied: a rename, a new album, a new photo of her
+            db.rename_person(bob, "Robert")
+            db.add_to_album(db.create_album("Later"), [p1, p3])
+            new, _ = _photo(db, tmp_path / "pics", "d.jpg", size=(1500, 1000))
+            _face(db, new, person, (0.3, 0.3, 0.2, 0.3))
+
+    res = export.export_family_tree(db, person, str(tmp_path / "tree"), progress=progress)
+    assert res.written == 3 and res.total == 3
+    with open(tmp_path / "tree" / "photos.csv", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.reader(f))[1:]
+    assert len(rows) == 3
+    assert [r[3] for r in rows if r[3]] == ["Bob", "Bob"]        # the names as they were when it started
+    assert all("Later" not in r[4] for r in rows)
+
+
+def test_whole_photo_uses_the_biggest_face_that_is_big_enough_and_the_count_agrees(db, tmp_path):
+    person = db.create_person("Anna")
+    pid, _ = _photo(db, tmp_path / "pics", "a.jpg", size=(2000, 2000))
+    _face(db, pid, person, (0.1, 0.1, 0.07, 0.01))   # 140 px wide, small area: big enough
+    _face(db, pid, person, (0.5, 0.5, 0.06, 0.06))   # bigger area, but 120 px: too small
+    n = export.count_training_faces(db, person, crop="photo")
+    res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions(crop="photo"))
+    assert n == res.written == 1 and res.skipped == 0
+    pid2, _ = _photo(db, tmp_path / "pics", "b.jpg", size=(2000, 2000))
+    _face(db, pid2, person, (0.5, 0.5, 0.03, 0.03))  # none big enough: counted out, skipped once
+    n = export.count_training_faces(db, person, crop="photo")
+    res = export.export_training_set(db, person, str(tmp_path / "o2"), TrainingOptions(crop="photo"))
+    assert n == res.written == 1 and res.reasons["too small"] == 1
+
+
+def test_the_count_leaves_out_photos_that_could_not_be_read(db, tmp_path):
+    person, made = _anna(db, tmp_path, 3)
+    db.x("UPDATE photos SET error='x' WHERE id=?", (made[0][0],))
+    n = export.count_training_faces(db, person)
+    assert n == export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions()).written == 2
+
+
+def test_transparent_palette_and_alpha_pictures_with_a_profile_end_up_on_white(tmp_path, monkeypatch):
+    from PIL import ImageCms
+
+    prof = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    # treat the sRGB profile as another one, so the conversion really runs
+    monkeypatch.setattr(ImageCms, "getProfileDescription", lambda p: "Display P3")
+    pal = Image.new("P", (8, 8), 0)
+    pal.putpalette([255, 0, 0] + [0, 0, 0] * 255)
+    pal.info["transparency"] = 0                                   # all of it transparent
+    pal.save(tmp_path / "p.png", icc_profile=prof, transparency=0)
+    Image.new("RGBA", (8, 8), (255, 0, 0, 0)).save(tmp_path / "a.png", icc_profile=prof)
+    Image.new("LA", (8, 8), (0, 0)).save(tmp_path / "la.png", icc_profile=prof)
+    seen = []
+    real = ImageCms.profileToProfile
+    monkeypatch.setattr(ImageCms, "profileToProfile",
+                        lambda im, *a, **k: seen.append((im.mode, k.get("outputMode"))) or real(im, *a, **k))
+    for name in ("p.png", "a.png", "la.png"):
+        li = imaging.load(str(tmp_path / name), 64, srgb=True)
+        assert li.image.mode == "RGB" and li.image.getpixel((3, 3)) == (255, 255, 255), name
+    assert seen == [("RGBA", "RGBA"), ("RGBA", "RGBA"), ("L", "RGB")]
+    li = imaging.load(str(tmp_path / "p.png"), 64)              # without srgb (the scan): no profile step at all
+    assert seen == [("RGBA", "RGBA"), ("RGBA", "RGBA"), ("L", "RGB")] and li.image.getpixel((3, 3)) == (255, 255, 255)

@@ -473,27 +473,3 @@ def test_face_crops_removed_with_faces(db, tmp_path):
     scanner.process_pending(db, lambda *a: None, lambda: None, _never, engine_factory=_FakeEngine)
     crops = list((config.data_dir() / "faces").rglob("*.jpg"))
     assert sorted(int(c.stem) for c in crops) == sorted(r[0] for r in db.q("SELECT id FROM faces"))
-
-
-def test_a_touched_or_moved_undated_photo_keeps_taken_at_equal_to_its_file_time(db, tmp_path):
-    folder = _photos(tmp_path / "pics", 2)
-    db.add_folder(str(folder))
-    scanner.sync_files(db, lambda *a: None, _never)
-    undated, dated = [r[0] for r in db.q("SELECT id FROM photos ORDER BY path")]
-    db.x("UPDATE photos SET taken_at=mtime WHERE id=?", (undated,))      # the scan's fallback for "no EXIF date"
-    db.x("UPDATE photos SET taken_at=12345.0 WHERE id=?", (dated,))      # a real date
-    f = folder / "img000.jpg"
-    st = f.stat()
-    os.utime(f, (st.st_atime, st.st_mtime + 3600))                       # touched: same picture, new file time
-    os.utime(folder / "img001.jpg", (st.st_atime, st.st_mtime + 3600))
-    scanner.sync_files(db, lambda *a: None, _never)
-    row = db.one("SELECT taken_at, mtime FROM photos WHERE id=?", (undated,))
-    assert row[0] == row[1] and abs(row[1] - (st.st_mtime + 3600)) < 1
-    assert db.one("SELECT taken_at FROM photos WHERE id=?", (dated,))[0] == 12345.0
-    # moved (renamed): the same
-    os.rename(f, folder / "renamed.jpg")
-    st2 = (folder / "renamed.jpg").stat()
-    os.utime(folder / "renamed.jpg", (st2.st_atime, st2.st_mtime + 7200))
-    scanner.sync_files(db, lambda *a: None, _never)
-    row = db.one("SELECT path, taken_at, mtime FROM photos WHERE id=?", (undated,))
-    assert row[0].endswith("renamed.jpg") and row[1] == row[2] and abs(row[2] - (st2.st_mtime + 7200)) < 1

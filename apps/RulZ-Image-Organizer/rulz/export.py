@@ -4,7 +4,11 @@
 Both only read the library and the user's photos. Nothing is ever written into a photo, and nothing in the
 destination is ever overwritten: a name that is taken gets the next free number (or " (2)", " (3)" ...), and
 the final name is claimed with a rename that fails when the target exists, so a file at its final name is
-always complete.
+always complete. Each file is first written to a temporary file made for it alone (an exclusive create under a
+random name), and only that file is ever removed again.
+
+A photo whose library row no longer describes the file (missing, changed since the last scan, faces not read
+from it, the last read failed) is left out and listed: see ``checks.stale_reason``.
 """
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ from typing import Callable
 
 from PIL import Image
 
-from . import imaging, transfer
+from . import checks, imaging, transfer
 from .db import Database
 
 Progress = Callable[[int, int, str], None]
@@ -30,7 +34,6 @@ JPEG_QUALITY = 95
 PORTRAIT_SIDE = 1024
 SIZES = (768, 1024, 1536, 0)   # long side in pixels; 0 = the original size
 FULL = 10 ** 6                 # "load at full size" for imaging.load
-WAITING = "waiting to be re-read"   # the photo changed on disk and its faces are not read from it yet
 
 
 @dataclass
@@ -150,12 +153,12 @@ def _save_jpeg(im: Image.Image, dest: str) -> None:
 def _claim_new(dest_dir: str, name: str, write: Callable[[str], None], taken: set[str]) -> str:
     """Write a file with ``write(tmp_path)`` under a temporary name, then give it ``name`` (or the first free
     "name (2)"); returns the final path. Nothing is left behind on failure."""
-    tmp = transfer._temp_name(dest_dir, name)
+    tmp = transfer._new_temp(dest_dir, name)
     try:
         write(tmp)
         return transfer._take_name(tmp, dest_dir, name, taken)
     except BaseException:
-        transfer._remove_quietly(tmp)
+        transfer._remove_quietly(tmp)  # this call's own temporary file
         raise
 
 
@@ -173,9 +176,38 @@ def _prepare(db: Database, dest_dir: str, res: ExportResult) -> set[str] | None:
         return None
 
 
+class _LibraryGuard:
+    """Looks again, before each file, whether the destination became part of the library (a folder added while
+    the export runs: the scan would take the exported files in as new photos). Each folder is resolved once."""
+
+    def __init__(self, db: Database, dest: str):
+        self.db = db
+        self.dest = transfer._norm(dest)
+        self._norms: dict[str, str] = {}
+
+    def inside(self) -> bool:
+        for (path,) in self.db.q("SELECT path FROM folders"):
+            norm = self._norms.get(path)
+            if norm is None:
+                norm = self._norms[path] = transfer._norm(path)
+            if self.dest == norm or self.dest.startswith(norm.rstrip("\\/") + os.sep):
+                return True
+        return False
+
+
+ADDED = "that folder was added to your library while the export ran: stopped, so it isn't scanned in as photos"
+
+
+def _stop_added(res: ExportResult, left: int) -> None:
+    res.stopped = True
+    res.skipped += left
+    res.reasons["stopped: folder added to the library"] += left
+    res.problems.append((res.dest, ADDED))
+
+
 # ---- training set ----------------------------------------------------------------------------------------------
-_FACES_SQL = ("SELECT f.id, f.photo_id, f.x, f.y, f.w, f.h, p.path, p.width, p.height, p.faces_done "
-              "FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id=? AND f.ignored=0")
+_FACES_SQL = ("SELECT f.id, f.photo_id, f.x, f.y, f.w, f.h, p.path, p.width, p.height, p.faces_done, p.size, "
+              "p.mtime, p.error FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id=? AND f.ignored=0")
 
 
 def training_faces(db: Database, person_id: int, only_alone: bool = False, only_confirmed: bool = False):
@@ -194,11 +226,12 @@ def training_faces(db: Database, person_id: int, only_alone: bool = False, only_
 def count_training_faces(db: Database, person_id: int, only_alone: bool = False, only_confirmed: bool = False,
                          crop: str = "face") -> int:
     """About how many images the export will write: one COUNT query with the same filters as the export (not
-    ignored, photos read from the file as it is now, the face at least MIN_FACE_PX on the original; one per photo
-    for the whole photo). A missing or unreadable file is only found when the export runs."""
+    ignored, photos read from the file as it is now without an error, the face at least MIN_FACE_PX on the
+    original; for the whole photo, one per photo that has such a face, as the export uses the biggest of them).
+    A missing file, or one changed since the scan, is only found when the export runs."""
     sql, params = _FACES_SQL, [person_id]
     sql = ("SELECT COUNT(DISTINCT f.photo_id) " if crop == "photo" else "SELECT COUNT(*) ") + sql[sql.index(" FROM"):]
-    sql += " AND p.faces_done=1"
+    sql += " AND p.faces_done=1 AND p.error IS NULL"
     if only_confirmed:
         sql += " AND f.assigned_by='user'"
     if only_alone:
@@ -240,6 +273,7 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
         return res
     number = _numbered_taken(taken, prefix)
     trigger = (opts.trigger or "").strip()
+    guard = _LibraryGuard(db, res.dest)
 
     by_photo: dict[int, list] = {}
     for f in faces:
@@ -250,30 +284,26 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
             res.stopped = True
             res.skipped += len(faces) - done
             break
+        if guard.inside():
+            _stop_added(res, len(faces) - done)
+            break
         path = group[0]["path"]
         if progress is not None:
             progress(done, len(faces), f"Exporting training images… {done + 1:,} of {len(faces):,}")
         done += len(group)
         db_size = (group[0]["width"] or 0, group[0]["height"] or 0)
-        if group[0]["faces_done"] != 1:  # the file changed: its faces are not read from it yet
-            _skip(res, path, "it is waiting to be read again", WAITING, len(group), problem=False)
-            continue
-        if not os.path.isfile(path):
-            _skip(res, path, "the file is missing", "file missing", len(group))
+        stale = checks.row_reason(group[0])
+        if stale is not None:  # its faces may not belong to the file on disk
+            _skip(res, path, stale[1], stale[0], len(group))
             continue
         # A face too small on the original is not used; with the size known from the library the photo
         # isn't even opened when none is big enough.
-        usable = group
-        if opts.crop == "photo":  # the whole photo once, for the person's biggest face in it
-            usable = [max(group, key=lambda f: f["w"] * f["h"])]
-        if db_size[0] > 0 and db_size[1] > 0:
-            big = [f for f in usable if _face_px(f, *db_size) >= MIN_FACE_PX]
-            if len(big) < len(usable):
-                _skip(res, path, f"the face is under {MIN_FACE_PX} px", "too small", len(usable) - len(big),
-                      problem=False)
-            usable = big
-            if not usable:
-                continue
+        usable = _usable_faces(group, opts.crop, db_size)
+        if len(usable) < (1 if opts.crop == "photo" else len(group)):
+            _skip(res, path, f"the face is under {MIN_FACE_PX} px", "too small",
+                  1 if opts.crop == "photo" else len(group) - len(usable), problem=False)
+        if not usable:
+            continue
         try:
             full, images = render(path, [(f["x"], f["y"], f["w"], f["h"]) for f in usable], opts.crop, opts.size,
                                   db_size)
@@ -299,6 +329,16 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
 
 def _face_px(f, width: int, height: int) -> float:
     return max(f["w"] * width, f["h"] * height)
+
+
+def _usable_faces(group: list, crop: str, db_size: tuple[int, int]) -> list:
+    """The faces of one photo the export uses: those at least MIN_FACE_PX on the original (when the library knows
+    the photo's size); for the whole photo only the biggest of them, once (the count uses the same rule)."""
+    known = db_size[0] > 0 and db_size[1] > 0
+    usable = [f for f in group if not known or _face_px(f, *db_size) >= MIN_FACE_PX]
+    if crop == "photo" and usable:
+        usable = [max(usable, key=(lambda f: _face_px(f, *db_size)) if known else (lambda f: f["w"] * f["h"]))]
+    return usable
 
 
 def _skip(res: ExportResult, path: str, why: str, reason: str, n: int, problem: bool = True) -> None:
@@ -351,12 +391,12 @@ def _write_text(path: str, text: str) -> None:
 def _claim_exact(dest_dir: str, name: str, write: Callable[[str], None], taken: set[str]) -> str:
     """Like ``_claim_new`` but only under exactly ``name``: raises FileExistsError if it is taken."""
     final = os.path.join(dest_dir, name)
-    tmp = transfer._temp_name(dest_dir, name)
+    tmp = transfer._new_temp(dest_dir, name)
     try:
         write(tmp)
         transfer._claim(tmp, final)
     except BaseException as e:
-        transfer._remove_quietly(tmp)
+        transfer._remove_quietly(tmp)  # this call's own temporary file
         if isinstance(e, FileExistsError):
             taken.add(name.lower())
         raise
@@ -366,14 +406,6 @@ def _claim_exact(dest_dir: str, name: str, write: Callable[[str], None], taken: 
 
 # ---- family tree ---------------------------------------------------------------------------------------------
 CSV_HEADER = ["File", "Date taken", "Original path", "Other people", "Albums"]
-
-
-def real_taken_at(taken_at, mtime):
-    """The date the photo was taken, or None. The scan stores the file's modified time as ``taken_at`` when the
-    photo has no date of its own, so a value equal to it is not a date taken."""
-    if not taken_at or (mtime is not None and taken_at == mtime):
-        return None
-    return taken_at
 
 
 def _date_part(taken_at) -> str:
@@ -403,44 +435,87 @@ def _portrait_face(db: Database, person):
     return db.one(_FACES_SQL + " ORDER BY f.w*f.h DESC, f.id LIMIT 1", (person.id,))
 
 
+@dataclass
+class _Snapshot:
+    person: object
+    photos: list
+    others: dict[int, list[str]]
+    albums: dict[int, list[str]]
+    portrait: object
+
+
+def _family_snapshot(db: Database, person_id: int) -> _Snapshot | None:
+    """Everything the family export needs from the library, read in one transaction at the start: an edit made
+    while the files are copied (a rename, a new album) can't mix into this export. None if the person is gone."""
+    own_tx = not db.conn.in_transaction
+    if own_tx:
+        db.x("BEGIN")  # deferred: a consistent read that never blocks the window's writes
+    try:
+        person = db.person(person_id)
+        if person is None:
+            return None
+        mine = "SELECT photo_id FROM faces WHERE person_id=? AND ignored=0"
+        photos = db.q("SELECT p.id, p.path, p.size, p.mtime, p.faces_done, p.error FROM photos p "
+                      f"WHERE p.id IN ({mine}) ORDER BY p.taken_at, p.id", (person_id,))
+        others: dict[int, list[str]] = {}
+        for pid, name in db.q("SELECT f.photo_id, pe.name FROM faces f JOIN people pe ON pe.id=f.person_id "
+                              f"WHERE f.photo_id IN ({mine}) AND f.ignored=0 AND f.person_id<>? "
+                              "AND pe.name IS NOT NULL AND pe.name<>'' ORDER BY f.photo_id, f.x, f.id",
+                              (person_id, person_id)):
+            others.setdefault(pid, []).append(name)
+        albums: dict[int, list[str]] = {}
+        for pid, name in db.q("SELECT ap.photo_id, a.name FROM album_photos ap JOIN albums a ON a.id=ap.album_id "
+                              f"WHERE ap.photo_id IN ({mine}) ORDER BY ap.photo_id, a.name COLLATE NOCASE",
+                              (person_id,)):
+            albums.setdefault(pid, []).append(name)
+        portrait = _portrait_face(db, person)
+    finally:
+        if own_tx:
+            db.x("COMMIT")
+    return _Snapshot(person, photos, others, albums, portrait)
+
+
 def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Progress | None = None,
                        should_stop: Callable[[], bool] | None = None) -> ExportResult:
     """Copy the person's photos (the originals stay where they are) to ``dest_dir`` as
     ``<Person>_<YYYY-MM-DD>_<original name>``, plus ``portrait.jpg`` (their profile-photo face, face and shoulders,
     up to 1024 px) and ``photos.csv`` (UTF-8 with a BOM, for Excel): file, date taken, original path, the other
-    named people in the photo, albums."""
+    named people in the photo, albums. The date is the one in the photo's EXIF (read from the file now); a photo
+    without one is "undated"."""
     res = ExportResult(dest=os.path.abspath(dest_dir), kind="family")
     should_stop = should_stop or (lambda: False)
-    person = db.person(person_id)
-    if person is None:
+    snap = _family_snapshot(db, person_id)
+    if snap is None:
         res.problems.append((f"person {person_id}", "they are no longer in your library"))
         return res
-    who = safe_name(person.name)
-    photos = db.q("SELECT DISTINCT p.id, p.path, p.taken_at, p.mtime, p.faces_done FROM photos p "
-                  "JOIN faces f ON f.photo_id=p.id "
-                  "WHERE f.person_id=? AND f.ignored=0 ORDER BY p.taken_at, p.id", (person_id,))
+    who = safe_name(snap.person.name)
+    photos = snap.photos
     res.total = len(photos)
     taken = _prepare(db, res.dest, res)
     if taken is None:
         res.skipped = len(photos)
         res.reasons["folder can't be used"] += len(photos)
         return res
+    guard = _LibraryGuard(db, res.dest)
+    added = False
     rows: list[list[str]] = []
     for n, ph in enumerate(photos):
         if should_stop():
             res.stopped = True
             res.skipped += len(photos) - n
             break
+        if guard.inside():
+            _stop_added(res, len(photos) - n)
+            added = True
+            break
         if progress is not None:
             progress(n, len(photos), f"Copying photos… {n + 1:,} of {len(photos):,}")
         src = ph["path"]
-        if ph["faces_done"] != 1:  # the file changed: the faces are not read from it yet
-            _skip(res, src, "it is waiting to be read again", WAITING, 1, problem=False)
+        stale = checks.row_reason(ph)
+        if stale is not None:
+            _skip(res, src, stale[1], stale[0], 1)
             continue
-        if not os.path.isfile(src):
-            _skip(res, src, "the file is missing", "file missing", 1)
-            continue
-        taken_at = real_taken_at(ph["taken_at"], ph["mtime"])
+        taken_at = imaging.read_taken_at(src)
         name = f"{who}_{_date_part(taken_at)}_{os.path.basename(src)}"
         try:
             final = transfer._copy_in(src, res.dest, name, taken)
@@ -448,31 +523,28 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
             _skip(res, src, f"it can't be copied ({transfer._why(e)})", "not copied", 1)
             continue
         res.written += 1
-        others = [r[0] for r in db.q(
-            "SELECT pe.name FROM faces f JOIN people pe ON pe.id=f.person_id WHERE f.photo_id=? AND f.ignored=0 "
-            "AND f.person_id<>? AND pe.name IS NOT NULL AND pe.name<>'' ORDER BY f.x", (ph["id"], person_id))]
-        albums = [r[0] for r in db.q("SELECT a.name FROM album_photos ap JOIN albums a ON a.id=ap.album_id "
-                                     "WHERE ap.photo_id=? ORDER BY a.name COLLATE NOCASE", (ph["id"],))]
         rows.append([os.path.basename(final), _date_full(taken_at), src,
-                     "; ".join(dict.fromkeys(others)), "; ".join(albums)])
+                     "; ".join(dict.fromkeys(snap.others.get(ph["id"], []))),
+                     "; ".join(snap.albums.get(ph["id"], []))])
     if progress is not None and not res.stopped:
         progress(len(photos), len(photos), f"Copying photos… {len(photos):,} of {len(photos):,}")
+    if not added and guard.inside():
+        _stop_added(res, 0)
+        added = True
     if not res.stopped:  # a cancel makes no portrait; the CSV still lists the photos that were copied
-        _write_portrait(db, person, res, taken)
-    _write_csv(res, rows, taken)
+        _write_portrait(snap.portrait, res, taken)
+    if not added:  # nothing more goes into a folder that is in the library now
+        _write_csv(res, rows, taken)
     return res
 
 
-def _write_portrait(db: Database, person, res: ExportResult, taken: set[str]) -> None:
-    face = _portrait_face(db, person)
+def _write_portrait(face, res: ExportResult, taken: set[str]) -> None:
     if face is None:
         return
     path = face["path"]
-    if face["faces_done"] != 1:
-        res.problems.append((path, "portrait.jpg: the photo is waiting to be read again"))
-        return
-    if not os.path.isfile(path):
-        res.problems.append((path, "portrait.jpg: the file is missing"))
+    stale = checks.row_reason(face)
+    if stale is not None:
+        res.problems.append((path, f"portrait.jpg: {stale[1]}"))
         return
     try:
         _, images = render(path, [(face["x"], face["y"], face["w"], face["h"])], "face", PORTRAIT_SIDE,
