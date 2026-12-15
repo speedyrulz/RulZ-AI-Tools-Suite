@@ -1938,6 +1938,25 @@ A part whose files are missing is left out, so a run without probes or maps stil
 are the run's own (dataset photos and probe renders); it is written next to the run and sent nowhere. Needs
 matplotlib, which `requirements.txt` installs; an install from before 3.5.0 gets it with `pip install matplotlib`.
 
+## Send to other RulZ apps (with the suite launcher)
+
+With the RulZ AI Tools Suite launcher on this PC, apps hand things to each other.
+
+- **Folders you receive.** When another app (for example RulZ Training Captioner) sends a folder here, a line "Folder sent
+  from <app>: <path>" shows at the top of the page, in both the classic and the new UI, with **Use as dataset** and
+  **Dismiss**. Use as dataset adds the folder to your datasets and ticks it **in addition to** the datasets already ticked;
+  your other settings do not change. The first answer counts for every open page, and an unanswered line stays while a
+  training runs. Only a page open on this PC shows the folder; a page opened over the network or Tailscale never sees it.
+  If the folder is refused (the datasets folder itself, for example) the line stays so you can dismiss it.
+- **A LoRA you send.** In the Files list, **Send to RulZ Studio** (beside Copy to ComfyUI, one LoRA file, on this PC) does
+  the same copy as Copy to ComfyUI (same folder, same question when a different file is already there), then asks the
+  launcher to open the copy in RulZ Studio. It says "Asked the launcher to open this in RulZ Studio". It refuses, with what to
+  do instead, an expert pair (it needs both files), the families Copy to ComfyUI warns about, a fine-tune delta file (extract
+  a LoRA first) and a file that is not a LoRA. Files of a vast.ai run must be downloaded first.
+
+Nothing is moved, copied or started beyond what you clicked. Not available on a vast.ai instance. The format is in the
+suite's `docs/send-to-contract.md`.
+
 ## Model card (publishing a LoRA)
 
 On the **Previous Runs** tab, tick one run and press **Model card**. Pick one of the run's LoRA files, check the title,

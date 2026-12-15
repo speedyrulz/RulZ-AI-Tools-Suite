@@ -23,6 +23,7 @@ import { TrainPage } from './TrainPage'
 import { DatasetsRoute } from './DatasetsPage'
 import { parseRoute, SETTINGS_HREF } from './route'
 import { ModelCleanupHost } from './ModelsPanel'
+import { SentFolders } from './SentFolders'
 import * as I from './icons'
 import { GpuBar } from './GpuBar'
 
@@ -103,6 +104,7 @@ export function App() {
             <button className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => location.reload()}>Reload</button>
           </div>
         )}
+        <SentFolders />
         {route.page === 'runs' && <RunsPage />}
         {route.page === 'run' && <RunPage key={route.id} id={route.id} view={route.view} />}
         {route.page === 'settings' && <SettingsPage />}

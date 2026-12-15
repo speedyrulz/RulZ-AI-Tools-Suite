@@ -173,8 +173,12 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         return reply(runview.log_answer(get_run(run_id), hooks, lines))
 
     @api.get("/runs/{run_id}/saved")
-    def api_run_saved(run_id: str) -> Response:
-        return reply(runview.saved_answer(get_run(run_id, allow_subrun=True), hooks))
+    def api_run_saved(run_id: str, request: Request) -> Response:
+        answer = runview.saved_answer(get_run(run_id, allow_subrun=True), hooks)
+        # Send to RulZ Studio: offered to a page on this PC only, and while the launcher's shortcut is there
+        answer["send_studio"] = bool(answer.get("comfyui") and is_local_viewer(request)
+                                     and getattr(hooks, "sendto", None) is not None and hooks.sendto.can_send())
+        return reply(answer)
 
     @api.get("/runs/{run_id}/config")
     def api_run_config(run_id: str) -> Response:
@@ -273,6 +277,15 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     def api_run_comfyui(run_id: str, body=Depends(json_body)) -> Response:
         b = as_dict(body)
         return reply(actions.comfyui(get_run(run_id, allow_subrun=True), hooks, b.get("name"), b.get("how")))
+
+    local_route("POST", "/runs/{run_id}/send-to-studio")
+
+    @api.post("/runs/{run_id}/send-to-studio", dependencies=[Depends(local_only)])
+    def api_run_send_to_studio(run_id: str, body=Depends(json_body)) -> Response:
+        """Send to RulZ Studio: the same copy as /comfyui ({name, how}, the same 409 `exists` and `comfyui_folder`), then
+        the launcher is asked to open the copy in Studio. This PC only."""
+        b = as_dict(body)
+        return reply(actions.send_to_studio(get_run(run_id, allow_subrun=True), hooks, b.get("name"), b.get("how")))
 
     # ---- the queue
 

@@ -321,6 +321,8 @@ def setup_environment() -> Path:
         "HOME": str(tmp / "home"), "USERPROFILE": str(tmp / "home"), "APPDATA": str(tmp / "appdata"),
         "HF_HOME": str(tmp / "home" / "hf"), "RULZ_TRAINER_HOME": str(tmp / "trainer_home"),
         "RULZ_VAST_HOME": str(tmp / "vast_home"), "RULZ_VAST_MACHINES_FILE": str(tmp / "vast_home" / "machines.json"),
+        # no Send to folder and no job notes folder: set and blank (never the real %APPDATA%\RulZ AI Tools Suite)
+        "RULZ_SEND_DIR": "", "RULZ_EVENTS_DIR": "",
     })
     for name in ("VAST_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "RULZ_VAST_KEY", "CONTAINER_ID",
                  "VAST_CONTAINERLABEL", "CONTAINER_API_KEY", "RULZ_TAILSCALE"):

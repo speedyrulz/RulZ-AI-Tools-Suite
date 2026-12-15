@@ -25,6 +25,8 @@ new UI.
 | Monitor | Configuration race table, Continue from, Drop | Run page Overview (race strip) | 2 | done |
 | Monitor | Queue, Notifications, when the queue is empty | Runs > Queued; first Settings page | 2 | done |
 | Monitor | Saved files (`JobFiles` W:5569), Copy to ComfyUI and its folder, Log | Run page Files, Log; Settings > ComfyUI | 2 | done |
+| Page top (Send to) | "Folder sent from <app>" with Use as dataset and Dismiss (`build_sent_folders`) | Shell: every page, `SentFolders` | Send to | done (both UIs) |
+| Monitor, Previous Runs | Send to RulZ Studio beside Copy to ComfyUI (`JobFiles.send_to_studio`) | Run page Files: Send to RulZ Studio | Send to | done (both UIs) |
 | Samples tab W:9243 | Newest 120 samples, videos, columns | Run page Pictures (any run, no folder box) | 2 | done |
 | Training maps tab W:9377 | Map viewer, play | Run page Training maps | 2 | done |
 | Previous Runs W:16754 | Run table, rename, remove, change save folder | Runs list; Settings (save folder) | 2 | done |
