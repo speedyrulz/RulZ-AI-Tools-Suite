@@ -1,7 +1,20 @@
 import { ArrowRightLeft, Copy, NotebookPen, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { defaultEntry, findInbox, INBOX_NAME, stampOf, waitingFor, waitingLine, type EntryChoice, type ProjectChoice, type QueuedNote } from '../lib/capture'
+import {
+  defaultEntry,
+  deleteQuestion,
+  findInbox,
+  INBOX_NAME,
+  isUnconfirmed,
+  stampOf,
+  unconfirmedLine,
+  waitingFor,
+  waitingLine,
+  type EntryChoice,
+  type ProjectChoice,
+  type QueuedNote
+} from '../lib/capture'
 import { useCapture } from '../stores/capture'
 import { useLink } from '../stores/link'
 import { useProject } from '../stores/project'
@@ -142,6 +155,8 @@ export function CaptureQueue() {
         <ul className="space-y-2 px-4 pb-4">
           {notes.map((n) => {
             const root = waitingFor(notes, n.id, held)
+            // Its last save got no answer (or the answer "error"): it may be in the entry already. Not said while it is sent.
+            const unknown = unconfirmedLine(n, sendingId === n.id)
             return (
               <li key={n.id} className="rounded-xl border border-border bg-panel-2 p-3">
                 <p className="text-[12px] text-faint">
@@ -149,6 +164,7 @@ export function CaptureQueue() {
                 </p>
                 <p className="mt-1 line-clamp-4 text-[14px] break-words whitespace-pre-wrap">{n.text}</p>
                 {n.error && <p className="mt-1.5 text-[13px] text-danger-text">{n.error}</p>}
+                {unknown && <p className="mt-1.5 text-[13px] text-warn">{unknown}</p>}
                 {!n.error && holds[n.id] && <p className="mt-1.5 text-[13px] text-warn">{holds[n.id].message}</p>}
                 {!n.error && !holds[n.id] && root && (
                   <p className="mt-1.5 text-[13px] text-muted">{root.error ? 'Waits for the refused note above, for the same entry.' : 'Waits for the note above, for the same entry.'}</p>
@@ -161,7 +177,7 @@ export function CaptureQueue() {
                   <MoveNote note={n} onDone={() => setMoving(null)} />
                 ) : asking === n.id ? (
                   <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <span className="text-[13px] text-muted">Delete this note? It is not added anywhere.</span>
+                    <span className="text-[13px] text-muted">{deleteQuestion(n)}</span>
                     <Button size="sm" onClick={() => setAsking(null)}>
                       Keep it
                     </Button>
@@ -178,13 +194,13 @@ export function CaptureQueue() {
                   </div>
                 ) : (
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {(n.error || holds[n.id]) && (
+                    {(n.error || holds[n.id] || unknown) && (
                       <Button size="sm" disabled={!connected} onClick={() => void useCapture.getState().retry(n.id)}>
                         <RefreshCw size={14} /> Try again
                       </Button>
                     )}
                     {/* Not while its last save may have been written (its count is unresolved): it could end up in two entries. */}
-                    {n.error && n.sentCount === undefined && (
+                    {n.error && !isUnconfirmed(n) && (
                       <Button size="sm" disabled={!connected} onClick={() => setMoving(n.id)}>
                         <ArrowRightLeft size={14} /> Send to another entry
                       </Button>

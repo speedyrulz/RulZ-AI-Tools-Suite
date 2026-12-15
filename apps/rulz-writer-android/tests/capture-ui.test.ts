@@ -157,6 +157,65 @@ describe('A, B and K: the quick note screen’s decisions (pure helpers)', () =>
   })
 })
 
+describe('11. final round: unknown outcomes on screen, Back with more shares waiting (pure helpers)', () => {
+  const UNKNOWN = 'could not be confirmed; Try again checks whether it was added'
+
+  it('3: says an unknown outcome could not be confirmed, never that it was not added, and offers no other entry', async () => {
+    const { submitMessage, closedToast, deleteQuestion, unconfirmedLine } = await import('../src/lib/capture')
+    const refused = { status: 'refused' as const, error: 'The disk is full.', unconfirmed: true }
+    const lost = { status: 'queued' as const, unconfirmed: true }
+    for (const text of [submitMessage(refused, 'Inbox', 'Desk')!.message, submitMessage(lost, 'Inbox', 'Desk')!.message, closedToast(refused, 'Inbox', 'Desk')!.text]) {
+      expect(text).toContain(UNKNOWN)
+      expect(text).not.toMatch(/did not add|never added|not added anywhere|another entry/)
+    }
+    expect(closedToast(refused, 'Inbox', 'Desk')!.kind).toBe('error')
+    const unknownNote = { sentCount: 1 }
+    expect(deleteQuestion(unknownNote)).toContain(UNKNOWN)
+    expect(deleteQuestion(unknownNote)).not.toMatch(/not added anywhere|never added/)
+    expect(unconfirmedLine(unknownNote)).toContain(UNKNOWN)
+    // While it is being sent, every note has a count stored: nothing is said then.
+    expect(unconfirmedLine(unknownNote, true)).toBeNull()
+    // A lost answer after the screen closed is said too.
+    const toast = closedToast(lost, 'Inbox', 'Desk')!
+    expect(toast.text).toContain(UNKNOWN)
+    expect(toast.text).not.toMatch(/did not add|another entry/)
+  })
+
+  it('3: a plain refusal still says it was not added and offers another entry', async () => {
+    const { submitMessage, closedToast, deleteQuestion, unconfirmedLine } = await import('../src/lib/capture')
+    const refused = { status: 'refused' as const, error: 'No.' }
+    expect(submitMessage(refused, 'Inbox', 'Desk')).toMatchObject({ kind: 'refused' })
+    expect(submitMessage(refused, 'Inbox', 'Desk')!.message).toMatch(/did not add it.*another entry/)
+    expect(closedToast(refused, 'Inbox', 'Desk')!.text).toMatch(/did not add the note/)
+    expect(closedToast({ status: 'added' }, 'Inbox', 'Desk')).toEqual({ kind: 'success', text: 'Added to Inbox.' })
+    expect(closedToast({ status: 'queued' }, 'Inbox', 'Desk')).toBeNull()
+    expect(submitMessage({ status: 'added' }, 'Inbox', 'Desk')).toBeNull()
+    expect(deleteQuestion({})).toBe('Delete this note? It is not added anywhere.')
+    expect(unconfirmedLine({})).toBeNull()
+  })
+
+  it('4: Back after the note is kept (or with an empty box) shows the next shared text when one waits, instead of closing', async () => {
+    const { captureBack } = await import('../src/lib/capture')
+    expect(captureBack({ asking: false, phase: 'kept', text: 'Hello', submitted: 'Hello', waiting: 1 })).toBe('next')
+    expect(captureBack({ asking: false, phase: 'idle', text: '', submitted: '', waiting: 2 })).toBe('next')
+    // Nothing waiting: it closes as before; text that would be lost is still asked about first.
+    expect(captureBack({ asking: false, phase: 'kept', text: 'Hello', submitted: 'Hello', waiting: 0 })).toBe('close')
+    expect(captureBack({ asking: false, phase: 'idle', text: 'Draft', submitted: '', waiting: 1 })).toBe('ask')
+    expect(captureBack({ asking: false, phase: 'saving', text: 'Hello', submitted: 'Hello', waiting: 1 })).toBe('wait')
+    expect(captureBack({ asking: true, phase: 'idle', text: 'Draft', submitted: '', waiting: 1 })).toBe('keep-writing')
+  })
+
+  it('4: the emptied box takes the next shared text once the note being added is kept, without waiting for its delivery', async () => {
+    const { takesNextShare } = await import('../src/lib/capture')
+    expect(takesNextShare({ phase: 'kept', asking: false, text: '', waiting: 1 })).toBe(true)
+    expect(takesNextShare({ phase: 'idle', asking: false, text: '', waiting: 1 })).toBe(true)
+    expect(takesNextShare({ phase: 'saving', asking: false, text: '', waiting: 1 })).toBe(false)
+    expect(takesNextShare({ phase: 'kept', asking: false, text: 'Hello', waiting: 1 })).toBe(false)
+    expect(takesNextShare({ phase: 'idle', asking: true, text: '', waiting: 1 })).toBe(false)
+    expect(takesNextShare({ phase: 'idle', asking: false, text: '', waiting: 0 })).toBe(false)
+  })
+})
+
 describe('9. the form’s choices and the waiting notes (pure helpers)', () => {
   const note = (id: string, extra: Record<string, unknown> = {}) => ({
     id,
@@ -213,10 +272,14 @@ describe('9. the form’s choices and the waiting notes (pure helpers)', () => {
   it('reads a queue saved by 0.17.0 (no block yet) and keeps the new fields only when they make sense', async () => {
     const { sanitizeQueue, noteBlock } = await import('../src/lib/capture')
     const old = { id: 'a', computerId: 'pc1', folder: 'F', projectTitle: 'Ferry', entryId: null, entryName: 'Inbox', text: 'Hi', createdAt: 5 }
-    const q = sanitizeQueue({ pc1: [old, { ...note('b'), sentCount: 2, inbox: true, error: 'No.' }, { ...note('c'), sentCount: -1, inbox: 'yes' }] })
+    const q = sanitizeQueue({
+      pc1: [old, { ...note('b'), sentCount: 2, resolvedEntryId: 'inbox', inbox: true, error: 'No.' }, { ...note('c'), sentCount: -1, resolvedEntryId: 'inbox', inbox: 'yes' }]
+    })
     expect(q.pc1[0].block).toBe(noteBlock('Hi', 5))
-    expect(q.pc1[1]).toMatchObject({ block: 'Bb', sentCount: 2, inbox: true, error: 'No.' })
+    expect(q.pc1[1]).toMatchObject({ block: 'Bb', sentCount: 2, resolvedEntryId: 'inbox', inbox: true, error: 'No.' })
     expect(q.pc1[2].sentCount).toBeUndefined()
+    // The entry of a save goes with its count.
+    expect(q.pc1[2].resolvedEntryId).toBeUndefined()
     expect(q.pc1[2].inbox).toBeUndefined()
   })
 

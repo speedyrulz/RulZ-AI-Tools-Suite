@@ -699,3 +699,149 @@ describe('10. last round: submit, the stored count, the Inbox by name, deleting 
     expect(queued(store)).toEqual([])
   })
 })
+
+describe('11. final round: the entry of an unconfirmed save, entry gone, unknown outcomes, waiters', () => {
+  /** The Inbox renamed to "Old ideas" and a new entry named Inbox made, on the computer. */
+  const renameInbox = (): void => {
+    const inbox2 = '---\nname: Inbox\nkind: other\n---\n'
+    world().bible = [
+      { id: 'inbox', name: 'Old ideas', kind: 'other' },
+      { id: 'mara', name: 'Mara', kind: 'character' },
+      { id: 'inbox-2', name: 'Inbox', kind: 'other' }
+    ]
+    world().files.set('bible/inbox-2.md', { text: inbox2, hash: hashOf(inbox2) })
+  }
+  const INBOX2 = 'bible/inbox-2.md'
+
+  it('1: an Inbox note whose answer was lost is checked against the entry it was sent to, not added again to a new Inbox', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    expect((await send(store, 'Hello')).status).toBe('queued')
+    expect(queued(store)[0]).toMatchObject({ sentCount: 0, resolvedEntryId: 'inbox' })
+    expect((h.state.prefs.captureQueue as Record<string, QueuedNote[]>).pc1[0]).toMatchObject({ sentCount: 0, resolvedEntryId: 'inbox' })
+    renameInbox()
+    await connect(store)
+    expect(blocks(fileOf(INBOX), BLOCK('Hello'))).toBe(1)
+    expect(fileOf(INBOX2)).not.toContain('Hello')
+    expect(queued(store)).toEqual([])
+  })
+
+  it('1: the same after the app is killed and started again: the entry of the save is kept in Preferences', async () => {
+    h.state.loseAnswer = true
+    const first = await fresh()
+    await send(first, 'Hello')
+    h.state.listeners = []
+    const store = await fresh()
+    expect(queued(store)[0]).toMatchObject({ sentCount: 0, resolvedEntryId: 'inbox' })
+    renameInbox()
+    await connect(store)
+    expect(blocks(fileOf(INBOX), BLOCK('Hello'))).toBe(1)
+    expect(fileOf(INBOX2)).not.toContain('Hello')
+    expect(queued(store)).toEqual([])
+  })
+
+  it('1: an unconfirmed save that was not written goes to the entry named Inbox now, once', async () => {
+    h.state.before['novel:saveFile'] = once(() => ({ ok: false, reason: 'error', error: 'The disk is full.' }))
+    const store = await fresh()
+    expect(await send(store, 'Hello')).toMatchObject({ status: 'refused' })
+    expect(queued(store)[0]).toMatchObject({ sentCount: 0, resolvedEntryId: 'inbox' })
+    renameInbox()
+    await store.getState().retry()
+    expect(fileOf(INBOX)).not.toContain('Hello')
+    expect(blocks(fileOf(INBOX2), BLOCK('Hello'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('1: the entry an unconfirmed save went to is gone: the count goes and the note is refused, then Try again uses the Inbox by name', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    await send(store, 'Hello')
+    renameInbox()
+    world().bible = world().bible.filter((e) => e.id !== 'inbox')
+    world().files.delete(INBOX)
+    await connect(store)
+    expect(fileOf(INBOX2)).not.toContain('Hello')
+    const [n] = queued(store)
+    expect(n.error).toMatch(/not in the project/)
+    expect(n.sentCount).toBeUndefined()
+    expect(n.resolvedEntryId).toBeUndefined()
+    await store.getState().retry()
+    expect(blocks(fileOf(INBOX2), BLOCK('Hello'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('2: a note whose unconfirmed save went to an entry deleted since loses its count, so it can be sent to another entry', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    await send(store, 'Afraid of water?', { entryId: 'mara', entryName: 'Mara' })
+    expect(queued(store)[0].sentCount).toBe(0)
+    world().bible = world().bible.filter((e) => e.id !== 'mara')
+    world().files.delete(MARA)
+    await connect(store)
+    const [n] = queued(store)
+    expect(n.error).toMatch(/not in the project/)
+    expect(n.sentCount).toBeUndefined()
+    expect((h.state.prefs.captureQueue as Record<string, QueuedNote[]>).pc1[0].sentCount).toBeUndefined()
+    await store.getState().retarget(n.id, { folder: FOLDER, projectTitle: 'Ferry', entryId: null, entryName: 'Inbox', inbox: true })
+    expect(blocks(fileOf(INBOX), BLOCK('Afraid of water?'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('2: an entry gone at the read (empty hash) clears the count too; other refusals keep it', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    await send(store, 'Afraid of water?', { entryId: 'mara', entryName: 'Mara' })
+    // The entry is still listed, but its file is gone when it is read.
+    world().files.delete(MARA)
+    await connect(store)
+    expect(queued(store)[0].error).toMatch(/not in the project/)
+    expect(queued(store)[0].sentCount).toBeUndefined()
+  })
+
+  it('2: a refusal of the project open keeps the count', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    await send(store, 'Hello')
+    h.state.before['novel:openProject'] = once(() => {
+      throw new h.RemoteError('The computer is busy.')
+    })
+    await store.getState().flush()
+    expect(queued(store)[0]).toMatchObject({ error: 'The computer is busy.', sentCount: 0 })
+  })
+
+  it('3: submit says the outcome is unknown after an answer "error" or a lost answer, and not after a plain refusal', async () => {
+    h.state.after['novel:saveFile'] = once(() => ({ ok: false, reason: 'error', error: 'The disk is full.' }))
+    const store = await fresh()
+    expect(await send(store, 'One')).toEqual({ status: 'refused', error: 'The disk is full.', unconfirmed: true })
+    await store.getState().remove(queued(store)[0].id)
+    h.state.loseAnswer = true
+    expect(await send(store, 'Two', { entryId: 'mara', entryName: 'Mara' })).toEqual({ status: 'queued', unconfirmed: true })
+    await connect(store)
+    h.state.readOnly = true
+    const r = await send(store, 'Three', { entryId: 'mara', entryName: 'Mara' })
+    expect(r.status).toBe('refused')
+    expect((r as { unconfirmed?: boolean }).unconfirmed).toBeFalsy()
+  })
+
+  it('5: a submit made while a pass ends on a lost answer is answered once its note is added, not "queued" just before', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    h.state.before['novel:saveFile'] = once(async () => {
+      await gate
+      // The computer writes, and the answer is lost.
+      h.state.loseAnswer = true
+      return undefined
+    })
+    const store = await fresh()
+    const one = send(store, 'One')
+    for (let i = 0; i < 10; i++) await tick()
+    const two = send(store, 'Two', { entryId: 'mara', entryName: 'Mara' })
+    for (let i = 0; i < 10; i++) await tick()
+    release()
+    expect(await two).toEqual({ status: 'added' })
+    expect(blocks(fileOf(MARA), BLOCK('Two'))).toBe(1)
+    await one
+    await store.getState().flush()
+    expect(blocks(fileOf(INBOX), BLOCK('One'))).toBe(1)
+  })
+})

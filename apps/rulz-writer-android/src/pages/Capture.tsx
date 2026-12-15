@@ -6,6 +6,7 @@ import { Button, Field, IconButton, Select, Textarea, TopBar } from '../componen
 import {
   captureBack,
   cleanNote,
+  closedToast,
   defaultEntry,
   defaultProject,
   draftAfterAdd,
@@ -13,6 +14,8 @@ import {
   INBOX_NAME,
   nextEntryChoice,
   nextProjectChoice,
+  submitMessage,
+  takesNextShare,
   type EntryChoice,
   type ProjectChoice
 } from '../lib/capture'
@@ -114,28 +117,34 @@ export function CaptureBody() {
 
   const hasText = !!cleanNote(text)
 
-  // Shared text: the next one goes in the box once it is empty and nothing is being added; a text is never merged
-  // into another one or dropped. A share during the "saved on the phone" message starts a new note.
+  // Shared text: the next one goes in the box once it is empty and the note being added (if any) is kept on the phone;
+  // a text is never merged into another one or dropped. A share during the "saved on the phone" message starts a new
+  // note. (An add that finishes later keeps the text in the box: it is not the text that was added.)
   useEffect(() => {
     if (shown.current) {
       useCapture.getState().dropIncoming(shown.current)
       shown.current = 0
     }
-    if (busy || asking || text.trim() || !incoming.length) return
+    if (!takesNextShare({ phase, asking, text, waiting: incoming.length })) return
     const next = incoming[0]
     setText(next.text)
     setError('')
     useCapture.getState().dropIncoming(next.id)
-  }, [incoming, busy, asking, text])
+  }, [incoming, phase, asking, text])
 
   // The Android back button (and Escape, and Cancel): asks before dropping text that was not added, closes the question
-  // when it is showing, and waits only while a note being added is not yet kept on the phone.
+  // when it is showing, and waits only while a note being added is not yet kept on the phone. With another shared text
+  // waiting, it comes next instead of the layer closing (as after an add or a discard).
   const requestClose = (): void => {
-    const step = captureBack({ asking, phase, text, submitted: submitted.current })
+    const step = captureBack({ asking, phase, text, submitted: submitted.current, waiting: useCapture.getState().incoming.length })
     if (step === 'wait') return
     if (step === 'keep-writing') setAsking(false)
     else if (step === 'ask') setAsking(true)
-    else close()
+    else if (step === 'next') {
+      // The box empties (the note in it is kept); the next shared text goes in once nothing is being added.
+      setText('')
+      setError('')
+    } else close()
   }
   const requestRef = useRef(requestClose)
   requestRef.current = requestClose
@@ -241,9 +250,10 @@ export function CaptureBody() {
       })
       if (!alive.current) {
         // The layer was closed while the note was on its way (it was kept on the phone): only say how it went.
-        if (result.status === 'added') toast.success(`Added to ${target}.`)
-        else if (result.status === 'refused') toast.error(`${computerName} did not add the note: ${result.error} It waits with the other waiting notes on the Projects page.`)
-        else if (result.status === 'failed') toast.error(result.error)
+        const said = closedToast(result, target, computerName)
+        if (said?.kind === 'success') toast.success(said.text)
+        else if (said?.kind === 'info') toast.info(said.text)
+        else if (said) toast.error(said.text)
         return
       }
       if (result.status === 'failed') {
@@ -259,18 +269,8 @@ export function CaptureBody() {
         if (left === '' && !useCapture.getState().incoming.length) close()
         return
       }
-      if (result.status === 'refused') {
-        setOutcome({
-          kind: 'refused',
-          message: `${computerName} did not add it: ${result.error} The note waits on the phone with the other waiting notes (on the Projects page), where you can try again, send it to another entry or copy it.`
-        })
-      } else if (result.behind) {
-        setOutcome({ kind: 'kept', message: `Saved on the phone. It waits for an earlier note to ${target} that ${computerName} refused; see the waiting notes on the Projects page.` })
-      } else if (result.hold) {
-        setOutcome({ kind: 'kept', message: `Saved on the phone. ${result.hold}` })
-      } else {
-        setOutcome({ kind: 'kept', message: `Saved on the phone. It is added to ${target} when ${computerName} is reachable.` })
-      }
+      // Refused, or kept on the phone (waiting, held, behind a refused note, or not confirmed yet).
+      setOutcome(submitMessage(result, target, computerName))
     } finally {
       submitting.current = false
       if (alive.current) setPhase('idle')
@@ -336,7 +336,7 @@ export function CaptureBody() {
         <p className={outcome.kind === 'refused' ? 'rounded-lg border border-danger-border bg-danger-bg p-3 text-[14px] text-danger-text' : 'rounded-xl border border-border bg-panel p-4 text-[15px]'}>
           {outcome.message}
         </p>
-        <Button size="lg" variant="primary" className="w-full" onClick={close}>
+        <Button size="lg" variant="primary" className="w-full" onClick={requestClose}>
           Done
         </Button>
         <Button className="w-full" onClick={() => setOutcome(null)}>

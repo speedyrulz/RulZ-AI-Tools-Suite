@@ -384,8 +384,8 @@ describe('adding notes (store)', () => {
   it('does not add a note twice when the answer to its save was lost', async () => {
     h.state.loseAnswer = true
     const store = await fresh()
-    // The file was written, the answer never came: the note waits, without an error.
-    expect(await send(store, 'Hello')).toEqual({ status: 'queued' })
+    // The file was written, the answer never came: the note waits, without an error, its outcome unknown.
+    expect(await send(store, 'Hello')).toEqual({ status: 'queued', unconfirmed: true })
     expect(count(fileOf('bible/inbox.md'), BLOCK('Hello'))).toBe(1)
     expect(queueOf(store.getState().queue, 'pc1')).toHaveLength(1)
     expect(queueOf(store.getState().queue, 'pc1')[0].error).toBeUndefined()

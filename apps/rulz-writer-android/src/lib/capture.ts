@@ -36,6 +36,11 @@ export interface QueuedNote {
    * have written before it failed), nor is a refusal of a later request.
    */
   sentCount?: number
+  /**
+   * The entry that save was sent to, kept with `sentCount` (and cleared with it). The next delivery checks that entry
+   * first: an Inbox note may find another entry named Inbox by then.
+   */
+  resolvedEntryId?: string
   /** Why the computer refused it, if it did. */
   error?: string
 }
@@ -232,7 +237,10 @@ export function sanitizeQueue(raw: unknown): CaptureQueue {
         block: typeof n.block === 'string' && n.block ? n.block : noteBlock(n.text, n.createdAt)
       }
       if (n.inbox === true) note.inbox = true
-      if (typeof n.sentCount === 'number' && Number.isInteger(n.sentCount) && n.sentCount >= 0) note.sentCount = n.sentCount
+      if (typeof n.sentCount === 'number' && Number.isInteger(n.sentCount) && n.sentCount >= 0) {
+        note.sentCount = n.sentCount
+        if (typeof n.resolvedEntryId === 'string' && n.resolvedEntryId) note.resolvedEntryId = n.resolvedEntryId
+      }
       if (typeof n.error === 'string' && n.error) note.error = n.error
       return note
     })
@@ -247,15 +255,98 @@ export function draftAfterAdd(submitted: string, current: string): string {
 
 /**
  * What Back (or Cancel) does on the quick note layer. `phase`: 'saving' while the note being added is not yet kept on
- * the phone, 'kept' once it is (it may still be on its way to the computer), 'idle' otherwise.
+ * the phone, 'kept' once it is (it may still be on its way to the computer), 'idle' otherwise. `waiting`: shared texts
+ * not yet in the box; with one waiting, 'next' shows it instead of closing (as after an add or a discard).
  */
-export function captureBack(s: { asking: boolean; phase: 'idle' | 'saving' | 'kept'; text: string; submitted: string }): 'keep-writing' | 'wait' | 'ask' | 'close' {
+export function captureBack(s: {
+  asking: boolean
+  phase: 'idle' | 'saving' | 'kept'
+  text: string
+  submitted: string
+  waiting?: number
+}): 'keep-writing' | 'wait' | 'ask' | 'close' | 'next' {
   // The "Discard this note?" question is showing: Back closes it, and the writer goes on writing.
   if (s.asking) return 'keep-writing'
   if (s.phase === 'saving') return 'wait'
   // Once kept, the note's own text is safe; only text typed since then would be lost.
   const draft = s.phase === 'kept' ? draftAfterAdd(s.submitted, s.text) : s.text
-  return cleanNote(draft) ? 'ask' : 'close'
+  if (cleanNote(draft)) return 'ask'
+  return (s.waiting ?? 0) > 0 ? 'next' : 'close'
+}
+
+/** How a submit ended (the store's `submit` answers this). */
+export type SubmitResult =
+  | { status: 'added' }
+  /**
+   * Kept on the phone. `behind`: it waits for an earlier note to the same entry that the computer refused. `hold`: why
+   * it waits. `unconfirmed`: its save got no answer, so whether it was added is not known yet.
+   */
+  | { status: 'queued'; behind?: boolean; hold?: string; unconfirmed?: boolean }
+  /**
+   * The computer refused it: it waits on the phone with its error (see the waiting notes). `unconfirmed`: the answer
+   * was "error", or came for a later request after a save without an answer: the note may be in the entry already.
+   */
+  | { status: 'refused'; error: string; unconfirmed?: boolean }
+  /** Nothing was kept or sent: the text stays in the box. */
+  | { status: 'failed'; error: string }
+
+/** A note whose last save got no answer, or the answer "error": it may be in its entry already (a count is stored). */
+export function isUnconfirmed(n: Pick<QueuedNote, 'sentCount'>): boolean {
+  return n.sentCount !== undefined
+}
+
+const UNCONFIRMED = 'could not be confirmed; Try again checks whether it was added'
+
+/**
+ * The line a waiting note shows while its outcome is unknown, or null. Not while it is being sent (`sending`): every
+ * save stores a count for as long as its request is on its way.
+ */
+export function unconfirmedLine(n: Pick<QueuedNote, 'sentCount'>, sending = false): string | null {
+  return !sending && isUnconfirmed(n) ? `Adding it ${UNCONFIRMED}.` : null
+}
+
+/**
+ * Whether the quick note box takes the next shared text now: it is empty, no question is showing, and the note being
+ * added (if any) is kept on the phone already.
+ */
+export function takesNextShare(s: { phase: 'idle' | 'saving' | 'kept'; asking: boolean; text: string; waiting: number }): boolean {
+  return s.phase !== 'saving' && !s.asking && !s.text.trim() && s.waiting > 0
+}
+
+/** The question before a waiting note is deleted. */
+export function deleteQuestion(n: Pick<QueuedNote, 'sentCount'>): string {
+  return isUnconfirmed(n) ? `Delete this note? Adding it ${UNCONFIRMED}.` : 'Delete this note? It is not added anywhere.'
+}
+
+/** What the quick note screen says after a submit (null: nothing; an added note closes the screen or clears the box). */
+export function submitMessage(r: SubmitResult, target: string, computer: string): { kind: 'kept' | 'refused'; message: string } | null {
+  if (r.status === 'added' || r.status === 'failed') return null
+  const where = 'The note waits on the phone with the other waiting notes (on the Projects page)'
+  if (r.status === 'refused') {
+    if (r.unconfirmed) {
+      // Not sent elsewhere while it may be in the entry already.
+      return { kind: 'refused', message: `Adding the note to ${target} ${UNCONFIRMED}. ${computer} answered: ${r.error} ${where}, where you can try again or copy it.` }
+    }
+    return { kind: 'refused', message: `${computer} did not add it: ${r.error} ${where}, where you can try again, send it to another entry or copy it.` }
+  }
+  if (r.unconfirmed) {
+    return { kind: 'kept', message: `Saved on the phone. Adding it to ${target} ${UNCONFIRMED} (with the waiting notes on the Projects page); it is also checked when ${computer} is reachable.` }
+  }
+  if (r.behind) return { kind: 'kept', message: `Saved on the phone. It waits for an earlier note to ${target} that ${computer} refused; see the waiting notes on the Projects page.` }
+  if (r.hold) return { kind: 'kept', message: `Saved on the phone. ${r.hold}` }
+  return { kind: 'kept', message: `Saved on the phone. It is added to ${target} when ${computer} is reachable.` }
+}
+
+/** The toast for a submit that ended after the quick note screen was closed (null: none). */
+export function closedToast(r: SubmitResult, target: string, computer: string): { kind: 'success' | 'error' | 'info'; text: string } | null {
+  if (r.status === 'added') return { kind: 'success', text: `Added to ${target}.` }
+  if (r.status === 'failed') return { kind: 'error', text: r.error }
+  if (r.status === 'queued') {
+    // Its save got no answer: say so; a note that only waits says nothing.
+    return r.unconfirmed ? { kind: 'info', text: `Adding the note to ${target} ${UNCONFIRMED}. It waits with the other waiting notes on the Projects page.` } : null
+  }
+  if (r.unconfirmed) return { kind: 'error', text: `Adding the note to ${target} ${UNCONFIRMED}. ${computer} answered: ${r.error} It waits with the other waiting notes on the Projects page.` }
+  return { kind: 'error', text: `${computer} did not add the note: ${r.error} It waits with the other waiting notes on the Projects page.` }
 }
 
 /** "1 note waiting to be added" / "2 notes waiting to be added". */
