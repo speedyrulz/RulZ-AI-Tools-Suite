@@ -519,8 +519,10 @@ describe('the phone service (allowlist and restrictions)', () => {
     await now.invoke('novel:openProject', folder)
     const saved = await now.invoke('novel:saveFile', { folder, path, text: 'New.\n', baseHash: base.hash })
     await now.invoke('novel:saveFile', { folder, path, text: base.text, baseHash: (saved.value as { hash: string }).hash })
-    // Only now the save from before arrives. Its base is the text on the disk again.
-    if (old.ws.readyState === WebSocket.OPEN) old.send({ t: 'invoke', id: 'late', channel: 'novel:saveFile', args: [{ folder, path, text: 'Old.\n', baseHash: base.hash }] })
+    // Only now would the save from before arrive. Its base is the text on the disk again, but its connection is gone.
+    await old.closed
+    expect(old.ws.readyState).toBe(WebSocket.CLOSED)
+    old.ws.send(JSON.stringify({ t: 'invoke', id: 'late', channel: 'novel:saveFile', args: [{ folder, path, text: 'Old.\n', baseHash: base.hash }] }), () => undefined)
     await new Promise((r) => setTimeout(r, 100))
     expect((await t.store.readFile(folder, path)).text).toBe(base.text)
     expect(await now.invoke('novel:readFile', folder, path)).toMatchObject({ ok: true })
