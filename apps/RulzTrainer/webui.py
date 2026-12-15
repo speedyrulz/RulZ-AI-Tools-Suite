@@ -15817,7 +15817,9 @@ def lt_remote_pull(remote, dest: Path, tid: str, rr=None, pulls: Path | None = N
         raise LtPullRefused("Unsafe test listing: no base folder.")
     todo = rr.pull_plan(files, Path(dest).resolve())
     if todo:
-        rr.fetch(remote, listing["base"], [f["path"] for f in todo], Path(dest).resolve())
+        missing = rr.fetch(remote, listing["base"], [f["path"] for f in todo], Path(dest).resolve())
+        if missing:  # listed but not sent (gone since the listing): not marked pulled, so the next pull tries again
+            raise OSError(f"{len(missing)} file(s) of test {tid} did not arrive from the instance; try again.")
     return len(todo)
 
 
@@ -20114,9 +20116,12 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         refresh(force=True)
 
     def look_once():
-        if not fl.hold():
-            return "Another program (a daemon or a wait) is doing the looking: this page shows what it sees."
-        fl.tick()
+        try:  # a damaged state file (StateDamaged) is said, never looked past
+            if not fl.hold():
+                return "Another program (a daemon or a wait) is doing the looking: this page shows what it sees."
+            fl.tick()
+        except rulz_fleet.Refused as e:
+            return str(e)
         return ""
 
     async def look_now():
