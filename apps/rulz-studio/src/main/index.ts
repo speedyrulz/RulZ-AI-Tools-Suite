@@ -11,6 +11,7 @@ import { createRecipes } from './recipes'
 import { createScheduler } from './scheduler'
 import { queueNote } from './queueNote'
 import { postJobNote } from './rulzEvents'
+import { createSendHandlers, SendReceiver, sendDir } from './rulzSendto'
 import { createTestService, type TestServiceImpl } from './tests'
 import { createFileSize } from './integrations/wslFiles'
 import { createHandoff } from './integrations/handoff'
@@ -45,6 +46,8 @@ let serverUrls: () => string[] = () => []
 let inputStore: { whenCopied(): Promise<void> } | undefined
 let phoneHost: StudioPhoneHost | undefined
 let phoneAccess: PhoneAccess | undefined
+/** "Send to": looks in this app's inbox of the launcher for a LoRA that another RulZ app handed over. */
+let sendReceiver: SendReceiver | undefined
 /** Whether phone access is on (closing the window then hides it to the tray), and the one-time tray note. */
 let phoneSettings: { phoneEnabled(): boolean; noteShown(): boolean; setNoteShown(): void } | undefined
 let tray: Tray | null = null
@@ -459,12 +462,33 @@ async function main(): Promise<void> {
   phoneHost = host
   access = new PhoneAccess({ settings, host, emit: (status) => send('phoneStatus', status) })
   phoneAccess = access
-  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access) }, (e) =>
+  // Send to (docs/send-to-contract.md): a LoRA handed over through the launcher. Only an installed app listens at the real
+  // folder; a development run, the no-servers mode and the tests follow RULZ_SEND_DIR only. Its calls are the window's
+  // alone: they are spread into registerIpc below and into nothing the phone host gets.
+  const sendTo = (sendReceiver = new SendReceiver({
+    folder: sendDir({ env: process.env, platform: process.platform, packaged: app.isPackaged && !noServers }),
+    now: () => Date.now(),
+    timers: { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
+    onArrived: () => {
+      showMainWindow() // also from the tray
+      send('sendTo', null)
+    }
+  }))
+  const sendHandlers = createSendHandlers({
+    receiver: sendTo,
+    freshLoras: async (sid) => {
+      models.forgetLoras()
+      return models.loras(sid)
+    }
+  })
+  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)
 
   createWindow(settings.get().theme)
+  // Once the page is loaded the launcher can hand something over; a second load (a reload) changes nothing.
+  mainWindow?.webContents.once('did-finish-load', () => sendTo.start())
   await sched.start()
   void access.start().catch((e) => console.error('RulZ Studio: phone access could not start:', e instanceof Error ? e.message : e))
   // WSL detection takes a few seconds at worst: it runs after the window is up, and the servers pick it up when done.
@@ -490,6 +514,7 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitting) return
   quitting = true
+  sendReceiver?.stop()
   destroyTray()
   // Phones are disconnected first, so nothing they send lands after the scheduler stopped.
   const phoneStopped = Promise.race([

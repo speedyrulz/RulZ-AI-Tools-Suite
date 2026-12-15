@@ -84,13 +84,15 @@ const api: StudioApi = {
     disconnect: call('phone.disconnect'),
     setPort: call('phone.setPort')
   },
+  sendTo: { pending: call('sendTo.pending'), done: call('sendTo.done'), loras: call('sendTo.loras') },
   on: {
     jobs: (cb) => subscribe('jobs', cb),
     preview: (cb) => subscribe('preview', cb),
     servers: (cb) => subscribe('servers', cb),
     libraryAdded: (cb) => subscribe('libraryAdded', cb),
     tests: (cb) => subscribe('tests', cb),
-    phoneStatus: (cb) => subscribe('phoneStatus', cb)
+    phoneStatus: (cb) => subscribe('phoneStatus', cb),
+    sendTo: (cb) => subscribe('sendTo', () => cb())
   }
 }
 

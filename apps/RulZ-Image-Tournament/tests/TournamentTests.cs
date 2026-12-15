@@ -290,6 +290,7 @@ static class TournamentTests
         LaunchInboxTests();
         BecomeFirstTests();
         LockSecurityTests();
+        SendToTests.Run(Check);
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
         return _failures == 0 ? 0 : 1;

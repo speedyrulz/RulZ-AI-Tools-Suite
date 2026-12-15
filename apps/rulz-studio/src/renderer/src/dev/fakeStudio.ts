@@ -1,5 +1,6 @@
 import type { StudioApi } from '@shared/ipc'
 import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
+import type { SendArrival } from '@shared/sendTo'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -519,6 +520,10 @@ export interface FakeState {
   /** Phone access: on/off, port, the connected phones (made up), and the pairing code. */
   phone: PhoneStatus
   phoneToken: string
+  /** "Send to": what the main process holds for the window (sendTo.pending), what the window finished (sendTo.done), the
+   *  servers its fresh LoRA reads asked (undefined: no server given), and the LoRAs only a fresh read lists (a file that
+   *  was copied to the server since the cached list was made). */
+  sendTo: { pending: SendArrival[]; done: string[]; freshReads: (string | undefined)[]; appearing: LoraInfo[] }
 }
 
 export interface FakeControls {
@@ -528,6 +533,8 @@ export interface FakeControls {
   emitJobs(): void
   emitPreview(frame: PreviewFrame): void
   emitServers(): void
+  /** The main process says that something may be waiting in sendTo.pending. */
+  emitSendTo(): void
   emitLibraryAdded(items: LibraryItem[]): void
   /** Moves the first running job to done (adding a picture), or starts the next queued one. Returns the new item. */
   advance(): LibraryItem | null
@@ -703,7 +710,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       waiting: []
     },
     phone: { enabled: false, state: 'off', port: PHONE_DEFAULT_PORT, addresses: ['100.64.0.10'], clients: [] },
-    phoneToken: 'example-pairing-code-not-real'
+    phoneToken: 'example-pairing-code-not-real',
+    sendTo: { pending: [], done: [], freshReads: [], appearing: [] }
   }
   state.loras.push(...structuredClone(CHECKPOINT_LORAS))
   if (opts.withVideo) {
@@ -718,6 +726,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
   const addedCbs = new Set<Listener<LibraryItem[]>>()
   const testsCbs = new Set<Listener<TestStatus[]>>()
   const phoneCbs = new Set<Listener<PhoneStatus>>()
+  const sendToCbs = new Set<() => void>()
   const gridUrls = new Map<string, string>()
   let counter = 100
 
@@ -1232,7 +1241,31 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         return structuredClone(state.phone)
       }
     },
+    sendTo: {
+      async pending() {
+        call('sendTo.pending')
+        return structuredClone(state.sendTo.pending)
+      },
+      async done(id) {
+        call(`sendTo.done:${id}`)
+        state.sendTo.done.push(id)
+        state.sendTo.pending = state.sendTo.pending.filter((a) => a.id !== id)
+      },
+      // Like the main process: nothing while no server is online, an error for a server that is not.
+      async loras(serverId) {
+        call('sendTo.loras')
+        state.sendTo.freshReads.push(serverId)
+        const online = onlineIds()
+        if (serverId && !online.includes(serverId)) throw new Error('That server is not online.')
+        if (online.length === 0) return []
+        return structuredClone([...state.loras, ...state.sendTo.appearing])
+      }
+    },
     on: {
+      sendTo(cb) {
+        sendToCbs.add(cb)
+        return () => sendToCbs.delete(cb)
+      },
       jobs(cb) {
         jobsCbs.add(cb)
         return () => jobsCbs.delete(cb)
@@ -1275,6 +1308,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       previewCbs.forEach((cb) => cb(frame))
     },
     emitServers,
+    emitSendTo: () => sendToCbs.forEach((cb) => cb()),
     emitLibraryAdded: emitAdded,
     advance,
     advanceTests,

@@ -112,8 +112,13 @@ namespace RulZ.ImageTournament
         LogoBox _logoBox;
         FlowLayoutPanel _bar;
         TableLayoutPanel _bottom;
-        Button _btnLeft, _btnRight, _btnUndo, _btnBrowse;
+        Button _btnLeft, _btnRight, _btnUndo, _btnBrowse, _btnSend;
         Label _lblStatus;
+        // Send to: the champion goes to RulZ Image Preparer through the launcher (SendTo.cs). _sendNote is the feedback
+        // that replaces the status line's second line for a few seconds.
+        readonly string _sendFolder = SendTo.DefaultFolder();
+        string _sendNote;
+        readonly Timer _sendNoteTimer = new Timer { Interval = 6000 };
         ComboBox _cmbAction;
         TextBox _txtLosers;
         CheckBox _chkSubfolders, _chkShuffle, _chkKeepZoom, _chkLight, _tglSide, _tglSplit;
@@ -245,12 +250,13 @@ namespace RulZ.ImageTournament
             {
                 Dock = DockStyle.Bottom,
                 Height = 74,
-                ColumnCount = 3,
+                ColumnCount = 4,
                 RowCount = 1,
                 Padding = new Padding(6),
                 AllowDrop = true,
             };
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); // Send to: no width while the button is hidden
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
             bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -266,9 +272,19 @@ namespace RulZ.ImageTournament
                 Font = Theme.Font(10.5f),
                 UseMnemonic = false,
             };
+            // Beside Show in Explorer, for the champion only (UpdateSendButton). A secondary button: the big ones stay the main actions.
+            _btnSend = MakeButton("Send to " + SendTo.ReceiverName,
+                "Open the champion in RulZ " + SendTo.ReceiverName + ". The RulZ AI Tools Suite launcher asks you first. The picture is not changed.");
+            _btnSend.Anchor = AnchorStyles.None;
+            _btnSend.Margin = new Padding(6, 6, 6, 6);
+            _btnSend.Visible = false;
+            _btnSend.Click += delegate { OnSendClick(); };
+            _sendNoteTimer.Tick += delegate { _sendNoteTimer.Stop(); _sendNote = null; if (!IsDisposed) UpdateStatus(); };
+            Activated += delegate { UpdateSendButton(); }; // the launcher may have been set up meanwhile
             bottom.Controls.Add(_btnLeft, 0, 0);
-            bottom.Controls.Add(_lblStatus, 1, 0);
-            bottom.Controls.Add(_btnRight, 2, 0);
+            bottom.Controls.Add(_btnSend, 1, 0);
+            bottom.Controls.Add(_lblStatus, 2, 0);
+            bottom.Controls.Add(_btnRight, 3, 0);
 
             Controls.Add(_view);
             Controls.Add(bottom);
@@ -929,6 +945,7 @@ namespace RulZ.ImageTournament
             _pendingPaths.AddRange(paths);
             if (_collecting || _resuming) return;
             _collecting = true;
+            UpdateSendButton();
             UseWaitCursor = true;
             try
             {
@@ -968,7 +985,7 @@ namespace RulZ.ImageTournament
             {
                 _collecting = false;
                 if (_closing) _pendingPaths.Clear();
-                if (!IsDisposed) UseWaitCursor = false;
+                if (!IsDisposed) { UseWaitCursor = false; UpdateSendButton(); }
             }
         }
 
@@ -1243,7 +1260,8 @@ namespace RulZ.ImageTournament
             else if (champion != null)
             {
                 _lblStatus.Text = "Champion: " + Path.GetFileName(champion)
-                    + (_t.MatchesPlayed > 0 ? string.Format("\nDecided in {0} matches", _t.MatchesPlayed) : "\nAdd more images to challenge it");
+                    + (_sendNote != null ? "\n" + _sendNote
+                        : _t.MatchesPlayed > 0 ? string.Format("\nDecided in {0} matches", _t.MatchesPlayed) : "\nAdd more images to challenge it");
                 _btnLeft.Text = "Show in Explorer";
                 _btnRight.Text = "New Tournament";
                 Text = AppName + " — Champion: " + Path.GetFileName(champion);
@@ -1260,6 +1278,50 @@ namespace RulZ.ImageTournament
             _btnLeft.BackColor = _btnRight.BackColor = match ? Theme.AccentFill : Theme.Control;
             _btnLeft.ForeColor = _btnRight.ForeColor = match ? Theme.OnAccent : Theme.Text;
             _btnUndo.Enabled = _history.Count > 0 && _history[_history.Count - 1].Reversible;
+            UpdateSendButton();
+        }
+
+        // ---------- Send to ----------
+
+        // True when the champion can be sent now: the tournament is decided, nothing is being moved, counted or asked, and the
+        // launcher's shortcut exists (it is looked at again each time).
+        bool CanSend()
+        {
+            return _t.Champion != null && !_t.HasMatch && !_busy && !_resuming && !_collecting && _pendingPaths.Count == 0
+                && !Stopping && SendTo.Available(_sendFolder);
+        }
+
+        void UpdateSendButton()
+        {
+            if (_btnSend == null || IsDisposed) return;
+            bool show = CanSend();
+            if (_btnSend.Visible != show) _btnSend.Visible = show;
+            if (!show && _sendNote != null) { _sendNote = null; _sendNoteTimer.Stop(); }
+        }
+
+        void OnSendClick()
+        {
+            // A click that is the second half of a double-click on the champion's buttons does nothing, as for them.
+            if (!CanSend() || JustShown) { UpdateSendButton(); return; }
+            string champion = SendTo.Normalize(_t.Champion);
+            try
+            {
+                if (!File.Exists(champion))
+                    throw new SendError("The champion's file could not be found. It may have been moved or deleted.");
+                SendTo.Send(_sendFolder, SendTo.ReceiverId, "pictures", new[] { champion },
+                    SendTo.NowMs, SendTo.RandomHex, SendTo.StartExplorer);
+            }
+            catch (SendError ex)
+            {
+                MessageBox.Show(this, ex.Message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                _view.Focus();
+                return;
+            }
+            _sendNote = "Asked the launcher to open this in " + SendTo.ReceiverName;
+            _sendNoteTimer.Stop();
+            _sendNoteTimer.Start();
+            UpdateStatus();
+            _view.Focus();
         }
 
         // ---------- Picking ----------
@@ -1303,10 +1365,12 @@ namespace RulZ.ImageTournament
             // undo or a new tournament in the middle of this one and act on the wrong match. Those wait until
             // this pick is done: _busy stays set until it has been recorded.
             _busy = true;
+            UpdateSendButton();
             try { await ChooseNow(keepLeft); }
             finally
             {
                 _busy = false;
+                UpdateSendButton();
                 _pick = null;
                 // The window was closed during the pick, or a cancelled shutdown is finishing the close (see WndProc).
                 if (_closeWhenDone && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(Close));
@@ -1476,10 +1540,12 @@ namespace RulZ.ImageTournament
             // Like a pick: the move back runs on a worker thread, and nothing else may change the tournament
             // until the undo is recorded.
             _busy = true;
+            UpdateSendButton();
             try { await UndoNow(last); }
             finally
             {
                 _busy = false;
+                UpdateSendButton();
                 _undoing = null;
                 _undoMove = null;
                 if (_closeWhenDone && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(Close)); // closed during the undo

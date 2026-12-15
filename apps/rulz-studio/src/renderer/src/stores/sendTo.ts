@@ -1,0 +1,207 @@
+// "Send to" in the window (docs/send-to-contract.md in the suite repository): another RulZ app (the Trainer) handed over a LoRA.
+// The main process keeps what arrived until this store says it is done. Here the Create page opens, the LoRA is found in
+// the server's own list by its exact name and added to the stack of the recipe, and the user is told what happened.
+//
+// Rules this file keeps:
+// - Only the LoRA stack changes: nothing else of the recipe, no duplicates (addLora refuses one). A LoRA that does not fit
+//   the recipe's model is still added, with a warning, because the LoRA list lets a user add such a LoRA by hand too.
+// - It never starts, queues or checks a render, and never touches a server except to read its LoRA list again.
+// - A window that is open on another page is not thrown away: the message says so, and "Open in Create" waits for the user.
+// - What could not be added stays in the main process (and here, as a message with Try again) until the user dismisses it.
+import type { LoraInfo } from '@shared/types'
+import { findLoraByName, shownName, type SendArrival } from '@shared/sendTo'
+import { create } from 'zustand'
+import { api } from '../lib/api'
+import { familyLabel, loraNote } from '../lib/create'
+import { errorMessage } from '../lib/notify'
+import { useApp } from './app'
+import { useCatalog } from './catalog'
+import { currentRecipe, useCreate } from './create'
+import { selectOnlineIds, useServers } from './servers'
+
+export interface SendNotice {
+  /** The hand-over's id. */
+  id: string
+  tone: 'ok' | 'warn' | 'info'
+  text: string
+  hint?: string
+  /** The one button: look again, or open Create now (a window was open). */
+  action?: 'retry' | 'open'
+}
+
+interface SendToState {
+  notices: SendNotice[]
+  /** The page has booted: only then is anything added (Create's own start would replace the LoRAs). */
+  started: boolean
+  /** Starts after the stores are loaded, and takes what is waiting. */
+  start: () => Promise<void>
+  /** Asks the main process what is waiting and deals with what is new. A no-op before start(). */
+  pull: () => Promise<void>
+  retry: (id: string) => Promise<void>
+  openInCreate: (id: string) => Promise<void>
+  dismiss: (id: string) => Promise<void>
+}
+
+/** True while a dialog is open on the page: the user is in the middle of something. */
+let dialogOpen = (): boolean =>
+  typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+
+/** For tests: the page's own DOM is not there. */
+export function setDialogProbe(probe: (() => boolean) | null): void {
+  dialogOpen = probe ?? (() => typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]') !== null)
+}
+
+/** The hand-overs this page session has seen (by id), and the ones being worked on. */
+const known = new Map<string, SendArrival>()
+const working = new Set<string>()
+
+/** For tests: forget what this module remembers. */
+export function resetSendToModule(): void {
+  known.clear()
+  working.clear()
+}
+
+const MAX_NOTICES = 4
+
+export const useSendTo = create<SendToState>()((set, get) => {
+  const show = (notice: SendNotice): void =>
+    set((s) => {
+      const rest = s.notices.filter((n) => n.id !== notice.id)
+      return { notices: [...rest, notice].slice(-MAX_NOTICES) }
+    })
+  const finish = async (id: string): Promise<void> => {
+    try {
+      await api().sendTo.done(id)
+    } catch {
+      /* the main process forgets it at the next quit */
+    }
+  }
+
+  /** Opens Create, looks the LoRA up on the server again and adds it. */
+  const place = async (a: SendArrival): Promise<void> => {
+    const name = a.lora ?? ''
+    const shown = shownName(name)
+    if (working.has(a.id)) return
+    working.add(a.id)
+    try {
+      useApp.getState().setPage('create')
+      const online = selectOnlineIds(useServers.getState())
+      const chosen = useCreate.getState().gpu
+      const serverId = chosen !== 'both' ? chosen : undefined
+      if (online.length === 0 || (serverId && !online.includes(serverId))) {
+        show({
+          id: a.id,
+          tone: 'warn',
+          text: online.length === 0 ? `No ComfyUI server is online, so ${shown} was not added.` : `The server chosen on this page is offline, so ${shown} was not added.`,
+          hint: 'Start ComfyUI or choose another server, then press Try again. Studio keeps it until then.',
+          action: 'retry'
+        })
+        return
+      }
+      let list: LoraInfo[]
+      try {
+        list = await api().sendTo.loras(serverId)
+      } catch (e) {
+        show({ id: a.id, tone: 'warn', text: `Could not read the LoRAs of the server, so ${shown} was not added: ${errorMessage(e)}`, action: 'retry' })
+        return
+      }
+      const info = findLoraByName(list, name)
+      if (!info) {
+        show({
+          id: a.id,
+          tone: 'warn',
+          text: `ComfyUI does not list ${shown}.`,
+          hint: 'It may be on another server than the one chosen on this page, ComfyUI may be offline, or it may need a restart to see new files. Press Try again after that.',
+          action: 'retry'
+        })
+        return
+      }
+      // The list has the file now: the page's own list (the Add LoRA panel, the family note) gets it too.
+      useCatalog.setState((s) => ({
+        loras: s.loras.some((l) => l.file === info.file) ? s.loras.map((l) => (l.file === info.file ? info : l)) : [...s.loras, info]
+      }))
+      const file = shownName(info.file)
+      if (useCreate.getState().loras.some((l) => l.file === info.file)) {
+        show({ id: a.id, tone: 'ok', text: `${file} is already in the LoRAs on this page.` })
+        await finish(a.id)
+        return
+      }
+      useCreate.getState().addLora(info)
+      const recipe = currentRecipe(useCreate.getState().recipeId)
+      const note = recipe ? loraNote(info, recipe.family) : null
+      if (note?.kind === 'mismatch' && recipe) {
+        show({
+          id: a.id,
+          tone: 'warn',
+          text: `Added ${file} to the LoRAs on this page.`,
+          hint: `It was trained for ${familyLabel(note.family)}, but the recipe here is ${recipe.label}. Check that it fits, or take it off the list.`
+        })
+      } else if (note?.kind === 'unknown' && recipe) {
+        show({
+          id: a.id,
+          tone: 'warn',
+          text: `Added ${file} to the LoRAs on this page.`,
+          hint: `Studio does not know which model it was trained for, so it cannot tell if it fits ${recipe.label}.`
+        })
+      } else show({ id: a.id, tone: 'ok', text: `Added ${file} to the LoRAs on this page.` })
+      await finish(a.id)
+    } finally {
+      working.delete(a.id)
+    }
+  }
+
+  const handle = async (a: SendArrival, force: boolean): Promise<void> => {
+    if (a.problem || !a.lora) {
+      show({ id: a.id, tone: 'warn', text: a.problem ?? `${a.from} sent something that cannot be used.` })
+      await finish(a.id)
+      return
+    }
+    if (!force && dialogOpen()) {
+      show({
+        id: a.id,
+        tone: 'info',
+        text: `${a.from} sent the LoRA ${shownName(a.lora)}, but a window is open, so it was not added.`,
+        hint: 'What is open stays as it is. Press Open in Create when you are ready.',
+        action: 'open'
+      })
+      return
+    }
+    await place(a)
+  }
+
+  return {
+    notices: [],
+    started: false,
+    start: async () => {
+      set({ started: true })
+      await get().pull()
+    },
+    pull: async () => {
+      if (!get().started) return
+      let list: SendArrival[]
+      try {
+        list = await api().sendTo.pending()
+      } catch {
+        return
+      }
+      for (const a of list) {
+        if (known.has(a.id)) continue
+        known.set(a.id, a)
+        await handle(a, false)
+      }
+    },
+    retry: async (id) => {
+      const a = known.get(id)
+      if (a) await place(a)
+    },
+    openInCreate: async (id) => {
+      const a = known.get(id)
+      if (a) await handle(a, true)
+    },
+    dismiss: async (id) => {
+      set((s) => ({ notices: s.notices.filter((n) => n.id !== id) }))
+      known.delete(id)
+      await finish(id)
+    }
+  }
+})
