@@ -137,7 +137,9 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
   }
   if (venv) {
     const exe = join(dir, venv, 'Scripts', 'python.exe')
-    const out = await guard(() => deps.python(exe), null, PYTHON_TIMEOUT_MS + 12_000)
+    // The probe owns its own stop (listing 8 s + taskkill 5 s + wait 2 s): this outer limit is longer than all of that, and
+    // running out of it counts as stuck, never as a clean result.
+    const out = await guard(() => deps.python(exe), { stuck: true } as const, PYTHON_TIMEOUT_MS + 25_000)
     const stuck = !!out && typeof out === 'object'
     const version = typeof out === 'string' ? parsePythonProbe(out) : null
     if (stuck) {

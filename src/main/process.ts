@@ -182,7 +182,7 @@ export async function killTreeAndWait(pid: number | undefined, waitMs = 2000): P
   const kids = await descendantPids(pid)
   const tree = await killOne(pid, waitMs)
   if (!tree) return false
-  if (kids === null) return true
+  if (kids === null) return false
   const start = Date.now()
   for (;;) {
     if (!kids.some(pidAlive)) return true
