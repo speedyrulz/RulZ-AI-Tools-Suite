@@ -299,3 +299,50 @@ def test_b3_job_carries_the_settings_the_consent_check_used(qapp, window, monkey
     assert job.settings is first
     assert [ep["url"] for ep in job.conn.endpoints] == [ep["url"] for ep in ai_settings.resolve(first).endpoints]
     assert "10.0.0.5" in job.conn.endpoints[0]["url"]
+
+
+# ---- U15: red is for actions and state, not decoration ------------------------------------------------
+def _reddish(pixmap):
+    """How many pixels of a picture are clearly red (text edges are blended, so not only the exact accent)."""
+    img = pixmap.toImage()
+    colors = (img.pixelColor(x, y) for x in range(img.width()) for y in range(img.height()))
+    return sum(1 for c in colors if c.alpha() > 100 and c.red() - max(c.green(), c.blue()) > 90)
+
+
+@pytest.mark.parametrize("dark", [True, False])
+def test_u15_no_decorative_red(qapp, window, tmp_path, dark):
+    from PySide6.QtWidgets import QLabel
+
+    from rulz.ui import theme
+    from rulz.ui.viewer import FaceRow
+
+    _library(window, tmp_path)
+    window.db.x("INSERT INTO people(id,name,created_at) VALUES(3,NULL,0)")
+    window.db.x("INSERT INTO faces(photo_id,person_id,expression,expr_conf,attrs_done,body_done,score) "
+                "VALUES(2,3,'happy',0.9,1,1,0.9)")
+    window.db.conn.commit()
+    window.data_changed()
+    window.set_theme(not dark)  # so that the colors also have to follow a switch
+    window.set_theme(dark)
+
+    window.navigate(window.LIBRARY)
+    lib = window.library
+    _wait(qapp, lambda: lib._exists.get(str(tmp_path / "pics")) and not lib._checking)
+    item = lib.list.item(0)
+    assert "not found" not in item.text()
+    folder = item.icon().pixmap(22, 22)
+    assert _reddish(folder) == 0
+    missing = theme.icon("folder", theme.C["muted"], 22).pixmap(22, 22)
+    assert folder.toImage() != missing.toImage()  # a missing folder still looks different
+
+    window.open_person(3)
+    person = window.people.detail
+    assert person.name.text() == "Add a name"
+    assert _reddish(person.name.grab()) == 0
+
+    row = FaceRow(next(f for f in window.db.faces_in_photo(2) if f.person_id == 3))
+    row.setParent(window)
+    row.show()
+    tags = next(w for w in row.findChildren(QLabel) if w.toolTip() == "Estimated automatically")
+    assert tags.text()
+    assert _reddish(tags.grab()) == 0

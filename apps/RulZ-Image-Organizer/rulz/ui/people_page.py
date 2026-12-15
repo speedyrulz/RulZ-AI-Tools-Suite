@@ -460,7 +460,7 @@ class PersonPage(QWidget):
             return False
         self.name.setText(p.name or "Add a name")
         self.name.setStyleSheet("font-size: 24px; font-weight: 600; text-align: left; padding: 2px 6px;"
-                                + ("" if p.name else f"color: {theme.C['accent']};"))
+                                + ("" if p.name else f"color: {theme.C['muted']};"))
         self.sub.setText(f"{plural(p.photo_count, 'photo')} · {plural(p.face_count, 'face')}"
                          + (" · hidden from People" if p.hidden else ""))
         self.avatar.setPixmap(circle_pixmap(face_image(p.cover_face_id), 76))
