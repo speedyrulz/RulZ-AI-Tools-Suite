@@ -32,6 +32,8 @@ const ENV_NAMES: Record<QuantKeyName, string[]> = {
 
 /** A key file is a few dozen characters; anything bigger is not one. */
 const MAX_KEY_FILE_BYTES = 64 * 1024
+/** What a file over the size limit reads as: text that can never pass the format check. */
+const TOO_BIG = '<file too big>'
 
 /** What one lookup found: the key in use (null = none), where it comes from, and whether the app's own saved key was
  *  skipped because it cannot be read (no encryption on this PC, or it does not decrypt). */
@@ -125,10 +127,11 @@ export class KeyStore {
     return join(this.expand(hfHome), 'token')
   }
 
-  /** A key file's trimmed text, or '' (no file, empty, unreadable, or too big to be a key file). */
+  /** A key file's trimmed text, or '' (no file, empty or unreadable). A file too big to be a key file does have text: it
+   *  gives a value that fails the format check, so it decides (not set) like any other malformed file. */
   private fileText(path: string): string {
     try {
-      if (statSync(path).size > MAX_KEY_FILE_BYTES) return ''
+      if (statSync(path).size > MAX_KEY_FILE_BYTES) return TOO_BIG
       return readFileSync(path, 'utf8').trim()
     } catch {
       return ''

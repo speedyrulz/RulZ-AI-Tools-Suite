@@ -253,6 +253,22 @@ export interface QuantKeysApi {
   read(name: QuantKeyName): { value: string | null; from: QuantKeySource | null; envVar: string | null }
 }
 
+const KEY_IN_REQUEST = 'A source contains one of your keys. Remove it from the path; the app uses the saved key itself.'
+
+/** Every string in the request (names and values, nested), so a key typed anywhere in it is found. */
+function requestHoldsKey(req: unknown, secrets: Array<string | null>): boolean {
+  const list = secrets.filter((x): x is string => typeof x === 'string' && x.length >= 4)
+  if (!list.length) return false
+  const seen = new Set<unknown>()
+  const walk = (v: unknown, depth: number): boolean => {
+    if (typeof v === 'string') return list.some((k) => v.includes(k))
+    if (!v || typeof v !== 'object' || depth > 8 || seen.has(v)) return false
+    seen.add(v)
+    return Object.entries(v as Record<string, unknown>).some(([name, x]) => walk(name, depth + 1) || walk(x, depth + 1))
+  }
+  return walk(req, 0)
+}
+
 const NO_KEY_OR_SSH = 'Set the vast.ai API key and make the app SSH key first (Settings, Cloud keys).'
 
 /** Where each token that would go to a rented machine comes from (null = no such token). */
@@ -1164,6 +1180,9 @@ export class QuantService extends EventEmitter {
       }
     }
 
+    // A key typed into a source path would end up in job.json and the remote job: block it (the value is never shown).
+    if (requestHoldsKey(req, this.readSecrets())) add('block', 'key-in-source', KEY_IN_REQUEST)
+
     // the model file (not needed when it comes from a remote source)
     let modelsAbs: string | null = null
     let modelPath: string | null = null
@@ -1348,7 +1367,7 @@ export class QuantService extends EventEmitter {
   }
 
   /** Reads the keys once and checks the app SSH key against the vast.ai key just read; returns those keys. */
-  private async keysForRental(): Promise<Record<QuantKeyName, string | null>> {
+  private async keysForRental(req: QuantMeasureRequest, s: OwnServerSettings): Promise<Record<QuantKeyName, string | null>> {
     let read: ReturnType<QuantService['rentalRead']> | null = null
     try {
       read = this.rentalRead()
@@ -1356,13 +1375,19 @@ export class QuantService extends EventEmitter {
       if ((e as Error).message !== 'Set the vast.ai API key first.') throw e
     }
     if (!read) throw new Error(NO_KEY_OR_SSH)
-    await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string)
+    this.assertNoKeyInRequest(req, Object.values(read.keys))
+    await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string, s)
     return read.keys
   }
 
+  /** Refuses a request whose free text (a source path, a name, a prompt...) holds one of the keys in use. Never says which. */
+  private assertNoKeyInRequest(req: QuantMeasureRequest, secrets: Array<string | null>): void {
+    if (requestHoldsKey(req, secrets)) throw new Error(KEY_IN_REQUEST)
+  }
+
   /** A rental that cannot log in over SSH only spends money: the app key must be on the account of this vast.ai key. */
-  private async assertSshKeyOnVast(vastKey: string): Promise<void> {
-    const appSsh = await this.sshKey(false)
+  private async assertSshKeyOnVast(vastKey: string, s: OwnServerSettings): Promise<void> {
+    const appSsh = await this.sshKey(false, s)
     if (!vastKey || !appSsh.exists || !appSsh.publicKey) throw new Error(NO_KEY_OR_SSH)
     if (!(await vastHasSshKey(appSsh.publicKey, vastKey, this.d.http ?? defaultHttp))) {
       throw new Error('The app SSH key is not on your vast.ai account yet, so a rented machine could not be reached. Add it in Settings, Cloud keys, then check the price again.')
@@ -1380,9 +1405,10 @@ export class QuantService extends EventEmitter {
     if (!prep) throw new Error('The measurement cannot be planned.')
     // A rental that cannot log in over SSH only spends money: the app key must be on the vast.ai account first.
     // One read of the keys serves the SSH check and the run below: the key that was checked is the key that is used.
-    const keys = await this.keysForRental()
+    // The same settings snapshot serves the SSH check and the run (the distribution cannot change in between).
+    const s = structuredClone(prep.settings)
+    const keys = await this.keysForRental(req, s)
     const mask = makeMasker(Object.values(keys))
-    const s = structuredClone(this.d.settings())
     const { dir: installDir } = await this.ensureInstalled(s.distro)
     const runDir = await this.makeRunDir(s, `dry-${this.newJobId()}`.slice(0, 64))
     const lists = this.machineLists()
@@ -1422,8 +1448,7 @@ export class QuantService extends EventEmitter {
 
   // ---- keys and the app SSH key ----
 
-  private async sshKey(create: boolean): Promise<QuantKeysStatus['sshKey']> {
-    const s = this.d.settings()
+  private async sshKey(create: boolean, s: OwnServerSettings = this.d.settings()): Promise<QuantKeysStatus['sshKey']> {
     const r = await this.d.wsl.run(s.distro, buildSshKeyScript(create), { timeoutMs: 60000 })
     const k = parseSshKey(r.stdout)
     if (create && (k.error || !k.exists)) throw new Error(k.error ?? `The SSH key was not made: ${r.stderr.trim() || 'WSL did not answer'}`)
@@ -1656,7 +1681,9 @@ export class QuantService extends EventEmitter {
         const read = this.rentalRead()
         keys = read.keys
         // The same SSH check as the dry run, with this very vast.ai key, before anything is rented.
-        await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string)
+        // A key value typed into a source path would be written to job.json and sent on: refuse it (the read used for the rental).
+        this.assertNoKeyInRequest(req, Object.values(read.keys))
+        await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string, s)
         // The tokens that go to the machine are the ones read just now, not the ones the check saw: one that appeared (or
         // came from another source) since then needs its own confirm.
         if (req.vast?.sendTokens) {

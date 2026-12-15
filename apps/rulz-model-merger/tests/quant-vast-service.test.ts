@@ -71,6 +71,7 @@ const reportObj = (): QuantReport => ({
 
 interface Call {
   script: string
+  distro?: string
   opts?: WslOptions & { timeoutMs?: number }
 }
 interface Spawned extends Call {
@@ -108,6 +109,8 @@ interface Fake {
   http: Array<{ method: string; url: string; headers: Record<string, string>; body?: string }>
   httpAnswer: (method: string) => { status: number; text: string }
   history: Map<string, QuantMeasureJob>
+  /** When set, every read of the settings answers another distribution (to see which reads a step uses). */
+  distroSeq?: () => string
   clock: number
   /** What a delivered stop script prints. Empty means WSL did not take the signal. */
   stopOut: string
@@ -151,7 +154,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number; keys?: Quan
   f.openFail = 'ok'
   const wsl: WslRunner = {
     run: async (_d, script, opts) => {
-      f.runs.push({ script, opts })
+      f.runs.push({ script, opts, distro: _d })
       if (script.includes('RULZ_RUNDIR')) return { code: 0, stdout: `RULZ_RUNDIR=${RUNDIR}\n`, stderr: '' }
       if (script.includes('RULZ_INSTALLED')) return { code: 0, stdout: `RULZ_INSTALL=${INSTALL}\nRULZ_INSTALLED=skip\n`, stderr: '' }
       if (script.includes('RULZ_COMFYROOT')) return { code: 0, stdout: 'RULZ_COMFYROOT=/home/jeff/ComfyUI\n', stderr: '' }
@@ -201,6 +204,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number; keys?: Quan
       f.spawned.push({
         script,
         opts,
+        distro: _d,
         out: (t) => child.stdout.emit('data', Buffer.from(t)),
         err: (t) => child.stderr.emit('data', Buffer.from(t)),
         close: (code) => child.emit('close', code)
@@ -230,7 +234,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number; keys?: Quan
   f.svc = new QuantService({
     wsl,
     machineLists: () => f.machineLists ?? { ignored: [], favorites: [], error: null },
-    settings: () => ({ ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }),
+    settings: () => ({ ...DEFAULT_SETTINGS.ownServer, ...(f.distroSeq ? { distro: f.distroSeq() } : {}), comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }),
     appVersion: '9.9.9',
     engineDir: () => 'C:\\app\\engine',
     readManifest: () => JSON.stringify(manifest),
@@ -1607,5 +1611,70 @@ describe('one read of the vast.ai key for the SSH check and the rental', () => {
     g.sshOut = ''
     await expect(g.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/make the app SSH key first/)
     expect(g.spawned).toHaveLength(0)
+  })
+})
+
+describe('the SSH check and a key typed into a source use the same snapshot as the rental', () => {
+  it('the SSH check of the dry run and of the rental use the distribution of the settings snapshot of that run', async () => {
+    const f = setup()
+    let n = 0
+    f.distroSeq = () => `distro-${++n}`
+    await f.svc.vastDryRun(vreq())
+    const ssh = f.runs.filter((r) => r.script.includes('RULZ_SSH_PUB'))
+    const dry = f.runs.find((r) => r.script.includes('--dry-run'))!
+    expect(ssh).toHaveLength(1)
+    expect(ssh[0].distro).toBe(dry.distro)
+    const g = setup()
+    let m = 0
+    g.distroSeq = () => `distro-${++m}`
+    const p = await startRun(g)
+    const gssh = g.runs.filter((r) => r.script.includes('RULZ_SSH_PUB'))
+    expect(gssh).toHaveLength(1)
+    expect(gssh[0].distro).toBe(p.distro)
+    p.close(1)
+    await until(() => last(g).status !== 'running', 'end')
+  })
+
+  const TYPED = 'hf_typed_into_a_path_0123456789'
+  const fromSource = (): Partial<QuantMeasureRequest> => ({ source: '', remoteSource: `hf:owner/repo/${HF_KEY}/x.safetensors`, extraSources: {} })
+
+  it('blocks a source that holds one of the keys, without saying which', async () => {
+    const f = setup()
+    const c = await f.svc.checkMeasure(vreq(fromSource()))
+    const block = c.issues.find((i) => i.code === 'key-in-source')!
+    expect(block.level).toBe('block')
+    expect(block.message).toBe('A source contains one of your keys. Remove it from the path; the app uses the saved key itself.')
+    expect(JSON.stringify(c)).not.toContain(TYPED)
+    expect(block.message).not.toContain(HF_KEY)
+    await expect(f.svc.startMeasure(vreq(fromSource()))).rejects.toThrow(/contains one of your keys/)
+    expect(f.spawned).toHaveLength(0)
+    // a key in the name of an extra file is found as well, and a source without a key is not
+    const g = setup()
+    expect(codes(await g.svc.checkMeasure(vreq({ extraSources: { [`vae/${VAST_KEY}.safetensors`]: 'hf:owner/repo/v.safetensors' } })))).toContain('block:key-in-source')
+    expect(codes(await g.svc.checkMeasure(vreq()))).not.toContain('block:key-in-source')
+  })
+
+  it('is checked again with the keys read for the rental', async () => {
+    const LATE = 'late_token_0123456789abcdef'
+    const f = setup({
+      keys: {
+        // The check sees no Hugging Face token; the rental reads one, and the source holds it.
+        status: () => ({
+          encryptionAvailable: true,
+          set: { VAST_API_KEY: true, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          from: { VAST_API_KEY: 'app', HF_TOKEN: null, CIVITAI_TOKEN: null },
+          envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+          appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          sshKey: { exists: false, publicKey: null, fingerprint: null }
+        }),
+        get: (n) => (n === 'VAST_API_KEY' ? VAST_KEY : null),
+        read: (n) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : n === 'HF_TOKEN' ? LATE : null, from: n === 'VAST_API_KEY' ? 'app' : n === 'HF_TOKEN' ? 'pc' : null, envVar: null })
+      }
+    })
+    const req = vreq({ source: '', remoteSource: `hf:owner/repo/${LATE}.safetensors`, extraSources: {}, confirmed: ['vast-tokens-sent:hf=pc,civitai=none'] })
+    expect(codes(await f.svc.checkMeasure(req))).not.toContain('block:key-in-source')
+    await expect(f.svc.startMeasure(req)).rejects.toThrow(/contains one of your keys/)
+    expect(f.spawned).toHaveLength(0)
+    expect(f.written.some((w) => w.path.endsWith('/job.json'))).toBe(false)
   })
 })

@@ -214,6 +214,18 @@ describe('keys from the environment or the files on this PC', () => {
     })
   })
 
+  it('an oversized first vast file has text, so it decides (not set) and the old file is not tried', () => {
+    withHome((c) => {
+      c.write('.vast_api_key', `${VAST_OLD}\n`)
+      c.write('.config/vastai/vast_api_key', 'x'.repeat(70 * 1024))
+      expect(c.make().get('VAST_API_KEY')).toBeNull()
+      expect(c.make().status().set.VAST_API_KEY).toBe(false)
+      // an oversized Hugging Face token file is not a token either
+      hfFile(c, 'y'.repeat(70 * 1024))
+      expect(c.make().get('HF_TOKEN')).toBeNull()
+    })
+  })
+
   it('reads the Civitai token from the JSON file only when it is a non-blank string', () => {
     withHome((c) => {
       c.write('.rulztrainer/civitai_token.json', JSON.stringify({ token: `  ${CIVITAI_FILE} ` }))
