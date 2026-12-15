@@ -51,8 +51,9 @@ export interface QueueDone {
 }
 
 export interface SchedulerExtras {
-  /** Called once each time the queue runs empty: after a job ends and no job is left unfinished. Not called when only
-   *  cancelled jobs ended since the queue was last empty. The tally lives in memory only: when the app quits with work
+  /** Called once each time the queue runs empty: after a job ends and no job is left unfinished. Not called when the
+   *  last job to end was cancelled (you emptied the queue yourself). A job still waiting (for a server that is off, say)
+   *  keeps the queue from being empty. The tally lives in memory only: when the app quits with work
    *  unfinished (nothing is reported then), jobs that ended before the quit are not counted after the restart, so the
    *  next call counts only what ends after it (low, never twice, as each job ends once). Errors thrown are ignored. */
   onQueueDone?: (r: QueueDone) => void
@@ -680,7 +681,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       if (jobs.some((j) => !TERMINAL.has(j.state))) return
       const ep = episode
       episode = undefined
-      if (ep) deps.onQueueDone({ ...ep, endedAt: job.finishedAt ?? now() })
+      // the last job was cancelled: you ended this queue yourself, so there is nothing to tell you
+      if (ep && state !== 'cancelled') deps.onQueueDone({ ...ep, endedAt: job.finishedAt ?? now() })
     } catch {
       // a note never touches the queue
     }

@@ -178,6 +178,11 @@ def test_failed_lost_and_short_vast_runs(events, tmp_path):
     assert fn.poll() == 2
     got = notes(events)
     assert sorted(n["result"] for n in got) == ["failed", "failed"] and "CUDA" not in json.dumps(got)
+    # the lost run's instance came back and the run had finished: another key, so the launcher shows it as well
+    add_events(home, end_event(7, "run_done", run="b", instance=8))
+    assert fn.poll() == 1
+    got = notes(events)
+    assert len({n["key"] for n in got}) == 3 and sorted(n["result"] for n in got) == ["done", "failed", "failed"]
 
 
 def test_a_whole_race_is_one_note_and_its_runs_say_nothing_alone(events, tmp_path):

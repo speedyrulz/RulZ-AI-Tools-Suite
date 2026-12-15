@@ -105,6 +105,28 @@ def test_a_stop_of_a_vast_run_writes_nothing(win, notes, tmp_path, monkeypatch):
     assert _read(notes) == []
 
 
+@pytest.mark.parametrize("how", ["stop_servers", "clear_list"])
+def test_ending_a_job_another_way_writes_nothing_either(win, notes, tmp_path, monkeypatch, how):
+    from PySide6.QtWidgets import QMessageBox
+
+    _begin(win, tmp_path)
+    win.failures = 1
+    win.engine.active = win.run_managed = True
+    monkeypatch.setattr(win.engine, "cancel", lambda: None)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    getattr(win, how)()
+    win.engine.active = False
+    win._on_finished()
+    assert _read(notes) == []
+
+
+def test_captions_kept_as_they_were_are_not_a_failure(win, notes, tmp_path):
+    _begin(win, tmp_path)
+    win._on_finished()  # nothing saved, nothing failed: every image kept the caption you typed meanwhile
+    (note,) = _read(notes)
+    assert note["result"] == "done" and note["done"] == 0
+
+
 def test_a_new_job_clears_the_stop_flag(win, notes, tmp_path):
     _begin(win, tmp_path)
     win.stop_caption()

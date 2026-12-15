@@ -487,6 +487,7 @@ class MainWindow(QMainWindow):
     def clear_list(self):
         if (self.model.items or self.adding) and QMessageBox.question(self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)") == QMessageBox.Yes:
             self.add_gen += 1  # images still being scanned are dropped too
+            self._no_job_note()
             if self.engine.active:
                 self.engine.drop(list(self.model.index_of))  # replies on their way are unwanted too
                 self.engine.cancel()  # nothing left to caption
@@ -815,6 +816,7 @@ class MainWindow(QMainWindow):
             if QMessageBox.question(self, "Stop servers", "Captioning is running on these servers. "
                                     "Stop captioning and the servers?") != QMessageBox.Yes:
                 return
+            self._no_job_note()
             self.engine.cancel()  # first, so the dropped connections count as stopped, not failed
         self.servers.cancel()
         self.servers.stop()
@@ -910,6 +912,11 @@ class MainWindow(QMainWindow):
             name = ""
         return name or "Captions"
 
+    def _no_job_note(self):
+        """The user ends this job (it then ends like a normal finish): nothing to tell them."""
+        if self.job_note:
+            self.job_note["stopped"] = True
+
     def _post_job_note(self, reason):
         """Leave the launcher a note that this job ended (never for a stop by the user, a recovery download or a
         job that was not begun here). Never raises, never touches the job."""
@@ -918,7 +925,7 @@ class MainWindow(QMainWindow):
             if not job or job["stopped"] or self.vast.recovering and self.job_engine is self.vast:
                 return
             saved = len(self.job_saved)
-            failed = bool(reason) or (job["total"] > 0 and saved == 0)
+            failed = bool(reason) or (self.failures > 0 and saved == 0)  # captions kept as they were are not failures
             now = time.time()
             rulz_events.post_job_note(
                 "training-captioner", "failed" if failed else "done", job["title"],
@@ -1139,8 +1146,7 @@ class MainWindow(QMainWindow):
     def stop_caption(self):
         if self.vast.active:
             return self._stop_vast()
-        if self.job_note:
-            self.job_note["stopped"] = True  # a stop by the user ends like a normal finish: no note
+        self._no_job_note()
         self.engine.cancel()
         self.servers.cancel()
         self.pending_job = None
@@ -1314,8 +1320,7 @@ class MainWindow(QMainWindow):
         box.addButton("Keep going", QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() in (destroy, stop):
-            if self.job_note:
-                self.job_note["stopped"] = True
+            self._no_job_note()
             self.vast.cancel("destroy" if box.clickedButton() is destroy else "stop")
             self.statusBar().showMessage("Ending the vast.ai run…")
 

@@ -369,7 +369,8 @@ failed, and events from before you added the first channel are not sent late.
 
 *Launcher notifications:* when a run ends (done or failed, here or on a vast.ai instance the Fleet follows; not one you
 stopped, not one under a minute), the app also leaves a small job note, with no error text and no path, that the RulZ AI
-Tools Suite launcher shows as a Windows notification and in its news list. It needs the launcher and no channel.
+Tools Suite launcher shows as a Windows notification and in its news list. It needs the launcher and no channel. A vast.ai run that
+was lost is told at once as failed, also when the Fleet then carries it on; the carried-on run tells its own end.
 
 *When the queue is empty* (same section) can put this PC to sleep, hibernate it, shut it down or run a command you
 type. It works once: when the queue next runs empty, a 60 s countdown starts (a banner on the Monitor, with *Cancel*,

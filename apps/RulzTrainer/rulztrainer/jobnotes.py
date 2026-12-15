@@ -18,7 +18,6 @@ CURSOR_NAME = "jobnote_cursor.json"  # the job notes' own place in events.jsonl:
 LOCK_NAME = "jobnote.lock"
 LOCAL_RESULTS = {"run_finished": "done", "run_failed": "failed"}  # run_end_event's kinds; "run_stopped" writes nothing
 FLEET_RESULTS = {"run_done": "done", "run_failed": "failed", "run_lost": "failed"}  # run_ended (unknown): nothing
-CONTINUES_AT_MOST = 3  # rulz_fleet.auto_continue's limits (continues and tries)
 
 
 def _writer():
@@ -89,6 +88,18 @@ def post_local_end(event: dict | None, job_dir, created=None, pid=None, status: 
         return False
 
 
+def stopped(event: dict, rec: dict) -> bool:
+    """Did you end this vast.ai run yourself? A Stop leaves "done" before the last step (as notify.run_end_event reads
+    it for a run of this PC). A run that reached its last step finished, also when Stop was pressed on the way. A lost
+    run is always told, even when the Fleet may carry it on: whether it can is not known yet, and silence would hide a
+    run that never comes back."""
+    if event.get("kind") == "run_done":
+        step, total = event.get("step"), event.get("total")
+        if isinstance(step, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            return step < total
+    return bool(rec.get("stopped_by_user"))
+
+
 class FleetNotes:
     """Job notes for the vast.ai runs of the Fleet at `home`, from its events.jsonl through a reader of their own (the
     channels' reader moves its cursor only when a channel is set up, and must keep sending to ntfy and Discord as it
@@ -113,20 +124,20 @@ class FleetNotes:
             return 0
 
     def notes_for(self, events: list[dict]) -> int:
-        continued = {str(e.get("from") or e.get("run")) for e in events if e.get("kind") == "run_continued"}
         written = 0
         for event in events:
             try:
-                result = FLEET_RESULTS.get(str(event.get("kind") or ""))
-                run = event.get("run")
+                kind, run = str(event.get("kind") or ""), event.get("run")
+                result = FLEET_RESULTS.get(kind)
                 if result is None or not run:
                     continue
                 rec = self._record(run)
-                if event["kind"] == "run_lost" and (str(run) in continued or self._will_continue(rec)):
-                    continue  # the Fleet carries this run on: its end is reported when the continuation ends
+                if stopped(event, rec):
+                    continue
                 seconds = rec.get("elapsed") if isinstance(rec.get("elapsed"), (int, float)) else None
                 at = event.get("time") if isinstance(event.get("time"), (int, float)) else None
-                key = _writer_key(APP, "vast", event.get("instance"), run)
+                # a lost run can still end (its instance came back): that is news of its own, so the kind is in the key
+                key = _writer_key(APP, "vast", event.get("instance"), run, kind)
                 written += post_note(result, str(event.get("job") or ""), key, where="vast", at=at, seconds=seconds)
             except Exception:  # noqa: BLE001
                 continue
@@ -138,29 +149,3 @@ class FleetNotes:
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
-
-    def _will_continue(self, rec: dict) -> bool:
-        """Does the Fleet carry a lost run on (rulz_fleet.auto_continue's rules, read from the run's record)? Then
-        `run_lost` is not the end of it. An unknown record says no: the loss is told."""
-        if not rec:
-            return False
-        if rec.get("auto_continued_at") is not None:
-            return True
-        config = rec.get("config") or {}
-        if (rec.get("lost_intended") != "running" or rec.get("stopped_by_user") or not config or config.get("race")
-                or config.get("finetune") or rec.get("continues", 0) >= CONTINUES_AT_MOST
-                or rec.get("auto_continue_tries", 0) >= CONTINUES_AT_MOST):
-            return False
-        auto = rec.get("auto_continue")
-        return bool(auto) if auto is not None else self._rented_as_bid(rec.get("instance"))
-
-    def _rented_as_bid(self, instance) -> bool:
-        """rulz_fleet.interruptible: the instance was rented as an interruptible (bid) one."""
-        try:
-            rentals = json.loads((self.home.parent / "rentals.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return False
-        for rental in rentals.get("rentals", []) if isinstance(rentals, dict) else []:
-            if isinstance(rental, dict) and str(rental.get("id")) == str(instance):
-                return rental.get("type") == "bid"
-        return False

@@ -76,15 +76,18 @@ describe('onQueueDone', () => {
     expect(calls).toEqual([])
   })
 
-  it('counts the done ones when the rest is cancelled, once, at the last cancel', async () => {
+  it('says nothing when you cancel the rest of the queue, and the next queue starts a fresh tally', async () => {
     const calls: QueueDone[] = []
     h = make(calls)
     await h.scheduler.start()
     const ids = h.submit({ count: 3 }).jobIds
     await end(h, ids[0], 'done')
     await h.scheduler.cancelAll()
+    expect(calls).toEqual([])
+    const next = h.submit({ count: 1 }).jobIds[0]
+    await end(h, next, 'done')
     expect(calls.length).toBe(1)
-    expect(calls[0]).toMatchObject({ done: 1, failed: 0, firstId: ids[0], lastId: ids[0] })
+    expect(calls[0]).toMatchObject({ done: 1, failed: 0, firstId: next, lastId: next })
   })
 
   it('does not report on quit, and a restart counts only what ends after it', async () => {
