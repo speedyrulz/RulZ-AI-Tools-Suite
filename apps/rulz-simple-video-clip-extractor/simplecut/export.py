@@ -257,6 +257,8 @@ def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: boo
     if "mpegts" in container:
         late = k - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
         ss = max(zero - max(late + info.frame_duration, 0.0), 0.0)
+        if not info.keyframes:
+            ss = 0.0      # not scanned yet: the dts isn't known, and the clip is read from the start anyway
         starts = [info.start_time] if video else []
         if audio:
             starts.append(fmt0 if info.audio_start_time is None else info.audio_start_time)

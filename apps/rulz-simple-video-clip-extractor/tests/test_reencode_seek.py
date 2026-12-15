@@ -19,7 +19,7 @@ from test_open_gop_cuts import KINDS, Source, _ffmpeg, frames, hashes  # noqa: E
 from simplecut import export  # noqa: E402
 from simplecut.export import (ExportSettings, build_command, build_frames_command,  # noqa: E402
                               build_piped_commands, frames_filters, frames_settings, reencode_input)
-from simplecut.probe import VideoInfo, have_ffmpeg  # noqa: E402
+from simplecut.probe import VideoInfo, have_ffmpeg, probe_streams  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not have_ffmpeg(), reason="ffmpeg/ffprobe not on PATH")
 
@@ -387,10 +387,12 @@ def test_a_clip_of_a_lossless_ts_cut_holds_every_frame(source, tmp_path, kind):
     for i in (0, 1, 7):
         a, b = src.frames[i][0], src.frames[i + 12][0]
         want = [h for _, h in src.frames[i:i + 12]]
-        for sound in ("copy", "none"):
-            out = tmp_path / "o.mkv"
-            run(cpu_encoder(build_command(src.info, a, b, str(out), ExportSettings(mode="nvenc", fps=None, audio=sound)), out))
-            assert hashes(str(out)) == want, (i, sound)
+        for info in (src.info, probe_streams(cut)):      # (the second: exported before the keyframes are found)
+            for sound in ("copy", "none"):
+                out = tmp_path / "o.mkv"
+                s = ExportSettings(mode="nvenc", fps=None, audio=sound)
+                run(cpu_encoder(build_command(info, a, b, str(out), s), out))
+                assert hashes(str(out)) == want, (i, sound, len(info.keyframes))
         v0, vlen, a0, alen = clip_streams(piped_clip(src, a, b, tmp_path / "p.mkv"))
         assert abs(v0 - a0) < 0.026 and abs(alen - (b - a)) < 0.05, (i, v0, a0, alen)
         assert len(hashes(str(tmp_path / "p.mkv"))) == 12
