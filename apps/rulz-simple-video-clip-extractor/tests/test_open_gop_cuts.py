@@ -187,8 +187,8 @@ def test_avi_keeps_them_for_the_codecs_whose_frame_times_can_be_rebuilt(source, 
         job = run_cut(src.info, a, b, tmp_path / "cut.avi")
         assert hashes(str(tmp_path / "cut.avi")) == src.wanted(a, b + 0.01)
         assert job.warning == export.EXTRA_FRAME
-    # H.264 and HEVC: as before, half a frame in front of the keyframe's own dts
-    info = VideoInfo(path="in.avi", fps=25.0, duration=10.0, container="avi", codec="h264", has_b_frames=2,
+    # a codec the scan finds no open GOPs for: half a frame in front of the keyframe's own dts
+    info = VideoInfo(path="in.avi", fps=25.0, duration=10.0, container="avi", codec="vc1", has_b_frames=2,
                      keyframes=[0.0, 2.0, 4.0], keyframe_dts={0.0: 0.0, 2.0: 1.96, 4.0: 3.96}, open_cuts={4.0: 3.99})
     cmd = build_command(info, 0.0, 4.0, "o.avi", LOSSLESS)
     assert cmd[cmd.index("-t") + 1] == "3.940000" and not export.has_extra_frame(info, 4.0)
