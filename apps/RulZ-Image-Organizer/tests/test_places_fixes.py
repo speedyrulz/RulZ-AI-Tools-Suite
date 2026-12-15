@@ -520,3 +520,131 @@ def test_a_person_note_is_not_given_when_an_ai_tag_takes_the_whole_group(db):
     assert r.photo_ids == {tagged} and r.note is None
     r = _find(db, "Florence")
     assert r.photo_ids == {person_photo} and r.note and "“Florence” is taken as a person" in r.note
+
+
+# ---- fix batch 2 ----------------------------------------------------------------------------------------------------
+NEW_YORK = (40.758, -73.9855)
+SAO_PAULO = (-23.5475, -46.6361)
+
+
+def test_b2_1_the_person_comes_before_an_ai_tag_in_the_rest_of_a_group(db):
+    a, b, c, d = _library(db, [NICE, PARIS_FR, PARIS_FR, FAR])
+    paris = _person(db, "Paris Smith")
+    _face(db, a, paris)
+    _face(db, c, paris)
+    _tag(db, d, ["paris"])
+    r = _find(db, "Paris in Nice")
+    assert r.photo_ids == {a} and r.note and "“Paris” is taken as a person" in r.note
+    assert _find(db, "Paris, Nice").photo_ids == {a}
+
+
+def test_b2_2_a_failure_while_the_waiting_search_is_redone_never_leaves_the_waiting_text(qapp, window, tmp_path,
+                                                                                        monkeypatch):
+    page = window.photos
+    page.grid.set_empty("Working out where your photos were taken…", "")
+    page._waiting_places = True
+
+    def broken(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(page, "update_names", broken)   # refresh() starts with it
+    window._places_warm(["Paris"])                       # what the background work calls when it is done
+    assert page.grid.empty_title == "Could not work out the places" and not page._waiting_places
+    # the next refresh tries again
+    monkeypatch.undo()
+    gui_library(window, tmp_path, [PARIS_FR])
+    page.search.setText("Paris")
+    page.refresh()
+    _wait(qapp, lambda: len(page.grid.flat) == 1)
+    # and a failing update_names when nothing waits does not raise either
+    monkeypatch.setattr(page, "update_names", broken)
+    window._places_warm(["Paris"])
+
+
+def test_b2_3_in_nice_is_a_tag_when_there_is_one_and_the_place_when_there_is_not(db):
+    a, tagged, other = _library(db, [NICE, FAR, FAR])
+    assert _find(db, "in Nice").photo_ids == {a} and _find(db, "from Nice").photo_ids == {a}
+    _tag(db, tagged, ["in nice"])
+    assert _find(db, "in Nice").photo_ids == {tagged}
+    assert _find(db, "from Nice").photo_ids == {a}
+    _tag(db, other, ["from nice"])
+    assert _find(db, "from Nice").photo_ids == {other}
+    assert _find(db, "Nice").photo_ids == {a}           # exactly the place name stays the place
+
+
+def test_b2_4_a_person_and_a_place_are_compared_in_one_form(db):
+    place_photo, person_photo = _library(db, [SAO_PAULO, FAR])
+    sp = _person(db, "São Paulo Smith")
+    _face(db, person_photo, sp)
+    for text in ("São Paulo", "sao paulo", "SAO PAULO"):
+        r = _find(db, text)
+        assert r.photo_ids == {person_photo} and r.note and "taken as a person" in r.note, text
+    assert _find(db, "place:sao paulo").photo_ids == {place_photo}
+    assert _find(db, "Smith").photo_ids == {person_photo}      # with no place involved: as it was
+    assert _find(db, "Smith").note is None
+
+
+def test_b2_5_a_suggestion_that_the_search_would_read_as_a_person_is_offered_with_place():
+    assert search.place_suggestion("New York", set(), [places.norm("New York Smith")]) == 'place:"New York"'
+    assert search.place_suggestion("New York", set(), [places.norm("Trip to New York"), "x"]) == 'place:"New York"'
+    assert search.place_suggestion("New York", set(), [places.norm("Newark York")]) == "New York"
+    assert search.place_suggestion("Paris", set(), [places.norm("Paris Smith")]) == 'place:Paris'
+
+
+def test_b2_5_the_search_box_and_the_search_agree_about_new_york(qapp, window, tmp_path):
+    ids = gui_library(window, tmp_path, [NEW_YORK, FAR])
+    pid = window.db.x("INSERT INTO people(name, created_at) VALUES('New York Smith',0)").lastrowid
+    window.db.x("INSERT INTO faces(photo_id, person_id, expression, expr_conf, attrs_done, body_done, score) "
+                "VALUES(?,?,'neutral',0.9,1,1,0.9)", (ids[0], pid))
+    window.db.create_album("Trip to New York")
+    window._warm_places()
+    _wait(qapp, lambda: "New York City" in window.place_names or "New York" in window.place_names)
+    assert 'place:"New York"' in window.photos.names.stringList()
+    assert 'place:"New York"' in window.photos.names.stringList() and "New York" not in window.photos.names.stringList()
+
+
+def test_b2_6_the_grid_is_emptied_when_a_place_has_no_photo_left(qapp, window, tmp_path):
+    ids = gui_library(window, tmp_path, [PARIS_FR, FAR])
+    window.open_place(places.place_at(*PARIS_FR))
+    d = window.places.detail
+    _wait(qapp, lambda: len(d.grid.flat) == 1)
+    d.grid.selected = {d.grid.flat[0].key}
+    tile = d.grid.flat[0]
+    window.db.x("DELETE FROM photos WHERE id=?", (ids[1] if ids[0] != tile.key else ids[0],))
+    window.db.x("UPDATE photos SET lat=NULL, lon=NULL WHERE id=?", (tile.key,))
+    window.data_changed()
+    _wait(qapp, lambda: window.places.currentWidget() is window.places.overview)
+    assert d.grid.flat == [] and not d.grid.selected
+    assert d._live([tile]) == []
+
+
+def test_b2_8_a_read_of_a_place_checks_stop_also_when_everything_is_cached(db):
+    _library(db, [PARIS_FR, PARIS_FR, NICE])
+    place = places.place_at(*PARIS_FR)
+    places.warm(db)                                      # every position is in the cache now
+    assert len(places.place_photos(db, place, lambda: False)) == 2
+    with pytest.raises(places.Stopped):
+        places.place_photos(db, place, lambda: True)
+    calls = []
+    with pytest.raises(places.Stopped):                  # and after the read
+        places.place_photos(db, place, lambda: calls.append(1) or len(calls) >= 3)
+
+
+def test_b2_9_a_full_name_that_is_a_place_gets_the_note_with_an_expression_too(db):
+    a, b = _library(db, [NEW_YORK, FAR])
+    ny = _person(db, "New York")
+    _face(db, b, ny, "happy")
+    r = _find(db, "New York smiling")
+    assert r.photo_ids == {b} and r.note and "“New York” is taken as a person" in r.note
+    assert _find(db, "New York").note
+
+
+def test_b2_10_the_empty_state_gives_both_numbers(qapp, window, tmp_path):
+    gui_library(window, tmp_path, [None, None])
+    window.db.x("INSERT INTO photos(id,folder_id,path,size,mtime,fp,width,height,taken_at,faces_done,meta_done) "
+                "VALUES(99,1,?,1,1,'f99',32,24,1.6e9,1,0)", (str(tmp_path / "pics" / "unread.jpg"),))
+    window.data_changed()
+    window.navigate(window.PLACES)
+    grid = window.places.overview.grid
+    _wait(qapp, lambda: grid.empty_title == "Still reading your photos")
+    assert "2 photos without a location" in grid.empty_text and "where 1 photo were taken" in grid.empty_text

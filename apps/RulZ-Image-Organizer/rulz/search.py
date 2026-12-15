@@ -210,6 +210,17 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
         pat = re.compile(rf"\b{re.escape(name)}\b")
         return by_name.get(name) or [p.id for p in people if pat.search(_norm(p.name))]
 
+    pnorm = {p.id: places.norm(p.name) for p in people}
+
+    def whole_words_n(text: str) -> list[int]:
+        """The same, with both sides in the form place names are compared in ("sao paulo" is "São Paulo Smith"'s).
+        Only used to decide between a person and a place."""
+        key = places.norm(text)
+        if not key:
+            return []
+        pat = re.compile(rf"\b{re.escape(key)}\b")
+        return [i for i, n in pnorm.items() if pat.search(n)]
+
     def matching(name: str) -> list[int]:
         exact = by_name.get(name)
         return exact or [p.id for p in people if name in _norm(p.name)]
@@ -229,6 +240,14 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
         if finder is not None and finder.exact(text) is not None:
             add_note(text)
 
+    def name_note(text: str) -> None:
+        """Someone's full name inside the text may be a place the library has photos from as well."""
+        if finder is None:
+            return
+        for a, b in _name_spans(text, [n for n in by_name if " " in n]):
+            if finder.exact(text[a:b]) is not None:
+                add_note(text[a:b])
+
     def places_in(g: str, name: str, conds: list[str]) -> SearchResult | bool:
         """The places a group names (only places the library has photos from). False: none, go on as before; True:
         dealt with; a SearchResult: what is left of the group can't be found.
@@ -240,7 +259,7 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
         spans = finder.find(g, _not_a_place_word, _name_spans(g, full_names))
         if not spans:
             return False
-        persons = {id(sp): whole_words(sp.key) for sp in spans}
+        persons = {id(sp): whole_words_n(sp.key) for sp in spans}
         place_spans = [sp for sp in spans if not persons[id(sp)]]
 
         def note_persons() -> None:
@@ -250,22 +269,23 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
                 if persons[id(sp)]:
                     add_note(g[sp.start:sp.end])
 
-        outside = [w for w in places.words(g) if w[2] not in _LINKS
-                   and not any(sp.start <= w[0] and w[1] <= sp.end for sp in spans)]
+        # Exactly one place name: no other word at all, not even "in" or "from" ("in Nice" may be a tag of its own).
+        outside = [w for w in places.words(g) if not any(sp.start <= w[0] and w[1] <= sp.end for sp in spans)]
         exact = len(spans) == 1 and not outside
         allc = conds + [c for c in extra if c not in conds]
         if not place_spans:
-            ids = whole_words(name)
-            if exact and ids:  # a person with these words in their name comes before the place
+            # A person with these words in their name comes before the place, and before an AI result for the group
+            # (the written order: a person with the whole word, places, AI tags).
+            ids = persons[id(spans[0])] if exact else whole_words_n(name)
+            if ids:
                 queries.append((ids, allc))
                 note_persons()
                 return True
             if _ai_photos(db, g) is None:
                 note_persons()
             return False
-        if not exact and (whole_words(name) or _ai_photos(db, g) is not None):
+        if not exact and (whole_words_n(name) or _ai_photos(db, g) is not None):
             return False
-        note_persons()
         left = _cut(g, place_spans)
         if not attributes.parse_group(left)[0]:  # nothing but the places (and expression words)
             for sp in place_spans:
@@ -275,10 +295,12 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
         for sp in place_spans:
             photo_sets.append(_with_faces(db, sp.photos, extra))
         kinds.add("places")
-        found = one(left, nested=True)
+        # The rest holds the words a person won: that person comes before an AI result for it, and the note is only
+        # given when the person is what is searched.
+        found = one(left, nested=True, hook=note_persons if len(place_spans) < len(spans) else None)
         return found if found is not None else True
 
-    def one(g: str, nested: bool = False) -> SearchResult | None:
+    def one(g: str, nested: bool = False, hook=None) -> SearchResult | None:
         """One group of the search. A SearchResult when it can't be found, else None. ``nested``: the rest of a
         group that had a place in it (dates were taken out before, and places are not looked for again)."""
         literal = _quoted(g)
@@ -319,6 +341,12 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
             done = places_in(g, name, conds)
             if done is not False:
                 return None if done is True else done
+        if hook is not None and name:  # what is left of a group whose person won a place name: the person first
+            ids = whole_words_n(name) or whole_words(name)
+            if ids:
+                queries.append((ids, conds))
+                hook()
+                return None
         # The whole group as the AI saw it: a Look for search or a tag ("woman in red dress", "smiling woman").
         # Taken before parse_group's leftovers, which lose words like "in" and "with".
         ai = _ai_photos(db, g)
@@ -330,6 +358,7 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
         ids = whole_words(name)
         if ids:
             queries.append((ids, conds))
+            name_note(g)
             return None
         ai = _ai_photos(db, name)
         if ai is not None:
@@ -338,12 +367,16 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
         ids = matching(name)  # part of a name ("Mo" while typing "Mom") comes after the AI's words
         if ids:
             queries.append((ids, conds))
+            if hook is not None:
+                hook()
             return None
         # "mom dad smiling" without commas: try each word as its own person.
         words = name.split()
         per_word = [matching(w) for w in words]
         if len(words) > 1 and all(per_word):
             queries.extend((ids, conds) for ids in per_word)
+            if hook is not None:
+                hook()
             return None
         problem = f"No one named “{name}”. Name people on the People page to search for them."
         if db.ai_stats()["tagged"] or db.ai_stats()["searches"]:
@@ -448,11 +481,14 @@ def plain_place_name(name: str) -> bool:
     return not (_DATE_RE.search(n) and " " not in n)
 
 
-def place_suggestion(name: str, taken: set[str]) -> str:
+def place_suggestion(name: str, taken: set[str], phrases=()) -> str:
     """What the search box offers for a place the library has photos from: the name itself when typing it finds
-    the place, else place:"Name". ``taken``: normalized words that mean a person, an album or the like."""
+    the place, else place:"Name". ``taken``: normalized words that mean a person, an album or the like.
+    ``phrases``: normalized names of people, albums and Look for searches: a place name that stands in one of them as
+    whole words ("New York" in "New York Smith") is a person there, as in the search itself."""
     name = name.strip()
-    if places.norm(name) in taken or not plain_place_name(name):
+    key = places.norm(name)
+    if key in taken or not plain_place_name(name) or any(f" {key} " in f" {p} " for p in phrases):
         return place_term(name)
     return name
 

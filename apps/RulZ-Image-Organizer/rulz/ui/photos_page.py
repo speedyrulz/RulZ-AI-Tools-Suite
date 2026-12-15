@@ -286,16 +286,24 @@ class PhotosPage(QWidget):
         self._otd_wanted = wanted is None and not text and bool(photos)
         self._update_on_this_day(self._otd_wanted)
 
-    def places_ready(self):
-        """The places are worked out (or can't be): search again if a search was waiting for them."""
-        if self._waiting_places:
-            self._waiting_places = False
+    def places_ready(self) -> bool:
+        """The places are worked out (or can't be): search again if a search was waiting for them. Whatever goes
+        wrong in that search, the waiting message does not stay. True: a search was waiting."""
+        if not self._waiting_places:
+            return False
+        self._waiting_places = False
+        try:
             self.refresh()
+        except Exception:  # a busy library: say so; the next refresh tries again
+            self._waiting_places = True
+            self.places_failed()
+        return True
 
     def places_failed(self):
         """The background work could not work the places out (a busy library): say so. The next refresh tries again."""
         if self._waiting_places:
             self._waiting_places = False
+            self.grid.set_sections([])
             self.grid.set_empty("Could not work out the places",
                                 "RulZ could not read your library just now. Change the search or press F5 to try again.")
 
@@ -312,8 +320,9 @@ class PhotosPage(QWidget):
         taken = {places.norm(n) for n in people | set(albums)} | {w for n in people for w in places.norm(n).split()}
         taken |= {places.norm(p) for p in attributes.SEARCH_TERMS} | set(search_module.FAVOURITE_WORDS) | search_module.MONTH_NAMES
         taken |= {"on this day"}
+        phrases = [places.norm(n) for n in people | set(albums) | searches]
         for name in getattr(self.ctx, "place_names", ()):
-            names.add(search_module.place_suggestion(name, taken))
+            names.add(search_module.place_suggestion(name, taken, phrases))
         self.names.setStringList(sorted(names, key=str.lower))
 
     # ---- on this day ---------------------------------------------------------------

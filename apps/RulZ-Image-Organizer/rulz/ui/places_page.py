@@ -126,9 +126,10 @@ class PlacesOverview(QWidget):
             self.grid.set_empty("The place list is missing" if ov.status == "missing" else "The place list is damaged",
                                 MISSING)
         elif ov.unread and not ov.groups:
+            none = f"{plural(ov.no_location, 'photo')} without a location. " if ov.no_location else ""
             self.grid.set_empty("Still reading your photos",
-                                f"RulZ has not read where {plural(ov.unread, 'photo')} were taken yet. A scan reads "
-                                "them: it starts with the app, or press F5.")
+                                f"{none}RulZ has not read where {plural(ov.unread, 'photo')} were taken yet. A scan "
+                                "reads them: it starts with the app, or press F5.")
         else:
             how_many = f"{plural(ov.no_location, 'photo')} without a location. " if ov.no_location else ""
             self.grid.set_empty("No photo has a location",
@@ -228,7 +229,9 @@ class PlaceDetail(QWidget):
     def _loaded(self, place: places.Place, photos: list, reset_scroll: bool):
         if place != self.place:
             return
-        if not photos:  # no photo is there any more
+        if not photos:  # no photo is there any more: nothing stays on the grid for an open menu to act on
+            self.grid.set_sections([])
+            self.grid.clear_selection()
             self.owner.back()
             return
         where = places.place_where(place)

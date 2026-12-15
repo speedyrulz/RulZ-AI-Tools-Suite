@@ -524,8 +524,13 @@ class MainWindow(QMainWindow):
             self.photos.places_ready()  # no place list (or stopped): the search says what it can
             return
         self.place_names = names
-        self.photos.update_names()
-        self.photos.places_ready()
+        # The search that was waiting is redone first: nothing after it may keep the waiting message on screen.
+        redone = self.photos.places_ready()
+        if not redone:
+            try:
+                self.photos.update_names()
+            except sqlite3.Error:
+                pass  # a busy library: the list is made at the next refresh
         if self.root.currentWidget() is self.viewer:
             self.viewer.refresh_place()  # the photo open now can show its place
 
