@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -197,15 +198,21 @@ def finetune_of(form: dict) -> dict[str, Any] | None:
 def list_deltas(output_root: str | Path) -> dict[str, str]:
     """{path: label} of the fine-tune delta files in the run folders of `output_root`, newest first."""
     root = Path(str(output_root or ""))
-    found: list[tuple[float, Path]] = []
+    found: list[tuple[float, Path, int]] = []
     try:
-        for run in root.iterdir() if root.is_dir() else []:
-            p = run / DELTA_NAME
-            if p.is_file():
-                found.append((p.stat().st_mtime, p))
+        entries = list(root.iterdir()) if root.is_dir() else []
     except OSError:
-        pass
-    return {str(p): f"{p.parent.name} ({p.stat().st_size / 2 ** 30:.2f} GB)" for _, p in sorted(found, reverse=True)}
+        entries = []
+    for run in entries:  # one stat per file, each guarded: a run folder deleted meanwhile is skipped
+        p = run / DELTA_NAME
+        try:
+            info = p.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            found.append((info.st_mtime, p, info.st_size))
+    found.sort(key=lambda item: (item[0], str(item[1])), reverse=True)
+    return {str(p): f"{p.parent.name} ({size / 2 ** 30:.2f} GB)" for _, p, size in found}
 
 
 def recommend(gpu_gb: float | None, songs: int, variant: str = "base", family: str = "acestep15") -> dict[str, Any]:

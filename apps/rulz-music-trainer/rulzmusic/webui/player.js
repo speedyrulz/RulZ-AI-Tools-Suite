@@ -6,7 +6,8 @@ export default {
     <div class="rz-player">
       <q-btn dense round unelevated :icon="playing ? 'pause' : 'play_arrow'" :aria-label="playing ? 'Pause' : 'Play'" @click="toggle" />
       <div class="rz-wave" ref="wrap">
-        <canvas ref="canvas" @click="seek" role="slider" aria-label="Seek" :aria-valuenow="Math.round(current)" :aria-valuemax="Math.round(total)"></canvas>
+        <canvas ref="canvas" @click="seek" @keydown="onKey" tabindex="0" role="slider" aria-label="Seek" aria-valuemin="0"
+                :aria-valuenow="Math.round(current)" :aria-valuemax="Math.round(total)" :aria-valuetext="clock(current) + ' of ' + clock(total)"></canvas>
       </div>
       <span class="rz-time">{{ clock(current) }} / {{ clock(total) }}</span>
       <q-btn dense round unelevated icon="download" aria-label="Download" tag="a" :href="url" :download="filename" />
@@ -80,6 +81,21 @@ export default {
       const fraction = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
       this.$refs.audio.currentTime = fraction * this.total;
       this.current = this.$refs.audio.currentTime;
+      this.draw();
+    },
+    onKey(e) {
+      // keyboard seeking on the waveform: Left / Right 5 s, Home / End the ends
+      if (e.ctrlKey || e.metaKey || e.altKey || !this.total) return;
+      const audio = this.$refs.audio;
+      let t = null;
+      if (e.key === 'ArrowLeft') t = audio.currentTime - 5;
+      else if (e.key === 'ArrowRight') t = audio.currentTime + 5;
+      else if (e.key === 'Home') t = 0;
+      else if (e.key === 'End') t = this.total;
+      if (t === null) return;
+      e.preventDefault();
+      audio.currentTime = Math.min(this.total, Math.max(0, t));
+      this.current = audio.currentTime;
       this.draw();
     },
     draw() {

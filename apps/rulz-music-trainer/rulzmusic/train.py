@@ -99,12 +99,19 @@ def _read_text(path: Path) -> str | None:
 def read_sidecars(audio: Path) -> dict[str, Any]:
     """ACE-Step's sidecar files next to an audio file: `<name>.json` (caption, bpm, keyscale, timesignature,
     language, custom_tag), `<name>.caption.txt` and `<name>.lyrics.txt` (or `<name>.lyrics`, SimpleTuner's name).
-    A caption or lyrics file wins over the same field in the JSON."""
+    A caption or lyrics file wins over the same field in the JSON; a JSON file that does not parse, or holds no
+    object, is a ValueError naming it (never skipped: its caption and BPM would be lost without notice)."""
     item: dict[str, Any] = {"audio_path": str(audio)}
     base = audio.with_suffix("")  # every sidecar is "<name>" + its own ending: "song.v2.wav" has "song.v2.json"
     meta_file = Path(str(base) + ".json")
     if meta_file.is_file():
-        meta = json.loads(_read_text(meta_file) or "{}")
+        try:
+            meta = json.loads(_read_text(meta_file) or "{}")
+        except ValueError as e:
+            raise ValueError(f"{meta_file} is not valid JSON: {e}. Fix or remove it.") from e
+        if not isinstance(meta, dict):
+            raise ValueError(f"{meta_file} must hold a JSON object ({{...}}), not {type(meta).__name__}. Fix or remove "
+                             "it.")
         item.update({k: meta[k] for k in META_KEYS if meta.get(k) not in (None, "")})
         if meta.get("lyrics"):
             item["lyrics"] = str(meta["lyrics"]).replace("\r\n", "\n").replace("\r", "\n")
@@ -270,7 +277,9 @@ def build_family(cfg: RunConfig):
 
 # Loop settings a family's official training uses, applied only where train: leaves them out. Stable Audio 3:
 # the reference timestep sampler (truncated logit-normal, flipped, length shift), the 0.1 CFG dropout and no clipping.
+# ACE-Step 1.5: its own sample_t_r timesteps (the WebUI and the example config set them too).
 FAMILY_LOOP_DEFAULTS: dict[str, dict[str, Any]] = {
+    "acestep15": {"timestep_mode": "reference"},
     "stableaudio3": {"timestep_mode": "reference", "caption_dropout": 0.1, "max_grad_norm": 0.0},
 }
 
@@ -1043,6 +1052,10 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if status is not None:  # a resumed run shows its restored step, not 0
             status.update(force=True, step=step, steps=loop_cfg.steps)
 
+    def on_skip(step: int, total: int) -> None:  # the loop has logged the step; the Monitor shows the count
+        if status is not None:
+            status.update(skipped_steps=total)
+
     ft_run = None
     ft_paths: dict[str, Path] = {}  # fine-tune: the delta file and every LoRA written so far, by name
     if ft is not None:
@@ -1126,7 +1139,9 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from, on_step=on_step,
                        should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
                        every_steps=every_steps, save_steps=save_steps, on_checkpoint=on_checkpoint, on_resume=on_resume,
-                       finetune=ft_run)
+                       finetune=ft_run, on_skip=on_skip)
+        if result.skipped_steps:
+            log.warning("%d step(s) of this run were left out for non-finite gradients", result.skipped_steps)
         stopped = result.stopped
         if remote is not None:
             if stopped or stop_seen():

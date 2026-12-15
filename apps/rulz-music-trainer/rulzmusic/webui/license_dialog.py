@@ -7,6 +7,7 @@ from typing import Any
 
 from nicegui import ui
 
+from . import settings as settings_mod
 from . import state
 from .theme import button
 
@@ -45,9 +46,10 @@ def accept_sa3_license(st: Any = None, when: str | None = None) -> str:
     """Save `sa3_license_accepted = True` with today's ISO date in the WebUI settings."""
     st = st or state.get()
     accepted_date = str(when or date.today().isoformat())
+    # only the two licence fields, through update()'s lock: a save from another tab is neither lost nor undone
+    settings_mod.update(sa3_license_accepted=True, sa3_license_accepted_at=accepted_date)
     st.settings.sa3_license_accepted = True
     st.settings.sa3_license_accepted_at = accepted_date
-    st.save_settings()
     st.form["license_accepted"] = True
     return accepted_date
 

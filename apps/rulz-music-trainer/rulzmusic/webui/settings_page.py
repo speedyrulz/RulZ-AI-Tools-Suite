@@ -173,7 +173,7 @@ def _notifications_card() -> None:
         with ui.row().classes("w-full gap-2"):
             button("Add channel", icon="add", on_click=lambda: add(notify.new_channel())
                    if request_is_local() else notify_error(REMOTE_NOTE))
-            button("Update channels", icon="save", kind="primary", on_click=on_save)
+            button("Update channels", icon="save", on_click=on_save)
 
 
 def readme_path():
@@ -211,18 +211,17 @@ def build() -> None:
             ui.link("Open the README", "/readme").classes("rz-link text-sm")
 
         def save() -> None:
-            cfg.output_dir = (output.value or "").strip()
-            cfg.dataset_dir = (dataset_dir.value or "").strip()
-            cfg.hf_cache_dir = (hf_cache.value or "").strip()
-            cfg.theme = "light" if look.light else "dark"
+            # Only the three folder fields are written, onto the file as it is now: this page was built earlier, and
+            # another tab may have changed other fields since (the accepted model licence, the look).
             try:
-                st.save_settings()
+                saved = settings_mod.update(output_dir=(output.value or "").strip(),
+                                            dataset_dir=(dataset_dir.value or "").strip(),
+                                            hf_cache_dir=(hf_cache.value or "").strip())
             except OSError as e:
                 notify_error(f"Could not save the settings: {e}")
                 return
-            if cfg.output_dir:
-                st.form["output_root"] = str(cfg.effective_output_dir())
-            st.dataset_dir = cfg.dataset_dir or st.dataset_dir
+            st.form["output_root"] = str(saved.effective_output_dir())  # also back to the default when cleared
+            st.dataset_dir = saved.dataset_dir or st.dataset_dir
             notify_ok("Settings saved.")
 
         button("Save", icon="save", kind="primary", on_click=save)

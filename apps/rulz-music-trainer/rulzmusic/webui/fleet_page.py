@@ -459,8 +459,8 @@ def fleet_spark(series: dict | None, palette: dict[str, str] | None = None) -> d
                 "type": "line",
                 "showSymbol": False,
                 "data": series.get("losses") or [],
-                "lineStyle": {"width": 1.5, "color": pal["accent"]},
-                "itemStyle": {"color": pal["accent"]},
+                "lineStyle": {"width": 1.5, "color": pal["chart1"]},  # data lines are never red
+                "itemStyle": {"color": pal["chart1"]},
             }
         ],
     }
