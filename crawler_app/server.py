@@ -37,7 +37,8 @@ from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
 from .seen import SEEN_FILE
 from .storage import RUN_FOLDER_RE, RunStorage, is_visible, json_bytes, run_tags, sweep_zips
 from .urls import normalize_page_url
-from .dataset_export import register_export_routes
+from . import rulz_sendto
+from .dataset_export import register_export_routes, select_items
 from .signin import LOCAL_ONLY_MESSAGE as SIGNIN_LOCAL_ONLY
 from .signin import register_signin_routes
 
@@ -435,8 +436,10 @@ def create_app(
     browser: Any | None = None,
     allowed_hosts: Iterable[str] | None = None,
     signin_launcher: Any | None = None,
+    send_start: Any | None = None,
 ) -> FastAPI:
     """`service` and `browser` can be injected (tests); otherwise the real engine and Chromium are started.
+    `send_start` opens the suite launcher's shortcut for Send to (rulz_sendto.send's `start`; Explorer by default).
     `allowed_hosts`: host names the app answers to besides this PC's own (127.0.0.1, localhost, ::1);
     "*" allows any. Default: CRAWLER_ALLOWED_HOSTS, comma-separated."""
     settings = settings or AppSettings()
@@ -523,7 +526,11 @@ def create_app(
 
     @app.get("/api/health")
     async def health(request: Request):
-        return await _manager(request).svc.health()
+        state = await _manager(request).svc.health()
+        # Send to: the page offers it only to a browser on this PC, and only while the launcher's shortcut exists
+        # (looked at again on every poll, so the button follows the launcher being set up or removed).
+        local = request_is_local(request)
+        return {**state, "send_to_preparer": local and await asyncio.to_thread(rulz_sendto.available)}
 
     @app.get("/_rulz/status")
     async def rulz_status(request: Request):
@@ -804,6 +811,65 @@ def create_app(
     async def history_zip(name: str, min_confidence: float = 0.0, tag: str | None = None):
         st = await asyncio.to_thread(_history_storage, name)
         return _send_zip(st, min_confidence, tag)
+
+    # ---- Send to (docs/send-to-contract.md): a search's kept pictures to RulZ Image Preparer ----------------------
+
+    def _kept_paths(name: str) -> tuple[list[str], int, str]:
+        """(the paths to send, how many kept pictures were left out, the search's status). The server picks the
+        pictures, never the page: those the training export keeps with nothing filtered out (every visible match, so
+        none hidden behind a larger copy; the confidence slider and the Review marks play no part), each one still a
+        file inside this search's own folder and fit for the contract's path rule."""
+        st = _history_storage(name)
+        items = select_items(st, 0.0, None)
+        if not items:
+            raise HTTPException(422, "This search kept no pictures, so there is nothing to send.")
+        if len(items) > rulz_sendto.MAX_PICTURES:
+            raise HTTPException(422, f"This search kept {len(items):,} pictures. At most {rulz_sendto.MAX_PICTURES:,} "
+                                     "can be sent at once.")
+        folder = os.path.abspath(st.folder)  # not the resolved path: a mapped drive is allowed, its resolved \\server path is not
+        paths: list[str] = []
+        skipped, first = 0, ""
+        for item in items:
+            text = os.path.abspath(os.path.join(folder, item.file))
+            if item.path is None or os.path.normcase(os.path.dirname(text)) != os.path.normcase(folder):
+                problem = "a picture is not inside the search's folder"
+            else:
+                problem = rulz_sendto.path_problem("pictures", text) or ("" if os.path.isfile(text) else "a picture is gone")
+            if problem:
+                skipped += 1
+                first = first or problem
+            else:
+                paths.append(text)
+        if not paths:
+            raise HTTPException(422, f"None of the kept pictures can be sent: {first}.")
+        return paths, skipped, str(st.meta.get("status") or "done")
+
+    @app.post("/api/history/{name}/send-to-preparer")
+    async def send_to_preparer(name: str, request: Request):
+        """Asks the launcher to open this search's kept pictures in RulZ Image Preparer. The page sends nothing but the
+        search's folder name (in the address): this PC only, and not while the search is still running."""
+        if not request_is_local(request):
+            raise HTTPException(403, "Sending to another app works from this computer only.")
+        # The search is found by its folder, not by the spelling of its name: on Windows "run1." and "RUN1" are the
+        # folder run1, and a search still going must not be sent half done because of that.
+        try:
+            target = os.path.normcase(os.path.abspath(settings.output_dir / name))
+        except (OSError, ValueError):  # a name with a NUL in it, say
+            raise HTTPException(404, "no such run folder")
+        run = next((r for r in _manager(request).runs.values()
+                    if r.storage and os.path.normcase(os.path.abspath(r.storage.folder)) == target), None)
+        if run is not None and not run.finished:
+            raise HTTPException(409, "This search is still running. Send its pictures when it has finished.")
+        paths, skipped, status = await asyncio.to_thread(_kept_paths, name)
+
+        def hand_over() -> None:
+            rulz_sendto.send("rulz-image-crawler", "image-preparer", "pictures", paths, start=send_start)
+
+        try:
+            await asyncio.to_thread(hand_over)
+        except rulz_sendto.SendError as e:
+            raise HTTPException(409, str(e))
+        return {"sent": len(paths), "skipped": skipped, "status": status, "incomplete": status != "done"}
 
     # ---- review and teach (1.12.0): near-misses, marks, a tighter checklist, re-check, export ----------------
     # All of these work on a run folder by its name, through the history, so they serve a run that has just

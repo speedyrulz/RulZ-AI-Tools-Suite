@@ -9,12 +9,18 @@ import base64
 import functools
 import http.server
 import io
+import os
 import threading
 from pathlib import Path
 
-import pytest
-from image_detection import ModelServerDown
-from PIL import Image, ImageDraw
+# Send to and job notes go nowhere unless a test gives them a folder: set and blank means none. Set here, as the
+# conftest is read, so that no module imported later can look at the real %APPDATA%\RulZ AI Tools Suite folder.
+os.environ["RULZ_SEND_DIR"] = ""
+os.environ["RULZ_EVENTS_DIR"] = ""
+
+import pytest  # noqa: E402
+from image_detection import ModelServerDown  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
 
 
 def _shape(path: Path, kind: str, color, size=(640, 480), fmt=None) -> None:
@@ -155,3 +161,20 @@ class FakeService:
 @pytest.fixture
 def fake_service() -> FakeService:
     return FakeService()
+
+
+@pytest.fixture(autouse=True)
+def _send_to_isolation(monkeypatch):
+    """Send to: no folder of its own unless a test makes one, and explorer.exe is never started. A test that sends
+    gives rulz_sendto.send its own `start` (or the app's `send_start`); the real starter refuses."""
+    from crawler_app import rulz_sendto
+
+    class StartedExplorer(BaseException):  # not an Exception: send() would turn that into "could not open"
+        pass
+
+    def refuse(link):
+        raise StartedExplorer(f"a test tried to start explorer.exe with {link}")
+
+    monkeypatch.setenv("RULZ_SEND_DIR", "")
+    monkeypatch.setenv("RULZ_EVENTS_DIR", "")
+    monkeypatch.setattr(rulz_sendto, "_start_explorer", refuse)
