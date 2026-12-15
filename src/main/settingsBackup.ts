@@ -732,9 +732,11 @@ export class SettingsBackup {
           }
         }
         // Compared as spelled and as they really are: a junction is another name for the same folder.
-        const names = async (f: string): Promise<string[]> => [pathId(f), pathId(await within(realpath(f), this.ms()).catch(() => f))]
-        const taken = new Set((await Promise.all(folders.map(names))).flat())
-        if ((await names(dirname(target))).some((f) => taken.has(f))) return no('That folder holds the settings of an app. Choose another folder.')
+        const real = (f: string): Promise<string | null> => within(realpath(f), this.ms()).catch(() => null)
+        const taken = new Set((await Promise.all(folders.map(async (f) => [pathId(f), pathId((await real(f)) ?? f)]))).flat())
+        const to = await real(dirname(target))
+        if (taken.has(pathId(dirname(target))) || (to !== null && taken.has(pathId(to)))) return no('That folder holds the settings of an app. Choose another folder.')
+        if (to === null) return no("The file couldn't be written there. Choose another folder.")
         try {
           await replaceFile(target, bytes)
         } catch (e) {
@@ -1474,13 +1476,17 @@ export class SettingsBackup {
         const look = await this.look({ ...store, missing: 'startOnce', recoverySibling: store.recoverySibling }, view.app.name, view.installed.dir)
         // A file that is gone has nothing to take back.
         if (!this.samePlace(store, view.installed.dir, s.place)) row.reason ??= T.moved
-        else if (!look.ok && look.missing) usable = true
+        else if (!look.ok && look.missing) {
+          usable = true
+          // Not there though the restore didn't make it: gone since, or it can't be reached now.
+          if (!s.created) untouched = false
+        }
         else if (!look.ok) row.reason ??= look.reason
         else {
           usable = true
           const plan = this.planUndo(look.open, s.changes)
           row.changes += plan.edits.length
-          if (plan.edits.length || plan.kept.length) untouched = false
+          if (plan.edits.length || plan.kept.length || plan.unclear) untouched = false
         }
         if (row.reason) untouched = false
       }
@@ -1595,13 +1601,15 @@ export class SettingsBackup {
    * What Undo changes in a store as it is now. A field that still has the restored value gets its earlier text back; one that
    * has the earlier value already needs nothing (a restore that was cut short); any other was changed since and is kept.
    */
-  private planUndo(open: OpenStore, changes: readonly UndoChange[]): { edits: Edit[]; kept: string[] } {
+  private planUndo(open: OpenStore, changes: readonly UndoChange[]): { edits: Edit[]; kept: string[]; unclear: boolean } {
     const { store, doc } = open
     const sets: (Edit & { group?: string })[] = []
     const removals: { path: string[]; keep: number; group?: string }[] = []
     const kept: string[] = []
     /** Groups with a field that was changed since: their other fields stay too, or the parts would not fit together. */
     const keptGroups = new Map<string, string>()
+    /** Every change starts as unclear and is settled only where its value was compared. */
+    let settled = 0
     for (const c of changes) {
       // Only places of the table: the record is a file like any other.
       const coll = c.coll === undefined ? null : collectionsOf(store).find((x) => joinPath(x.path) === c.coll)
@@ -1627,6 +1635,7 @@ export class SettingsBackup {
         const label = name ? `${coll.label}, ${shownName(name, 120)}` : coll.label
         // Deleted since: the owner's own change, and nothing of it is left to undo.
         if (entry === ABSENT) {
+          settled++
           if (field) kept.push(`${label}: ${field.label}`)
           continue
         }
@@ -1671,6 +1680,7 @@ export class SettingsBackup {
         const y = b === null ? null : decodeValue(store.format, field!.kind, b)
         return x !== undefined && y !== undefined && sameValue(field!.kind, x, y)
       }
+      settled++
       if (live !== undefined && live !== ABSENT && same(live, next)) {
         if (c.old === null) removals.push({ path, keep: c.keep, group })
         else sets.push({ op: 'set', path, value: old, source: c.old, group })
@@ -1684,7 +1694,7 @@ export class SettingsBackup {
     // From the end of a list to its start, so that no removal moves an entry that is still to go.
     const index = (r: { path: string[] }): number => r.path.reduce((n, p) => (/^\d+$/.test(p) ? Number(p) : n), -1)
     removals.sort((a, b) => index(b) - index(a))
-    return { edits: [...sets.filter((e) => !stays(e)), ...removals.filter((e) => !stays(e)).map((r): Edit => ({ op: 'remove', path: r.path, keep: r.keep }))], kept }
+    return { edits: [...sets.filter((e) => !stays(e)), ...removals.filter((e) => !stays(e)).map((r): Edit => ({ op: 'remove', path: r.path, keep: r.keep }))], kept, unclear: settled < changes.length }
   }
 }
 

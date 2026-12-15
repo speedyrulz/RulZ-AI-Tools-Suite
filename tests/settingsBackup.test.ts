@@ -868,6 +868,30 @@ describe('undo', () => {
     expect(await engine().undoView()).toBeNull()
     expect(await read(UNDO())).toBe(crashed)
   })
+  it('a change that can not be read any more is no proof either, nor a file that is gone', async () => {
+    await put(LIVE(), '{"theme": "dark", "limit": 1}')
+    const e = engine()
+    await restoreMain(e, { fields: { theme: 'light' } })
+    const p = await open(e, backupOf({ alpha: { settings: { fields: { limit: 2 } } } }))
+    runsCalls = 0
+    let crashed = ''
+    onRuns = async (_id, call) => {
+      if (call === 2) crashed = await read(UNDO())
+    }
+    await e.restore(p.confirmId, [choice('alpha')])
+    const record = JSON.parse(crashed) as { apps: { stores: { changes: { old: string }[] }[] }[] }
+    record.apps[0].stores[0].changes[0].old = '{not json'
+    await put(UNDO(), JSON.stringify(record))
+    await engine().undoView()
+    expect(await read(UNDO())).toBe(JSON.stringify(record))
+    await put(UNDO(), crashed)
+    const live = await read(LIVE())
+    await rm(LIVE())
+    await engine().undoView()
+    expect(await read(UNDO())).toBe(crashed)
+    await put(LIVE(), live)
+    expect((await undoAll(engine())).apps[0]).toMatchObject({ ok: true, changed: 1 })
+  })
   it('a store that moved is no proof that the last restore changed nothing', async () => {
     const env = { ALPHA_HOME: at('one') }
     await put(at('one', 'settings.json'), '{"theme": "dark", "limit": 1}')
