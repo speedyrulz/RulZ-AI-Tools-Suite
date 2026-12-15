@@ -104,7 +104,8 @@ describe('vast start reasons', () => {
     expect(vastGateReason(open)).toBeNull()
     expect(vastGateReason({ ...open, loadFailed: true, encryptionAvailable: null })).toBe('Cloud keys could not be checked.')
     expect(vastGateReason({ ...open, encryptionAvailable: null })).toBe('Cloud keys have not been checked yet.')
-    expect(vastGateReason({ ...open, encryptionAvailable: false })).toBe('Keys cannot be stored on this PC.')
+    // No encryption does not stop a rental: keys from the environment or the PC files need none.
+    expect(vastGateReason({ ...open, encryptionAvailable: false })).toBeNull()
     expect(vastGateReason({ ...open, vastKey: false })).toBe('Set the vast.ai API key in Settings.')
     expect(vastGateReason({ ...open, sshKey: false })).toBe('Create the app SSH key in Settings.')
     expect(vastGateReason({ ...open, needsHf: true, hfToken: false })).toBe('Set the Hugging Face token in Settings.')
@@ -217,11 +218,11 @@ describe('vast start reasons', () => {
 
   it('disables key inputs when encryption is missing or the status is unknown', () => {
     expect(keysStorageReason(null)).toBeNull()
-    expect(keysStorageReason({ encryptionAvailable: false, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, sshKey: { exists: false, publicKey: null, fingerprint: null } })).toBe('Keys cannot be stored on this PC.')
+    expect(keysStorageReason({ encryptionAvailable: false, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, sshKey: { exists: false, publicKey: null, fingerprint: null } })).toContain('cannot encrypt keys')
     expect(keysInputDisabled(null, false)).toBe(true)
     expect(keysInputDisabled(null, true)).toBe(true)
-    expect(keysInputDisabled({ encryptionAvailable: false, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, sshKey: { exists: false, publicKey: null, fingerprint: null } }, false)).toBe(true)
-    expect(keysInputDisabled({ encryptionAvailable: true, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, sshKey: { exists: false, publicKey: null, fingerprint: null } }, false)).toBe(false)
+    expect(keysInputDisabled({ encryptionAvailable: false, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, sshKey: { exists: false, publicKey: null, fingerprint: null } }, false)).toBe(true)
+    expect(keysInputDisabled({ encryptionAvailable: true, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, sshKey: { exists: false, publicKey: null, fingerprint: null } }, false)).toBe(false)
   })
 })
 

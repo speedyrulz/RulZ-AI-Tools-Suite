@@ -18,6 +18,12 @@ interface KeysStore {
   addSshKeyToVast: () => Promise<void>
 }
 
+/** Which keys are saved in this app's own store (not merely in use from the environment or the PC files). */
+function ownKeys(status: QuantKeysStatus | null): Record<QuantKeyName, boolean> | undefined {
+  if (!status) return undefined
+  return { VAST_API_KEY: status.from?.VAST_API_KEY === 'app', HF_TOKEN: status.from?.HF_TOKEN === 'app', CIVITAI_TOKEN: status.from?.CIVITAI_TOKEN === 'app' }
+}
+
 export const useKeys = create<KeysStore>((set, get) => ({
   status: null,
   loading: false,
@@ -51,11 +57,12 @@ export const useKeys = create<KeysStore>((set, get) => ({
   importEnv: async () => {
     set({ busy: true })
     try {
-      const before = get().status?.set
+      const before = ownKeys(get().status)
       const status = await invoke('keys:importEnv')
       set({ status, busy: false, error: null })
-      // Names only, never values: the keys that are set now and were not before.
-      toast.info(importEnvMessage(newlySetKeys(before, status.set)))
+      // Names only, never values: the keys now saved in this app that were not before (a key the environment or the PC
+      // already gave is stored by an import all the same).
+      toast.info(importEnvMessage(newlySetKeys(before, ownKeys(status) ?? {})))
     } catch (e) {
       toast.error(errText(e))
       set({ busy: false })

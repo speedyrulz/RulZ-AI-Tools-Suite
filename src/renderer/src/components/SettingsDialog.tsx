@@ -429,7 +429,8 @@ function KeyField({
   }
 
   const save = (): void => {
-    if (!value.trim()) return
+    // (while a save or removal runs the field and buttons are off; this also stops an Enter that comes before that render)
+    if (!value.trim() || running.current) return
     const typed = value
     // The field is emptied at once, whatever the answer.
     setValue('')
@@ -438,11 +439,13 @@ function KeyField({
   }
 
   const remove = (): void => {
+    if (running.current) return
     setConfirming(false)
     run(() => invoke('keys:clear', row.name))
   }
 
-  const removable = status?.from === 'saved' || status?.from === 'old'
+  // Only the saved file can be removed here: the old ~/.vast_api_key (named in the status line) is never deleted.
+  const removable = status?.from === 'saved'
 
   return (
     <div>
@@ -482,9 +485,10 @@ function KeyField({
           }}
           placeholder={status?.set ? 'Paste a new one to replace it' : `Paste a ${row.title}`}
           aria-label={row.title}
+          disabled={busy}
           autoComplete="off"
           spellCheck={false}
-          className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-panel-2 px-3 text-[13px] outline-none placeholder:text-faint focus:border-accent"
+          className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-panel-2 px-3 text-[13px] outline-none placeholder:text-faint focus:border-accent disabled:cursor-not-allowed disabled:opacity-45"
         />
         <Button disabled={!value.trim() || busy} onClick={save}>
           Save
@@ -500,7 +504,7 @@ function KeyField({
           <p className="text-text">Remove the saved {row.title} from this PC?</p>
           <p className="mt-0.5 text-muted">{row.shared}</p>
           <div className="mt-2 flex justify-end gap-2">
-            <Button size="sm" variant="ghost" autoFocus onClick={() => setConfirming(false)}>
+            <Button size="sm" variant="ghost" autoFocus disabled={busy} onClick={() => setConfirming(false)}>
               Cancel
             </Button>
             <Button size="sm" variant="danger" disabled={busy} onClick={remove}>

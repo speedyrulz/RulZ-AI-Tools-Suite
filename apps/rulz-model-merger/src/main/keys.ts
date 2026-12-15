@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, normalize } from 'node:path'
 import { QUANT_KEY_NAMES, type QuantKeyName, type QuantKeySource, type QuantKeysStatus } from '@shared/quant'
 
 export interface KeyEncryption {
@@ -16,12 +16,14 @@ export interface KeyStoreOptions {
   env?: Record<string, string | undefined>
 }
 
-/** The same format rule a saved key must pass: one line, no spaces, 16 to 4096 characters. */
-export function keyFormatOk(value: string): boolean {
-  return value.length >= 16 && value.length <= 4096 && !/[\s\0]/.test(value)
+/** What a key found in the environment or a file must be (the suite launcher's rule): trimmed, 1 to 4096 characters,
+ *  printable ASCII without spaces. A saved key keeps the app's own, stricter rule (setMany). */
+const FALLBACK_FORMAT = /^[\x21-\x7e]{1,4096}$/
+export function fallbackFormatOk(value: string): boolean {
+  return FALLBACK_FORMAT.test(value)
 }
 
-/** The environment variables that can hold each key, in the order they are read. */
+/** The environment variables that can hold each key, in the order they are read (the first one that is set wins). */
 const ENV_NAMES: Record<QuantKeyName, string[]> = {
   VAST_API_KEY: ['VAST_API_KEY'],
   HF_TOKEN: ['HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN'],
@@ -31,23 +33,35 @@ const ENV_NAMES: Record<QuantKeyName, string[]> = {
 /** A key file is a few dozen characters; anything bigger is not one. */
 const MAX_KEY_FILE_BYTES = 64 * 1024
 
-const BOM_AT_START = new RegExp(`^${String.fromCharCode(0xfeff)}`)
+/** What one lookup found: the key in use (null = none), where it comes from, and whether the app's own saved key was
+ *  skipped because it cannot be read (no encryption on this PC, or it does not decrypt). */
+export interface KeyReading {
+  value: string | null
+  from: QuantKeySource | null
+  envVar: string | null
+  appUnreadable: boolean
+}
 
-type Located =
-  | { from: 'app'; blob: string }
-  | { from: 'env'; value: string; envVar: string }
-  | { from: 'pc'; value: string }
+type Fallback = { value: string; from: 'env'; envVar: string } | { value: string; from: 'pc'; envVar: null } | null
+
+/** Python's os.path.expanduser for `~` and `~/...` (with the given home), as the suite launcher does it. */
+function expandUser(p: string, home: string): string {
+  if (p === '~') return home
+  if (p.startsWith('~/') || p.startsWith('~\\')) return join(home, p.slice(2))
+  return p
+}
 
 /**
  * Values are encrypted individually; callers outside the main process receive only status.
  *
- * A key is looked up in this order, and status() and get() both use the one lookup (locate), so they always agree:
- *  1. the app's own encrypted store (keys.json);
- *  2. the environment (HF_TOKEN, then HUGGING_FACE_HUB_TOKEN; VAST_API_KEY; CIVITAI_TOKEN);
+ * A key is looked up in this order, and status(), get() and read() all use the one lookup (resolve), so they always agree:
+ *  1. the app's own encrypted store (keys.json), when it can be read: a saved key that cannot be decrypted (or no
+ *     encryption on this PC) is skipped and flagged as appUnreadable;
+ *  2. the environment (HF_TOKEN, else HUGGING_FACE_HUB_TOKEN; VAST_API_KEY; CIVITAI_TOKEN): the first variable that is
+ *     set decides, and one that fails the format check means not set (the files are not tried);
  *  3. the plain files the suite launcher and the other RulZ apps read and write (Hugging Face's token file, the vastai
- *     CLI's key files, ~/.rulztrainer/civitai_token.json).
- * A value from 2 or 3 must pass the same format check as a saved key; one that fails counts as not set. Writes only ever
- * go to the app's own store.
+ *     CLI's key files, ~/.rulztrainer/civitai_token.json): the first vast file that has any text decides.
+ * A value from 2 or 3 must pass fallbackFormatOk. Writes only ever go to the app's own store.
  */
 export class KeyStore {
   private readonly path: string
@@ -59,7 +73,7 @@ export class KeyStore {
     this.env = options.env ?? process.env
   }
 
-  private read(): Partial<Record<QuantKeyName, string>> {
+  private readOwn(): Partial<Record<QuantKeyName, string>> {
     try {
       const data: unknown = JSON.parse(readFileSync(this.path, 'utf8'))
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error()
@@ -81,100 +95,122 @@ export class KeyStore {
     return (this.env[name] ?? '').trim()
   }
 
-  /** An environment variable by name, ignoring case (Windows names are not case-sensitive). */
+  /** Looks a name up in the given environment: exactly, else ignoring case (Windows' variables are). */
   private envLookup(name: string): string | undefined {
-    if (this.env[name] !== undefined) return this.env[name]
-    const wanted = name.toLowerCase()
-    for (const [k, v] of Object.entries(this.env)) if (k.toLowerCase() === wanted) return v
-    return undefined
+    if (Object.prototype.hasOwnProperty.call(this.env, name)) return this.env[name]
+    const lower = name.toLowerCase()
+    const key = Object.keys(this.env).find((k) => k.toLowerCase() === lower)
+    return key === undefined ? undefined : this.env[key]
   }
 
-  /** "~" and %VAR% / $VAR / ${VAR} in a configured path; a variable that is not set is left as written. */
-  private expand(path: string): string {
-    let p = path
-    if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) p = this.home + p.slice(1)
-    p = p.replace(/%([^%]+)%/g, (all, v: string) => this.envLookup(v) ?? all)
-    p = p.replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a?: string, b?: string) => this.envLookup((a ?? b) as string) ?? all)
-    return resolve(p)
+  /** Python's os.path.expandvars on Windows, in one pass: %VAR%, ${VAR} and $VAR (a name takes letters, digits, _ and -,
+   *  so `$X-hf` is one name); unknown ones stay as written. The same as the suite launcher's. */
+  private expandVars(p: string): string {
+    return p.replace(/%([^%]+)%|\$\{([^}]+)\}|\$([A-Za-z0-9_-]+)/g, (whole, a?: string, b?: string, c?: string) => {
+      const v = this.envLookup((a ?? b ?? c) as string)
+      return v === undefined ? whole : v
+    })
   }
 
-  private fileText(path: string): string | null {
+  private expand(p: string): string {
+    return this.expandVars(expandUser(p, this.home))
+  }
+
+  /** The token file huggingface_hub reads, as the launcher finds it: HF_TOKEN_PATH, else <HF_HOME>/token, else
+   *  <XDG_CACHE_HOME or ~/.cache>/huggingface/token. */
+  private hfTokenPath(): string {
+    const tokenPath = this.env.HF_TOKEN_PATH
+    if (tokenPath) return normalize(this.expand(tokenPath))
+    const hfHome = this.env.HF_HOME || join(this.env.XDG_CACHE_HOME || '~/.cache', 'huggingface')
+    return join(this.expand(hfHome), 'token')
+  }
+
+  /** A key file's trimmed text, or '' (no file, empty, unreadable, or too big to be a key file). */
+  private fileText(path: string): string {
     try {
-      if (statSync(path).size > MAX_KEY_FILE_BYTES) return null
-      return readFileSync(path, 'utf8').replace(BOM_AT_START, '').trim()
+      if (statSync(path).size > MAX_KEY_FILE_BYTES) return ''
+      return readFileSync(path, 'utf8').trim()
     } catch {
-      return null
+      return ''
     }
   }
 
-  /** huggingface_hub's own rule: HF_TOKEN_PATH, else <HF_HOME>/token, else <XDG_CACHE_HOME or ~/.cache>/huggingface/token. */
-  private hfTokenPath(): string {
-    const direct = this.envValue('HF_TOKEN_PATH')
-    if (direct) return this.expand(direct)
-    const hfHome = this.envValue('HF_HOME')
-    if (hfHome) return join(this.expand(hfHome), 'token')
-    const cache = this.envValue('XDG_CACHE_HOME')
-    return join(this.expand(cache || join('~', '.cache')), 'huggingface', 'token')
-  }
-
-  /** The files that can hold a key, in the order they are read. */
-  private keyFiles(name: QuantKeyName): string[] {
-    if (name === 'HF_TOKEN') return [this.hfTokenPath()]
-    if (name === 'VAST_API_KEY') return [join(this.home, '.config', 'vastai', 'vast_api_key'), join(this.home, '.vast_api_key')]
-    return [join(this.home, '.rulztrainer', 'civitai_token.json')]
-  }
-
-  /** The key a file holds, or null (no file, empty, unreadable, or not shaped like the file for that key). */
-  private fileValue(name: QuantKeyName, path: string): string | null {
-    const text = this.fileText(path)
-    if (!text) return null
-    if (name !== 'CIVITAI_TOKEN') return text
+  /** The Civitai token in its JSON file: a non-blank string `token` of an object; anything else is none. */
+  private civitaiFromFile(text: string): string {
     try {
       const data: unknown = JSON.parse(text)
-      if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return ''
       const token = (data as Record<string, unknown>).token
-      return typeof token === 'string' && token.trim() ? token.trim() : null
+      return typeof token === 'string' ? token.trim() : ''
     } catch {
-      return null
+      return ''
     }
   }
 
-  /** The one lookup behind status() and get(): which source gives this key, never a value that fails the format check. */
-  private locate(name: QuantKeyName, own: Partial<Record<QuantKeyName, string>>): Located | null {
-    const blob = own[name]
-    if (blob) return { from: 'app', blob }
-    for (const envVar of ENV_NAMES[name]) {
+  /** The key from the environment or the PC files, never one that fails the format check. */
+  private fallback(name: QuantKeyName): Fallback {
+    const envVar = ENV_NAMES[name].find((n) => this.envValue(n))
+    if (envVar) {
       const value = this.envValue(envVar)
-      if (value && keyFormatOk(value)) return { from: 'env', value, envVar }
+      return fallbackFormatOk(value) ? { value, from: 'env', envVar } : null
     }
-    for (const file of this.keyFiles(name)) {
-      const value = this.fileValue(name, file)
-      if (value && keyFormatOk(value)) return { from: 'pc', value }
+    let value = ''
+    if (name === 'HF_TOKEN') {
+      value = this.fileText(this.hfTokenPath())
+    } else if (name === 'VAST_API_KEY') {
+      // The first file that has any text decides (a bad one is not skipped for the next).
+      for (const file of [join(this.home, '.config', 'vastai', 'vast_api_key'), join(this.home, '.vast_api_key')]) {
+        value = this.fileText(file)
+        if (value) break
+      }
+    } else {
+      value = this.civitaiFromFile(this.fileText(join(this.home, '.rulztrainer', 'civitai_token.json')))
     }
-    return null
+    return value && fallbackFormatOk(value) ? { value, from: 'pc', envVar: null } : null
+  }
+
+  /** The one lookup behind status(), get() and read(). */
+  private resolve(name: QuantKeyName, own: Partial<Record<QuantKeyName, string>>): KeyReading {
+    let appUnreadable = false
+    const blob = own[name]
+    if (blob) {
+      try {
+        if (!this.encryption.isEncryptionAvailable()) throw new Error('unavailable')
+        const value = this.encryption.decryptString(Buffer.from(blob, 'base64'))
+        if (!value) throw new Error('empty')
+        return { value, from: 'app', envVar: null, appUnreadable: false }
+      } catch {
+        appUnreadable = true
+      }
+    }
+    const found = this.fallback(name)
+    return { value: found?.value ?? null, from: found?.from ?? null, envVar: found?.envVar ?? null, appUnreadable }
   }
 
   status(): QuantKeysStatus {
-    const own = this.read()
+    const own = this.readOwn()
     const set = {} as Record<QuantKeyName, boolean>
     const from = {} as Record<QuantKeyName, QuantKeySource | null>
     const envVar = {} as Record<QuantKeyName, string | null>
+    const appUnreadable = {} as Record<QuantKeyName, boolean>
     for (const name of QUANT_KEY_NAMES) {
-      const found = this.locate(name, own)
-      set[name] = found !== null
-      from[name] = found?.from ?? null
-      envVar[name] = found?.from === 'env' ? found.envVar : null
+      const r = this.resolve(name, own)
+      set[name] = r.value !== null
+      from[name] = r.from
+      envVar[name] = r.envVar
+      appUnreadable[name] = r.appUnreadable
     }
-    return { encryptionAvailable: this.encryption.isEncryptionAvailable(), set, from, envVar, sshKey: { exists: false, publicKey: null, fingerprint: null } }
+    return { encryptionAvailable: this.encryption.isEncryptionAvailable(), set, from, envVar, appUnreadable, sshKey: { exists: false, publicKey: null, fingerprint: null } }
+  }
+
+  /** The key in use and where it comes from, from one lookup. Throws only when the own store file itself is unreadable. */
+  read(name: QuantKeyName): KeyReading {
+    if (!QUANT_KEY_NAMES.includes(name)) throw new Error('Unknown key name.')
+    return this.resolve(name, this.readOwn())
   }
 
   get(name: QuantKeyName): string | null {
-    if (!QUANT_KEY_NAMES.includes(name)) throw new Error('Unknown key name.')
-    const found = this.locate(name, this.read())
-    if (!found) return null
-    if (found.from !== 'app') return found.value
-    if (!this.encryption.isEncryptionAvailable()) throw new Error('Encryption is unavailable.')
-    try { return this.encryption.decryptString(Buffer.from(found.blob, 'base64')) } catch { throw new Error('The key could not be decrypted.') }
+    return this.read(name).value
   }
 
   set(name: QuantKeyName, value: string): QuantKeysStatus {
@@ -190,8 +226,11 @@ export class KeyStore {
         throw new Error(`${name} must be at least 16 characters. A vast.ai, Hugging Face or Civitai key is longer than that.`)
       }
     }
-    if (!this.encryption.isEncryptionAvailable()) throw new Error('Encryption is unavailable on this PC, so no key was stored.')
-    const values = this.read()
+    // Encryption is needed to store a key, not to clear one.
+    if (!this.encryption.isEncryptionAvailable() && Object.values(changes).some((v) => v)) {
+      throw new Error('Encryption is unavailable on this PC, so no key was stored.')
+    }
+    const values = this.readOwn()
     for (const [name, value] of Object.entries(changes) as Array<[QuantKeyName, string]>) {
       if (value) values[name] = this.encryption.encryptString(value).toString('base64')
       else delete values[name]

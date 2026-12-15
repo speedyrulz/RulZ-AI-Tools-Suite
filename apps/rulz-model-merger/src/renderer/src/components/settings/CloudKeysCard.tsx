@@ -19,19 +19,27 @@ function KeyRow({ name }: { name: QuantKeyName }) {
   const set = status?.set[name] ?? false
   const from = status?.from?.[name] ?? null
   const own = from === 'app'
+  const unreadable = status?.appUnreadable?.[name] ?? false
   const onSave = (): void => {
     const next = value
     if (!next.trim() || locked) return
     setSaving(true)
-    void save(name, next).then((ok) => {
+    // The typed key is dropped whether or not the save worked: it is not kept on screen.
+    void save(name, next).then(() => {
       setSaving(false)
-      if (ok) setValue('')
+      setValue('')
     })
   }
   return (
     <Field label={KEY_LABEL[name]}>
       <div className="mb-2">
         <StatusChip tone={set ? 'ok' : 'idle'} label={keySourceLabel(from, status?.envVar?.[name])} />
+        {unreadable && (
+          <p className="mt-1.5 flex items-start gap-1.5 text-xs text-danger-text">
+            <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+            The key saved in this app can't be read (it needs Windows encryption it does not have, or it no longer decrypts). {set ? 'The one above is used instead.' : 'Nothing else is set.'} Save it again to replace it.
+          </p>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Input
@@ -55,8 +63,8 @@ function KeyRow({ name }: { name: QuantKeyName }) {
         <Button
           size="sm"
           variant="ghost"
-          disabled={locked || busy || !own}
-          title={set && !own ? 'This key is not saved in this app, so there is nothing to clear here.' : undefined}
+          disabled={loading || !status || busy || (!own && !unreadable)}
+          title={set && !own && !unreadable ? 'This key is not saved in this app, so there is nothing to clear here.' : undefined}
           onClick={() => setConfirmClear(true)}
         >
           Clear

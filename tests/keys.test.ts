@@ -34,7 +34,7 @@ function guardedFs(overrides: Partial<Record<keyof KeyFs, unknown>> = {}): KeyFs
     const full = resolve(p).toLowerCase()
     if (!full.startsWith(root.toLowerCase())) throw new Error(`test file layer: a path outside the test folder: ${p}`)
   }
-  const names = ['realpath', 'lstat', 'stat', 'readlink', 'mkdir', 'open', 'rename', 'unlink', 'readFile', 'chmod'] as const
+  const names = ['realpath', 'lstat', 'stat', 'readlink', 'mkdir', 'open', 'rename', 'unlink', 'readFile', 'chmod', 'readdir'] as const
   const out: Record<string, unknown> = {}
   for (const name of names) {
     const fn = (overrides[name] ?? realFs[name]) as (...a: unknown[]) => Promise<unknown>
@@ -295,6 +295,24 @@ describe('vast.ai API key', () => {
     await s.clear('vast')
     expect(await read(xdgFile)).toBe(SECRET2)
   })
+
+  it('says the XDG warning in the save message too, unless VAST_API_KEY is set', async () => {
+    const xdg = join(root, 'xdg')
+    const xdgFile = join(xdg, 'vastai', 'vast_api_key')
+    await put(xdgFile, SECRET2)
+    const warning = `XDG_CONFIG_HOME's key file (${xdgFile}) holds a key too: the Training Captioner, LLM Suite and Huggingface Manager read that file first, so they may use a different key.`
+    const r = await stores({ XDG_CONFIG_HOME: xdg }).save('vast', SECRET)
+    expect(r).toEqual({ ok: true, message: `vast.ai API key saved on this PC (the vastai CLI's key file; not checked online). ${warning}` })
+    expect(texts(r)).not.toContain(SECRET)
+    expect(texts(r)).not.toContain(SECRET2)
+    const env = await stores({ XDG_CONFIG_HOME: xdg, VAST_API_KEY: 'x' }).save('vast', SECRET)
+    expect(env.message).toBe(
+      "vast.ai API key saved on this PC (the vastai CLI's key file; not checked online). VAST_API_KEY in the environment is still used instead of it."
+    )
+    // the same file as the CLI's: no warning
+    const same = await stores({ XDG_CONFIG_HOME: join(home, '.config') }).save('vast', SECRET)
+    expect(same.message).toBe("vast.ai API key saved on this PC (the vastai CLI's key file; not checked online).")
+  })
 })
 
 describe('Civitai token', () => {
@@ -388,6 +406,75 @@ describe('checking a typed value', () => {
 })
 
 describe('writing and removing files', () => {
+  it('removes stale temporary files of an earlier save of this key, and nothing else', async () => {
+    const dir = join(home, '.config', 'vastai')
+    const stale = ['.vast_api_key.1234-deadbeef.tmp', '.vast_api_key.7-0123abcd.tmp']
+    const kept = [
+      '.vast_api_key.1234-deadbee.tmp', // 7 hex
+      '.vast_api_key.1234-deadbeef0.tmp', // 9 hex
+      '.vast_api_key.55-DEADBEEF.tmp', // not lower-case hex (another pid: Windows names ignore case)
+      '.vast_api_key.12a4-deadbeef.tmp', // pid not digits
+      '.vast_api_key.-deadbeef.tmp', // no pid
+      '.vast_api_key.1234-deadbeef.tmp.bak',
+      'x.vast_api_key.1234-deadbeef.tmp',
+      '.vast_api_keyX1234-deadbeef.tmp', // the dot is literal
+      '.other.1234-deadbeef.tmp',
+      'notes.txt'
+    ]
+    for (const f of [...stale, ...kept]) await put(join(dir, f), SECRET2)
+    expect((await stores().save('vast', SECRET)).ok).toBe(true)
+    const left = (await readdir(dir)).sort()
+    expect(left).toEqual([...kept, 'vast_api_key'].sort())
+  })
+
+  it('leaves alone a temporary file it did not make (its own open failed)', async () => {
+    const unlinked: string[] = []
+    const fs = guardedFs({
+      open: async () => {
+        throw Object.assign(new Error(`EEXIST ${SECRET}`), { code: 'EEXIST' })
+      },
+      unlink: async (p: string) => {
+        unlinked.push(p)
+        return realFs.unlink(p)
+      }
+    })
+    const r = await stores({}, { fs }).save('hf', SECRET)
+    expect(r).toEqual({ ok: false, message: 'The Hugging Face token could not be saved on this PC.' })
+    expect(unlinked).toEqual([])
+  })
+
+  it('retries removing its temporary file while Windows holds it, so no key stays in a .tmp file', async () => {
+    let tmpUnlinks = 0
+    const fs = guardedFs({
+      rename: async () => {
+        throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' })
+      },
+      unlink: async (p: string) => {
+        if (p.endsWith('.tmp') && ++tmpUnlinks <= 3) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+        return realFs.unlink(p)
+      }
+    })
+    expect((await stores({}, { fs }).save('vast', SECRET)).ok).toBe(false)
+    expect(tmpUnlinks).toBe(4)
+    expect(await allFiles(home)).toEqual([])
+  })
+
+  it('gives up removing its temporary file after 20 tries without throwing', async () => {
+    let tmpUnlinks = 0
+    const fs = guardedFs({
+      rename: async () => {
+        throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' })
+      },
+      unlink: async (p: string) => {
+        if (p.endsWith('.tmp')) tmpUnlinks++
+        throw Object.assign(new Error(`EPERM ${SECRET}`), { code: 'EPERM' })
+      }
+    })
+    const r = await stores({}, { fs }).save('vast', SECRET)
+    expect(r).toEqual({ ok: false, message: 'The vast.ai API key could not be saved on this PC.' })
+    expect(tmpUnlinks).toBe(20)
+  })
+
   it('a failed rename leaves no temporary file and says nothing of the value', async () => {
     let renames = 0
     const failing = guardedFs({

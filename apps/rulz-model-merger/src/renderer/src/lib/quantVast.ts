@@ -313,7 +313,6 @@ export interface VastGate {
 export function vastGateReason(g: VastGate): string | null {
   if (g.loadFailed) return 'Cloud keys could not be checked.'
   if (g.encryptionAvailable === null) return 'Cloud keys have not been checked yet.'
-  if (!g.encryptionAvailable) return 'Keys cannot be stored on this PC.'
   if (!g.vastKey) return 'Set the vast.ai API key in Settings.'
   if (!g.sshKey) return 'Create the app SSH key in Settings.'
   if (g.needsHf && !g.hfToken) return 'Set the Hugging Face token in Settings.'
@@ -366,6 +365,6 @@ export function keysInputDisabled(status: QuantKeysStatus | null, loading: boole
 
 /** The sentence shown when this PC cannot encrypt, or null. */
 export function keysStorageReason(status: QuantKeysStatus | null): string | null {
-  if (status && !status.encryptionAvailable) return 'Keys cannot be stored on this PC.'
+  if (status && !status.encryptionAvailable) return 'This PC cannot encrypt keys, so a key cannot be saved in this app. Keys from the environment or the PC key files still work.'
   return null
 }

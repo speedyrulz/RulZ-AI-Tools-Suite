@@ -500,6 +500,9 @@ export interface QuantKeysStatus {
   from: Record<QuantKeyName, QuantKeySource | null>
   /** The environment variable the key comes from when `from` is 'env', else null. */
   envVar: Record<QuantKeyName, string | null>
+  /** True when the app's own saved key cannot be read (no encryption on this PC, or it does not decrypt): it is skipped,
+   *  and `from` / `set` describe what is used instead (the environment, a file on this PC, or nothing). */
+  appUnreadable: Record<QuantKeyName, boolean>
   /** The app's own SSH key pair in WSL (~/.rulz-model-merger/ssh/id_ed25519, owner-only). */
   sshKey: { exists: boolean; publicKey: string | null; fingerprint: string | null }
 }

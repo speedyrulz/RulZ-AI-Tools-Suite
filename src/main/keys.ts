@@ -20,7 +20,7 @@ export const TITLES: Record<KeyName, string> = {
 }
 
 /** The file functions the stores use (node:fs/promises; tests wrap or replace some). */
-export type KeyFs = Pick<typeof nodeFs, 'realpath' | 'lstat' | 'stat' | 'readlink' | 'mkdir' | 'open' | 'rename' | 'unlink' | 'readFile' | 'chmod'>
+export type KeyFs = Pick<typeof nodeFs, 'realpath' | 'lstat' | 'stat' | 'readlink' | 'mkdir' | 'open' | 'rename' | 'unlink' | 'readFile' | 'chmod' | 'readdir'>
 
 export interface KeyStoreDeps {
   /** The user's home folder. */
@@ -171,9 +171,15 @@ async function writeSecret(deps: Required<Pick<KeyStoreDeps, 'fs' | 'sleep' | 'p
   }
   await fs.mkdir(dir, { recursive: true })
   if (posix) for (const made of missing) await fs.chmod(made, 0o700).catch(() => undefined)
-  const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
+  const name = path.basename(target)
+  await removeStaleTemps(deps, dir, name)
+  const tmp = path.join(dir, `.${name}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
+  // (only a temporary file this call made is ever removed: not one whose `wx` open failed, which may be another's)
+  let created = false
+  let renamed = false
   try {
     const handle = await fs.open(tmp, 'wx', 0o600)
+    created = true
     try {
       await handle.writeFile(text, 'utf8')
     } finally {
@@ -182,6 +188,7 @@ async function writeSecret(deps: Required<Pick<KeyStoreDeps, 'fs' | 'sleep' | 'p
     for (let attempt = 1; ; attempt++) {
       try {
         await fs.rename(tmp, target)
+        renamed = true
         break
       } catch (e) {
         if (attempt >= 20 || !RENAME_RETRY.has(code(e) ?? '')) throw e
@@ -191,8 +198,37 @@ async function writeSecret(deps: Required<Pick<KeyStoreDeps, 'fs' | 'sleep' | 'p
     // (made 0o600 by open already; this only matters where a file system ignores that)
     if (posix) await fs.chmod(target, 0o600).catch(() => undefined)
   } finally {
-    await fs.unlink(tmp).catch(() => undefined)
+    if (created && !renamed) await unlinkRetrying(deps, tmp)
   }
+}
+
+/** Removes a file, retried while Windows holds it (20 times, 50 ms apart, like the rename). Never throws. */
+async function unlinkRetrying(deps: Required<Pick<KeyStoreDeps, 'fs' | 'sleep'>>, p: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await deps.fs.unlink(p)
+      return
+    } catch (e) {
+      if (code(e) === 'ENOENT' || attempt >= 20 || !RENAME_RETRY.has(code(e) ?? '')) return
+      await deps.sleep(50)
+    }
+  }
+}
+
+/**
+ * Removes the temporary files an earlier save of this key file left when it was cut short (a crash, a power cut):
+ * only names of exactly this module's (and keystores.write_secret's) form, `.<name>.<digits>-<8 hex>.tmp`. Never throws.
+ */
+async function removeStaleTemps(deps: Required<Pick<KeyStoreDeps, 'fs' | 'sleep'>>, dir: string, name: string): Promise<void> {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const stale = new RegExp(`^\\.${escaped}\\.\\d+-[0-9a-f]{8}\\.tmp$`)
+  let entries: string[]
+  try {
+    entries = await deps.fs.readdir(dir)
+  } catch {
+    return
+  }
+  for (const entry of entries) if (stale.test(entry)) await unlinkRetrying(deps, path.join(dir, entry))
 }
 
 /** Whether a key file holds anything but white space (the text is dropped at once). */
@@ -297,10 +333,11 @@ export function createKeyStores(deps: KeyStoreDeps): KeyStores {
     },
     async save(value) {
       await writeSecret(io, vastCliFile(home), value)
-      return (
-        "vast.ai API key saved on this PC (the vastai CLI's key file; not checked online)." +
-        (nonBlank(VAST_ENV) ? envStillUsed(VAST_ENV) : '')
-      )
+      const message = "vast.ai API key saved on this PC (the vastai CLI's key file; not checked online)."
+      if (nonBlank(VAST_ENV)) return message + envStillUsed(VAST_ENV)
+      // (the same rule as status: a key file under XDG_CONFIG_HOME that those apps read first)
+      const warning = await vastWarning()
+      return warning ? `${message} ${warning}` : message
     },
     async clear() {
       if (nonBlank(VAST_ENV)) throw new Refused(envRefusal('vast', VAST_ENV))

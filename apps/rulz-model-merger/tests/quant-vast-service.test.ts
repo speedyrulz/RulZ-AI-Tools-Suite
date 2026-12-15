@@ -22,6 +22,8 @@ import type { WslOptions, WslRunner } from '../src/main/server/wsl'
 // Fakes only: no WSL, no vast.ai, no network. The key values below are made up for the tests.
 const VAST_KEY = 'vastkey-0123456789abcdef'
 const HF_KEY = 'hf_tokenvalue987654321'
+// The confirm code of the default fake keys: an app-saved Hugging Face token, no Civitai token.
+const TOKENS = 'vast-tokens-sent:hf=app,civitai=none'
 const MODELS = '/home/jeff/ComfyUI/models'
 const INSTALL = '/home/jeff/.rulz-model-merger/mqo/abcdef012345'
 const RUNDIR = '/home/jeff/.rulz-model-merger/quant/q-vast-1'
@@ -264,9 +266,11 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number; keys?: Quan
         set: { VAST_API_KEY: !!f.keys.VAST_API_KEY, HF_TOKEN: !!f.keys.HF_TOKEN, CIVITAI_TOKEN: !!f.keys.CIVITAI_TOKEN },
         from: { VAST_API_KEY: f.keys.VAST_API_KEY ? 'app' : null, HF_TOKEN: f.keys.HF_TOKEN ? 'app' : null, CIVITAI_TOKEN: f.keys.CIVITAI_TOKEN ? 'app' : null },
         envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+        appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
         sshKey: { exists: false, publicKey: null, fingerprint: null }
       }),
-      get: (n) => f.keys[n] ?? null
+      get: (n) => f.keys[n] ?? null,
+      read: (n) => ({ value: f.keys[n] ?? null, from: f.keys[n] ? 'app' : null, envVar: null })
     },
     http,
     historyJob: async (id) => f.history.get(id) ?? null
@@ -296,7 +300,7 @@ const vreq = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest => (
   // Most tests cover the tokens-sent path; the default (off) has its own test below.
   vast: { ...DEFAULT_VAST, sendTokens: true },
   confirmedCapUsd: DEFAULT_VAST.maxTotalUsd,
-  confirmed: ['vast-tokens-sent'],
+  confirmed: [TOKENS],
   ...over
 })
 const codes = (c: { issues: Array<{ level: string; code: string }> }): string[] => c.issues.map((i) => `${i.level}:${i.code}`)
@@ -323,7 +327,7 @@ describe('checkMeasure on vast.ai', () => {
   it('a good request: no device or memory checks, the token note to confirm, upload bytes, no spawn', async () => {
     const f = setup()
     const c = await f.svc.checkMeasure(vreq())
-    expect(codes(c)).toEqual(['confirm:vast-tokens-sent', 'info:upload-large'])
+    expect(codes(c)).toEqual([`confirm:${TOKENS}`, 'info:upload-large'])
     // model (3e9 from stat) + two extra files (1000 each)
     expect(c.uploadBytes).toBe(3000002000)
     expect(f.spawned).toHaveLength(0)
@@ -341,7 +345,7 @@ describe('checkMeasure on vast.ai', () => {
     const f = setup()
     f.present.delete(`${MODELS}/vae/sub/vae.safetensors`)
     const c = await f.svc.checkMeasure(vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } }))
-    expect(codes(c)).toEqual(['confirm:vast-tokens-sent'])
+    expect(codes(c)).toEqual([`confirm:${TOKENS}`])
     expect(c.uploadBytes).toBe(1000)
     // The local model file is not inspected.
     expect(f.runs.some((r) => r.script.includes('inspect'))).toBe(false)
@@ -380,8 +384,6 @@ describe('checkMeasure on vast.ai', () => {
     expect(msgs).toMatch(/spend cap/)
     expect(msgs).toMatch(/bucket/)
     expect(msgs).toMatch(/tokens must be sent/)
-    f.encryption = false
-    expect(codes(await f.svc.checkMeasure(vreq()))).toContain('block:keys-unavailable')
   })
 
   it('requires confirmation for custom node packs with counts, sizes and modified files; dry run works without ticks, start requires confirmation', async () => {
@@ -428,7 +430,7 @@ describe('checkMeasure on vast.ai', () => {
     )
     const confirm = c.issues.find((i) => i.code.startsWith('node-packs-'))!
     expect(confirm.code).toMatch(/^node-packs-[0-9a-f]{12}$/)
-    expect(codes(c)).toEqual(['confirm:vast-tokens-sent', `confirm:${confirm.code}`])
+    expect(codes(c)).toEqual([`confirm:${TOKENS}`, `confirm:${confirm.code}`])
     expect(confirm.message).toBe(
       `Send these node packs to the rented machine and install them there: ComfyUI-KJNodes (77 files, 5.0 MB), ComfyUI-RulZnodes (74 files, 4.0 KB, 2 files changed since the last commit: "nodes/a.py", "web/b.js"). Only each pack's own files are sent (git-tracked files or the pack's registry file list); files that look like keys or passwords are refused.`
     )
@@ -450,16 +452,16 @@ describe('checkMeasure on vast.ai', () => {
     ])
 
     // Real start refuses without the pack list's code in confirmed.
-    await expect(f.svc.startMeasure(vreq({ confirmed: ['vast-tokens-sent'] }))).rejects.toThrow(/Confirm first/)
+    await expect(f.svc.startMeasure(vreq({ confirmed: [TOKENS] }))).rejects.toThrow(/Confirm first/)
     expect(f.spawned).toHaveLength(0)
 
     // A tick for an older list does not cover a changed one: the code differs.
-    await expect(f.svc.startMeasure(vreq({ confirmed: ['vast-tokens-sent', 'node-packs-000000000000'] }))).rejects.toThrow(/Confirm first/)
+    await expect(f.svc.startMeasure(vreq({ confirmed: [TOKENS, 'node-packs-000000000000'] }))).rejects.toThrow(/Confirm first/)
     expect(f.spawned).toHaveLength(0)
 
     // Real start succeeds with the list's code in confirmed and writes custom_node_packs to job.json.
     f.written.length = 0
-    const p = await startRun(f, { confirmed: ['vast-tokens-sent', confirm.code] })
+    const p = await startRun(f, { confirmed: [TOKENS, confirm.code] })
     const startJob = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
     expect(startJob.custom_node_packs).toEqual([
       { name: 'ComfyUI-KJNodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes' },
@@ -571,7 +573,7 @@ describe('checkMeasure on vast.ai', () => {
     const c = await f.svc.checkMeasure(
       vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } })
     )
-    expect(codes(c)).toEqual(['confirm:vast-tokens-sent'])
+    expect(codes(c)).toEqual([`confirm:${TOKENS}`])
     const p = await startRun(f, { source: '', remoteSource: 'hf:owner/repo/x.safetensors' })
     const job = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
     expect(job).not.toHaveProperty('custom_node_packs')
@@ -619,7 +621,7 @@ describe('source check before renting', () => {
     expect(codes(off)).toEqual(['block:source-denied'])
     expect(off.issues[0].message).toBe(`${VAE_NAME}: ${BAD_VAE} cannot be downloaded (HTTP 401). The rental gets no tokens: tick the box that sends your Hugging Face and Civitai tokens.`)
     // tokens on: no hint (cache is keyed by the token flag, so this probes again)
-    const on = await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] }))
+    const on = await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
     const denied = on.issues.find((i) => i.code === 'source-denied')!
     expect(denied.message).toBe(`${VAE_NAME}: ${BAD_VAE} cannot be downloaded (HTTP 401).`)
     // no matching token stored: no hint
@@ -665,7 +667,7 @@ describe('source check before renting', () => {
     expect(off[0].opts?.timeoutMs).toBe(45000)
     expect(off[0].script).not.toContain('--tokens')
     const g = setup()
-    await g.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] }))
+    await g.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
     const on = checks(g)[0]
     expect(on.script).toContain('--tokens')
     expect(on.opts?.env?.HF_TOKEN).toBe(HF_KEY)
@@ -711,13 +713,13 @@ describe('source check before renting', () => {
   it('does not share the cache between tokens off and on', async () => {
     const f = setup()
     await f.svc.checkMeasure(rq())
-    await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] }))
+    await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
     expect(checks(f)).toHaveLength(2)
   })
 
   it('with tokens on, an ok answer is not reused after a stored token changes, and is reused when nothing changed', async () => {
     const f = setup()
-    const on = (): QuantMeasureRequest => rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] })
+    const on = (): QuantMeasureRequest => rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] })
     await f.svc.checkMeasure(on())
     await f.svc.checkMeasure(on())
     expect(checks(f)).toHaveLength(1)
@@ -1343,8 +1345,9 @@ describe('the app SSH key', () => {
 
 describe('keys from the environment or the files on this PC, with a real KeyStore on a temporary home', () => {
   // Never the real profile: a temporary home and a plain object for the environment.
+  let available = true
   const fakeEncryption = (): KeyEncryption => ({
-    isEncryptionAvailable: () => true,
+    isEncryptionAvailable: () => available,
     encryptString: (s) => Buffer.from(`enc:${s.split('').reverse().join('')}`),
     decryptString: (b) => b.toString().slice(4).split('').reverse().join('')
   })
@@ -1353,6 +1356,7 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
     fn: (make: (env?: Record<string, string>) => { store: KeyStore; home: string }) => Promise<void>
   ): Promise<void> => {
     const root = mkdtempSync(join(tmpdir(), 'rulz-svc-keys-'))
+    available = true
     try {
       await fn((env = {}) => {
         const home = join(root, 'home')
@@ -1367,22 +1371,26 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
     mkdirSync(join(home, '.cache', 'huggingface'), { recursive: true })
     writeFileSync(join(home, '.cache', 'huggingface', 'token'), text)
   }
-  const tokensSent = (c: { issues: Array<{ code: string; message: string }> }): string =>
-    c.issues.find((i) => i.code === 'vast-tokens-sent')?.message ?? ''
+  const tokensSent = (c: { issues: Array<{ code: string; message: string }> }): { code: string; message: string } | undefined =>
+    c.issues.find((i) => i.code.startsWith('vast-tokens-sent'))
 
-  it('a Hugging Face token saved on this PC still gets the confirm, and the confirm says it is PC-wide', async () => {
+  it('a Hugging Face token saved on this PC gets a confirm that names it, and the code names the source', async () => {
     await withStore(async (make) => {
       const { store, home } = make()
       store.set('VAST_API_KEY', VAST_KEY)
       tokenFile(home, `${PC_HF}\n`)
       const f = setup({ keys: store })
-      const c = await f.svc.checkMeasure(vreq())
-      expect(codes(c)).toContain('confirm:vast-tokens-sent')
-      expect(tokensSent(c)).toContain('the Hugging Face token is the one saved on this PC (shared with the suite launcher and other RulZ apps)')
-      expect(tokensSent(c)).not.toContain(PC_HF)
-      // Without that confirm ticked, the run does not start.
-      await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
+      const t = tokensSent(await f.svc.checkMeasure(vreq()))!
+      expect(t.code).toBe('vast-tokens-sent:hf=pc,civitai=none')
+      expect(t.message).toContain('the Hugging Face token is the one saved on this PC (shared with the suite launcher and other RulZ apps)')
+      expect(t.message).not.toContain(PC_HF)
+      // The confirm of an app-saved token (or none) does not cover it.
+      await expect(f.svc.startMeasure(vreq({ confirmed: [TOKENS] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
+      await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/Confirm first/)
       expect(f.spawned).toHaveLength(0)
+      const p = await startRun(f, { confirmed: [t.code] })
+      p.close(1)
+      await until(() => last(f).status !== 'running', 'end')
     })
   })
 
@@ -1391,13 +1399,14 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       const { store } = make({ HUGGING_FACE_HUB_TOKEN: 'hf_env_token_0123456789' })
       store.set('VAST_API_KEY', VAST_KEY)
       const f = setup({ keys: store })
-      const msg = tokensSent(await f.svc.checkMeasure(vreq()))
-      expect(msg).toContain('the Hugging Face token comes from the environment variable HUGGING_FACE_HUB_TOKEN')
-      expect(msg).not.toContain('hf_env_token_0123456789')
+      const t = tokensSent(await f.svc.checkMeasure(vreq()))!
+      expect(t.code).toBe('vast-tokens-sent:hf=env:HUGGING_FACE_HUB_TOKEN,civitai=none')
+      expect(t.message).toContain('the Hugging Face token comes from the environment variable HUGGING_FACE_HUB_TOKEN')
+      expect(t.message).not.toContain('hf_env_token_0123456789')
     })
   })
 
-  it("the app's own token keeps the plain text, and a vast.ai key from this PC is no longer reported missing", async () => {
+  it("the app's own token adds no PC note, and a vast.ai key from this PC is no longer reported missing", async () => {
     await withStore(async (make) => {
       const { store, home } = make()
       store.set('HF_TOKEN', HF_KEY)
@@ -1406,8 +1415,9 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       const f = setup({ keys: store })
       const c = await f.svc.checkMeasure(vreq())
       expect(codes(c)).not.toContain('block:vast-key-missing')
-      expect(tokensSent(c)).not.toContain('Not stored in this app')
-      expect(tokensSent(c)).toContain('given to the rented machine')
+      const t = tokensSent(c)!
+      expect(t.code).toBe(TOKENS)
+      expect(t.message).not.toContain('Not stored in this app')
     })
   })
 
@@ -1417,9 +1427,124 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       store.set('VAST_API_KEY', VAST_KEY)
       tokenFile(home, 'two words in the file')
       const f = setup({ keys: store })
-      const c = await f.svc.checkMeasure(vreq())
-      expect(codes(c)).not.toContain('confirm:vast-tokens-sent')
+      expect(tokensSent(await f.svc.checkMeasure(vreq()))).toBeUndefined()
       expect(store.get('HF_TOKEN')).toBeNull()
     })
+  })
+
+  it('clearing the app token after confirming (the PC one takes over) needs a fresh confirm', async () => {
+    await withStore(async (make) => {
+      const { store, home } = make()
+      store.set('VAST_API_KEY', VAST_KEY)
+      store.set('HF_TOKEN', HF_KEY)
+      tokenFile(home, `${PC_HF}\n`)
+      const f = setup({ keys: store })
+      const first = tokensSent(await f.svc.checkMeasure(vreq()))!
+      expect(first.code).toBe(TOKENS)
+      store.set('HF_TOKEN', '')
+      const second = tokensSent(await f.svc.checkMeasure(vreq()))!
+      expect(second.code).toBe('vast-tokens-sent:hf=pc,civitai=none')
+      await expect(f.svc.startMeasure(vreq({ confirmed: [first.code] }))).rejects.toThrow(/Confirm first/)
+      expect(f.spawned).toHaveLength(0)
+    })
+  })
+
+  it('a token that appears after the check but before the rental is refused without its confirm', async () => {
+    const f = setup({
+      keys: {
+        // The check sees only the vast.ai key; the rental then reads a Hugging Face token as well.
+        status: () => ({
+          encryptionAvailable: true,
+          set: { VAST_API_KEY: true, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          from: { VAST_API_KEY: 'app', HF_TOKEN: null, CIVITAI_TOKEN: null },
+          envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+          appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          sshKey: { exists: false, publicKey: null, fingerprint: null }
+        }),
+        get: (n) => (n === 'VAST_API_KEY' ? VAST_KEY : n === 'HF_TOKEN' ? PC_HF : null),
+        read: (n) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : n === 'HF_TOKEN' ? PC_HF : null, from: n === 'VAST_API_KEY' ? 'app' : n === 'HF_TOKEN' ? 'pc' : null, envVar: null })
+      }
+    })
+    expect(tokensSent(await f.svc.checkMeasure(vreq()))).toBeUndefined()
+    await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
+    expect(f.spawned).toHaveLength(0)
+    const p = await startRun(f, { confirmed: ['vast-tokens-sent:hf=pc,civitai=none'] })
+    p.close(1)
+    await until(() => last(f).status !== 'running', 'end')
+  })
+
+  it('renting works without encryption when the keys come from the environment or the PC files', async () => {
+    await withStore(async (make) => {
+      const { store, home } = make({ VAST_API_KEY: VAST_KEY })
+      tokenFile(home, `${PC_HF}\n`)
+      available = false
+      const f = setup({ keys: store })
+      const c = await f.svc.checkMeasure(vreq())
+      expect(codes(c).filter((x) => x.startsWith('block:'))).toEqual([])
+      expect(tokensSent(c)!.code).toBe('vast-tokens-sent:hf=pc,civitai=none')
+      const p = await startRun(f, { confirmed: [tokensSent(c)!.code] })
+      p.close(1)
+      await until(() => last(f).status !== 'running', 'end')
+    })
+  })
+
+  it('without encryption and with no other source, the vast.ai key is missing and the text says how to give it', async () => {
+    await withStore(async (make) => {
+      const { store } = make()
+      store.set('VAST_API_KEY', VAST_KEY)
+      available = false
+      const f = setup({ keys: store })
+      const c = await f.svc.checkMeasure(vreq())
+      const block = c.issues.find((i) => i.code === 'vast-key-missing')!
+      expect(block.level).toBe('block')
+      expect(block.message).toContain('cannot be read')
+      expect(block.message).toContain('VAST_API_KEY environment variable')
+      expect(block.message).not.toContain('stored or used')
+    })
+  })
+
+  it('one key that cannot be read never stops the others from being masked or the lookup from running anonymously for it', async () => {
+    const keys = {
+      status: () => {
+        throw new Error('not used here')
+      },
+      get: (n: QuantKeyName): string | null => {
+        if (n === 'HF_TOKEN') throw new Error('cannot read')
+        return n === 'VAST_API_KEY' ? VAST_KEY : 'civitai_token_0123456789'
+      },
+      read: (n: QuantKeyName) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : null, from: null, envVar: null })
+    } as unknown as QuantKeysApi
+    const f = setup({ keys })
+    const masker = (f.svc as unknown as { storedKeysMasker(): (t: string) => string }).storedKeysMasker()
+    expect(masker(`a ${VAST_KEY} b`)).not.toContain(VAST_KEY)
+    expect(masker('x civitai_token_0123456789 y')).not.toContain('civitai_token_0123456789')
+    const secrets = (f.svc as unknown as { readSecrets(): Array<string | null> }).readSecrets()
+    expect(secrets).toEqual([VAST_KEY, null, 'civitai_token_0123456789'])
+  })
+
+  it('an unreadable Hugging Face token is not given to an authenticated source check', async () => {
+    const f = setup({
+      keys: {
+        status: (): QuantKeysStatus => ({
+          encryptionAvailable: true,
+          set: { VAST_API_KEY: true, HF_TOKEN: true, CIVITAI_TOKEN: false },
+          from: { VAST_API_KEY: 'app', HF_TOKEN: 'app', CIVITAI_TOKEN: null },
+          envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+          appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          sshKey: { exists: false, publicKey: null, fingerprint: null }
+        }),
+        get: (n) => {
+          if (n === 'HF_TOKEN') throw new Error('cannot read')
+          return n === 'VAST_API_KEY' ? VAST_KEY : null
+        },
+        read: (n) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : null, from: n === 'VAST_API_KEY' ? 'app' : null, envVar: null })
+      }
+    })
+    await f.svc.checkMeasure(
+      vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: {}, vast: { ...DEFAULT_VAST, sendTokens: true } })
+    )
+    const looked = f.runs.filter((r) => r.script.includes('check-sources'))
+    expect(looked).toHaveLength(1)
+    expect(looked[0].opts?.env ?? {}).not.toHaveProperty('HF_TOKEN')
   })
 })

@@ -11,12 +11,13 @@ import { dirname, join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { GridTemplateInfo } from '@shared/grid'
 import type { GpuInfo, OwnServerSettings } from '@shared/types'
-import { DEFAULT_MEASURE } from '@shared/quant'
+import { DEFAULT_MEASURE, QUANT_KEY_NAMES } from '@shared/quant'
 import type {
   QuantFormat,
   QuantInspect,
   QuantJob,
   QuantKeyName,
+  QuantKeySource,
   QuantKeysStatus,
   QuantRentalCheck,
   QuantVastOffer,
@@ -248,6 +249,39 @@ export interface QuantServiceDeps {
 export interface QuantKeysApi {
   status(): QuantKeysStatus
   get(name: QuantKeyName): string | null
+  /** The key in use and where it comes from, from one lookup (the value and its source cannot disagree). */
+  read(name: QuantKeyName): { value: string | null; from: QuantKeySource | null; envVar: string | null }
+}
+
+/** Where each token that would go to a rented machine comes from (null = no such token). */
+export type TokenSources = Record<'HF_TOKEN' | 'CIVITAI_TOKEN', { from: QuantKeySource; envVar: string | null } | null>
+
+/**
+ * The "tokens go to the rented machine" confirmation. Its code names the source of each token, so a token that is
+ * cleared in the app (and replaced by the one saved on this PC) or that appears later needs a fresh confirm. A token
+ * that is not the app's own is shared with other programs on this PC, and the text says so. Null when none would be sent.
+ */
+export function tokensSentConfirm(sources: TokenSources): { code: string; message: string } | null {
+  if (!sources.HF_TOKEN && !sources.CIVITAI_TOKEN) return null
+  const part = (s: TokenSources['HF_TOKEN']): string => (s ? (s.from === 'env' ? `env:${s.envVar ?? ''}` : s.from) : 'none')
+  const shared = (
+    [
+      ['the Hugging Face token', sources.HF_TOKEN],
+      ['the Civitai token', sources.CIVITAI_TOKEN]
+    ] as const
+  )
+    .filter(([, s]) => s && s.from !== 'app')
+    .map(([label, s]) =>
+      s?.from === 'env'
+        ? `${label} comes from the environment variable ${s.envVar ?? 'of this PC'} (set for every program on this PC)`
+        : `${label} is the one saved on this PC (shared with the suite launcher and other RulZ apps)`
+    )
+  return {
+    code: `vast-tokens-sent:hf=${part(sources.HF_TOKEN)},civitai=${part(sources.CIVITAI_TOKEN)}`,
+    message:
+      'HF_TOKEN and CIVITAI_TOKEN are given to the rented machine (mqo puts them in its environment). Use a Hugging Face token that can only write to the bucket.' +
+      (shared.length ? ` Not stored in this app: ${shared.join('; ')}. It is sent to the rented machine all the same.` : '')
+  }
 }
 
 const defaultHttp: HttpFn = async (method, url, headers, body) => {
@@ -954,7 +988,7 @@ export class QuantService extends EventEmitter {
   // Issue codes of a vast check (quant:checkMeasure with target "vast"):
   //   block  invalid-request, busy, model-source-missing (neither remoteSource nor local source given), source, workflow,
   //          file-name, name-clash, file-missing (as for a local run; extra files with a remote source are not looked
-  //          for), keys-unreadable (the key store cannot be read), keys-unavailable (Windows cannot encrypt),
+  //          for), keys-unreadable (the key store cannot be read),
   //          vast-key-missing, ssh-key-missing (the app SSH key is not made), ssh-missing (ssh, scp, ssh-agent or
   //          ssh-add missing in WSL), python-requests (requests missing in the ComfyUI venv), hf-hub-missing
   //          (huggingface_hub missing while a bucket is used), hf-token-missing (builds upload with it), node-missing
@@ -962,7 +996,7 @@ export class QuantService extends EventEmitter {
   //          (node packs exceed 800 MB), node-packs-failed (custom node pack check failed),
   //          source-not-found (an hf: or civitai: source does not exist), source-denied (it exists but cannot be
   //          downloaded), source-invalid (mqo cannot read the source text)
-  //   confirm  vast-tokens-sent (HF_TOKEN / CIVITAI_TOKEN go to the rented machine), node-packs (custom node packs that
+  //   confirm  vast-tokens-sent:hf=<source>,civitai=<source> (HF_TOKEN / CIVITAI_TOKEN go to the rented machine; the code names where each comes from), node-packs (custom node packs that
   //          will be uploaded and installed on the rental)
   //   info   source-unchecked (a source could not be looked up now, or WSL could not run the lookup; mqo checks it again
   //          before renting), upload-large (over 2 GiB of local files to upload; traffic is billed apart from the cap),
@@ -975,21 +1009,35 @@ export class QuantService extends EventEmitter {
 
   /** Masker for any currently stored cloud keys (used when surfacing WSL output/errors). */
   private storedKeysMasker(): (text: string) => string {
-    try {
-      const k = this.d.keys
-      if (!k) return (t) => t
-      return makeMasker([k.get('VAST_API_KEY'), k.get('HF_TOKEN'), k.get('CIVITAI_TOKEN')])
-    } catch {
-      return (t) => t
-    }
+    return makeMasker(this.readSecrets())
+  }
+
+  /** Every key in use, each looked up in its own try: one key that cannot be read never hides the others from the masker. */
+  private readSecrets(): Array<string | null> {
+    const k = this.d.keys
+    if (!k) return []
+    return QUANT_KEY_NAMES.map((name) => {
+      try {
+        return k.get(name)
+      } catch {
+        return null
+      }
+    })
   }
 
   /** The three keys for a rental (VAST_API_KEY required). Main process only; never stored in a job. */
   private rentalKeys(): Record<QuantKeyName, string | null> {
+    return this.rentalRead().keys
+  }
+
+  /** The same, with where each token comes from, all from one read per key (so the source matches the value sent). */
+  private rentalRead(): { keys: Record<QuantKeyName, string | null>; tokens: TokenSources } {
     const k = this.keysApi()
-    const out = { VAST_API_KEY: k.get('VAST_API_KEY'), HF_TOKEN: k.get('HF_TOKEN'), CIVITAI_TOKEN: k.get('CIVITAI_TOKEN') }
-    if (!out.VAST_API_KEY) throw new Error('Set the vast.ai API key first.')
-    return out
+    const r = { VAST_API_KEY: k.read('VAST_API_KEY'), HF_TOKEN: k.read('HF_TOKEN'), CIVITAI_TOKEN: k.read('CIVITAI_TOKEN') }
+    const keys = { VAST_API_KEY: r.VAST_API_KEY.value, HF_TOKEN: r.HF_TOKEN.value, CIVITAI_TOKEN: r.CIVITAI_TOKEN.value }
+    if (!keys.VAST_API_KEY) throw new Error('Set the vast.ai API key first.')
+    const source = (x: (typeof r)['HF_TOKEN']): TokenSources['HF_TOKEN'] => (x.value && x.from ? { from: x.from, envVar: x.envVar } : null)
+    return { keys, tokens: { HF_TOKEN: source(r.HF_TOKEN), CIVITAI_TOKEN: source(r.CIVITAI_TOKEN) } }
   }
 
   /** Lookups of hf:/civitai: sources: "<source>\n<tokens>" -> answer. ok/skipped stay 10 minutes, the rest 45 seconds. */
@@ -1019,13 +1067,20 @@ export class QuantService extends EventEmitter {
     let hf: string | null = null
     let civitai: string | null = null
     if (tokens) {
-      try {
-        const k = this.keysApi()
-        hf = k.get('HF_TOKEN')
-        civitai = k.get('CIVITAI_TOKEN')
-      } catch {
-        // No key store: the lookup runs anonymously.
+      // Each token in its own try, and only one the masker can really hide is used: a token that cannot be read or hidden
+      // from the output makes that lookup anonymous for it, never an authenticated one.
+      const usable = (name: QuantKeyName): string | null => {
+        try {
+          const value = this.keysApi().get(name)
+          if (!value) return null
+          const sample = `x ${value} y`
+          return makeMasker([value])(sample) === sample ? null : value
+        } catch {
+          return null
+        }
       }
+      hf = usable('HF_TOKEN')
+      civitai = usable('CIVITAI_TOKEN')
     }
     const who = tokens ? createHash('sha256').update(hf ?? '').update('\0').update(civitai ?? '').digest('hex').slice(0, 16) : 'anon'
     for (const src of new Set(sources)) {
@@ -1082,31 +1137,26 @@ export class QuantService extends EventEmitter {
       add('block', 'keys-unreadable', `The stored keys could not be read: ${(e as Error).message}`)
     }
     if (keys) {
-      if (!keys.encryptionAvailable) add('block', 'keys-unavailable', 'Windows cannot encrypt keys for this app, so the vast.ai key cannot be stored or used.')
-      else if (!keys.set.VAST_API_KEY) add('block', 'vast-key-missing', 'Set the vast.ai API key first.')
+      // Encryption is needed only to keep a key in this app. A key from the environment or the PC key files works without it.
+      if (!keys.set.VAST_API_KEY) {
+        add(
+          'block',
+          'vast-key-missing',
+          'Set the vast.ai API key first' +
+            (keys.appUnreadable.VAST_API_KEY ? ' (the one saved in this app cannot be read)' : '') +
+            (keys.encryptionAvailable ? '.' : ': this PC cannot encrypt keys for the app, so use the VAST_API_KEY environment variable or the vastai key file.')
+        )
+      }
       if (req.build && !keys.set.HF_TOKEN) add('block', 'hf-token-missing', 'The builds are uploaded to the bucket with HF_TOKEN. Set it first.')
       else if (usesHf && !keys.set.HF_TOKEN) add('info', 'hf-token-unset', 'HF_TOKEN is not set, so only public Hugging Face files can be downloaded.')
       if (usesCivitai && !keys.set.CIVITAI_TOKEN) add('info', 'civitai-token-unset', 'CIVITAI_TOKEN is not set; Civitai files that need a login cannot be downloaded.')
-      if (req.vast?.sendTokens && (keys.set.HF_TOKEN || keys.set.CIVITAI_TOKEN)) {
-        // A token that is not the app's own saved one is shared with other programs on this PC: say so plainly.
-        const shared = (
-          [
-            ['the Hugging Face token', 'HF_TOKEN'],
-            ['the Civitai token', 'CIVITAI_TOKEN']
-          ] as const
-        )
-          .filter(([, n]) => keys.set[n] && keys.from[n] !== 'app')
-          .map(([label, n]) =>
-            keys.from[n] === 'env'
-              ? `${label} comes from the environment variable ${keys.envVar[n] ?? n} (set for every program on this PC)`
-              : `${label} is the one saved on this PC (shared with the suite launcher and other RulZ apps)`
-          )
-        add(
-          'confirm',
-          'vast-tokens-sent',
-          'HF_TOKEN and CIVITAI_TOKEN are given to the rented machine (mqo puts them in its environment). Use a Hugging Face token that can only write to the bucket.' +
-            (shared.length ? ` Not stored in this app: ${shared.join('; ')}. It is sent to the rented machine all the same.` : '')
-        )
+      if (req.vast?.sendTokens) {
+        const source = (n: 'HF_TOKEN' | 'CIVITAI_TOKEN'): TokenSources['HF_TOKEN'] => {
+          const from = keys?.set[n] ? keys.from[n] : null
+          return from ? { from, envVar: keys?.envVar[n] ?? null } : null
+        }
+        const confirm = tokensSentConfirm({ HF_TOKEN: source('HF_TOKEN'), CIVITAI_TOKEN: source('CIVITAI_TOKEN') })
+        if (confirm) add('confirm', confirm.code, confirm.message)
       }
     }
 
@@ -1390,14 +1440,7 @@ export class QuantService extends EventEmitter {
     if (!key) throw new Error('Set the vast.ai API key first.')
     // Label and error text can come from files the remote run wrote. Hide every stored key, not only the vast key
     // this call used (a changed key, or HF_TOKEN echoed in an error, must not land in the job).
-    let extras: Array<string | null> = []
-    try {
-      const k = this.keysApi()
-      extras = [k.get('VAST_API_KEY'), k.get('HF_TOKEN'), k.get('CIVITAI_TOKEN')]
-    } catch {
-      extras = []
-    }
-    const mask = makeMasker([key, ...extras])
+    const mask = makeMasker([key, ...this.readSecrets()])
     const { dir } = await this.ensureInstalled(s.distro)
     const r = await this.d.wsl.run(s.distro, buildRentalCheckScript(s, dir, q), { ...rentalEnv({ VAST_API_KEY: key }), timeoutMs: 300000 })
     // Mask text fields after parsing. Masking the whole line first would drop a row that merely quoted a key.
@@ -1535,8 +1578,7 @@ export class QuantService extends EventEmitter {
   private warnRentalsUnchecked(detail: string): void {
     let text = 'WSL did not answer'
     try {
-      const keys = this.d.keys ? [this.d.keys.get('VAST_API_KEY'), this.d.keys.get('HF_TOKEN'), this.d.keys.get('CIVITAI_TOKEN')] : []
-      text = makeMasker(keys)(detail).slice(0, 240)
+      text = makeMasker(this.readSecrets())(detail).slice(0, 240)
     } catch {
       text = 'WSL did not answer'
     }
@@ -1585,7 +1627,14 @@ export class QuantService extends EventEmitter {
         if (typeof req.confirmedCapUsd !== 'number' || req.confirmedCapUsd !== cap) {
           throw new Error(`Confirm the spend cap first: up to $${cap}, plus traffic.`)
         }
-        keys = this.rentalKeys()
+        const read = this.rentalRead()
+        keys = read.keys
+        // The tokens that go to the machine are the ones read just now, not the ones the check saw: one that appeared (or
+        // came from another source) since then needs its own confirm.
+        if (req.vast?.sendTokens) {
+          const need = tokensSentConfirm(read.tokens)
+          if (need && !confirmed.includes(need.code)) throw new Error(`Confirm first: ${need.message}`)
+        }
       }
       const id = this.newJobId()
       const runDir = await this.makeRunDir(s, id)
