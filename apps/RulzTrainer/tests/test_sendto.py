@@ -192,6 +192,26 @@ def test_the_families_comfyui_cannot_load_as_saved_use_the_existing_notes(tmp_pa
     assert sendto.studio_refusal([f], "zimage") is None
 
 
+def test_a_file_with_no_tensors_is_not_a_lora_even_with_this_trainers_metadata(tmp_path):
+    f = save(tmp_path / "empty.safetensors", [], {"rulztrainer_version": "0.1.0"})
+    text = sendto.studio_refusal([f], "krea2")
+    assert text and "no LoRA layers" in text and "empty.safetensors" in text
+
+
+def test_a_file_shorter_than_its_header_says_is_unreadable(tmp_path):
+    """A half-written copy: the header names data the file does not hold. Only the header is read to find out."""
+    f = save(tmp_path / "half.safetensors", LORA_KEYS, {"rulztrainer_version": "0.1.0"})
+    assert sendto.studio_refusal([f], "krea2") is None
+    whole = f.read_bytes()
+    f.write_bytes(whole[:-5])
+    text = sendto.studio_refusal([f], "krea2")
+    assert text and "could not be read" in text and "shorter than its header says" in text and "half.safetensors" in text
+    with pytest.raises(ValueError):
+        sendto.read_header(f)
+    f.write_bytes(whole)  # (the whole file reads again)
+    assert sendto.studio_refusal([f], "krea2") is None
+
+
 def test_the_header_reader_reads_no_tensor_and_refuses_what_is_not_a_header(tmp_path):
     f = save(tmp_path / "a.safetensors", LORA_KEYS, {"k": "v"})
     head = sendto.read_header(f)
@@ -275,6 +295,33 @@ def test_claim_is_the_atomic_answer_and_restore_puts_it_back_where_it_was():
     svc.restore(got)  # twice: nothing doubles
     assert len(svc.entries(True)) == 3
     assert svc.claim("nope") is None and not svc.dismiss("nope")
+
+
+def test_a_restored_entry_survives_with_the_inbox_at_its_limit():
+    """The entry being tried again is the oldest of a full inbox: it must not be dropped by its own restore."""
+    svc = service()
+    for i in range(sendto.MAX_ENTRIES):
+        svc.add(arrival(f"F:\\set{i}"))
+    first = svc.entries(True)[0]
+    got = svc.claim(first["id"])
+    svc.add(arrival("F:\\new"))  # (full again while the first is being answered)
+    assert len(svc.entries(True)) == sendto.MAX_ENTRIES
+    svc.restore(got)
+    ids = [e["id"] for e in svc.entries(True)]
+    assert first["id"] in ids and svc.entries(True)[0]["id"] == first["id"]  # still there, still first
+    assert len(ids) == sendto.MAX_ENTRIES + 1  # (above the limit until the next arrival drops the oldest)
+    svc.add(arrival("F:\\later"))
+    assert len(svc.entries(True)) == sendto.MAX_ENTRIES
+
+
+def test_use_folder_keeps_the_entry_when_the_add_fails_at_a_full_inbox():
+    svc = service()
+    for i in range(sendto.MAX_ENTRIES):
+        svc.add(arrival(f"F:\\set{i}"))
+    first = svc.entries(True)[0]
+    used = svc.use_folder(first["id"], lambda p: (False, "no", ""))
+    assert used.status == "refused"
+    assert svc.entries(True)[0]["id"] == first["id"] and len(svc.entries(True)) == sendto.MAX_ENTRIES
 
 
 def test_restore_does_not_double_an_equal_folder_that_came_meanwhile():

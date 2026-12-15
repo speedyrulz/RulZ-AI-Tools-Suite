@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SentFolders } from './SentFolders'
 import { FilesView, STUDIO_PAIR_REASON } from './FilesView'
-import { forgetSent, sentText, type SentEntry, type SentState } from './sentModel'
+import { forgetSent, inListText, readSent, sentText, type SentEntry, type SentState } from './sentModel'
 import { draftStore } from './trainData'
 import { useToasts } from './toast'
 import { draftFixture } from './trainFixtures'
@@ -26,6 +26,8 @@ class Server {
   use: Reply = { status: 200, body: { ok: true, added: 'datasets\\cats', message: 'Added datasets\\cats to the datasets ticked for the next run. Your other datasets and settings are unchanged.' } }
   dismissed: Reply = { status: 200, body: { ok: true, already: false } }
   studio: Reply[] = []
+  /** The PATCH of the draft fails (the datasets change is not saved). */
+  patchFails = false
   saved: SavedAnswer = { groups: [], states: [], zips: { loras: null, logs: null, probes: null, samples: null }, comfyui: true, send_studio: true }
   rev = 12
   values: Record<string, unknown> = { ...draftFixture().values }
@@ -39,6 +41,7 @@ class Server {
     }
     if (path.endsWith('/dismiss')) { this.sendto = { ...this.sendto, inbox: [] }; return this.dismissed }
     if (path === '/api/v1/draft' && method === 'GET') return { status: 200, body: draftFixture({ rev: this.rev, values: this.values }) }
+    if (path === '/api/v1/draft' && method === 'PATCH' && this.patchFails) return { status: 500, body: { error: 'server', message: 'The settings could not be saved.' } }
     if (path === '/api/v1/draft' && method === 'PATCH') {
       const b = body as { set?: Record<string, unknown> }
       this.rev += 1
@@ -164,6 +167,36 @@ describe('the line for a folder another RulZ app sent', () => {
     await until(() => text() === '', 'the line to go')
   })
 
+  it('says the folder is in the list, not "could not be added", when the draft\'s tick was not saved', async () => {
+    const s = new Server(); install(s)
+    s.patchFails = true
+    s.use = { status: 200, body: { ok: true, added: 'datasets\\unticked', message: 'Added datasets\\unticked to the datasets ticked for the next run. Your other datasets and settings are unchanged.' } } // (a folder the shared draft store does not hold yet)
+    await mount(withToasts())
+    await until(() => !!button('Use as dataset'), 'the button')
+    await click(button('Use as dataset')!)
+    await until(said('is in the dataset list'), 'the notice')
+    expect(toasts().join(' ')).toContain(inListText('datasets\\unticked'))
+    expect(toasts().join(' ')).toContain('Tick it on the Train page')
+    expect(toasts().join(' ')).not.toContain('could not be added')
+    expect(toasts().join(' ')).not.toContain('Your other datasets')
+    expect(newest().error).toBe(true)
+    expect(location.pathname).toBe('/app/train') // (the Train page still comes up, to tick it there)
+    expect(s.count(/\/use$/)).toBe(1)
+  })
+
+  it('never says "could not be added" for an exception after the server added the folder', async () => {
+    const s = new Server(); install(s)
+    s.use = { status: 200, body: { ok: true, added: 'datasets\\boomed', message: 'Added datasets\\boomed to the datasets ticked for the next run. Your other datasets and settings are unchanged.' } }
+    const flush = vi.spyOn(draftStore, 'flush').mockRejectedValue(new Error('boom'))
+    await mount(withToasts())
+    await until(() => !!button('Use as dataset'), 'the button')
+    await click(button('Use as dataset')!)
+    await until(said('is in the dataset list'), 'the notice')
+    expect(toasts().join(' ')).not.toContain('could not be added')
+    expect(location.pathname).toBe('/app/train')
+    flush.mockRestore()
+  })
+
   it('keeps the line when the app refuses the folder, and says the app\'s own words', async () => {
     const s = new Server(); install(s)
     s.use = { status: 400, body: { error: 'dataset', message: 'That is the datasets folder itself. Pick a folder inside it.' } }
@@ -191,6 +224,39 @@ describe('the line for a folder another RulZ app sent', () => {
     expect(newest()).toEqual({ text: 'Another window already answered this one.', error: false, info: true })
     expect(s.count(/\/draft$/)).toBeGreaterThanOrEqual(1)
     expect(s.calls.some((c) => c.method === 'PATCH')).toBe(false)
+  })
+
+  it('drops an older, slower read that lands after a newer one (an answered line stays gone)', async () => {
+    const gate: ((r: SentState) => void)[] = []
+    vi.stubGlobal('fetch', (url: string) => {
+      void url
+      return new Promise((resolve) => gate.push((body) => resolve({ ok: true, status: 200, text: async () => JSON.stringify(body), headers: new Headers() } as Response)))
+    })
+    const older = readSent()
+    const newer = readSent()
+    gate[1]({ local: true, receiving: true, inbox: [], version: 2 })
+    expect((await newer).inbox).toEqual([])
+    gate[0]({ local: true, receiving: true, inbox: [entry()], version: 1 })
+    expect((await older).inbox).toEqual([]) // (the older answer is not taken)
+  })
+
+  it('asks every 2 seconds while the server receives, and only when the page comes back into view when it does not', async () => {
+    const s = new Server(); install(s)
+    s.sendto = { local: true, receiving: false, inbox: [], version: 0 } // (a vast.ai instance, Linux)
+    await mount(createElement(SentFolders))
+    await advance(100); await flush()
+    expect(s.count(/\/sendto$/)).toBe(1)
+    await advance(7000); await flush()
+    expect(s.count(/\/sendto$/)).toBe(1) // (no more asking)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await flush()
+    expect(s.count(/\/sendto$/)).toBe(2) // (back in view: asked once)
+    s.sendto = { local: true, receiving: true, inbox: [entry()], version: 1 } // (the server can receive now)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await flush()
+    expect(text()).toContain('F:\\cats')
+    await advance(2100); await flush()
+    expect(s.count(/\/sendto$/)).toBeGreaterThan(3) // (and every 2 seconds again)
   })
 
   it('Dismiss drops the line and sends nothing else', async () => {
@@ -283,6 +349,49 @@ describe('Send to RulZ Studio in the Files list', () => {
     await click(studioButtons()[0])
     await until(said('Not sent to RulZ Studio.'), 'the refusal')
     expect(newest().error).toBe(true)
+  })
+
+  it('after Keep both, when only the request to the launcher failed, closes the question and says so (no second copy)', async () => {
+    const s = new Server(); install(s)
+    s.saved.groups = [{ title: 'LoRA files', files: [file('a.safetensors')] }]
+    s.studio = [
+      { status: 409, body: { error: 'exists', message: 'a.safetensors is already in the ComfyUI folder and is a different file.' } },
+      { status: 409, body: { error: 'send_to', message: 'a_2.safetensors was copied to ComfyUI, but it was not sent to RulZ Studio. Could not open the launcher.' } }
+    ]
+    await mount(filesView())
+    await until(() => studioButtons().length === 1, 'the button')
+    await click(studioButtons()[0])
+    await until(() => document.body.textContent!.includes('A different file is already there'), 'the question')
+    await click([...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Keep both')!)
+    await until(said('was copied to ComfyUI, but it was not sent'), 'the error')
+    expect(newest().error).toBe(true)
+    expect(document.body.textContent!.includes('A different file is already there')).toBe(false) // (closed: a second click cannot copy again)
+    expect(s.count(/send-to-studio$/)).toBe(2)
+  })
+
+  it('keeps every Send to RulZ Studio button of single files on, next to a real pair that is off', async () => {
+    const s = new Server(); install(s)
+    s.saved.groups = [
+      { title: 'Final', files: [file('a.safetensors')] },
+      { title: 'Best', files: [file('b.safetensors')] },
+      { title: 'Last', files: [file('c.safetensors')] },
+      { title: 'Wan pair', files: [file('j_high_noise.safetensors'), file('j_low_noise.safetensors')] }
+    ]
+    await mount(filesView())
+    await until(() => text().includes('j_high_noise'), 'the files')
+    const rows = [...host!.querySelectorAll('tbody tr')].filter((r) => r.querySelector('td'))
+    const studioOf = (name: string) => [...rows.find((r) => (r.textContent ?? '').includes(name))!.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Send to RulZ Studio')) as HTMLButtonElement
+    for (const n of ['a.safetensors', 'b.safetensors', 'c.safetensors']) {
+      expect(studioOf(n).disabled).toBe(false)
+      expect(studioOf(n).title).not.toBe(STUDIO_PAIR_REASON)
+    }
+    for (const n of ['j_high_noise', 'j_low_noise']) {
+      expect(studioOf(n).disabled).toBe(true)
+      expect(studioOf(n).title).toBe(STUDIO_PAIR_REASON)
+    }
+    await click(studioOf('b.safetensors'))
+    await until(() => s.count(/send-to-studio$/) === 1, 'the request')
+    expect(s.last(/send-to-studio$/)!.body).toEqual({ name: 'b.safetensors' })
   })
 
   it('is off for an expert pair, with the reason', async () => {

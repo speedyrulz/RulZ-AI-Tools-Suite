@@ -6810,22 +6810,27 @@ class JobFiles:
         name = proc.stdout.decode("utf-8", errors="replace").strip() if proc.returncode == 0 else ""
         return name if re.fullmatch(r"[A-Za-z0-9._-]+", name) else None
 
-    def job_family(self) -> str:
-        """The model family of this job's config.yaml ("" when it cannot be read)."""
+    def job_family(self, job_dir=None) -> str:
+        """The model family of a job folder's config.yaml (this panel's own by default; "" when it cannot be read)."""
         from rulztrainer.config import TrainConfig
 
         try:
-            return TrainConfig.load(self.job_dir / "config.yaml").arch_name()
+            return TrainConfig.load(Path(job_dir if job_dir is not None else self.job_dir) / "config.yaml").arch_name()
         except Exception:
             return ""
 
-    async def copy_to_comfy(self, after=None):
-        """Copy the picked LoRA into ComfyUI. `after(target)`, when given (Send to RulZ Studio), is awaited once the
-        copy is there: copied, or already there as the same file."""
+    async def copy_to_comfy(self, after=None, files=None, arch=None):
+        """Copy the picked LoRA into ComfyUI. `after(target, folder)`, when given (Send to RulZ Studio), is awaited once
+        the copy is there (copied, or already there as the same file) with the ComfyUI folder this copy used. Send to
+        RulZ Studio also gives the `files` and the model family it checked at the click, so a pick that changed since
+        cannot make the copy a different file than the one the request names; Copy to ComfyUI reads the pick itself."""
         from rulztrainer import comfycopy
 
-        files = self.picked_files()
-        if self.job_dir is None or not files:
+        if files is None:
+            files = self.picked_files()
+            if self.job_dir is None or not files:
+                return
+        elif not files:
             return
         settings = comfycopy.load_settings(self.comfy_settings_path())
         folder = settings["comfy_loras"].strip()
@@ -6835,21 +6840,22 @@ class JobFiles:
         if not Path(folder).is_dir():
             ui.notify(f"Not a folder: {folder}. Set the ComfyUI LoRA folder again.", type="warning")
             return
-        arch = self.job_family()
+        if arch is None:
+            arch = self.job_family()
         pairs = [(src, comfycopy.target_path(folder, arch, src.name, settings["comfy_subfolders"])) for src in files]
         if len(pairs) == 1:
             src, target = pairs[0]
             try:
                 result = await run.io_bound(comfycopy.copy_lora, src, target)
             except FileExistsError:
-                self.ask_replace(src, target, arch, after)
+                self.ask_replace(src, target, arch, after, folder)
                 return
             except OSError as e:
                 ui.notify(f"Could not copy {src.name}: {e}", type="negative")
                 return
             self.report_copy(result, target, arch)
             if after is not None:
-                await after(target)
+                await after(target, folder)
             return
         try:
             differ, same = await run.io_bound(pair_conflicts, pairs)
@@ -6907,16 +6913,16 @@ class JobFiles:
         if note:
             ui.notify(note, type="info")
 
-    def ask_replace(self, src: Path, target: Path, arch: str, after=None) -> None:
+    def ask_replace(self, src: Path, target: Path, arch: str, after=None, folder: str = "") -> None:
         with ui.dialog() as dlg, ui.card().classes("w-[28rem] max-w-full gap-3"):
             ui.label("A different file is already there").classes("rz-setting-title")
             hint(f"{target.name} in {target.parent} has other contents than the LoRA you picked. Replace it, keep "
                  "both (the new copy gets a number), or cancel.")
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
-                ui.button("Keep both", on_click=lambda: self.finish_copy(dlg, src, target, arch, "both", after)) \
+                ui.button("Keep both", on_click=lambda: self.finish_copy(dlg, src, target, arch, "both", after, folder)) \
                     .props("flat no-caps")
-                ui.button("Replace", on_click=lambda: self.finish_copy(dlg, src, target, arch, "replace", after)) \
+                ui.button("Replace", on_click=lambda: self.finish_copy(dlg, src, target, arch, "replace", after, folder)) \
                     .props("flat no-caps")
         dlg.open()
 
@@ -6969,9 +6975,9 @@ class JobFiles:
                 return
         self.report_copy_many(results, arch)
 
-    async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str, after=None):
-        """Keep both or Replace (awaited by the click handler, so its notices reach this page). `after(target)`: as in
-        copy_to_comfy; a Keep both gives it the copy's own new name."""
+    async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str, after=None, folder: str = ""):
+        """Keep both or Replace (awaited by the click handler, so its notices reach this page). `after(target, folder)`:
+        as in copy_to_comfy; a Keep both gives it the copy's own new name."""
         from rulztrainer import comfycopy
 
         dlg.close()
@@ -6984,44 +6990,45 @@ class JobFiles:
             return
         self.report_copy(result, target, arch)
         if after is not None:
-            await after(target)
+            await after(target, folder)
 
     # ---- Send to RulZ Studio (docs/send-to-contract.md): the copy above, then a request for the launcher
 
-    def studio_problem(self, files: list[Path]) -> str | None:
+    def studio_problem(self, files: list[Path], arch: str) -> str | None:
         """Why the picked LoRA cannot go to RulZ Studio (what ComfyUI cannot load as saved, an expert pair, a folder the
-        contract cannot name), with what to do instead; None when it can. Reads the file's header: off the event loop."""
-        why = SENDTO.studio_refusal(files, self.job_family())
+        contract cannot name), with what to do instead; None when it can. `arch`: the run's model family, read at the
+        click. Reads the file's header: off the event loop."""
+        why = SENDTO.studio_refusal(files, arch)
         return why if why is not None or len(files) != 1 else SENDTO.path_problem(files[0])
 
     async def send_to_studio(self):
         """Send to RulZ Studio: refuse what cannot go, run Copy to ComfyUI (the same settings, replace question and
         notices), and when the copy is there ask the launcher to open it in Studio."""
-        files = self.picked_files()
-        if SENDTO is None or self.job_dir is None or not files:
+        files, job_dir = self.picked_files(), self.job_dir  # (what the click names: the check, the copy and the request use these)
+        if SENDTO is None or job_dir is None or not files:
             return
         if not SENDTO.can_send():
             ui.notify("Send to needs the RulZ AI Tools Suite launcher on this PC. Open the launcher once, then try again.",
                       type="warning")
             return
-        why = await run.io_bound(self.studio_problem, files)
+        arch = await run.io_bound(self.job_family, job_dir)
+        why = await run.io_bound(self.studio_problem, files, arch)
         if why:
             ui.notify(why, type="warning", multi_line=True)
             return
         src = files[0]
 
-        async def send(target: Path) -> None:
-            await self.send_copied(src, target)
+        async def send(target: Path, folder: str) -> None:
+            await self.send_copied(src, target, folder)
 
-        await self.copy_to_comfy(after=send)
+        await self.copy_to_comfy(after=send, files=files, arch=arch)
 
-    async def send_copied(self, src: Path, target: Path) -> None:
-        """The copy at `target` is in ComfyUI: ask the launcher to open it in RulZ Studio, by the name ComfyUI lists."""
-        from rulztrainer import comfycopy
+    async def send_copied(self, src: Path, target: Path, folder: str) -> None:
+        """The copy at `target` is in ComfyUI: ask the launcher to open it in RulZ Studio, by the name ComfyUI lists.
+        `folder` is the ComfyUI folder the copy really went into (the settings may have changed since)."""
         from rulztrainer.sendto import SendToError
 
         try:
-            folder = comfycopy.load_settings(self.comfy_settings_path())["comfy_loras"].strip()
             lora = SENDTO.lora_name(folder, target)
             await run.io_bound(SENDTO.send_lora, src, lora)
         except SendToError as e:
@@ -8481,16 +8488,20 @@ def _check_registry_readable(root: Path) -> None:
                          "it, then try again.")
 
 
+_REGISTRY_LOCK = threading.Lock()  # one read-change-save of the dataset list at a time (the routes run on worker threads)
+
+
 def register_dataset(path: str, root: Path | None = None) -> None:
     """Add a folder to the dataset list (one inside the datasets folder is listed anyway)."""
     root = DATASETS_ROOT if root is None else Path(root)
     if _same_path(path, root) or _inside(root, path):
         raise ValueError("That folder holds the datasets folder: pick one dataset inside it instead.")
-    _check_registry_readable(root)
-    paths = registered_datasets(root)
-    if _inside(path, root) or any(_same_path(path, p) for p in paths):
-        return
-    _save_registry(paths + [str(path)], root)
+    with _REGISTRY_LOCK:
+        _check_registry_readable(root)
+        paths = registered_datasets(root)
+        if _inside(path, root) or any(_same_path(path, p) for p in paths):
+            return
+        _save_registry(paths + [str(path)], root)
 
 
 def add_picked_dataset_folder(path: str, root: Path | None = None) -> tuple[bool, str, str]:
@@ -8602,11 +8613,12 @@ def train_options(gpus: list[str], root: Path | None = None) -> dict:
 def unregister_dataset(path: str, root: Path | None = None) -> None:
     """Take a folder off the dataset list; its files stay where they are."""
     root = DATASETS_ROOT if root is None else Path(root)
-    _check_registry_readable(root)
-    paths = registered_datasets(root)
-    keep = [p for p in paths if not _same_path(p, path)]
-    if len(keep) != len(paths):
-        _save_registry(keep, root)
+    with _REGISTRY_LOCK:
+        _check_registry_readable(root)
+        paths = registered_datasets(root)
+        keep = [p for p in paths if not _same_path(p, path)]
+        if len(keep) != len(paths):
+            _save_registry(keep, root)
 
 
 def dataset_delete_target(path, root, base=None) -> Path:
@@ -14923,12 +14935,22 @@ def build_sent_folders(use, interval: float = 2.0):
     handed over through the launcher waits in SENDTO's inbox, and each page on this PC shows it with Use as dataset and
     Dismiss until someone answers, also while a training runs. The first answer counts for every tab and both UIs: the
     entry leaves the inbox, so the other pages drop the line at their next look (every `interval` seconds, and when this
-    page is built). Nothing in the form changes before a click. `use(path)`: async, adds the folder to the datasets
-    ticked on the Train tab and returns (ok, the text to show); on a refusal the entry stays, to be dismissed."""
+    page is built). Nothing in the form changes before a click. `use(path, mark_added)`: async, adds the folder to the
+    datasets ticked on the Train tab and returns (ok, the text to show); `mark_added()` is called as soon as the folder is
+    in the dataset list, so that an entry whose folder is in is never put back, whatever happens after. On a refusal
+    the entry stays, to be dismissed. The answer's notices run in the box, which stays: the clicked button's own slot is
+    gone once the 2-second refresh has redrawn the lines while the add still runs."""
     from rulztrainer import sendto as rz_sendto
 
     box = ui.column().classes("rz-page gap-2 w-full")
     shown = {"version": None}
+
+    def say(text: str, kind: str = "info", multi_line: bool = False) -> None:
+        try:
+            with box:
+                ui.notify(text, type=kind, multi_line=multi_line)
+        except RuntimeError:
+            pass  # (the page itself is gone: nobody to tell)
 
     def refresh() -> None:
         if SENDTO is None or shown["version"] == SENDTO.version:
@@ -14953,16 +14975,24 @@ def build_sent_folders(use, interval: float = 2.0):
             return
         entry = SENDTO.claim(entry_id)  # the first answer wins, whichever tab or UI it comes from
         if entry is None:
-            ui.notify(rz_sendto.ALREADY_ANSWERED, type="info")
+            say(rz_sendto.ALREADY_ANSWERED)
             refresh()
             return
+        in_list = {"yes": False}  # the folder is in the dataset list: then the entry never comes back
         try:
-            ok, text = await use(entry["path"])
+            ok, text = await use(entry["path"], lambda: in_list.update(yes=True))
+        except asyncio.CancelledError:  # the page went away during the add: the entry comes back, so the folder is not lost
+            if not in_list["yes"]:
+                SENDTO.restore(entry)
+            raise
         except Exception as e:  # noqa: BLE001  (the entry comes back, so the folder is not lost)
-            ok, text = False, f"The folder could not be added: {e}"
+            if in_list["yes"]:
+                ok, text = True, rz_sendto.in_list_text(entry["path"])
+            else:
+                ok, text = False, f"The folder could not be added: {e}"
         if not ok:
             SENDTO.restore(entry)
-        ui.notify(text, type="positive" if ok else "warning", multi_line=True)
+        say(text, "positive" if ok else "warning", multi_line=True)
         refresh()
 
     refresh()
@@ -21911,8 +21941,8 @@ def build_page(local: bool = True):
 
     sent_hooks: dict = {}  # "use": the Train tab's way to take in a folder another RulZ app sent (set when it is built)
     if SENDTO is not None and local:  # Send to: shown to a page on this PC only
-        async def use_sent_folder(path: str):
-            return await sent_hooks["use"](path)
+        async def use_sent_folder(path: str, mark_added):
+            return await sent_hooks["use"](path, mark_added)
 
         build_sent_folders(use_sent_folder)
 
@@ -22640,18 +22670,31 @@ def build_page(local: bool = True):
                                 w["datasets"].selected = [*w["datasets"].selected, rel]
                                 await refresh_datasets()
 
-                        async def use_sent_folder(path: str):
+                        async def use_sent_folder(path: str, mark_added=lambda: None):
                             """Use as dataset (Send to): the folder joins the list as Add a folder does, is ADDED to the
                             datasets ticked here (the others stay ticked, no other setting changes), and the Train tab
-                            comes up. A refusal (the datasets folder itself) is the app's own text."""
+                            comes up. A refusal (the datasets folder itself) is the app's own text. Once the folder is
+                            in the list (`mark_added` is told) it is a success whatever a later step does: when it could
+                            not be ticked the text says so, and the Train tab still comes up."""
                             ok, why, rel = await run.io_bound(add_picked_dataset_folder, path)
                             if not ok:
                                 return False, why
-                            if not any(_same_path(p, rel) for p in w["datasets"].selected):
-                                w["datasets"].selected = [*w["datasets"].selected, rel]
-                            await refresh_datasets()
-                            goto("Train")
-                            return True, SENDTO.added_text(rel)
+                            mark_added()
+                            try:
+                                if not any(_same_path(p, rel) for p in w["datasets"].selected):
+                                    w["datasets"].selected = [*w["datasets"].selected, rel]
+                                ticked = True
+                            except Exception:  # noqa: BLE001
+                                ticked = False
+                            try:
+                                await refresh_datasets()
+                            except Exception:  # noqa: BLE001  (Refresh list draws it again)
+                                pass
+                            try:
+                                goto("Train")
+                            except Exception:  # noqa: BLE001
+                                pass
+                            return True, SENDTO.added_text(rel) if ticked else SENDTO.in_list_text(rel)
 
                         sent_hooks["use"] = use_sent_folder
 

@@ -27,7 +27,13 @@ EXPECTED = [
     "files: a file that is not a LoRA is refused", "files: the refusals copied nothing and asked nothing", "files: copied",
     "files: asked the launcher once", "files: the request", "files: says so", "files: the same file again is fine",
     "files: a different file asks the replace question first", "files: Keep both sends the new name",
-    "files: no launcher, no button", "files: no launcher, says so", "no error was raised on the page",
+    "files: no launcher, no button", "files: no launcher, says so",
+    "click: the clicked file was copied, not the new pick", "click: the request names the clicked file",
+    "folder: the name is below the folder the copy used",
+    "slow add: the clicked button went with the refresh", "slow add: the answer is shown", "slow add: the inbox is empty",
+    "cancel before the add: the entry comes back", "cancel after the add: the entry does not come back",
+    "a later step fails: the entry does not come back", "a later step fails: says the folder is in the list",
+    "no error was raised on the page",
 ]
 
 

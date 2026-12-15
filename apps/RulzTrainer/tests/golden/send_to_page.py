@@ -125,9 +125,15 @@ async def main(out_path: Path) -> None:
         webui_local[0] = local
         rec.client = await rec.user.open("/")
         rec.form = [f for f in rec.forms[start:] if "model_preset" in f.w][0]
-        rec.user.notify = rec.notices
-        rec.ui.notify = rec.notices
+        rec.user.notify = strict_notify
+        rec.ui.notify = strict_notify
         await asyncio.sleep(0.8)
+
+    def strict_notify(message, **kwargs):
+        """ui.notify as the real one is: it needs the current slot's client, so a notice made from a slot whose element
+        was deleted raises here as it would for a person."""
+        webui.ui.context.client  # noqa: B018
+        rec.notices(message, **kwargs)
 
     webui_local = [True]
     t0 = time.monotonic()
@@ -230,7 +236,7 @@ async def main(out_path: Path) -> None:
         jf.job_dir = job
         jf.show = lambda *_: None  # (the Monitor's own poll would set the job folder back to none)
         jf.comfy_settings_path = lambda: settings
-        jf.job_family = lambda: "zimage"
+        jf.job_family = lambda *_: "zimage"
         picked = {"files": [lora]}
         jf.picked_files = lambda: picked["files"]
 
@@ -271,14 +277,15 @@ async def main(out_path: Path) -> None:
         said = await press()
         rep.check("files: a different file asks the replace question first", len(requests()) == 2, len(requests()))
         # (Keep both is the dialog's button: finish_copy with the callback sends the name the copy got)
-        async def after(target):
-            await jf.send_copied(lora, target)
+        async def after(target, folder):
+            await jf.send_copied(lora, target, folder)
 
         class Dlg:
             def close(self): pass
             def delete(self): pass
         target = comfy / lora.name
-        await jf.finish_copy(Dlg(), lora, target, "zimage", "both", after)
+        with rec.client:  # (the dialog's button runs in its page's slot)
+            await jf.finish_copy(Dlg(), lora, target, "zimage", "both", after, str(comfy))
         await asyncio.sleep(0.2)
         names = [r["lora"] for r in requests()]
         rep.check("files: Keep both sends the new name", len(names) == 3 and names[-1] != lora.name
@@ -292,6 +299,131 @@ async def main(out_path: Path) -> None:
         rep.check("files: no launcher, says so", bool(said) and "launcher" in said[-1][1] and len(requests()) == 3, said)
         rep.check("files: the launcher was never opened by the real start", started == [send / "launcher.lnk"] * 3 or
                   all(s == send / "launcher.lnk" for s in started), len(started))
+
+        # ---- 7. what the click named is what is checked, copied and sent
+        (send / "launcher.lnk").write_bytes(b"shortcut")
+        svc._available_at = float("-inf")
+        webui.JobFiles.show(jf, job)
+        first = save_lora(job / "job_000300.safetensors", LORA_KEYS, {"rulztrainer_version": "0.1.0"})
+        second = save_lora(job / "job_000400.safetensors", LORA_KEYS + ["diffusion_model.blocks.1.attn.to_q.lora_A.weight"],
+                           {"rulztrainer_version": "0.1.0"})
+        picked["files"] = [first]
+        before = len(requests())
+        own_problem = jf.studio_problem
+
+        def problem_then_other_pick(files, arch):
+            why = own_problem(files, arch)  # (the pick changes while the check ran)
+            picked["files"] = [second]
+            return why
+
+        jf.studio_problem = problem_then_other_pick
+        await press()
+        jf.studio_problem = own_problem
+        sent = requests()[before:]
+        rep.check("click: the clicked file was copied, not the new pick", (comfy / first.name).is_file()
+                  and not (comfy / second.name).exists())
+        rep.check("click: the request names the clicked file", len(sent) == 1 and sent[0]["lora"] == first.name
+                  and sent[0]["paths"] == [os.path.abspath(str(first))], sent)
+
+        # the ComfyUI folder is changed while the copy runs: the name is below the folder the copy used
+        third = save_lora(job / "job_000500.safetensors", LORA_KEYS, {"rulztrainer_version": "0.1.0"})
+        picked["files"] = [third]
+        elsewhere = tmp / "Other" / "loras"
+        elsewhere.mkdir(parents=True)
+        from rulztrainer import comfycopy
+
+        real_copy = comfycopy.copy_lora
+
+        def copy_then_change_folder(src, dst, *a, **k):
+            res = real_copy(src, dst, *a, **k)
+            settings.write_text(json.dumps({"comfy_loras": str(elsewhere), "comfy_subfolders": False}), encoding="utf-8")
+            return res
+
+        comfycopy.copy_lora = copy_then_change_folder
+        before = len(requests())
+        said = await press()
+        comfycopy.copy_lora = real_copy
+        settings.write_text(json.dumps({"comfy_loras": str(comfy), "comfy_subfolders": False}), encoding="utf-8")
+        sent = requests()[before:]
+        rep.check("folder: the name is below the folder the copy used", (comfy / third.name).is_file() and len(sent) == 1
+                  and sent[0]["lora"] == third.name, [sent, said])
+
+        # ---- 8. a slow add while the 2-second refresh redraws the lines: the answer is still shown, in the page that stays
+        slow_dir = tmp / "incoming" / "slow"
+        slow_dir.mkdir(parents=True)
+        real_add = webui.add_picked_dataset_folder
+
+        def slow_add(path, root=None):
+            time.sleep(3.0)
+            return real_add(path, root)
+
+        webui.add_picked_dataset_folder = slow_add
+        arrive(slow_dir)
+        await asyncio.sleep(2.4)
+        use = buttons("Use as dataset")
+        rec.notices.seen.clear()
+        await click(use[0])
+        await asyncio.sleep(2.6)  # (the refresh has redrawn the lines: the clicked button is gone while the add still runs)
+        import gc
+
+        gone = not buttons("Use as dataset")
+        gc.collect()
+        await asyncio.sleep(1.5)
+        webui.add_picked_dataset_folder = real_add
+        said = [t for _, t in rec.notices.seen]
+        rep.check("slow add: the clicked button went with the refresh", gone)
+        rep.check("slow add: the answer is shown", any("Your other datasets and settings are unchanged" in t for t in said), said)
+        rep.check("slow add: the inbox is empty", svc.entries(True) == [])
+
+        # ---- 9. the page goes away during the add, or a later step fails: an entry whose folder is not in comes back,
+        #         one whose folder is in does not
+        def holder_buttons(holder, text):
+            out = []
+            for e in rec.client.elements.values():
+                if type(e).__name__ == "Button" and e.text == text:
+                    up = e
+                    while up is not None and up is not holder:
+                        slot = up.parent_slot
+                        up = slot.parent if slot is not None else None
+                    if up is holder:
+                        out.append(e)
+            return out
+
+        async def answered_by(fake_use, folder_name):
+            path = tmp / "incoming" / folder_name
+            path.mkdir(parents=True, exist_ok=True)
+            arrive(path)
+            with rec.client:
+                with webui.ui.column() as holder:
+                    webui.build_sent_folders(fake_use, interval=0.2)
+            rec.notices.seen.clear()
+            await click(holder_buttons(holder, "Use as dataset")[0])
+            await asyncio.sleep(0.3)
+            held = [e["path"] for e in svc.entries(True)]
+            texts = [t for _, t in rec.notices.seen]
+            holder.delete()
+            for e in svc.entries(True):
+                svc.dismiss(e["id"])
+            return str(path), held, texts
+
+        async def cancelled_before(path, mark_added):
+            raise asyncio.CancelledError()
+
+        async def cancelled_after(path, mark_added):
+            mark_added()
+            raise asyncio.CancelledError()
+
+        async def failed_after(path, mark_added):
+            mark_added()
+            raise RuntimeError("the list could not be drawn")
+
+        path, held, texts = await answered_by(cancelled_before, "cancel_before")
+        rep.check("cancel before the add: the entry comes back", held == [path], held)
+        path, held, texts = await answered_by(cancelled_after, "cancel_after")
+        rep.check("cancel after the add: the entry does not come back", held == [], held)
+        path, held, texts = await answered_by(failed_after, "failed_after")
+        rep.check("a later step fails: the entry does not come back", held == [], held)
+        rep.check("a later step fails: says the folder is in the list", any("is in the dataset list" in t for t in texts), texts)
 
     rep.check("no error was raised on the page", not rec.errors and not rec.background, rec.errors + rec.background)
     out_path.write_text(json.dumps({"checks": rep.checks, "failures": rep.failures + rec.failures,
