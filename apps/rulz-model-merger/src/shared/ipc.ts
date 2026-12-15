@@ -8,7 +8,7 @@ import type {
   ServerLogEvent,
   ServerState
 } from './types'
-import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe } from './merge'
+import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe, MergeSourceKind } from './merge'
 import type {
   LoraMergeCheck,
   LoraMergeInspectRequest,
@@ -18,6 +18,7 @@ import type {
   LoraRankTableProgress,
   LoraRankTableRequest
 } from './loraMerge'
+import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
 import type { HistoryEntry } from './history'
 import type {
@@ -89,6 +90,16 @@ export interface IpcInvoke {
   'loraMerge:jobs': () => LoraMergeJob[]
   /** LoRA names in <models>/loras (relative, forward slashes), read from disk; works without a running server. */
   'loraMerge:list': () => string[]
+  /** Model names in <models>/checkpoints or <models>/diffusion_models (relative, forward slashes), read from disk;
+   *  works without a running server. */
+  'extract:models': (kind: MergeSourceKind) => string[]
+  /** Reads both models' headers and checks that a LoRA can be extracted. Never loads weights. */
+  'extract:inspect': (req: ExtractInspectRequest) => ExtractCheck
+  /** Starts an extract in WSL (CPU only). Rejects when the recipe is invalid, the check blocks, or one is running. */
+  'extract:start': (recipe: ExtractRecipe) => ExtractJob
+  'extract:cancel': (jobId: string) => ExtractJob
+  /** Extracts of this session, newest first. */
+  'extract:jobs': () => ExtractJob[]
   /** Reads and checks a template workflow (API-format JSON). With no path it opens a file dialog; null if cancelled. */
   'grid:loadTemplate': (path?: string) => GridTemplateInfo | null
   /** Starts a sample grid on the current server. Rejects when the request is invalid, the queue was not accepted, or a
@@ -114,7 +125,7 @@ export interface IpcInvoke {
   'history:list': () => HistoryEntry[]
   /** Removes a merge or LoRA merge entry from history.json (the saved file is not touched). For a grid use
    *  grid:delete. */
-  'history:remove': (kind: 'merge' | 'loraMerge' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
+  'history:remove': (kind: 'merge' | 'loraMerge' | 'extract' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
   /** Checks the engine in WSL (installs the bundled copy first when it is missing or out of date). */
   'quant:probe': () => QuantProbe
   /** Diffusion-model files in <models>/diffusion_models (relative, forward slashes), read from disk. */
@@ -211,6 +222,7 @@ export interface IpcEvents {
   'merge:job': MergeJob
   'loraMerge:job': LoraMergeJob
   'loraMerge:tableProgress': LoraRankTableProgress
+  'extract:job': ExtractJob
   'grid:job': GridJob
   /** A merge or LoRA merge reached a final status and was added to history.json (grids: use grid:job). */
   'history:changed': null

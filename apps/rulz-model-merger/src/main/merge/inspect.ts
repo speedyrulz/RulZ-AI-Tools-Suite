@@ -456,14 +456,14 @@ interface Source {
 const RAM_FACTOR_PLAIN = 1.2
 const RAM_FACTOR_QUANT = 1.5
 
-function formatName(info: ModelFileInfo): string {
+export function formatName(info: ModelFileInfo): string {
   return info.quantized ? (info.quantLabel ?? 'quantized') : 'unquantized'
 }
 
 const PACKED_DTYPES = new Set(['U8', 'U4', 'F4'])
 /** Quantization data next to a weight (weight_scale, weight_scale_2, input_scale, scale_weight, comfy_quant), not a
  *  layer that merely has "scale" in its name (upscale.weight, scale_shift_table). */
-const QUANT_META_KEY = /(^|\.)(weight_scale(_2)?|input_scale|scale_weight|comfy_quant)$/
+export const QUANT_META_KEY = /(^|\.)(weight_scale(_2)?|input_scale|scale_weight|comfy_quant)$/
 
 /** Shapes that legitimately differ between storage formats, only when the two files are stored differently (checkMerge
  *  allows mixed formats; the result is saved in A's format): quantization scales, and a packed 4-bit weight against a
@@ -479,7 +479,7 @@ function formatDependentShape(key: string, a: SafetensorsTensor, b: SafetensorsT
   return packed.shape[last] === wide.shape[last] || packed.shape[last] * 2 === wide.shape[last]
 }
 
-function comparePair(la: string, a: SafetensorsHeader, lb: string, b: SafetensorsHeader, problems: string[], mixed: boolean): void {
+export function comparePair(la: string, a: SafetensorsHeader, lb: string, b: SafetensorsHeader, problems: string[], mixed: boolean): void {
   const ka = comparableKeys(a)
   const kb = comparableKeys(b)
   const smaller = Math.min(ka.size, kb.size)

@@ -10,6 +10,7 @@ const job = (over: Record<string, unknown> = {}) => ({ id: 'j1', status: 'done',
 
 const merge = (over = {}): FinalEntry => ({ kind: 'merge', job: { ...job(), recipe: { outputName: 'my-merge' }, ...over } } as unknown as FinalEntry)
 const lora = (over = {}): FinalEntry => ({ kind: 'loraMerge', job: { ...job(), recipe: { outputName: 'merged-lora' }, ...over } } as unknown as FinalEntry)
+const extract = (over = {}): FinalEntry => ({ kind: 'extract', job: { ...job(), recipe: { outputName: 'extracted-lora' }, ...over } } as unknown as FinalEntry)
 const quant = (over = {}): FinalEntry => ({ kind: 'quantize', job: { ...job(), recipe: { outputName: 'flux-int8' }, ...over } } as unknown as FinalEntry)
 const measure = (target: string | undefined, over = {}): FinalEntry =>
   ({ kind: 'quantMeasure', job: { ...job(), request: { source: 'flux/model.safetensors', prompts: ['a secret prompt'], target }, ...over } } as unknown as FinalEntry)
@@ -29,6 +30,7 @@ describe('jobNoteFor', () => {
   it('titles with the output or recipe name, never a prompt or an error', () => {
     expect(jobNoteFor(merge())?.title).toBe('my-merge')
     expect(jobNoteFor(lora())?.title).toBe('merged-lora')
+    expect(jobNoteFor(extract())?.title).toBe('extracted-lora')
     expect(jobNoteFor(quant())?.title).toBe('flux-int8')
     expect(jobNoteFor(measure('local'))?.title).toBe('flux/model.safetensors')
     expect(jobNoteFor(verify())?.title).toBe('quantized/flux-int8.safetensors')
@@ -43,6 +45,7 @@ describe('jobNoteFor', () => {
     expect(jobNoteFor(measure('local'))?.where).toBe('pc')
     expect(jobNoteFor(measure(undefined))?.where).toBe('pc')
     expect(jobNoteFor(merge())?.where).toBe('pc')
+    expect(jobNoteFor(extract())?.where).toBe('pc')
     expect(jobNoteFor(quant())?.where).toBe('pc')
   })
 
