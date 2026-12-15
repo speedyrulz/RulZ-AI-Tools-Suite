@@ -227,9 +227,9 @@ describe('keys from the environment or the files on this PC', () => {
     })
   })
 
-  it("a fallback value must be trimmed printable ASCII of 1 to 4096 characters (the launcher's rule), else it is not set", () => {
+  it("a fallback value must be trimmed printable ASCII of 4 to 512 characters, else it is not set", () => {
     withHome((c) => {
-      const bad = ['two words that are long', `${FILE_TOKEN}\n${FILE_TOKEN}`, 'x'.repeat(4097), 'tok\u00e9n-0123456789', `tab\there-0123456789`]
+      const bad = ['two words that are long', `${FILE_TOKEN}\n${FILE_TOKEN}`, 'x'.repeat(513), 'abc', 'tok\u00e9n-0123456789', `tab\there-0123456789`]
       for (const value of bad) {
         hfFile(c, value)
         c.write('.config/vastai/vast_api_key', value)
@@ -240,12 +240,13 @@ describe('keys from the environment or the files on this PC', () => {
           expect(store.get(name)).toBeNull()
         }
       }
-      // 1 and 4096 characters pass (the app's own 16-character minimum is for saving only)
-      hfFile(c, 'a')
-      expect(c.make().get('HF_TOKEN')).toBe('a')
-      hfFile(c, 'b'.repeat(4096))
-      expect(c.make().get('HF_TOKEN')).toBe('b'.repeat(4096))
-      expect(c.make({ VAST_API_KEY: 'v' }).get('VAST_API_KEY')).toBe('v')
+      // 4 and 512 characters pass (the app's own 16-character minimum is for saving only); under 4 cannot be masked
+      hfFile(c, 'abcd')
+      expect(c.make().get('HF_TOKEN')).toBe('abcd')
+      hfFile(c, 'b'.repeat(512))
+      expect(c.make().get('HF_TOKEN')).toBe('b'.repeat(512))
+      expect(c.make({ VAST_API_KEY: 'vvvv' }).get('VAST_API_KEY')).toBe('vvvv')
+      expect(c.make({ VAST_API_KEY: 'vvv' }).get('VAST_API_KEY')).toBeNull()
     })
   })
 

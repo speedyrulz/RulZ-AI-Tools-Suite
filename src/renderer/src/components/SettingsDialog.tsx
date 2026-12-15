@@ -369,14 +369,22 @@ function KeysSection() {
   const [status, setStatus] = useState<KeysStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const read = (): Promise<void> =>
-    invoke('keys:status').then(
+  /** Counts the status reads: only the latest one's answer is shown (an older, slower one can't overwrite it). */
+  const reads = useRef(0)
+
+  const read = (): Promise<void> => {
+    const id = ++reads.current
+    return invoke('keys:status').then(
       (s) => {
+        if (id !== reads.current) return
         setStatus(s)
         setError(null)
       },
-      () => setError("The keys couldn't be read.")
+      () => {
+        if (id === reads.current) setError("The keys couldn't be read.")
+      }
     )
+  }
   useEffect(() => {
     void read()
   }, [])
@@ -446,6 +454,10 @@ function KeyField({
 
   // Only the saved file can be removed here: the old ~/.vast_api_key (named in the status line) is never deleted.
   const removable = status?.from === 'saved'
+  // The line without its "<title>: " start (the title and Set / Not set already stand there), and nothing for "not set".
+  const line = status?.line ?? ''
+  const short = line.startsWith(`${row.title}: `) ? line.slice(row.title.length + 2) : line
+  const detail = short === 'not set' ? '' : short
 
   return (
     <div>
@@ -462,7 +474,7 @@ function KeyField({
             )}
             <span>
               <span className={status.set ? 'text-ok' : 'text-faint'}>{status.set ? 'Set' : 'Not set'}</span>
-              <span className="text-faint"> · {status.line}</span>
+              {detail && <span className="text-faint"> · {detail}</span>}
             </span>
           </>
         )}

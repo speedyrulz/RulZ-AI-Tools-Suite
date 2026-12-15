@@ -199,16 +199,19 @@ export function vastJobBlocks(req: QuantMeasureRequest, ignoreMachines: number[]
 
 export type KeyValues = Partial<Record<QuantKeyName, string | null>>
 
-/** Environment of wsl.exe for a vast run: only the keys that are set, passed into WSL by WSLENV (/u). */
+/**
+ * Environment of wsl.exe for a vast run, passed into WSL by WSLENV (/u). All three names are always given: a key that is
+ * not set goes as an empty string. mqo's load_secrets reads os.environ first and its own .env file only for a name that is
+ * missing, so an empty value (WSL passes it through) keeps a token that this app does not know about, and the user did not
+ * confirm, from being picked up from that file and sent to the machine.
+ */
 export function rentalEnv(keys: KeyValues): WslOptions {
   const env: NodeJS.ProcessEnv = {}
   const wslenv: string[] = []
   for (const name of ['VAST_API_KEY', 'HF_TOKEN', 'CIVITAI_TOKEN'] as QuantKeyName[]) {
     const v = keys[name]
-    if (typeof v === 'string' && v !== '') {
-      env[name] = v
-      wslenv.push(`${name}/u`)
-    }
+    env[name] = typeof v === 'string' ? v : ''
+    wslenv.push(`${name}/u`)
   }
   return { env, wslenv }
 }

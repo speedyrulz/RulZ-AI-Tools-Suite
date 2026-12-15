@@ -16,9 +16,9 @@ export interface KeyStoreOptions {
   env?: Record<string, string | undefined>
 }
 
-/** What a key found in the environment or a file must be (the suite launcher's rule): trimmed, 1 to 4096 characters,
- *  printable ASCII without spaces. A saved key keeps the app's own, stricter rule (setMany). */
-const FALLBACK_FORMAT = /^[\x21-\x7e]{1,4096}$/
+/** What a key found in the environment or a file must be: trimmed printable ASCII without spaces, 4 to 512 characters (the
+ *  Trainer's cap; under 4 the masker cannot hide it, so it counts as not set). A saved key keeps the app's own rule (setMany). */
+const FALLBACK_FORMAT = /^[\x21-\x7e]{4,512}$/
 export function fallbackFormatOk(value: string): boolean {
   return FALLBACK_FORMAT.test(value)
 }

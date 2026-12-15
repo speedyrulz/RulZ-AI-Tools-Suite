@@ -421,10 +421,36 @@ describe('writing and removing files', () => {
       '.other.1234-deadbeef.tmp',
       'notes.txt'
     ]
-    for (const f of [...stale, ...kept]) await put(join(dir, f), SECRET2)
+    // (all old enough: this test is about the names; the next one about the age)
+    const old = new Date(Date.now() - 11 * 60 * 1000)
+    for (const f of [...stale, ...kept]) {
+      await put(join(dir, f), SECRET2)
+      await realFs.utimes(join(dir, f), old, old)
+    }
     expect((await stores().save('vast', SECRET)).ok).toBe(true)
     const left = (await readdir(dir)).sort()
     expect(left).toEqual([...kept, 'vast_api_key'].sort())
+  })
+
+  it('removes a leftover temporary file only when it is a plain file older than 10 minutes', async () => {
+    const dir = join(home, '.config', 'vastai')
+    const ago = (min: number): Date => new Date(Date.now() - min * 60 * 1000)
+    const old = join(dir, '.vast_api_key.1234-deadbeef.tmp')
+    const fresh = join(dir, '.vast_api_key.5678-0123abcd.tmp') // may be another program's save running now
+    const nine = join(dir, '.vast_api_key.42-89abcdef.tmp')
+    const folder = join(dir, '.vast_api_key.99-feedface.tmp') // a folder of that name is no temporary file
+    await put(old, SECRET2)
+    await put(fresh, SECRET2)
+    await put(nine, SECRET2)
+    await realFs.mkdir(folder)
+    await realFs.utimes(old, ago(11), ago(11))
+    await realFs.utimes(nine, ago(9), ago(9))
+    await realFs.utimes(folder, ago(60), ago(60))
+    expect((await stores().save('vast', SECRET)).ok).toBe(true)
+    expect(await missing(old)).toBe(true)
+    expect(await read(fresh)).toBe(SECRET2)
+    expect(await read(nine)).toBe(SECRET2)
+    expect((await realFs.lstat(folder)).isDirectory()).toBe(true)
   })
 
   it('leaves alone a temporary file it did not make (its own open failed)', async () => {

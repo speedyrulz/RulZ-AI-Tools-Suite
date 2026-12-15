@@ -217,7 +217,9 @@ async function unlinkRetrying(deps: Required<Pick<KeyStoreDeps, 'fs' | 'sleep'>>
 
 /**
  * Removes the temporary files an earlier save of this key file left when it was cut short (a crash, a power cut):
- * only names of exactly this module's (and keystores.write_secret's) form, `.<name>.<digits>-<8 hex>.tmp`. Never throws.
+ * only names of exactly this module's (and keystores.write_secret's) form, `.<name>.<digits>-<8 hex>.tmp`, and only
+ * plain files last changed more than STALE_TEMP_MS ago: a newer one may belong to a save running right now in another
+ * program (the Python apps name theirs the same way). Never throws.
  */
 async function removeStaleTemps(deps: Required<Pick<KeyStoreDeps, 'fs' | 'sleep'>>, dir: string, name: string): Promise<void> {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -228,8 +230,21 @@ async function removeStaleTemps(deps: Required<Pick<KeyStoreDeps, 'fs' | 'sleep'
   } catch {
     return
   }
-  for (const entry of entries) if (stale.test(entry)) await unlinkRetrying(deps, path.join(dir, entry))
+  for (const entry of entries) {
+    if (!stale.test(entry)) continue
+    const file = path.join(dir, entry)
+    try {
+      const st = await deps.fs.lstat(file)
+      if (!st.isFile() || Date.now() - st.mtimeMs <= STALE_TEMP_MS) continue
+    } catch {
+      continue
+    }
+    await unlinkRetrying(deps, file)
+  }
 }
+
+/** How old a leftover temporary file must be before a save removes it (10 minutes). */
+export const STALE_TEMP_MS = 10 * 60 * 1000
 
 /** Whether a key file holds anything but white space (the text is dropped at once). */
 async function hasText(fs: KeyFs, p: string): Promise<boolean> {

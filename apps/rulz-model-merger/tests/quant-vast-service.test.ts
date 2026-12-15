@@ -670,10 +670,9 @@ describe('source check before renting', () => {
     await g.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
     const on = checks(g)[0]
     expect(on.script).toContain('--tokens')
-    expect(on.opts?.env?.HF_TOKEN).toBe(HF_KEY)
-    expect(on.opts?.env).not.toHaveProperty('VAST_API_KEY')
-    expect(on.opts?.env).not.toHaveProperty('CIVITAI_TOKEN')
-    expect(on.opts?.wslenv).toEqual(['HF_TOKEN/u'])
+    // All three names go, so mqo's .env file cannot fill a gap; the vast.ai key and an unset token are empty.
+    expect(on.opts?.env).toEqual({ VAST_API_KEY: '', HF_TOKEN: HF_KEY, CIVITAI_TOKEN: '' })
+    expect(on.opts?.wslenv).toEqual(['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u'])
     expect(on.script).not.toContain(HF_KEY)
     expect(on.script).not.toContain(VAST_KEY)
   })
@@ -811,8 +810,9 @@ describe('startMeasure on vast.ai', () => {
     expect(p.script).toContain('.rulz-model-merger/ssh/id_ed25519')
     expect(p.script).toMatch(/echo "RULZ_PID=\$\$"[\s\S]*exec ssh-agent/)
     expect(p.script).not.toContain('systemd-run')
-    expect(p.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY, HF_TOKEN: HF_KEY })
-    expect(p.opts?.wslenv).toEqual(['VAST_API_KEY/u', 'HF_TOKEN/u'])
+    // A token that is not set is passed as an empty string, never left out (mqo would read it from its .env file).
+    expect(p.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY, HF_TOKEN: HF_KEY, CIVITAI_TOKEN: '' })
+    expect(p.opts?.wslenv).toEqual(['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u'])
     // Never detached: a detached wsl.exe delivered no output on Windows (2026-12-01 harness).
     expect(p.opts && 'detached' in p.opts).toBe(false)
     expect(everything(f)).not.toContain(VAST_KEY)
@@ -866,7 +866,7 @@ describe('startMeasure on vast.ai', () => {
     expect(check.script).toContain('vast._label(')
     expect(check.script).toContain(`dir=${RUNDIR}`)
     expect(check.script).not.toContain(VAST_KEY)
-    expect(check.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY })
+    expect(check.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY, HF_TOKEN: '', CIVITAI_TOKEN: '' })
   })
 
   it('marks a run whose destroy is not confirmed', async () => {
@@ -1545,6 +1545,67 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
     )
     const looked = f.runs.filter((r) => r.script.includes('check-sources'))
     expect(looked).toHaveLength(1)
-    expect(looked[0].opts?.env ?? {}).not.toHaveProperty('HF_TOKEN')
+    expect(looked[0].opts?.env?.HF_TOKEN).toBe('')
+  })
+})
+
+describe('one read of the vast.ai key for the SSH check and the rental', () => {
+  // A key store whose vast.ai key is a new value on every read: whatever is checked must be what is used.
+  function rotating(): { api: QuantKeysApi; reads: () => string[] } {
+    const seen: string[] = []
+    const next = (): string => {
+      const v = `vastkey-read-${seen.length + 1}-0123456789`
+      seen.push(v)
+      return v
+    }
+    const api: QuantKeysApi = {
+      status: (): QuantKeysStatus => ({
+        encryptionAvailable: true,
+        set: { VAST_API_KEY: true, HF_TOKEN: false, CIVITAI_TOKEN: false },
+        from: { VAST_API_KEY: 'app', HF_TOKEN: null, CIVITAI_TOKEN: null },
+        envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+        appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
+        sshKey: { exists: false, publicKey: null, fingerprint: null }
+      }),
+      get: (n) => (n === 'VAST_API_KEY' ? 'vastkey-from-get-0123456789' : null),
+      read: (n) => (n === 'VAST_API_KEY' ? { value: next(), from: 'app', envVar: null } : { value: null, from: null, envVar: null })
+    }
+    return { api, reads: () => seen }
+  }
+  const bearer = (f: Fake): string[] => f.http.map((h) => h.headers.Authorization ?? '')
+
+  it('the dry run checks the SSH key with the key it then uses, from a single read', async () => {
+    const r = rotating()
+    const f = setup({ keys: r.api })
+    await f.svc.vastDryRun(vreq())
+    expect(r.reads()).toHaveLength(1)
+    expect(bearer(f)).toEqual([`Bearer ${r.reads()[0]}`])
+    const dry = f.runs.find((x) => x.script.includes('--dry-run'))!
+    expect(dry.opts?.env?.VAST_API_KEY).toBe(r.reads()[0])
+  })
+
+  it('a rental runs the same SSH check with the key it rents with, from a single read', async () => {
+    const r = rotating()
+    const f = setup({ keys: r.api })
+    const p = await startRun(f, { confirmed: [] })
+    expect(r.reads()).toHaveLength(1)
+    expect(bearer(f)).toEqual([`Bearer ${r.reads()[0]}`])
+    expect(p.opts?.env?.VAST_API_KEY).toBe(r.reads()[0])
+    p.close(1)
+    await until(() => last(f).status !== 'running', 'end')
+  })
+
+  it('a rental is refused, and nothing is started, when the app SSH key is not on the account of that key', async () => {
+    const r = rotating()
+    const f = setup({ keys: r.api })
+    f.httpAnswer = () => ({ status: 200, text: '{"ssh_keys": []}' })
+    await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/not on your vast.ai account/)
+    expect(f.spawned).toHaveLength(0)
+    expect(f.written.some((w) => w.path.endsWith('/job.json'))).toBe(false)
+    // and when the app SSH key does not exist at all
+    const g = setup({ keys: rotating().api })
+    g.sshOut = ''
+    await expect(g.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/make the app SSH key first/)
+    expect(g.spawned).toHaveLength(0)
   })
 })

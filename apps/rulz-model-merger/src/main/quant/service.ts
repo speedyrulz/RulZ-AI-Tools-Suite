@@ -253,6 +253,8 @@ export interface QuantKeysApi {
   read(name: QuantKeyName): { value: string | null; from: QuantKeySource | null; envVar: string | null }
 }
 
+const NO_KEY_OR_SSH = 'Set the vast.ai API key and make the app SSH key first (Settings, Cloud keys).'
+
 /** Where each token that would go to a rented machine comes from (null = no such token). */
 export type TokenSources = Record<'HF_TOKEN' | 'CIVITAI_TOKEN', { from: QuantKeySource; envVar: string | null } | null>
 
@@ -1059,7 +1061,7 @@ export class QuantService extends EventEmitter {
    * Looks the sources up with `mqo check-sources` in WSL (anonymous unless `tokens`; then HF_TOKEN / CIVITAI_TOKEN go in
    * the environment only). Throws with an exit code only (no stderr) when WSL cannot answer.
    */
-  private async lookUpSources(s: OwnServerSettings, sources: string[], tokens: boolean): Promise<Map<string, SourceCheckEntry>> {
+  private async lookUpSources(s: OwnServerSettings, sources: string[], tokens: boolean): Promise<{ found: Map<string, SourceCheckEntry>; mask: (text: string) => string }> {
     const found = new Map<string, SourceCheckEntry>()
     const todo: string[] = []
     // The token values this lookup will use, read once: they are part of the cache keys, so a changed or removed key
@@ -1082,6 +1084,8 @@ export class QuantService extends EventEmitter {
       hf = usable('HF_TOKEN')
       civitai = usable('CIVITAI_TOKEN')
     }
+    // The masker of what this lookup is given: built from these very values, not from a second read of the keys.
+    const mask = makeMasker([hf, civitai])
     const who = tokens ? createHash('sha256').update(hf ?? '').update('\0').update(civitai ?? '').digest('hex').slice(0, 16) : 'anon'
     for (const src of new Set(sources)) {
       const hit = this.sourceFresh(`${src}\n${who}`)
@@ -1108,7 +1112,7 @@ export class QuantService extends EventEmitter {
       }
       for (const e of await flight) if (todo.includes(e.source)) found.set(e.source, e)
     }
-    return found
+    return { found, mask }
   }
 
   private async checkVast(
@@ -1276,14 +1280,19 @@ export class QuantService extends EventEmitter {
       for (const [name, src] of Object.entries(remoteExtras)) labelled.push({ label: name, source: src })
       const remote = labelled.filter((x) => typeof x.source === 'string' && (x.source.startsWith('hf:') || x.source.startsWith('civitai:')))
       if (remote.length) {
-        const mask = this.storedKeysMasker()
+        const stored = this.storedKeysMasker()
+        // Once the lookup has run, its own credentials are hidden too (the exact values it was given).
+        let lookupMask: (text: string) => string = (t) => t
+        const mask = (text: string): string => lookupMask(stored(text))
         const tokens = !!req.vast?.sendTokens
         const clean = (text: string): string => mask(text).replace(/\s+/g, ' ').trim()
         const one = (text: string): string => clean(text).slice(0, 300)
         // The whole message is masked, not just the detail: a stored key can sit in a path the user typed.
         const addClean: typeof add = (level, code, message) => add(level, code, clean(message))
         try {
-          const found = await this.lookUpSources(s, remote.map((x) => x.source), tokens)
+          const looked = await this.lookUpSources(s, remote.map((x) => x.source), tokens)
+          lookupMask = looked.mask
+          const found = looked.found
           for (const { label, source } of remote) {
             const e = found.get(source)
             if (!e) {
@@ -1338,6 +1347,28 @@ export class QuantService extends EventEmitter {
     return { ignored: ids(r.ignored), favorites: ids(r.favorites), error: r.error }
   }
 
+  /** Reads the keys once and checks the app SSH key against the vast.ai key just read; returns those keys. */
+  private async keysForRental(): Promise<Record<QuantKeyName, string | null>> {
+    let read: ReturnType<QuantService['rentalRead']> | null = null
+    try {
+      read = this.rentalRead()
+    } catch (e) {
+      if ((e as Error).message !== 'Set the vast.ai API key first.') throw e
+    }
+    if (!read) throw new Error(NO_KEY_OR_SSH)
+    await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string)
+    return read.keys
+  }
+
+  /** A rental that cannot log in over SSH only spends money: the app key must be on the account of this vast.ai key. */
+  private async assertSshKeyOnVast(vastKey: string): Promise<void> {
+    const appSsh = await this.sshKey(false)
+    if (!vastKey || !appSsh.exists || !appSsh.publicKey) throw new Error(NO_KEY_OR_SSH)
+    if (!(await vastHasSshKey(appSsh.publicKey, vastKey, this.d.http ?? defaultHttp))) {
+      throw new Error('The app SSH key is not on your vast.ai account yet, so a rented machine could not be reached. Add it in Settings, Cloud keys, then check the price again.')
+    }
+  }
+
   /** What `mqo run job.json --dry-run` would rent now. Rents nothing; the real start searches again (the cap binds). */
   async vastDryRun(raw: QuantMeasureRequest): Promise<QuantVastOffer> {
     if (!raw || typeof raw !== 'object' || raw.target !== 'vast') throw new Error('The dry run is for a measurement on vast.ai.')
@@ -1348,13 +1379,8 @@ export class QuantService extends EventEmitter {
     if (blocks.length) throw new Error(blocks.map((i) => i.message).join(' '))
     if (!prep) throw new Error('The measurement cannot be planned.')
     // A rental that cannot log in over SSH only spends money: the app key must be on the vast.ai account first.
-    const vastKey = this.keysApi().get('VAST_API_KEY')
-    const appSsh = await this.sshKey(false)
-    if (!vastKey || !appSsh.exists || !appSsh.publicKey) throw new Error('Set the vast.ai API key and make the app SSH key first (Settings, Cloud keys).')
-    if (!(await vastHasSshKey(appSsh.publicKey, vastKey, this.d.http ?? defaultHttp))) {
-      throw new Error('The app SSH key is not on your vast.ai account yet, so a rented machine could not be reached. Add it in Settings, Cloud keys, then check the price again.')
-    }
-    const keys = this.rentalKeys()
+    // One read of the keys serves the SSH check and the run below: the key that was checked is the key that is used.
+    const keys = await this.keysForRental()
     const mask = makeMasker(Object.values(keys))
     const s = structuredClone(this.d.settings())
     const { dir: installDir } = await this.ensureInstalled(s.distro)
@@ -1629,6 +1655,8 @@ export class QuantService extends EventEmitter {
         }
         const read = this.rentalRead()
         keys = read.keys
+        // The same SSH check as the dry run, with this very vast.ai key, before anything is rented.
+        await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string)
         // The tokens that go to the machine are the ones read just now, not the ones the check saw: one that appeared (or
         // came from another source) since then needs its own confirm.
         if (req.vast?.sendTokens) {
