@@ -8,6 +8,8 @@ interface Fake {
   settle(id: string, error?: Error): void
   hold: Set<string>
   windowUp: boolean
+  /** The sends that are open, in order: end one, let it fail, or report a problem. */
+  sends: Array<{ end: () => void; fail: () => void; refuse: (id: string) => void }>
 }
 
 /** Fake launcher: records every call. Starts settle at once unless held; ids starting with "bad" are refused. */
@@ -18,6 +20,7 @@ function fake(): Fake {
     calls,
     hold: new Set(),
     windowUp: false,
+    sends: [],
     settle(id, error) {
       const w = waiting.get(id)
       waiting.delete(id)
@@ -30,6 +33,12 @@ function fake(): Fake {
         if (f.hold.has(id)) return new Promise((resolve, reject) => waiting.set(id, { resolve, reject }))
         if (id.startsWith('bad')) return Promise.reject(new Error(`${id} refused`))
         return Promise.resolve()
+      },
+      send: (refuse) => {
+        calls.push('send')
+        return new Promise((resolve, reject) => {
+          f.sends.push({ end: resolve, fail: () => reject(new Error('no folder')), refuse: (id) => refuse({ appId: id, message: 'why' }) })
+        })
       },
       openWindow: () => {
         calls.push('openWindow')
@@ -460,5 +469,162 @@ describe('starts from the tray and the quick box with the window up', () => {
     r.start(f.deps, null)
     expect(f.calls).toEqual(['openWindow'])
     expect(r.state).toBe('window')
+  })
+})
+
+describe('a send (--rulz-send)', () => {
+  const SEND = { send: true } as const
+  /** A launcher in this mode, its window's page loaded. */
+  function at(mode: 'headless' | 'resident' | 'window'): { f: Fake; r: LaunchRequests } {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, mode === 'headless' ? SEND : null, mode === 'resident')
+    if (mode === 'window') r.takePending()
+    f.calls.length = 0
+    return { f, r }
+  }
+
+  it('is held until the launcher is ready', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.request(SEND)
+    await tick()
+    expect(f.calls).toEqual([])
+    r.start(f.deps, null)
+    await tick()
+    expect(f.calls).toEqual(['openWindow', 'send'])
+  })
+
+  it('that started the launcher opens no window, waits without a limit and then quits', async () => {
+    const { f, r } = at('headless')
+    await tick()
+    expect(f.calls).toEqual(['send'])
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 100)
+    expect(f.calls).toEqual(['send'])
+    f.sends[0].end()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS - 1)
+    expect(f.calls).toEqual(['send'])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.calls).toEqual(['send', 'quit'])
+    expect(r.state).toBe('quitting')
+    r.request(SEND)
+    await tick()
+    expect(f.calls).toEqual(['send', 'quit'])
+  })
+
+  it('that has a problem opens the window on the page, and the launcher stays', async () => {
+    const { f, r } = at('headless')
+    await tick()
+    f.sends[0].refuse('app-a')
+    f.sends[0].end()
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS)
+    expect(f.calls).toEqual(['send', 'openWindow'])
+    expect(r.takePending()).toEqual([{ appId: 'app-a', message: 'why' }])
+    expect(r.state).toBe('window')
+  })
+
+  it('that cannot be read opens the window of a windowless launcher only', async () => {
+    const { f } = at('headless')
+    await tick()
+    f.sends[0].fail()
+    await tick()
+    expect(f.calls).toEqual(['send', 'openWindow'])
+    const t = at('resident')
+    t.r.request(SEND)
+    await tick()
+    t.f.sends[0].fail()
+    await tick()
+    expect(t.f.calls).toEqual(['send'])
+  })
+
+  it('overlaps with app starts and other sends: the quit comes after the last one', async () => {
+    const { f, r } = at('headless')
+    f.hold.add('app-a')
+    r.request('app-a')
+    r.request(SEND)
+    await tick()
+    expect([...f.calls].sort()).toEqual(['launch app-a', 'send', 'send'])
+    f.calls.length = 0
+    f.sends[0].end()
+    f.settle('app-a')
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 3)
+    expect(f.calls).toEqual([])
+    f.sends[1].end()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS - 1)
+    // One more, just before the quit.
+    r.request(SEND)
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS)
+    expect(f.calls).toEqual(['send'])
+    f.sends[2].end()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS)
+    expect(f.calls).toEqual(['send', 'quit'])
+  })
+
+  it('holds the 10 s limit of an app start off while it is open; a start that still hangs then opens the window', async () => {
+    const { f, r } = at('headless')
+    f.hold.add('app-a')
+    f.hold.add('app-b')
+    r.request('app-a')
+    r.request('app-b')
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 2)
+    expect(f.calls).not.toContain('openWindow')
+    f.settle('app-a')
+    f.sends[0].end()
+    await tick()
+    expect(f.calls).toContain('openWindow')
+    expect(r.state).toBe('window')
+  })
+
+  it('quits as usual when a start that passed its limit meanwhile has settled', async () => {
+    const { f, r } = at('headless')
+    f.hold.add('app-a')
+    r.request('app-a')
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 2)
+    f.settle('app-a')
+    await tick()
+    f.sends[0].end()
+    await vi.advanceTimersByTimeAsync(HEADLESS_QUIT_DELAY_MS)
+    expect(f.calls).not.toContain('openWindow')
+    expect(f.calls.at(-1)).toBe('quit')
+  })
+
+  it('leaves the window alone after a plain open during the question, and the launcher stays', async () => {
+    const { f, r } = at('headless')
+    await tick()
+    r.request(null)
+    expect(f.calls).toEqual(['send', 'openWindow'])
+    f.sends[0].end()
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS)
+    expect(f.calls).toEqual(['send', 'openWindow'])
+    expect(r.state).toBe('window')
+  })
+
+  it('in the tray or with a window leaves the window as it is, and brings it up for a problem', async () => {
+    const t = at('resident')
+    t.r.request(SEND)
+    await tick()
+    expect(t.f.calls).toEqual(['send'])
+    t.f.sends[0].refuse('app-a')
+    expect(t.f.calls).toEqual(['send', 'openWindow'])
+    expect(t.r.takePending()).toEqual([{ appId: 'app-a', message: 'why' }])
+
+    const w = at('window')
+    w.r.request(SEND)
+    await tick()
+    w.f.sends[0].refuse('app-a')
+    w.f.sends[0].end()
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS)
+    expect(w.f.calls).toEqual(['send', 'showWindow', 'sendOpenApp app-a: why'])
+  })
+
+  it('is dropped once the quit went through, and while the window is gone', async () => {
+    const w = at('window')
+    w.f.windowUp = false
+    w.r.request(SEND)
+    w.f.windowUp = true
+    w.r.markQuitting()
+    w.r.request(SEND)
+    await tick()
+    expect(w.f.calls).toEqual([])
   })
 })

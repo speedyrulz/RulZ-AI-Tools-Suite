@@ -293,6 +293,24 @@ const trayProc = (pid: number, id: string, port: number | null, created = 't0'):
   proc(pid, 99, id, 'pythonw.exe', `pythonw.exe rulz_tray.py --name x ${port ? `--port ${port}` : ''} -- python.exe webui.py`, false, created)
 const grid = (pid = 10, window = true, created = 't0'): ProcInfo => proc(pid, 99, WIN, 'RulZ Image Grid.exe', 'grid', window, created)
 
+describe('whether one app runs now (runsNow, for Send to)', () => {
+  it('looks at its folder itself, and says so when the programs cannot be listed', async () => {
+    const m = await manager()
+    expect(await m.runsNow(CAP)).toBe(false)
+    pcs = [proc(7, 99, CAP, '.venv\\Scripts\\pythonw.exe')]
+    expect(await m.runsNow(CAP)).toBe(true)
+    expect(await m.runsNow(WIN)).toBe(false)
+    pcs = []
+    expect(await m.runsNow(CAP)).toBe(false)
+    readable = false
+    expect(await m.runsNow(CAP)).toBeNull()
+    expect(await m.runsNow('image-preparer')).toBe(false)
+    // Nothing of it is kept for the window: that has looks of its own.
+    expect(sent).toEqual([])
+    expect(view(m, CAP).running).toBe(false)
+  })
+})
+
 describe('the look at running apps', () => {
   it('finds apps started by anyone with ONE listing for all apps', async () => {
     const m = await manager()

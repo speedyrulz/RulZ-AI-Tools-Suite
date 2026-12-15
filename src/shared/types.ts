@@ -67,6 +67,9 @@ export interface WorksWith {
   needed?: boolean
 }
 
+/** What "Send to" hands from one app to another (docs/send-to-contract.md). */
+export type SendKind = 'folder' | 'pictures' | 'lora'
+
 export interface CatalogApp {
   id: string
   name: string
@@ -110,6 +113,11 @@ export interface CatalogApp {
   needsTorch?: boolean
   /** Works for a long time on one job (training, a render, a transfer): a forced stop can lose the current step. */
   longJob?: boolean
+  /**
+   * Other apps can send something to this one. `file` (relative to the install folder) is there in the versions that can
+   * receive, and lists the kinds that version takes; `kinds` is what the suite sends it.
+   */
+  receives?: { file: string; kinds: SendKind[] }
 }
 
 // ---------- Runtime state ----------

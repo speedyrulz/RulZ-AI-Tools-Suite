@@ -421,7 +421,10 @@
       <span id="shownCount" class="hint"></span>
       <a id="zipBtn" class="btn primary" href="#">Download shown as zip</a>
       <button id="exportBtnOpen" type="button" class="hidden">Export as training dataset</button>
+      <button id="sendBtn" type="button" class="hidden"
+              title="Opens every kept picture of this search in RulZ Image Preparer (the confidence slider does not change what is sent). Nothing is moved or copied.">Send to Image Preparer</button>
     </div>
+    <div id="sendNote" class="folder hint hidden" role="status"></div>
     <div id="folder" class="folder hint"></div>
     <div id="patternsNote" class="folder hint"></div>
     <div id="grid" class="grid"></div>
@@ -683,6 +686,9 @@
       if (h.server === "up") engineDown(false);
       else engineDown(true, "The model isn't running.",
                       paused ? "Your search is paused. Start the model, then press Resume:" : "Start it, then try again:");
+      // Send to: the server says so only for a page on this PC while the suite launcher is there
+      const ready = h.send_to_preparer === true;
+      if (ready !== sendReady) { sendReady = ready; setTimeout(updateTabs, 0); }
     } catch {
       engineDown(true, "Can't reach the app server.", "Is the app still running?");
     }
@@ -1253,6 +1259,7 @@
   // The grid shows either the current search (live) or a past one from the history list. With several
   // descriptions, chips choose one (chip = its tag id) or "All" (chip = null).
   let view = { live: true, base: null, count: 0, shown: 0, tags: [], mode: "any", chip: null };
+  let sendReady = false;  // Send to: this page is on this PC and the suite launcher is there (/api/health says so)
 
   // A search's descriptions as [{id, prompt, threshold}], from run options or a past run's matches.json
   // (one from "tag"/"threshold" for runs made before 1.11.0).
@@ -1354,6 +1361,7 @@
     const shownList = list.filter(visible);
     view = { ...v, count: shownList.length, shown: 0, tags, mode, chip: null };
     review = null;  // another search: its review is read again when the tab is opened
+    sendSay("");  // what was said about sending another search's pictures
     selectTab("matches", false);
     $("patternsNote").textContent = note || "";
     $("resultsTitle").textContent = title;
@@ -1504,6 +1512,7 @@
     const on = reviewable();
     show($("resultsTabs"), on);
     show($("exportBtnOpen"), on && view.shown > 0);
+    show($("sendBtn"), on && sendReady && view.count > 0);
     if (!on && tab === "review") selectTab("matches");
   }
   function selectTab(t, load = true) {
@@ -2132,6 +2141,29 @@
     } catch (e) {
       $("exMessage").textContent = e.message;
       $("exCancel").disabled = false;
+    }
+  });
+
+  // ---- send to Image Preparer -----------------------------------------------------------------
+  // The server picks the pictures (every kept one of the search named here) and asks the suite launcher, which asks
+  // you before anything opens. A search that did not finish is allowed, and the answer says so.
+  function sendSay(text) { $("sendNote").textContent = text; show($("sendNote"), !!text); }
+  $("sendBtn").addEventListener("click", async () => {
+    const name = view.name;
+    if (!name) return;
+    $("sendBtn").disabled = true;
+    sendSay("Asking the launcher…");
+    try {
+      const r = await api(`/api/history/${encodeURIComponent(name)}/send-to-preparer`, { method: "POST" });
+      if (name !== view.name) return;  // another search is shown now
+      let text = `Asked the launcher to open ${r.sent} picture${r.sent === 1 ? "" : "s"} in RulZ Image Preparer.`;
+      if (r.incomplete) text += ` This search was ${{ cancelled: "cancelled", failed: "stopped by an error" }[r.status] || "interrupted"}, so the list is incomplete.`;
+      if (r.skipped) text += ` ${r.skipped} kept picture${r.skipped === 1 ? " is" : "s are"} not in the list: the file${r.skipped === 1 ? " is" : "s are"} gone or cannot be sent.`;
+      sendSay(text);
+    } catch (e) {
+      sendSay(`Couldn't send: ${e.message}`);
+    } finally {
+      $("sendBtn").disabled = false;
     }
   });
 
