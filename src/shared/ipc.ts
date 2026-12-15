@@ -3,6 +3,7 @@ import type { JobNewsState, TestNoticeAnswer } from './jobNews'
 import type { OpenAppRequest } from './launchRequest'
 import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } from './maintenance'
 import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
+import type { BackupAnswer, PreviewAnswer, RestoreChoice, RestorePreview, RestoreResult, UndoResult, UndoView } from './settingsBackup'
 import type {
   AppView,
   InstallOptions,
@@ -182,6 +183,19 @@ export interface IpcInvoke {
   'maintenance:cleanup': (confirmId: string, itemIds: string[]) => CleanupResult
   /** Opens a kept ".rulz-old" folder in Explorer. Only those folders. */
   'maintenance:openFolder': (path: string) => void
+
+  /** Asks where to save, then writes the settings of the installed apps to one file (never a key). Never throws: a failure is in the answer. */
+  'settingsBackup:save': () => BackupAnswer
+  /** Asks for a backup file, reads and checks it, and says what a restore would do, with a single-use confirm id. Never throws. */
+  'settingsBackup:open': () => PreviewAnswer
+  /** Restores the ticked apps of that file (once, within 10 minutes). Never throws: what went wrong is in the result. */
+  'settingsBackup:restore': (confirmId: string, choices: RestoreChoice[]) => RestoreResult
+  /** The last restore that can still be undone, or null. */
+  'settingsBackup:undoView': () => UndoView | null
+  /** Puts the last restore back, app by app; a setting changed since is kept. `closedByOwner`: apps the launcher can't tell about that the owner closed. */
+  'settingsBackup:undo': (confirmId: string, closedByOwner: string[]) => UndoResult
+  /** Looks again at which apps run, for the same confirm id. Null when the confirm id is old. */
+  'settingsBackup:check': (confirmId: string) => RestorePreview | null
 
   /** The instances on the vast.ai account as last read; asks vast.ai nothing. */
   'rentals:state': () => RentalsState
