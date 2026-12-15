@@ -1,5 +1,6 @@
 // Single source of truth for IPC channels between the renderer and the main process.
 import type { OpenAppRequest } from './launchRequest'
+import type { CheckRow, CleanupItem, CleanupResult, DiskProgress, DiskReport } from './maintenance'
 import type {
   AppView,
   InstallOptions,
@@ -132,6 +133,20 @@ export interface IpcInvoke {
   'quick:resize': (height: number) => void
   /** Why the saved quick-launch shortcut is not working (registering it failed at start-up), or null. */
   'quick:status': () => { error: string | null }
+
+  /** Maintenance page: checks every installed app (each row also comes as 'maintenance:row' when it is ready). Asking again while it runs shares that run. */
+  'maintenance:check': () => CheckRow[]
+  /** The plain-text report of those rows for the clipboard, with the home folder written as %USERPROFILE%. */
+  'maintenance:report': (rows: CheckRow[]) => string
+  /** The sizes measured last time, or null when they never were. */
+  'maintenance:diskCached': () => DiskReport | null
+  /** Measures the installs and the shared caches (progress comes as 'maintenance:diskProgress'). Null when cancelled. */
+  'maintenance:diskMeasure': () => DiskReport | null
+  'maintenance:diskCancel': () => void
+  /** The folders Clean up would move to the Recycle Bin now, each with its size. */
+  'maintenance:cleanupList': () => CleanupItem[]
+  /** Moves those folders to the Recycle Bin, each after a new look at the rule and at the folder itself. */
+  'maintenance:cleanup': (paths: string[]) => CleanupResult
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
@@ -145,6 +160,10 @@ export interface IpcEvents {
   'launcher:openApp': OpenAppRequest
   /** The quick-launch box is being shown: start again from an empty search (sent to the box only). */
   'quick:shown': { theme: ThemeName }
+  /** One app's row of the running health check. */
+  'maintenance:row': CheckRow
+  /** The running disk measurement: entries counted so far and what is being counted. */
+  'maintenance:diskProgress': DiskProgress
 }
 
 export type InvokeChannel = keyof IpcInvoke

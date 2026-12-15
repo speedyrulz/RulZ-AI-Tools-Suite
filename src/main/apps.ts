@@ -1912,6 +1912,11 @@ export class AppManager {
     }
   }
 
+  /** True while this app is being installed, updated, repaired or removed, or about to be (the Maintenance page's Clean up waits for it). */
+  isBusy(appId: string): boolean {
+    return this.busy(appId)
+  }
+
   /** True while any app is being installed, updated or removed, or about to be. */
   hasActiveJobs(): boolean {
     return this.jobs.size > 0 || this.preparing.size > 0

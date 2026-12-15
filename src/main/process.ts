@@ -487,26 +487,41 @@ export function nvidiaStatus(): Promise<GpuStatus> {
 
 let nvidiaRead: Promise<GpuStatus> | null = null
 
-function readNvidia(): Promise<GpuStatus> {
-  const args = ['--query-gpu=index,name,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits']
-  const run = (file: string): Promise<{ out: string; err: string; missing: boolean; ok: boolean }> =>
+interface NvidiaRun {
+  out: string
+  err: string
+  missing: boolean
+  ok: boolean
+}
+
+/** Runs nvidia-smi with these arguments: from PATH, else from the driver's own folder (where older drivers keep it). */
+async function runNvidia(args: string[]): Promise<NvidiaRun> {
+  const run = (file: string): Promise<NvidiaRun> =>
     new Promise((resolve) => {
       execFile(file, args, { timeout: 3000, windowsHide: true }, (e, stdout, stderr) => {
         const code = (e as (Error & { code?: unknown }) | null)?.code
         resolve({ out: String(stdout), err: String(stderr || (e ? e.message : '')), missing: code === 'ENOENT', ok: !e })
       })
     })
-  return (async () => {
-    let r = await run('nvidia-smi')
-    if (r.missing) {
-      // Not on PATH: the driver's own folder, where older drivers keep it.
-      const fallback = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')
-      if (existsSync(fallback)) r = await run(fallback)
-    }
-    if (r.ok) {
-      const gpus = parseNvidiaCsv(r.out)
-      return gpus.length ? { gpus, error: null } : { gpus: [], error: 'No NVIDIA GPU found' }
-    }
-    return { gpus: [], error: gpuErrorText(r.missing, r.err) }
-  })()
+  let r = await run('nvidia-smi')
+  if (r.missing) {
+    const fallback = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')
+    if (existsSync(fallback)) r = await run(fallback)
+  }
+  return r
+}
+
+/** The plain `nvidia-smi` text, whose header names the driver's CUDA version; null when there is no working nvidia-smi. */
+export async function nvidiaSmiText(): Promise<string | null> {
+  const r = await runNvidia([])
+  return r.ok ? r.out : null
+}
+
+async function readNvidia(): Promise<GpuStatus> {
+  const r = await runNvidia(['--query-gpu=index,name,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'])
+  if (r.ok) {
+    const gpus = parseNvidiaCsv(r.out)
+    return gpus.length ? { gpus, error: null } : { gpus: [], error: 'No NVIDIA GPU found' }
+  }
+  return { gpus: [], error: gpuErrorText(r.missing, r.err) }
 }
