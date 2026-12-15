@@ -45,7 +45,7 @@ GLYPH = dict(
 )
 
 
-GLYPH.update(undo=chr(0xE7A7), chevron_down=chr(0xE70D))
+GLYPH.update(undo=chr(0xE7A7), chevron_down=chr(0xE70D), place=chr(0xE707))  # place: the map pin
 
 
 @lru_cache(maxsize=1)

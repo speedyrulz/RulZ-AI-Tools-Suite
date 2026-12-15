@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDi
                                QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from .. import config, rulz_sendto, search
+from .. import places as place_data
 from ..ai import settings as ai_settings
 from ..ai.jobs import AIController, Job
 from ..db import Database
@@ -20,11 +21,13 @@ from ..faces import FaceEngine
 from . import common, dialogs, theme
 from .ai_panel import AIJobDialog
 from .albums_page import AlbumsPage
+from .bgquery import BackgroundQuery
 from .common import plural
 from .duplicates_page import DuplicatesPage
 from .library_page import LibraryPage
 from .people_page import PeoplePage
 from .photos_page import PhotosPage
+from .places_page import PlacesPage
 from .thumbs import ThumbLoader
 from .toast import Toast, past_tense
 from .viewer import ViewerPage
@@ -42,7 +45,7 @@ class _SendBridge(QObject):
 
 
 class MainWindow(QMainWindow):
-    PHOTOS, PEOPLE, ALBUMS, LIBRARY, DUPLICATES = range(5)
+    PHOTOS, PEOPLE, ALBUMS, PLACES, LIBRARY, DUPLICATES = range(6)
 
     def __init__(self):
         super().__init__()
@@ -70,6 +73,9 @@ class MainWindow(QMainWindow):
         self._closed = False  # the window was closed: what a look at files finds is dropped
         self._send_bridge = _SendBridge()
         self._send_bridge.checked.connect(self._send_checked)
+        self.place_names: list[str] = []  # the places the library has photos from, for the search box's list
+        self._place_stop = threading.Event()  # ends the background work that fills the places cache
+        self._place_query = BackgroundQuery(self, lambda: self.db.path)
 
         self.root = QStackedWidget()
         self.setCentralWidget(self.root)
@@ -83,10 +89,11 @@ class MainWindow(QMainWindow):
         self.photos = PhotosPage(self)
         self.people = PeoplePage(self)
         self.albums = AlbumsPage(self)
+        self.places = PlacesPage(self)
         self.library = LibraryPage(self)
         self.duplicates = DuplicatesPage(self)
         # In the order of the sidebar buttons; Duplicates has none: it opens from Library.
-        self.all_pages = (self.photos, self.people, self.albums, self.library, self.duplicates)
+        self.all_pages = (self.photos, self.people, self.albums, self.places, self.library, self.duplicates)
         for p in self.all_pages:
             self.pages.addWidget(p)
         shell_lay.addWidget(self.pages, 1)
@@ -119,7 +126,8 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+1"), self, lambda: self.navigate(self.PHOTOS))
         QShortcut(QKeySequence("Ctrl+2"), self, lambda: self.navigate(self.PEOPLE))
         QShortcut(QKeySequence("Ctrl+3"), self, lambda: self.navigate(self.ALBUMS))
-        QShortcut(QKeySequence("Ctrl+4"), self, lambda: self.navigate(self.LIBRARY))
+        QShortcut(QKeySequence("Ctrl+4"), self, lambda: self.navigate(self.PLACES))
+        QShortcut(QKeySequence("Ctrl+5"), self, lambda: self.navigate(self.LIBRARY))
         QShortcut(QKeySequence("F5"), self, self.scanner.scan)
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, lambda: self.set_theme(not theme.is_dark()))
         # This window only (not a dialog that is part of an edit), and not while a text field has the focus: it
@@ -141,6 +149,7 @@ class MainWindow(QMainWindow):
         else:
             self.navigate(self.LIBRARY)
         self.pages.currentWidget().setFocus()  # start on the content, not on a sidebar button
+        QTimer.singleShot(0, self._warm_places)  # after the window is up: the places of the photos, ready for a search
 
     # ---- sidebar -----------------------------------------------------------
     def _build_sidebar(self) -> QWidget:
@@ -163,7 +172,7 @@ class MainWindow(QMainWindow):
         self.nav = QButtonGroup(self)
         self.nav_buttons = []
         for i, (text, glyph) in enumerate((("Photos", "photos"), ("People", "people"), ("Albums", "album"),
-                                       ("Library", "library"))):
+                                       ("Places", "place"), ("Library", "library"))):
             btn = QPushButton(f"  {text}")
             btn.setObjectName("NavButton")
             btn.setFocusPolicy(Qt.TabFocus)  # a click doesn't ring it; Tab still reaches it
@@ -455,6 +464,8 @@ class MainWindow(QMainWindow):
             self.people.back()  # clicking People again returns to the overview
         if refresh and index == self.ALBUMS and self.pages.currentWidget() is self.albums:
             self.albums.back()
+        if refresh and index == self.PLACES and self.pages.currentWidget() is self.places:
+            self.places.back()
         self.pages.setCurrentWidget(page)
         if refresh and (page.dirty or index == self.LIBRARY):
             page.refresh()
@@ -480,6 +491,28 @@ class MainWindow(QMainWindow):
     def open_album(self, album_id: int):
         self.navigate(self.ALBUMS, refresh=False)
         self.albums.open_album(album_id)
+
+    def open_place(self, place: place_data.Place):
+        """Open the Places page at one place (a tile, the viewer's place line)."""
+        self.navigate(self.PLACES, refresh=False)
+        self.places.open_place(place)
+
+    def _warm_places(self):
+        """Work out where the photos were taken on a pool thread, so that a search finds the places ready, and
+        make the list of place names for the search box. Started when the window opens and after a scan."""
+        if self._closing or self._closed:
+            return
+        self._place_stop.set()  # work for an older state of the library is not needed any more
+        stop = self._place_stop = threading.Event()
+        self._place_query.start(lambda db: place_data.warm(db, stop.is_set), self._places_warm)
+
+    def _places_warm(self, names):
+        if names is None:
+            return
+        self.place_names = names
+        self.photos.update_names()
+        if self.root.currentWidget() is self.viewer:
+            self.viewer.refresh_place()  # the photo open now can show its place
 
     def show_search(self, text: str):
         """Open the timeline on this search: one refresh, not one for the old search and one for the new."""
@@ -950,12 +983,16 @@ class MainWindow(QMainWindow):
         self.side_progress.hide()
         self.job_cancel_btn.hide()
         self._schedule_refresh()
+        self._warm_places()  # the scan read the positions of new photos
 
     def closeEvent(self, e):
         self.library.flush_settings()
         # Stop AI work and the llama-server RulZ started (its threads end with the app; nothing to wait for).
         self.ai.shutdown()
         self.duplicates.stop_finding()  # the app waits for its pool threads when it ends
+        self._place_stop.set()
+        self._place_query.cancel()
+        self.places.stop()
         if self.scanner.running:
             # Destroying a running QThread crashes, and cutting a scan off mid-write helps no one: ask it to
             # stop and close once it has (usually within a second or two).

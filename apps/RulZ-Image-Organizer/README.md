@@ -53,6 +53,9 @@ photos only to the AI server you choose, and asks before sending any to another 
   | `favourites` | photos you marked with the heart (a comma-separated term of its own) |
   | `album:Wedding`, `album:"Grandma's 90th"` | the photos in that album (use quotes when the name has more than one word) |
   | `Mom, album:Wedding, favourites` | Mom, in the Wedding album, and a favourite |
+  | `Paris`, `France`, `Texas`, `Paris, Texas` | photos taken there (the place comes from the GPS position in the photo) |
+  | `Mom Paris`, `Mom smiling in Paris 2019` | Mom, smiling, in Paris, in 2019 |
+  | `place:Florence` | always the place, never a person or a tag of that name |
 
   Expressions: smiling, neutral, surprised, sad, angry, disgusted, scared, smirking (and "not smiling").
   Directions: facing camera, facing left/right, looking up/down, side profile, head tilted.
@@ -64,9 +67,12 @@ photos only to the AI server you choose, and asks before sending any to another 
   are in the photo, so head-and-shoulders and waist-up shots never get those; lying down and arms raised
   need only the upper body. Only people whose face was found are covered.
   When a word could mean two things, the order is: text in quotes, then a person's full name, then dates,
-  then `favourites` and `album:`, then AI tags and Look for searches, then part of a name. So someone named
-  June is found by `june`, while `June 2019` means the year 2019 and keeps June as the name; a tag called
-  `2019` is only reached with quotes (`“2019”`). Dates use your local time and need a date taken (or file
+  then `favourites` and `album:`, then a person's whole word, then places, then AI tags and Look for searches,
+  then part of a name. So someone named June is found by `june`, while `June 2019` means the year 2019 and
+  keeps June as the name; a tag called `2019` is only reached with quotes (`“2019”`). Expression words keep
+  meaning expressions (`surprise` is not the town Surprise; use `place:Surprise`). When a person wins over a
+  place you have photos from, a line under the search box says so (“Florence” is taken as a person), and
+  `place:Florence` finds the place. Dates use your local time and need a date taken (or file
   date) on the photo. Years from 1800 to 2099 count; months can be written in full or with three letters.
   Dates before 1970 are read from the photo's date taken (an approximation for time zones back then); a
   date before 1901, as on a scan of an old print, counts as well. Photos added before 1.13.0 get such a date from
@@ -81,11 +87,30 @@ photos only to the AI server you choose, and asks before sending any to another 
   with `favourites`. A favourite stays with the photo when the file is edited, renamed or moved inside the
   library, or moved with Copy to folder; it does not survive a move in Explorer between library folders
   (RulZ sees a deletion plus a new photo), the same as names and tags.
-- **Albums** (sidebar, between People and Library): your own collections of photos. **New album**, then add
+- **Albums** (sidebar, between People and Places; Ctrl+3): your own collections of photos. **New album**, then add
   photos with **Add to album…** (the selection bar, a photo's right-click menu, or the viewer). Open an album
   to see its photos by month; **Remove from album**, **Use as cover**, rename or delete it there. Deleting an
   album never deletes photos: they stay on your PC and in your library. An album's name is unique,
   ignoring capitals and extra spaces. Search one with `album:Name`.
+- **Places** (sidebar, between Albums and Library; Ctrl+4, and Ctrl+5 is Library): your photos by where they
+  were taken, offline. RulZ reads the GPS position a phone or camera saved in the photo and files it under
+  the nearest sizeable town, with a small lean towards bigger towns. The page lists countries (A to Z) with
+  a tile for each town (its newest photo, the town and the photo count; a state is added when a country has
+  two towns of one name, such as the two Springfields). A photo more than 50 km from any town goes under
+  **Away from towns** in its country, and one more than 250 km from any town under **Far from any town**.
+  Click a tile to see that place's photos by month; the selection bar and the right-click menu have
+  Favourite, Add to album… and Copy to folder…. Clicking **Places** in the sidebar again goes back to the
+  overview. The viewer's details name the place ("Paris, Île-de-France, France") as a link that opens it.
+  You can search places by name (town, state or country, whole names, capitals and accents ignored): `usa`,
+  `uk`, `holland` and a few more usual names work, and `new york` also finds New York City. Only places you
+  have photos from count, and a town of 100,000 people or more also finds photos taken just outside it (the
+  Las Vegas Strip is filed under Paradise, Heathrow under Feltham), while the tiles stay exact. The page says
+  how many photos have no location (a phone stores it only when location is on for the camera, and messaging
+  apps usually remove it) and how many are not read yet (a scan reads them). Limits: the country can be
+  wrong close to a border; places under 15,000 people are filed under a bigger town; names are the main
+  names in GeoNames ("Munich", not "München"). Nothing is sent anywhere. The place list is a small file in
+  `assets` (`places.tsv.gz`); if it is missing or damaged, the page says so and the rest of RulZ works as
+  before. Place names: GeoNames (geonames.org), CC BY 4.0, reduced to towns with 15,000 people or more.
 - **Duplicates** (Library ▸ **Find duplicates…**): finds photos you have more than once, identical files and
   photos that look alike, and sends the ones you tick to the Recycle Bin. Names, favourites and albums move to
   the photo that stays. See [Duplicates](#duplicates).
