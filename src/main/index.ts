@@ -21,6 +21,7 @@ import { broadcast, handle } from './ipc'
 import { hasUserDataDir, JumpList, jumpListArgsPrefix, jumpListItem, jumpListMode } from './jumpList'
 import { LaunchRequests } from './launchRequests'
 import { latestPhoneApp } from './phoneApp'
+import { nvidiaStatus } from './process'
 import { QuickBox } from './quickBox'
 import { HOTKEY_TAKEN, QuickKey } from './quickKey'
 import { checkRequirements, installRequirement } from './requirements'
@@ -462,6 +463,11 @@ async function main(): Promise<void> {
   })
   handle('apps:setShortcuts', (id, opts) => apps.setShortcuts(id, opts))
   handle('apps:openFolder', (id) => apps.openFolder(id))
+  handle('apps:openBrowser', (id) => apps.openInBrowser(id))
+  handle('apps:stopInfo', (id) => apps.stopInfo(id))
+  handle('apps:stop', (id, force, confirmId) => apps.stop(id, force === true, typeof confirmId === 'string' ? confirmId : null))
+  handle('apps:stopCheck', (id) => apps.stopCheck(id))
+  handle('gpu:status', () => nvidiaStatus())
   handle('apps:log', (id) => apps.getLog(id))
 
   handle('phone:latest', (id) => latestPhoneApp(id))
@@ -560,6 +566,13 @@ async function main(): Promise<void> {
     win.once('ready-to-show', () => {
       windowShown = true
     })
+    // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized or closed).
+    const watch = (): void => apps.setWatching(!win.isDestroyed() && win.isVisible() && !win.isMinimized())
+    win.on('show', watch)
+    win.on('hide', watch)
+    win.on('minimize', watch)
+    win.on('restore', watch)
+    win.on('closed', () => apps.setWatching(false))
     // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
       // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.

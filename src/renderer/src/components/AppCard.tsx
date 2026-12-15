@@ -206,7 +206,7 @@ export function AppRow({ view, onOpen, onInstall, showCategory = true, enterHint
       ) : (
         <span className="w-[128px] shrink-0 truncate text-right text-xs text-faint">{versionText(view)}</span>
       )}
-      <div className="flex w-[210px] shrink-0 justify-end">
+      <div className="flex min-w-[210px] shrink-0 justify-end">
         <AppActions view={view} onInstall={onInstall} compact />
       </div>
     </div>

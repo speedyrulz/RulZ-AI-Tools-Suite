@@ -1,7 +1,28 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
+import { get as httpGet } from 'node:http'
 import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import {
+  gpuErrorText,
+  insideDir,
+  parseActLines,
+  parseNvidiaCsv,
+  parseProcessLines,
+  parseTrayLines,
+  programNames,
+  PROBE_TIMEOUT_MS,
+  readStatusAnswer,
+  usableDir,
+  type ActItem,
+  type ActOutcome,
+  type ProcInfo,
+  type StatusAnswer,
+  type TrayNames,
+  type TraySignal,
+  type TrayState
+} from '@shared/running'
+import type { GpuStatus } from '@shared/types'
 
 /** Quotes one argument the way CommandLineToArgvW (and so most Windows programs) reads it back. */
 export function quoteArg(arg: string): string {
@@ -112,9 +133,10 @@ export function runCommand(run: string[], opts: RunOptions): Promise<number> {
 }
 
 /** Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. */
-export function capture(file: string, args: string[], timeoutMs = 8000): Promise<string | null> {
+export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+    const options = { timeout: timeoutMs, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) }
+    execFile(file, args, options, (err, stdout, stderr) => {
       if (err) resolve(null)
       else resolve((stdout || stderr).toString().trim())
     })
@@ -148,17 +170,25 @@ export function launchDetached(target: string, args: string[], cwd: string, env?
  * Runs a PowerShell script and returns its trimmed output (null when it fails). The output is UTF-8: by default
  * PowerShell writes the console's code page, which turns "C:\Users\José" into "C:\Users\Jos?" (reg.exe does too).
  */
-export function powershell(script: string, timeoutMs = 20000): Promise<string | null> {
+export function powershell(script: string, timeoutMs = 20000, env?: Record<string, string>): Promise<string | null> {
   return capture(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${script}`],
-    timeoutMs
+    timeoutMs,
+    env
   )
 }
 
-/** A single-quoted PowerShell string. */
+/** The quote characters PowerShell reads as a single quote: ' and the typographic U+2018, U+2019, U+201A and U+201B. */
+const PS_QUOTES = new RegExp(`['${String.fromCharCode(0x2018, 0x2019, 0x201a, 0x201b)}]`, 'g')
+
+/**
+ * A single-quoted PowerShell string. Each quote character is doubled, the typographic ones too: PowerShell ends the
+ * string at one of those as it does at a plain '. (Text that came from outside should go in through the environment
+ * instead, as the process listing does.)
+ */
 export function psString(text: string): string {
-  return `'${text.replace(/'/g, "''")}'`
+  return `'${text.replace(PS_QUOTES, (q) => q + q)}'`
 }
 
 /** Separates the machine and user PATH in refreshPath's PowerShell output. */
@@ -208,7 +238,275 @@ export function programsInside(listing: string | null, dir: string): string[] {
  * started since it opened, and "close on launch" means it often didn't. Empty when the list can't be read.
  */
 export async function programsRunningFrom(dir: string): Promise<string[]> {
-  if (process.platform !== 'win32') return []
-  const listing = await powershell('Get-CimInstance Win32_Process | ForEach-Object { $_.ExecutablePath }')
-  return programsInside(listing, dir)
+  const procs = await listProcessesIn([dir])
+  return procs ? programNames(procs) : []
+}
+
+/** The listings wait for each other: two PowerShell + WMI runs at once would only slow both (and the PC) down. */
+let listingGate: Promise<unknown> = Promise.resolve()
+
+/**
+ * The WQL LIKE pattern for the programs under one folder: \ and ' escaped, and the wildcards of LIKE itself ([ and %)
+ * made harmless. It goes to the script in the environment, as data (see listingScript).
+ */
+export function likePattern(dir: string): string {
+  const d = dir.replace(/\//g, '\\').replace(/\\+$/, '').replace(/[[%]/g, '_')
+  return `${d.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}\\\\%`
+}
+
+/**
+ * The PowerShell script of listProcessesIn: one JSON line per program running from one of the folders. The script is
+ * the same for every call: the folders arrive as JSON in the RULZ_DIRS environment variable ({"dirs": [LIKE patterns]})
+ * and are read with ConvertFrom-Json, so no folder name is ever part of the script's text. With `detail` it also says
+ * which programs show a window (only a Stop asks: it costs another look at the PC's programs).
+ */
+export function listingScript(detail: boolean): string {
+  const query =
+    "'SELECT ProcessId,ParentProcessId,ExecutablePath,CommandLine,CreationDate FROM Win32_Process WHERE ' + " +
+    '(($dirs | ForEach-Object { "ExecutablePath LIKE \'$_\'" }) -join \' OR \')'
+  // A program that ended between the two looks has no window flag; any other error fails the whole listing.
+  const win = detail
+    ? '$win = @{}; foreach ($r in $rows) { try { $p = Get-Process -Id ([int]$r.ProcessId) -ErrorAction Stop; ' +
+      'if ($p.MainWindowHandle.ToInt64() -ne 0) { $win[[int]$p.Id] = 1 } } ' +
+      'catch [Microsoft.PowerShell.Commands.ProcessCommandException] { } }; '
+    : '$win = @{}; '
+  // Any error (a query that fails, a folder list that can't be read) ends the script with a non-zero exit: the listing
+  // is then null, never an empty list that would read as "nothing runs".
+  return (
+    "$ErrorActionPreference = 'Stop'; try { " +
+    '$dirs = @(($env:RULZ_DIRS | ConvertFrom-Json).dirs); ' +
+    `$rows = @(Get-CimInstance -ErrorAction Stop -Query (${query})); ${win}` +
+    'foreach ($r in $rows) { ConvertTo-Json -Compress @{ p = [int]$r.ProcessId; q = [int]$r.ParentProcessId; ' +
+    "x = [string]$r.ExecutablePath; c = [string]$r.CommandLine; w = [int]$win.ContainsKey([int]$r.ProcessId); " +
+    "d = $(if ($r.CreationDate) { $r.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } }" +
+    ' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
+  )
+}
+
+/**
+ * The programs running from inside any of the folders, with their parent, command line and start time: one look for
+ * all of them (the apps' folders are told apart afterwards). With `detail` also whether they show a window. Null when
+ * the list can't be read. One look at a time, in turn.
+ */
+export function listProcessesIn(dirs: string[], detail = false): Promise<ProcInfo[] | null> {
+  if (process.platform !== 'win32') return Promise.resolve([])
+  const usable = [...new Set(dirs.filter((d) => usableDir(d)))]
+  if (!usable.length) return Promise.resolve([])
+  const run = async (): Promise<ProcInfo[] | null> => {
+    const out = await powershell(listingScript(detail), 60_000, { RULZ_DIRS: JSON.stringify({ dirs: usable.map(likePattern) }) })
+    if (out === null) return null
+    // WQL LIKE is a superset (an underscore matches any one character): the exact test is made here.
+    return parseProcessLines(out).filter((p) => usable.some((d) => insideDir(p.path, d)))
+  }
+  const turn = listingGate.then(run, run)
+  listingGate = turn.catch(() => undefined)
+  return turn
+}
+
+/**
+ * How far the start time WMI gave (CreationDate) may be from .NET's Process.StartTime for the same process. Measured on
+ * this PC over 12 processes: at most 0.0008 ms (both come from the same kernel FILETIME, 100 ns), so 2 ms is generous
+ * and far below the time in which an id is handed out again.
+ */
+export const START_TIME_TOLERANCE_MS = 2
+
+/**
+ * The PowerShell script of actOnProcesses. The programs arrive as JSON in the RULZ_ACT environment variable
+ * ({"items": [{pid, path, created, mode}]}), never in the script's text. Each is looked up as a process object; only
+ * when its program file and start time are the ones that were listed is that same object ended (Kill) or asked to close
+ * (CloseMainWindow). A program whose file or start time cannot be read is left alone (fail closed).
+ */
+export const ACT_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; try { " +
+  '$items = @(($env:RULZ_ACT | ConvertFrom-Json).items); ' +
+  'foreach ($i in $items) { $s = "error"; ' +
+  'try { $p = Get-Process -Id ([int]$i.pid) -ErrorAction Stop; ' +
+  '$path = $p.Path; $made = [string]$i.created; ' +
+  'if (-not $path -or -not $made) { $s = "unverified" } else { ' +
+  '$want = [datetime]::Parse($made, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime(); ' +
+  '$got = $p.StartTime.ToUniversalTime(); ' +
+  'if (($path -ine [string]$i.path) -or ([math]::Abs(($got - $want).TotalMilliseconds) -gt ' + START_TIME_TOLERANCE_MS + ')) { $s = "mismatch" } ' +
+  'elseif ([string]$i.mode -eq "kill") { $p.Kill(); $s = "done" } ' +
+  'elseif ($p.CloseMainWindow()) { $s = "done" } else { $s = "nowindow" } } } ' +
+  'catch [Microsoft.PowerShell.Commands.ProcessCommandException] { $s = "gone" } ' +
+  'catch { $s = "error" } ' +
+  'ConvertTo-Json -Compress @{ p = [int]$i.pid; s = $s } } ' +
+  '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
+
+/**
+ * Ends programs, or asks them to close, by identity: one PowerShell run for the round. Each program is acted on only
+ * if the process with that id still has the program file and start time it was listed with, and the action is made on
+ * that same process object, so a program that took over a freed id is never touched. Null when the run itself failed
+ * (then nothing is known to have happened).
+ */
+export async function actOnProcesses(items: ActItem[]): Promise<ActOutcome[] | null> {
+  if (process.platform !== 'win32' || !items.length) return []
+  const out = await powershell(ACT_SCRIPT, 60_000, { RULZ_ACT: JSON.stringify({ items }) })
+  if (out === null) return null
+  // A program the script said nothing about was not acted on: an error, never a success.
+  const said = parseActLines(out)
+  return items.map((i) => said.find((o) => o.pid === i.pid) ?? { pid: i.pid, status: 'error' as const })
+}
+
+// ---------- The tray of a browser app (its named mutex and quit event, see rulz_tray.py) ----------
+
+/**
+ * Runs a PowerShell script and gives its exit code and output. `code` is null when it could not run or ran out of
+ * time (then nothing is known).
+ */
+export function powershellCode(script: string, timeoutMs: number, env: Record<string, string>): Promise<{ code: number | null; out: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${script}`],
+      { timeout: timeoutMs, windowsHide: true, env: { ...process.env, ...env } },
+      (err, stdout) => {
+        const raw = (err as (Error & { code?: unknown; killed?: boolean }) | null)?.code
+        const code = !err ? 0 : typeof raw === 'number' && !(err as { killed?: boolean }).killed ? raw : null
+        resolve({ code, out: String(stdout ?? '') })
+      }
+    )
+  })
+}
+
+/**
+ * The PowerShell script of probeTrays. The names arrive as JSON in RULZ_TRAYS ({"trays": [{m, a}]}: the mutex and the
+ * quit event), never in the script's text. Every handle is opened and closed at once (an open handle would keep the
+ * mutex alive). One line per tray: "ready" (mutex and event), "old" (the mutex without its event: a tray from before
+ * the event), "gone" (the mutex cannot be opened: no such tray) or "error" (anything else, such as no access).
+ */
+export const TRAY_PROBE_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; try { " +
+  '$trays = @(($env:RULZ_TRAYS | ConvertFrom-Json).trays); $i = 0; ' +
+  "foreach ($t in $trays) { $s = 'error'; " +
+  'try { $m = [System.Threading.Mutex]::OpenExisting([string]$t.m); $m.Dispose(); ' +
+  "$s = 'ready'; " +
+  'try { $h = [System.Threading.EventWaitHandle]::OpenExisting([string]$t.a); $h.Dispose() } ' +
+  "catch [System.Threading.WaitHandleCannotBeOpenedException] { $s = 'old' } } " +
+  "catch [System.Threading.WaitHandleCannotBeOpenedException] { $s = 'gone' } " +
+  "catch { $s = 'error' } " +
+  'ConvertTo-Json -Compress @{ i = $i; s = $s }; $i++ } ' +
+  '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
+
+/** Exit codes of TRAY_SIGNAL_SCRIPT. Any other code (or none) is an error: nothing is known. */
+export const TRAY_EXIT = { gone: 10, noEvents: 11, signalled: 12 } as const
+
+/**
+ * The PowerShell script of signalTray: the mutex and the event come in RULZ_TRAY_MUTEX and RULZ_TRAY_EVENT. The mutex
+ * cannot be opened: exit 10 (the tray has ended). The event cannot be opened: exit 11 (an older tray). The event was set:
+ * exit 12. Anything else: exit 1.
+ */
+export const TRAY_SIGNAL_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; $code = 1; try { " +
+  'try { $m = [System.Threading.Mutex]::OpenExisting([string]$env:RULZ_TRAY_MUTEX); $m.Dispose() } ' +
+  `catch [System.Threading.WaitHandleCannotBeOpenedException] { exit ${TRAY_EXIT.gone} } ` +
+  'try { $e = [System.Threading.EventWaitHandle]::OpenExisting([string]$env:RULZ_TRAY_EVENT) } ' +
+  `catch [System.Threading.WaitHandleCannotBeOpenedException] { exit ${TRAY_EXIT.noEvents} } ` +
+  `try { if ($e.Set()) { $code = ${TRAY_EXIT.signalled} } } finally { $e.Dispose() } ` +
+  '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }; exit $code'
+
+/** Looks for trays by their mutex, all in one PowerShell run. Null when the run failed (nothing is known). */
+export async function probeTrays(trays: TrayNames[]): Promise<TrayState[] | null> {
+  if (!trays.length) return []
+  if (process.platform !== 'win32') return trays.map(() => 'gone' as const)
+  const r = await powershellCode(TRAY_PROBE_SCRIPT, 20_000, {
+    RULZ_TRAYS: JSON.stringify({ trays: trays.map((t) => ({ m: t.mutex, a: t.quitAsk })) })
+  })
+  if (r.code !== 0) return null
+  const said = parseTrayLines(r.out)
+  return trays.map((_, i) => said.get(i) ?? 'error')
+}
+
+/** Sets the quit event of a tray whose mutex is open. */
+export async function signalTray(mutex: string, event: string): Promise<TraySignal> {
+  if (process.platform !== 'win32') return 'gone'
+  const r = await powershellCode(TRAY_SIGNAL_SCRIPT, 20_000, { RULZ_TRAY_MUTEX: mutex, RULZ_TRAY_EVENT: event })
+  if (r.code === TRAY_EXIT.gone) return 'gone'
+  if (r.code === TRAY_EXIT.noEvents) return 'old'
+  if (r.code === TRAY_EXIT.signalled) return 'signalled'
+  return 'error'
+}
+
+/** The real path of a file or folder (links and junctions followed), or null when it can't be resolved. */
+export function realPathOf(path: string): string | null {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return null
+  }
+}
+
+/** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
+export function localGet(port: number, path: string, timeoutMs: number): Promise<{ status: number; body: string } | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (v: { status: number; body: string } | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(v)
+    }
+    const req = httpGet({ host: '127.0.0.1', port, path, agent: false, headers: { Accept: '*/*' } }, (res) => {
+      const chunks: Buffer[] = []
+      let size = 0
+      res.on('data', (c: Buffer) => {
+        size += c.length
+        if (size <= 65536) chunks.push(c)
+        else res.destroy()
+      })
+      const finish = (): void => done({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') })
+      res.on('end', finish)
+      res.on('close', finish)
+      res.on('error', finish)
+    })
+    const timer = setTimeout(() => {
+      req.destroy()
+      done(null)
+    }, timeoutMs)
+    req.on('error', () => done(null))
+  })
+}
+
+/** What GET /_rulz/status of a browser app on this PC's port answers; null when nothing answers within the time. */
+export async function statusPage(port: number): Promise<StatusAnswer | null> {
+  const r = await localGet(port, '/_rulz/status', PROBE_TIMEOUT_MS)
+  return r ? readStatusAnswer(r.status, r.body) : null
+}
+
+/** nvidia-smi's cards, or why there are none: not installed ("No NVIDIA GPU found") or its short error. */
+export function nvidiaStatus(): Promise<GpuStatus> {
+  // One nvidia-smi at a time: two panels, or a reopened one, asking meanwhile share the read in progress.
+  if (!nvidiaRead) {
+    const read: Promise<GpuStatus> = readNvidia().finally(() => {
+      if (nvidiaRead === read) nvidiaRead = null
+    })
+    nvidiaRead = read
+  }
+  return nvidiaRead
+}
+
+let nvidiaRead: Promise<GpuStatus> | null = null
+
+function readNvidia(): Promise<GpuStatus> {
+  const args = ['--query-gpu=index,name,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits']
+  const run = (file: string): Promise<{ out: string; err: string; missing: boolean; ok: boolean }> =>
+    new Promise((resolve) => {
+      execFile(file, args, { timeout: 3000, windowsHide: true }, (e, stdout, stderr) => {
+        const code = (e as (Error & { code?: unknown }) | null)?.code
+        resolve({ out: String(stdout), err: String(stderr || (e ? e.message : '')), missing: code === 'ENOENT', ok: !e })
+      })
+    })
+  return (async () => {
+    let r = await run('nvidia-smi')
+    if (r.missing) {
+      // Not on PATH: the driver's own folder, where older drivers keep it.
+      const fallback = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')
+      if (existsSync(fallback)) r = await run(fallback)
+    }
+    if (r.ok) {
+      const gpus = parseNvidiaCsv(r.out)
+      return gpus.length ? { gpus, error: null } : { gpus: [], error: 'No NVIDIA GPU found' }
+    }
+    return { gpus: [], error: gpuErrorText(r.missing, r.err) }
+  })()
 }

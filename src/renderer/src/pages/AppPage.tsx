@@ -22,7 +22,8 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { githubUrl } from '@shared/catalog'
 import { refFor, requirementRefLabel } from '@shared/requirements'
-import type { AppView } from '@shared/types'
+import { gpuNote } from '@shared/running'
+import type { AppView, GpuStatus } from '@shared/types'
 import { worksWithRows } from '@shared/worksWith'
 import { AppActions, jobDetail, useJob } from '../components/AppActions'
 import { knownVersionText, StatusBadge } from '../components/AppCard'
@@ -79,6 +80,36 @@ function LaunchOptions({ view }: { view: AppView }) {
       ))}
     </div>
   )
+}
+
+/**
+ * One line under Launch of a GPU app when a card is over half full, with the suite's GPU apps that are running. Read
+ * once when the page opens (no polling). It never stops a start.
+ */
+function GpuNote({ appId }: { appId: string }) {
+  const [note, setNote] = useState<string | null>(null)
+  // Joined into one string: a selector must return something that compares equal when nothing changed.
+  const others = useApps((s) =>
+    s.apps
+      .filter((v) => v.running && v.app.gpuHeavy && v.app.id !== appId)
+      .map((v) => v.app.name)
+      .join('|')
+  )
+  const [status, setStatus] = useState<GpuStatus | null>(null)
+  useEffect(() => {
+    let alive = true
+    void invoke('gpu:status')
+      .then((s) => alive && setStatus(s))
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [appId])
+  useEffect(() => {
+    setNote(gpuNote(status, others ? others.split('|') : []))
+  }, [status, others])
+  if (!note) return null
+  return <div className="relative border-t border-border px-7 py-2 text-xs text-warn-text">{note}</div>
 }
 
 /** Another app's page, one step away (the Previous / Next buttons). */
@@ -320,6 +351,7 @@ export function AppPage({
           </div>
         </div>
 
+        {installed && app.gpuHeavy && !view.running && <GpuNote appId={app.id} />}
         {installed && !!app.launch.options?.length && <LaunchOptions view={view} />}
 
         {job && (job.phase === 'error' || job.phase === 'cancelled') && (
