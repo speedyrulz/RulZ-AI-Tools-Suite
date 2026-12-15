@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NovelProjectState, NovelSaveRequest } from '../src/shared/novel'
 import { wordCount } from '../src/shared/novelText'
+import { draftKey } from '../src/lib/autosave'
 
 // Reading, writing and sending without the computer, under a seeded random sequence of events: the real editor,
 // project, offline and draft sending stores against two pretend computers. Every request waits until the sequence lets
@@ -38,7 +39,10 @@ interface Req {
   outcome?: { value: unknown } | { refused: string }
   /** Run after its connection was lost: whether its project was open when the computer got it (it looks at that first). */
   open?: boolean
-  /** Sent by an editor for a project that is not on screen: the owner left while it was opening or saving a file. */
+  /**
+   * Sent by an editor for a project that is not on screen: the owner left while it was opening or saving a file. (Not
+   * one of the sending of waiting texts, which has the file now while an editor waits for it.)
+   */
   left: boolean
   resolve: (v: unknown) => void
   refuse: (message: string) => void
@@ -456,7 +460,8 @@ class Sim {
         if (!r.refuseIfJournal && open.fromCopy && open.state?.folder === r.folder) this.problem(`"${r.text}" was sent by an editor although the project is not open on the computer`)
       }
       const file = channel === 'novel:saveFile' ? (args[0] as NovelSaveRequest) : { folder: String(args[0]), path: String(args[1]) }
-      const left = useProject.getState().state?.folder !== file.folder && editor.editorHolds(file.folder, file.path)
+      const sending = sync.useDraftSync.getState().sending === draftKey(file.folder, file.path, useLink.getState().currentId ?? '')
+      const left = useProject.getState().state?.folder !== file.folder && editor.editorHolds(file.folder, file.path) && !sending
       this.pending.push({ left, pc: h.linked, conn: this.conn, channel, args: structuredClone(args), resolve, refuse: (m) => reject(new real.RemoteError(m)), lose: (m) => reject(new Error(m)) })
     }
     const offlineDb = await import('../src/lib/offlineDb')

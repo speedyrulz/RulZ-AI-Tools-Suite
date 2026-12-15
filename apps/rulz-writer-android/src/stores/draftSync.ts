@@ -321,6 +321,8 @@ export function initDraftSync(): void {
   if (wired) return
   wired = true
   useProject.subscribe((s, prev) => {
+    // Left before it was open on the computer: its texts waited for that (see sendDraft), and nothing else sends them.
+    if (prev.fromCopy && s.state?.folder !== prev.state?.folder) void sendDrafts()
     if (!s.state || s.fromCopy || (s.state === prev.state && !prev.fromCopy)) return
     const opened = s.state.folder !== prev.state?.folder
     if (opened || prev.fromCopy) {

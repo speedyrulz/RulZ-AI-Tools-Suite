@@ -3115,6 +3115,31 @@ describe('what the phone holds open on the computer', () => {
     expect(opened()).toEqual([G])
   })
 
+  it('a text waiting in a project that is left before it went live is sent then, not at the next connection', async () => {
+    await usedBefore()
+    await store().open(F)
+    await write(A, 'Mine.')
+    await app.scene.getState().leave()
+    await store().close()
+    holdOpens()
+    await connect()
+    // No answer to the sending, nor to the owner who opens the project: it opens from the copy, and is asked for again.
+    take().lose()
+    await settle()
+    const opening = store().open(F)
+    take().lose()
+    expect(await opening).toBe(true)
+    expect(store().fromCopy).toBe(true)
+    expect(draftFor(A)).toMatchObject({ text: 'Mine.' })
+    hold = null
+    await store().close()
+    for (const r of held.splice(0)) r.answer()
+    await wait(3000)
+    expect(disk(A)).toBe('Mine.')
+    expect(draftFor(A)).toBeUndefined()
+    expect(opened()).toEqual([])
+  })
+
   it('an open whose answer is lost: the computer may have opened it, so it is closed', async () => {
     await connect()
     holdOpens()
