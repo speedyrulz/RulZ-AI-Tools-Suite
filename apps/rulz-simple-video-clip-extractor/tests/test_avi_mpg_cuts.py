@@ -68,9 +68,10 @@ def test_an_avi_cut_holds_every_frame(avi, tmp_path, kind, rate):
             assert export.has_extra_frame(info, b) == bool(extra)
 
 
-def test_a_still_frame_of_a_few_bytes_is_no_placeholder(tmp_path):
+@pytest.mark.parametrize("size", ["32x32", "64x64"])
+def test_a_still_frame_of_a_few_bytes_is_no_placeholder(tmp_path, size):
     path = str(tmp_path / "still.avi")
-    _ffmpeg("-f", "lavfi", "-i", "color=black:size=64x64:rate=25:duration=2", "-c:v", "mpeg4", "-bf", "2",
+    _ffmpeg("-f", "lavfi", "-i", f"color=black:size={size}:rate=25:duration=2", "-c:v", "mpeg4", "-bf", "2",
             "-g", "12", "-q:v", "3", path)
     info = probe(path)
     k = info.keyframes[1]

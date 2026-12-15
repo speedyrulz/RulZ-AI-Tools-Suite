@@ -228,8 +228,8 @@ def avi_reordered(info: VideoInfo) -> str:
 
 # Xvid and DivX store a B-frame in one packet with the frame it needs, and a placeholder of a few bytes
 # where the next frame would be. It may carry the keyframe's flag. The placeholder is a frame header alone,
-# 6 or 7 bytes; a real B-frame in which nothing moves has a bit more per 16x16 block (10 bytes at 64x64).
-PLACEHOLDER_BYTES = 8
+# at most 7 bytes; a real B-frame in which nothing moves has a bit more per 16x16 block (8 bytes at 32x32).
+PLACEHOLDER_BYTES = 7
 
 
 def scan_keyframes(path: str, on_start=None, cancelled=None,
