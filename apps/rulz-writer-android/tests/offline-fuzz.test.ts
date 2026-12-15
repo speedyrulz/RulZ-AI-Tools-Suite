@@ -533,11 +533,13 @@ class Sim {
   /** The owner's text of a file is `text` now; it was `before` on screen. */
   has(id: string, text: string, before: string, since = this.seq): void {
     const list = this.owed.get(id) ?? []
-    const last = list[list.length - 1]
     const now = { text, seq: since, at: Date.now() }
     if (!this.app.editor.useDrafts.getState().loaded) this.wroteBlind.add(id)
-    // Gone on from the text they had: that one is replaced. Anything else they had stays owed beside it.
-    if (last && last.text === before) list[list.length - 1] = { ...now, chain: [...last.chain, now], sure: last.sure }
+    // Gone on from a text they had: that one is replaced, also when it is not the newest (an old draft that was brought
+    // back). Anything else they had stays owed beside it.
+    const from = list.map((o) => o.text).lastIndexOf(before)
+    const [old] = from < 0 ? [] : list.splice(from, 1)
+    if (old) list.push({ ...now, chain: [...old.chain, now], sure: old.sure })
     else list.push({ ...now, chain: [{ text: before, seq: since, at: now.at }, now], sure: false })
     this.owed.set(id, list)
     this.discarded.delete(text)
