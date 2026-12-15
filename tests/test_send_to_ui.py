@@ -435,7 +435,7 @@ class ReceivingTests(_Base):
         self.assertEqual(order, ["cancel", "saved", "stop"])
 
     @unittest.skipUnless(os.name == "nt", "junctions are a Windows thing")
-    def test_a_listing_does_not_follow_junctions(self):
+    def test_a_listing_follows_junctions_but_never_round(self):
         import _winapi
 
         top = self.tmp / "top"
@@ -445,12 +445,15 @@ class ReceivingTests(_Base):
         link, loop = top / "link", top / "real" / "loop"
         _winapi.CreateJunction(str(self.tmp / "other"), str(link))  # to unrelated pictures
         _winapi.CreateJunction(str(top), str(loop))  # to a parent folder
+        back = self.tmp / "other" / "back"
+        _winapi.CreateJunction(str(top), str(back))  # out and back in again
         try:
-            self.assertEqual(sorted(main_window._images_in(top)), sorted([mine, deeper]))
-            self.assertEqual(sorted(main_window._images_in(link)), sorted(link / p.name for p in other))  # as the top
+            self.assertEqual(sorted(main_window._images_in(top)), sorted([mine, deeper, *(link / p.name for p in other)]))
+            self.assertLessEqual({link / p.name for p in other}, set(main_window._images_in(link)))  # as the top
         finally:
             os.rmdir(link)  # the junction itself, before the temp folder is cleaned
             os.rmdir(loop)
+            os.rmdir(back)
 
     def test_a_folder_is_a_junction_by_its_reparse_tag_before_python_3_12(self):
         import stat
