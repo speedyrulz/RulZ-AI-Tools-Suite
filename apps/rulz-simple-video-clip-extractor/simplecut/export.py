@@ -240,7 +240,15 @@ def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: boo
       from x265, open-GOP H.264, at 30 fps or less) the keyframe's dts is further before its pts
       than ffmpeg's own early aim, so the seek lands just after the keyframe. Aim a frame before
       its dts. ffmpeg counts an MPEG-TS from -ss or from the first packet of the tracks the command
-      reads, whichever is later; sound and picture can start seconds apart (a lossless cut)."""
+      reads, whichever is later; sound and picture can start seconds apart (a lossless cut).
+
+    In an MPEG-PS (.mpg, .vob) the first sound packets after a seek get wrong times. ffmpeg takes that
+    for a jump in the file and shifts everything after it, 0.14 s for instance: the clip loses its last
+    frames or starts early. -copyts turns that correction off and keeps the file's own clock, which
+    -itsoffset puts at 0 on the keyframe. (-noaccurate_seek: the input side would trim by the unshifted
+    clock and drop everything. -stats_period: with -copyts ffmpeg reports progress counted from its
+    first report, so have that one early.) A file whose clock really jumps (joined recordings) needs the
+    correction, so this is only for files the keyframe scan found no jump in."""
     k = info.keyframe_at(start)
     if k is None:
         k = seek_keyframe(info, start)
@@ -254,9 +262,13 @@ def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: boo
         if k <= max(first, info.start_time) + 1e-4:
             return ["-itsoffset", f"{-zero:.6f}"] if zero > 1e-6 else []
     ss = counts_from = zero
+    late = k - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
+    early = max(zero - max(late + info.frame_duration, 0.0), 0.0)
+    if "mpeg" in container and info.keyframes and info.steady_clock:
+        return ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset", f"{-(zero + fmt0):.6f}",
+                *(["-ss", f"{early:.6f}"] if early > 0 else [])]
     if "mpegts" in container:
-        late = k - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
-        ss = max(zero - max(late + info.frame_duration, 0.0), 0.0)
+        ss = early
         if not info.keyframes:
             ss = 0.0      # not scanned yet: the dts isn't known, and the clip is read from the start anyway
         starts = [info.start_time] if video else []
@@ -766,6 +778,7 @@ class ExportJob(QObject):
         self.proc.finished.connect(self._on_finished)
         self.proc.errorOccurred.connect(self._on_error)
         self._err_tail: list[str] = []
+        self._out = b""    # the start of a progress line whose end hasn't arrived
         self._attempt = 0
         self.cancelled = False
         self.done = False
@@ -778,6 +791,7 @@ class ExportJob(QObject):
     def start(self):
         self.cmd = self.cmds[self._attempt]
         self._err_tail = []
+        self._out = b""
         self.proc.start(self.cmd[0], self.cmd[1:])
 
     def cancel(self):
@@ -798,9 +812,12 @@ class ExportJob(QObject):
             self._end(False)
 
     def _on_stdout(self):
-        data = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
+        lines, nl, self._out = (self._out + bytes(self.proc.readAllStandardOutput())).rpartition(b"\n")
+        data = lines.decode("utf-8", "replace")
         for m in re.finditer(r"out_time_us=(\d+)", data):
-            self.progress.emit(min(int(m.group(1)) / 1e6 / self.duration, 1.0))
+            us = int(m.group(1))
+            if us < 2 ** 62:     # (with -copyts ffmpeg writes "no time yet" as a huge number)
+                self.progress.emit(min(us / 1e6 / self.duration, 1.0))
         if "progress=end" in data:
             self.progress.emit(1.0)
 

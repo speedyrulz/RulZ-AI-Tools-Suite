@@ -58,12 +58,14 @@ class VideoInfo:
     # shown before that keyframe but stored after it; only keyframes with such frames (open GOPs)
     open_cuts: dict[float, float] = field(default_factory=dict)
     hidden_end: float | None = None   # pts of the keyframe an MP4's edit list hides at its end
+    steady_clock: bool = False        # scanned, and neither picture nor sound jumps in time (.mpg, .vob only)
 
     def set_keyframes(self, kfs: list[float], dts: dict[float, float]):
         """Take what scan_keyframes() found."""
         self.keyframes, self.keyframe_dts = kfs, dts
         self.open_cuts = getattr(dts, "open_cuts", {})
         self.hidden_end = getattr(dts, "hidden_end", None)
+        self.steady_clock = getattr(dts, "steady_clock", False)
         if self.hidden_end is not None and self.hidden_end > self.start_time:
             # (the stream's own duration still counts the hidden frame)
             self.duration = min(self.duration, self.hidden_end - self.start_time)
@@ -104,7 +106,7 @@ def probe(path: str) -> VideoInfo:
     """Stream info and keyframes. The app calls the two halves separately so the video can be
     shown before the (slower) keyframe scan finishes."""
     info = probe_streams(path)
-    info.set_keyframes(*scan_keyframes(path))
+    info.set_keyframes(*scan_keyframes(path, clock=needs_clock_check(info)))
     return info
 
 
@@ -196,9 +198,16 @@ class KeyframeTimes(dict):
         super().__init__()
         self.open_cuts: dict[float, float] = {}
         self.hidden_end: float | None = None
+        self.steady_clock = False
 
 
-def scan_keyframes(path: str, on_start=None, cancelled=None) -> tuple[list[float], dict[float, float]]:
+def needs_clock_check(info: VideoInfo) -> bool:
+    """Whether a re-encode wants to know if the file's clock jumps (MPEG-PS, see reencode_input)."""
+    return "mpeg" in info.container.split(",")
+
+
+def scan_keyframes(path: str, on_start=None, cancelled=None,
+                   clock: bool = False) -> tuple[list[float], dict[float, float]]:
     """Keyframe timestamps: walk the packets of the first video stream (reads the whole file).
 
     Returns the sorted keyframe pts and a pts -> dts map (a KeyframeTimes). -fflags +genpts fills
@@ -206,20 +215,51 @@ def scan_keyframes(path: str, on_start=None, cancelled=None) -> tuple[list[float
     those frames; files that do store pts give the same list either way.
 
     cancelled() returning True before ffprobe starts raises KeyframeScanCancelled (on_start(proc)
-    still lets a caller kill a running ffprobe).
+    still lets a caller kill a running ffprobe). clock: also see if the times jump (steady_clock).
     """
     if cancelled is not None and cancelled():
         raise KeyframeScanCancelled
-    return _scan_keyframes_ffprobe(path, on_start)
+    return _scan_keyframes_ffprobe(path, on_start, clock)
 
 
-def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict[float, float]]:
+def _video_packets(lines: list[str]) -> tuple[list[str], bool]:
+    """The first video stream's packets, without their first two fields, of a listing of all packets
+    ("type,stream,pts,dts,flags"); and whether its times and the first sound track's run on steadily.
+    ffmpeg corrects a step of 0.1 s back or 10 s ahead in a track, or 10 s between the tracks where one
+    starts. The limits here are tighter: a steady file called unsteady is only exported the older way."""
+    rows = [x.split(",", 2) for x in lines]
+    rows = [r for r in rows if len(r) == 3 and r[0] in ("video", "audio") and r[1].isdigit()]
+    first = {kind: min((int(r[1]) for r in rows if r[0] == kind), default=None) for kind in ("video", "audio")}
+    steady, video = True, []
+    last: dict[str, float] = {}      # per track
+    before = None                    # the packet before, of either
+    for kind, stream, rest in rows:
+        if int(stream) != first[kind]:
+            continue
+        if kind == "video":
+            video.append(rest)
+        dts = rest.split(",")[1]
+        if dts in ("", "N/A"):
+            continue
+        t = float(dts)
+        if kind in last:
+            steady = steady and -0.05 <= t - last[kind] <= 5
+        elif before is not None:
+            steady = steady and abs(t - before) <= 5
+        last[kind] = before = t
+    return video, steady
+
+
+def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False) -> tuple[list[float], dict[float, float]]:
     out = _run([
-        "ffprobe", "-v", "error", "-fflags", "+genpts", "-select_streams", "v:0",
-        "-show_entries", "packet=pts_time,dts_time,flags",
+        "ffprobe", "-v", "error", "-fflags", "+genpts", *([] if clock else ["-select_streams", "v:0"]),
+        "-show_entries", f"packet={'codec_type,stream_index,' if clock else ''}pts_time,dts_time,flags",
         "-of", "csv=p=0", path,
     ], on_start)
     kfs = KeyframeTimes()
+    lines = out.splitlines()
+    if clock:
+        lines, kfs.steady_clock = _video_packets(lines)
     # The keyframe whose leading packets (stored after it, shown before it) are being read, and the
     # dts of the last one seen. They follow their keyframe directly; the first packet after them
     # ends the run. A packet without the time needed ends it too, with nothing recorded.
@@ -228,7 +268,7 @@ def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict
     # after them: what is left at the end of the file lies past the visible end.
     hidden: list[tuple[float, bool]] = []
     shown = False
-    for line in out.splitlines():
+    for line in lines:
         parts = line.strip().split(",")
         if len(parts) < 3:
             continue
