@@ -182,6 +182,8 @@ connection, so one close closes a project for everything on the phone.
   connection. Looking and sending are one step, so an open asked for later arrives later. Work that opens a project lets
   go of it only after the project is on screen.
 - "Asked for" counts, not "answered": an answer can be lost, or come when the owner has already gone on.
+- While a new project is being made no close goes out: its folder is not known yet, and can be one this phone asked for
+  before.
 - A close never goes over another connection than the open did. The next one may belong to another computer with a
   project at the same path.
 - A project that can't be used because another one is in its folder is not wanted open, and is closed.

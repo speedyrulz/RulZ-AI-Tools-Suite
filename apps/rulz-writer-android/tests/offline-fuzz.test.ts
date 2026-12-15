@@ -38,6 +38,8 @@ interface Req {
   outcome?: { value: unknown } | { refused: string }
   /** Run after its connection was lost: whether its project was open when the computer got it (it looks at that first). */
   open?: boolean
+  /** Sent by an editor for a project that is not on screen: the owner left while it was opening or saving a file. */
+  left: boolean
   resolve: (v: unknown) => void
   refuse: (message: string) => void
   lose: (message: string) => void
@@ -306,7 +308,12 @@ class Sim {
       if (r.conn === this.conn) this.openOn.delete(folder)
       return answer(undefined)
     }
-    if (!open) return refuse('That project is not open on this phone.')
+    if (!open) {
+      // (The phone would open it and try again, so nothing else shows that it was closed under its work. Not asked of a
+      // request whose connection is being lost: the open before it may not have reached the computer.)
+      if (r.conn === this.conn && r.open === undefined && !r.left) this.problem(`${r.channel} for ${folder}, which was not open on the computer`)
+      return refuse('That project is not open on this phone.')
+    }
     if (r.channel === 'novel:readFile') {
       const path = String(r.args[1])
       const f = this.files.get(this.id(r.pc, folder, path))!
@@ -448,7 +455,9 @@ class Sim {
         const open = useProject.getState()
         if (!r.refuseIfJournal && open.fromCopy && open.state?.folder === r.folder) this.problem(`"${r.text}" was sent by an editor although the project is not open on the computer`)
       }
-      this.pending.push({ pc: h.linked, conn: this.conn, channel, args: structuredClone(args), resolve, refuse: (m) => reject(new real.RemoteError(m)), lose: (m) => reject(new Error(m)) })
+      const file = channel === 'novel:saveFile' ? (args[0] as NovelSaveRequest) : { folder: String(args[0]), path: String(args[1]) }
+      const left = useProject.getState().state?.folder !== file.folder && editor.editorHolds(file.folder, file.path)
+      this.pending.push({ left, pc: h.linked, conn: this.conn, channel, args: structuredClone(args), resolve, refuse: (m) => reject(new real.RemoteError(m)), lose: (m) => reject(new Error(m)) })
     }
     const offlineDb = await import('../src/lib/offlineDb')
     this.db ??= offlineDb.memoryDb()

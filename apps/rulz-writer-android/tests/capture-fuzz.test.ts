@@ -248,7 +248,11 @@ class Sim {
     try {
       if (!p) throw this.remoteError('That folder does not exist.')
       const guarded = ['novel:readFile', 'novel:saveFile', 'novel:createEntry']
-      if (guarded.includes(r.channel) && !p.owners.has('phone')) throw this.remoteError('That project is not open on this phone.')
+      if (guarded.includes(r.channel) && !p.owners.has('phone')) {
+        // (The phone would open it and try again, so nothing else shows that it was closed under its work.)
+        if (r.conn === this.conn && !r.orphan) this.problem ??= `${r.channel} for ${folder}, which was not open on the computer`
+        throw this.remoteError('That project is not open on this phone.')
+      }
       let value: unknown
       switch (r.channel) {
         case 'novel:openProject':

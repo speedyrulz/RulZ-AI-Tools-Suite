@@ -48,15 +48,25 @@ export function setOnScreen(folder: typeof onScreen): void {
 export const isOtherComputer = (): boolean => typeof link.computerId === 'string' && link.computerId !== (currentComputer()?.id ?? '')
 export const notYet = (): NotSentError => new NotSentError('Your computer is being connected.')
 
+/**
+ * Projects being made. Their folders are not known yet, and one may be a folder this phone asked for before: a close sent
+ * now could reach the new project. So none goes out until the answer is there.
+ */
+let making = 0
+
 /** Closes what nothing needs any more. Settled when the computer has answered (a failure is no trouble). */
 export function closeUnused(): Promise<void> {
+  if (making > 0) return Promise.resolve()
   const closes: Promise<unknown>[] = []
   const screen = onScreen()
   for (const [key, use] of [...uses]) {
     if (use.holds > 0 || (screen !== null && keyOf(screen) === key)) continue
     const { opened } = use
+    const isOpen = !!opened?.sent && link.connected && link.state === opened.on
+    // (Kept: the computer it is open on may be chosen again without a new connection.)
+    if (isOpen && isOtherComputer()) continue
     uses.delete(key)
-    if (!opened?.sent || !link.connected || link.state !== opened.on || isOtherComputer()) continue
+    if (!isOpen) continue
     closes.push(link.invoke('novel:closeProject', opened.folder).catch(() => undefined))
   }
   return Promise.all(closes).then(() => undefined)
@@ -109,8 +119,14 @@ export function openProject(folder: string): Promise<NovelProjectState> {
 export async function createProject(title: string): Promise<{ state: NovelProjectState; release: () => void }> {
   if (isOtherComputer()) throw notYet()
   const on = link.state
-  const state = await link.invoke('novel:createProject', title)
-  const release = holdProject(state.folder)
-  useOf(state.folder).opened = { on, folder: state.folder, sent: 1 }
-  return { state, release }
+  making++
+  try {
+    const state = await link.invoke('novel:createProject', title)
+    const release = holdProject(state.folder)
+    useOf(state.folder).opened = { on, folder: state.folder, sent: 1 }
+    return { state, release }
+  } finally {
+    making--
+    void closeUnused()
+  }
 }

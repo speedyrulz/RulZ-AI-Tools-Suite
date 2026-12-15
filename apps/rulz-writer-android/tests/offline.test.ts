@@ -3069,6 +3069,52 @@ describe('what the phone holds open on the computer', () => {
     expect(closes()).toEqual([`pc1 ${F}`, `pc1 ${made}`])
   })
 
+  it('a project made in a folder whose open was refused a moment before stays open', async () => {
+    await connect()
+    const made = 'C:\\Novels\\New'
+    hold = (channel) => channel === 'novel:openProject' || channel === 'novel:createProject'
+    const opening = store().open(made)
+    held[0].land()
+    const making = store().create('New')
+    held[1].land()
+    expect(opened()).toEqual([made])
+    // The work that asked for the old project ends before the phone knows that a new one is there.
+    held.shift()!.answer()
+    expect(await opening).toBe(false)
+    await settle()
+    expect(closes()).toEqual([])
+    held.shift()!.answer()
+    expect(await making).toBe(true)
+    expect(opened()).toEqual([made])
+  })
+
+  it('what is left while a project is being made is closed after that, also when making it failed', async () => {
+    await connect()
+    await store().open(F)
+    hold = (channel) => channel === 'novel:createProject'
+    const making = store().create('New')
+    await store().close()
+    expect(opened()).toEqual([F])
+    hold = null
+    take().lose()
+    expect(await making).toBe(false)
+    await settle()
+    expect(opened()).not.toContain(F)
+  })
+
+  it('a project left while another computer is being paired is closed when the first one is chosen again', async () => {
+    await connect()
+    await store().open(F)
+    app.useLink.setState({ currentId: 'pc2' })
+    store().reset()
+    await store().close()
+    expect(closes()).toEqual([])
+    app.useLink.setState({ currentId: 'pc1' })
+    expect(await store().open(G)).toBe(true)
+    await settle()
+    expect(opened()).toEqual([G])
+  })
+
   it('an open whose answer is lost: the computer may have opened it, so it is closed', async () => {
     await connect()
     holdOpens()
