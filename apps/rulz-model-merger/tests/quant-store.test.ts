@@ -491,6 +491,8 @@ describe('measure store', () => {
   const keysReady = (): QuantKeysStatus => ({
     encryptionAvailable: true,
     set: { VAST_API_KEY: true, HF_TOKEN: true, CIVITAI_TOKEN: false },
+    from: { VAST_API_KEY: 'app', HF_TOKEN: 'app', CIVITAI_TOKEN: null },
+    envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
     sshKey: { exists: true, publicKey: 'ssh-ed25519 AAAA test', fingerprint: 'SHA256:test' }
   })
   const offer = (): QuantVastOffer => ({ offerId: '99', gpuName: 'RTX 5090', dph: 0.4, estimateHours: 1.5, estimateUsd: 0.6, capUsd: 3 })
@@ -749,6 +751,8 @@ describe('keys store', () => {
     const status = (set: boolean): QuantKeysStatus => ({
       encryptionAvailable: true,
       set: { VAST_API_KEY: set, HF_TOKEN: false, CIVITAI_TOKEN: false },
+      from: { VAST_API_KEY: set ? 'app' : null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+      envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
       sshKey: { exists: false, publicKey: null, fingerprint: null }
     })
     invoke.mockImplementation(async (ch: string, name?: string, value?: string) => {

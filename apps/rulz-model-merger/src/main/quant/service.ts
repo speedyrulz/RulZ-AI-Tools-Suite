@@ -1088,10 +1088,24 @@ export class QuantService extends EventEmitter {
       else if (usesHf && !keys.set.HF_TOKEN) add('info', 'hf-token-unset', 'HF_TOKEN is not set, so only public Hugging Face files can be downloaded.')
       if (usesCivitai && !keys.set.CIVITAI_TOKEN) add('info', 'civitai-token-unset', 'CIVITAI_TOKEN is not set; Civitai files that need a login cannot be downloaded.')
       if (req.vast?.sendTokens && (keys.set.HF_TOKEN || keys.set.CIVITAI_TOKEN)) {
+        // A token that is not the app's own saved one is shared with other programs on this PC: say so plainly.
+        const shared = (
+          [
+            ['the Hugging Face token', 'HF_TOKEN'],
+            ['the Civitai token', 'CIVITAI_TOKEN']
+          ] as const
+        )
+          .filter(([, n]) => keys.set[n] && keys.from[n] !== 'app')
+          .map(([label, n]) =>
+            keys.from[n] === 'env'
+              ? `${label} comes from the environment variable ${keys.envVar[n] ?? n} (set for every program on this PC)`
+              : `${label} is the one saved on this PC (shared with the suite launcher and other RulZ apps)`
+          )
         add(
           'confirm',
           'vast-tokens-sent',
-          'HF_TOKEN and CIVITAI_TOKEN are given to the rented machine (mqo puts them in its environment). Use a Hugging Face token that can only write to the bucket.'
+          'HF_TOKEN and CIVITAI_TOKEN are given to the rented machine (mqo puts them in its environment). Use a Hugging Face token that can only write to the bucket.' +
+            (shared.length ? ` Not stored in this app: ${shared.join('; ')}. It is sent to the rented machine all the same.` : '')
         )
       }
     }

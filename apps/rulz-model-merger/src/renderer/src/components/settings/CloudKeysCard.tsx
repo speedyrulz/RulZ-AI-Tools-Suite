@@ -1,7 +1,7 @@
 import { AlertTriangle, Copy, KeyRound, Loader2, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { QUANT_KEY_NAMES, type QuantKeyName } from '@shared/quant'
-import { KEY_LABEL } from '../../lib/keys'
+import { KEY_LABEL, keySourceLabel } from '../../lib/keys'
 import { keysInputDisabled, keysStorageReason } from '../../lib/quantVast'
 import { useKeys } from '../../stores/keys'
 import { copyText } from '../quant/RunCard'
@@ -17,6 +17,8 @@ function KeyRow({ name }: { name: QuantKeyName }) {
   const [confirmClear, setConfirmClear] = useState(false)
   const locked = keysInputDisabled(status, loading)
   const set = status?.set[name] ?? false
+  const from = status?.from?.[name] ?? null
+  const own = from === 'app'
   const onSave = (): void => {
     const next = value
     if (!next.trim() || locked) return
@@ -29,7 +31,7 @@ function KeyRow({ name }: { name: QuantKeyName }) {
   return (
     <Field label={KEY_LABEL[name]}>
       <div className="mb-2">
-        <StatusChip tone={set ? 'ok' : 'idle'} label={set ? 'Set' : 'Not set'} />
+        <StatusChip tone={set ? 'ok' : 'idle'} label={keySourceLabel(from, status?.envVar?.[name])} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Input
@@ -37,7 +39,7 @@ function KeyRow({ name }: { name: QuantKeyName }) {
           autoComplete="off"
           spellCheck={false}
           aria-label={KEY_LABEL[name]}
-          placeholder={set ? 'Replace the stored key' : 'Paste a key'}
+          placeholder={own ? 'Replace the stored key' : set ? 'Paste a key to use one in this app instead' : 'Paste a key'}
           value={value}
           disabled={locked || busy}
           onChange={(e) => setValue(e.target.value)}
@@ -53,7 +55,8 @@ function KeyRow({ name }: { name: QuantKeyName }) {
         <Button
           size="sm"
           variant="ghost"
-          disabled={locked || busy || !set}
+          disabled={locked || busy || !own}
+          title={set && !own ? 'This key is not saved in this app, so there is nothing to clear here.' : undefined}
           onClick={() => setConfirmClear(true)}
         >
           Clear
@@ -80,6 +83,9 @@ function KeyRow({ name }: { name: QuantKeyName }) {
         }
       >
         <p className="text-[13px] text-muted">Delete the stored {KEY_LABEL[name]}? You will need to enter it again.</p>
+        <p className="mt-2 text-xs text-faint">
+          This removes only the key saved in this app. If the environment or a key saved on this PC has one, the app uses that one afterwards.
+        </p>
       </Dialog>
     </Field>
   )
@@ -108,7 +114,7 @@ export function CloudKeysCard() {
   return (
     <Card
       title="Cloud keys"
-      description="Stored encrypted on this PC. A saved key is not shown again. A vast.ai rental needs the vast.ai key. Use a bucket-scoped Hugging Face token when you can: a build sends it to the rented machine."
+      description="A key saved here is stored encrypted on this PC and not shown again. Where this app has none, it uses the one in the environment or the one saved on this PC (shared with the suite launcher and the other RulZ apps). A vast.ai rental needs the vast.ai key. Use a bucket-scoped Hugging Face token when you can: a build sends it to the rented machine."
     >
       <div className="space-y-5">
         {loading && (

@@ -217,11 +217,11 @@ describe('vast start reasons', () => {
 
   it('disables key inputs when encryption is missing or the status is unknown', () => {
     expect(keysStorageReason(null)).toBeNull()
-    expect(keysStorageReason({ encryptionAvailable: false, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, sshKey: { exists: false, publicKey: null, fingerprint: null } })).toBe('Keys cannot be stored on this PC.')
+    expect(keysStorageReason({ encryptionAvailable: false, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, sshKey: { exists: false, publicKey: null, fingerprint: null } })).toBe('Keys cannot be stored on this PC.')
     expect(keysInputDisabled(null, false)).toBe(true)
     expect(keysInputDisabled(null, true)).toBe(true)
-    expect(keysInputDisabled({ encryptionAvailable: false, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, sshKey: { exists: false, publicKey: null, fingerprint: null } }, false)).toBe(true)
-    expect(keysInputDisabled({ encryptionAvailable: true, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, sshKey: { exists: false, publicKey: null, fingerprint: null } }, false)).toBe(false)
+    expect(keysInputDisabled({ encryptionAvailable: false, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, sshKey: { exists: false, publicKey: null, fingerprint: null } }, false)).toBe(true)
+    expect(keysInputDisabled({ encryptionAvailable: true, set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null }, sshKey: { exists: false, publicKey: null, fingerprint: null } }, false)).toBe(false)
   })
 })
 

@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import {
@@ -11,7 +14,8 @@ import {
   type QuantReport,
   type QuantReportMeta
 } from '@shared/quant'
-import { QuantService, type QuantReportsApi } from '../src/main/quant/service'
+import { KeyStore, type KeyEncryption } from '../src/main/keys'
+import { QuantService, type QuantKeysApi, type QuantReportsApi } from '../src/main/quant/service'
 import type { HttpFn } from '../src/main/quant/vast'
 import type { WslOptions, WslRunner } from '../src/main/server/wsl'
 
@@ -109,7 +113,7 @@ interface Fake {
   openFail: 'ok' | 'code' | 'throw'
 }
 
-function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fake {
+function setup(over: { disposeWaitMs?: number; openRetryMs?: number; keys?: QuantKeysApi } = {}): Fake {
   const f = {} as Fake
   f.runs = []
   f.spawned = []
@@ -254,10 +258,12 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
       if (f.reportText === null) throw new Error('nope')
       return f.reportText
     },
-    keys: {
+    keys: over.keys ?? {
       status: (): QuantKeysStatus => ({
         encryptionAvailable: f.encryption,
         set: { VAST_API_KEY: !!f.keys.VAST_API_KEY, HF_TOKEN: !!f.keys.HF_TOKEN, CIVITAI_TOKEN: !!f.keys.CIVITAI_TOKEN },
+        from: { VAST_API_KEY: f.keys.VAST_API_KEY ? 'app' : null, HF_TOKEN: f.keys.HF_TOKEN ? 'app' : null, CIVITAI_TOKEN: f.keys.CIVITAI_TOKEN ? 'app' : null },
+        envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
         sshKey: { exists: false, publicKey: null, fingerprint: null }
       }),
       get: (n) => f.keys[n] ?? null
@@ -1332,5 +1338,88 @@ describe('the app SSH key', () => {
     expect(err.message).not.toContain('secret body')
     f.keys = {}
     await expect(f.svc.addSshKeyToVast()).rejects.toThrow(/API key/)
+  })
+})
+
+describe('keys from the environment or the files on this PC, with a real KeyStore on a temporary home', () => {
+  // Never the real profile: a temporary home and a plain object for the environment.
+  const fakeEncryption = (): KeyEncryption => ({
+    isEncryptionAvailable: () => true,
+    encryptString: (s) => Buffer.from(`enc:${s.split('').reverse().join('')}`),
+    decryptString: (b) => b.toString().slice(4).split('').reverse().join('')
+  })
+  const PC_HF = 'hf_pc_file_token_0123456789'
+  const withStore = async (
+    fn: (make: (env?: Record<string, string>) => { store: KeyStore; home: string }) => Promise<void>
+  ): Promise<void> => {
+    const root = mkdtempSync(join(tmpdir(), 'rulz-svc-keys-'))
+    try {
+      await fn((env = {}) => {
+        const home = join(root, 'home')
+        mkdirSync(home, { recursive: true })
+        return { store: new KeyStore(join(root, 'userData'), fakeEncryption(), { home, env }), home }
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const tokenFile = (home: string, text: string): void => {
+    mkdirSync(join(home, '.cache', 'huggingface'), { recursive: true })
+    writeFileSync(join(home, '.cache', 'huggingface', 'token'), text)
+  }
+  const tokensSent = (c: { issues: Array<{ code: string; message: string }> }): string =>
+    c.issues.find((i) => i.code === 'vast-tokens-sent')?.message ?? ''
+
+  it('a Hugging Face token saved on this PC still gets the confirm, and the confirm says it is PC-wide', async () => {
+    await withStore(async (make) => {
+      const { store, home } = make()
+      store.set('VAST_API_KEY', VAST_KEY)
+      tokenFile(home, `${PC_HF}\n`)
+      const f = setup({ keys: store })
+      const c = await f.svc.checkMeasure(vreq())
+      expect(codes(c)).toContain('confirm:vast-tokens-sent')
+      expect(tokensSent(c)).toContain('the Hugging Face token is the one saved on this PC (shared with the suite launcher and other RulZ apps)')
+      expect(tokensSent(c)).not.toContain(PC_HF)
+      // Without that confirm ticked, the run does not start.
+      await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
+      expect(f.spawned).toHaveLength(0)
+    })
+  })
+
+  it('names the environment variable when the token comes from the environment', async () => {
+    await withStore(async (make) => {
+      const { store } = make({ HUGGING_FACE_HUB_TOKEN: 'hf_env_token_0123456789' })
+      store.set('VAST_API_KEY', VAST_KEY)
+      const f = setup({ keys: store })
+      const msg = tokensSent(await f.svc.checkMeasure(vreq()))
+      expect(msg).toContain('the Hugging Face token comes from the environment variable HUGGING_FACE_HUB_TOKEN')
+      expect(msg).not.toContain('hf_env_token_0123456789')
+    })
+  })
+
+  it("the app's own token keeps the plain text, and a vast.ai key from this PC is no longer reported missing", async () => {
+    await withStore(async (make) => {
+      const { store, home } = make()
+      store.set('HF_TOKEN', HF_KEY)
+      mkdirSync(join(home, '.config', 'vastai'), { recursive: true })
+      writeFileSync(join(home, '.config', 'vastai', 'vast_api_key'), `${VAST_KEY}\n`)
+      const f = setup({ keys: store })
+      const c = await f.svc.checkMeasure(vreq())
+      expect(codes(c)).not.toContain('block:vast-key-missing')
+      expect(tokensSent(c)).not.toContain('Not stored in this app')
+      expect(tokensSent(c)).toContain('given to the rented machine')
+    })
+  })
+
+  it('a malformed fallback token is not set, so no token is sent and no confirm is asked', async () => {
+    await withStore(async (make) => {
+      const { store, home } = make()
+      store.set('VAST_API_KEY', VAST_KEY)
+      tokenFile(home, 'two words in the file')
+      const f = setup({ keys: store })
+      const c = await f.svc.checkMeasure(vreq())
+      expect(codes(c)).not.toContain('confirm:vast-tokens-sent')
+      expect(store.get('HF_TOKEN')).toBeNull()
+    })
   })
 })

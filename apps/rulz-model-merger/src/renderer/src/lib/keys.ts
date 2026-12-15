@@ -1,9 +1,17 @@
-import { QUANT_KEY_NAMES, type QuantKeyName } from '@shared/quant'
+import { QUANT_KEY_NAMES, type QuantKeyName, type QuantKeySource } from '@shared/quant'
 
 export const KEY_LABEL: Record<QuantKeyName, string> = {
   VAST_API_KEY: 'Vast.ai API key',
   HF_TOKEN: 'Hugging Face token',
   CIVITAI_TOKEN: 'Civitai token'
+}
+
+/** Where the key in use comes from, in words (never a value). */
+export function keySourceLabel(from: QuantKeySource | null | undefined, envVar: string | null | undefined): string {
+  if (from === 'app') return 'Set in this app'
+  if (from === 'env') return `From the environment (${envVar ?? 'variable'})`
+  if (from === 'pc') return 'Saved on this PC (shared with the suite launcher)'
+  return 'Not set'
 }
 
 /** The keys that were not stored before and are now (by name only; a stored value is never shown). */

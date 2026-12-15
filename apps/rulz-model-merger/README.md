@@ -400,6 +400,16 @@ Windows' own data protection in the app's data folder (`keys.json`). Paste a key
 `CIVITAI_TOKEN`. A stored key is never shown again; the card only says whether it is set, and **Replace the stored
 key** or an empty Save changes or clears it. Keys shorter than 16 characters are refused.
 
+**Where a key comes from:** the key saved in this app always wins. Where the app has none, it falls back to the
+environment (`VAST_API_KEY`; `HF_TOKEN`, then `HUGGING_FACE_HUB_TOKEN`; `CIVITAI_TOKEN`) and then to the files the suite
+launcher and the other RulZ apps share (Hugging Face's `token` file, honouring `HF_TOKEN_PATH`, `HF_HOME` and
+`XDG_CACHE_HOME`; `~/.config/vastai/vast_api_key`, then `~/.vast_api_key`; `~/.rulztrainer/civitai_token.json`). A value
+there must pass the same check as a saved key (one line, no spaces, 16 to 4096 characters) or it counts as not set. The
+card says for each key whether it is set in this app, comes from the environment or is saved on this PC. Save and Clear
+change only the app's own key; the others are never written or deleted. A Hugging Face or Civitai token that comes from
+the environment or this PC is still sent to a rented machine when **Send Hugging Face and Civitai tokens** is on, and the
+confirmation says so.
+
 **App SSH key:** **Create** makes the app's own key pair in WSL (`~/.rulz-model-merger/ssh`), used only for its
 rentals. **Copy** copies the public key; **Add to my vast.ai account** adds it there after you confirm.
 

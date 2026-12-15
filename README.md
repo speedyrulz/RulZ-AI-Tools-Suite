@@ -139,6 +139,16 @@ requests an hour from your internet connection; paste a **GitHub token** in Sett
 fine-grained token with read-only access to public repositories is enough. The launcher keeps it encrypted on this PC
 and sends it only to GitHub's API. **Check** shows whose token it is and how many requests are left this hour.
 
+**Keys** in Settings shows where the **Hugging Face token**, the **vast.ai API key** and the **Civitai token** come
+from, and saves or removes them. They are saved as the same plain files the apps already read, in your user profile:
+the Hugging Face token file (`HF_TOKEN_PATH`, else `HF_HOME\token`, else `%USERPROFILE%\.cache\huggingface\token`,
+as `hf auth login` writes it), the vastai CLI's `%USERPROFILE%\.config\vastai\vast_api_key`, and the RulZ AI Trainer's
+`%USERPROFILE%\.rulztrainer\civitai_token.json`. A key set in the environment (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
+`VAST_API_KEY`, `CIVITAI_TOKEN`) wins and can't be removed here. The launcher never shows a saved key and does not
+check keys online. **Remove** asks first, because the file is shared: removing it takes the key away from those tools
+and apps too. A key file that is a link is written through and, on Remove, only the link goes. The old
+`~/.vast_api_key` is never deleted; Settings says when it still holds a key.
+
 ## The apps
 
 Each name opens the app's source folder; **Guide** opens its guide in the wiki.

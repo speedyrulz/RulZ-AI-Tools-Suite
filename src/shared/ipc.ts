@@ -50,6 +50,27 @@ export type GitHubLimitStatus = {
   resetAt: number
 }
 
+/** The keys in Settings' Keys section (saved as the plain files the apps read; see main's keys.ts). */
+export type KeyName = 'hf' | 'vast' | 'civitai'
+
+/** Where a key comes from, never its value. */
+export interface KeyStatus {
+  set: boolean
+  /** The environment (which wins), the saved file, the old vast.ai file (~/.vast_api_key), or nowhere. */
+  from: 'env' | 'saved' | 'old' | null
+  /** The variable it comes from, when `from` is 'env'. */
+  envName?: string
+  /** "Hugging Face token: saved on this PC" and the like. */
+  line: string
+  /** Something that may make an app use another key (vast.ai: a key file under XDG_CONFIG_HOME). */
+  warning?: string
+}
+
+export type KeysStatus = Record<KeyName, KeyStatus>
+
+/** A save's or removal's answer; the message never holds the key. */
+export type KeyResult = { ok: true; message: string } | { ok: false; message: string }
+
 export interface LogLine {
   appId: string
   line: string
@@ -76,6 +97,12 @@ export interface IpcInvoke {
   'github:setToken': (token: string | null) => GitHubTokenStatus
   /** Asks GitHub how many requests the launcher has left this hour, and whose token it uses. */
   'github:test': () => GitHubLimitStatus
+  /** Where the Hugging Face, vast.ai and Civitai keys come from (never their values). */
+  'keys:status': () => KeysStatus
+  /** Saves a typed key in the file the apps read. Never throws; the answer never holds the key. */
+  'keys:save': (name: KeyName, value: string) => KeyResult
+  /** Removes the saved key file (refused when the key comes from the environment). Never throws. */
+  'keys:clear': (name: KeyName) => KeyResult
 
   'apps:list': () => AppView[]
   /** Checks GitHub for the latest versions again. */
