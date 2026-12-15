@@ -567,3 +567,27 @@ def test_the_count_is_one_query_not_a_fetch_of_every_face(db, tmp_path, monkeypa
     _face(db, pid, person)
     monkeypatch.setattr(export, "training_faces", lambda *a, **k: (_ for _ in ()).throw(AssertionError("fetched")))
     assert export.count_training_faces(db, person) == 1
+
+
+# ---- round 2 -------------------------------------------------------------------------------------------------------
+def test_csv_cells_that_start_like_a_formula_are_defused(db, tmp_path):
+    person = db.create_person("=Anna")           # the person's name is not in the CSV, other people's names are
+    other = db.create_person("@Bob")
+    pid, path = _photo(db, tmp_path / "pics", "a.jpg")
+    _face(db, pid, person)
+    _face(db, pid, other, (0.7, 0.3, 0.1, 0.2))
+    album = db.create_album("-sum")
+    db.add_to_album(album, [pid])
+    res = export.export_family_tree(db, person, str(tmp_path / "t2"))
+    with open(tmp_path / "t2" / "photos.csv", encoding="utf-8-sig", newline="") as f:
+        row = list(csv.reader(f))[1]
+    assert row[3] == "'@Bob" and row[4] == "'-sum"     # nothing starts with = + - @
+    assert export._cell("\tx") == "'\tx" and export._cell("plain") == "plain" and export._cell("") == ""
+
+
+def test_csv_with_a_surrogate_cell_is_written_not_raised(db, tmp_path):
+    res = ExportResult(dest=str(tmp_path / "o"), kind="family")
+    os.makedirs(res.dest)
+    export._write_csv(res, [["a\udc80.jpg", "", "C:\\x\udcff", "", ""]], set())
+    assert res.extras == ["photos.csv"] and not res.problems
+    assert "a" in (tmp_path / "o" / "photos.csv").read_text(encoding="utf-8-sig")

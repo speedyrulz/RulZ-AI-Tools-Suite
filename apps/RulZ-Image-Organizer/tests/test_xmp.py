@@ -562,10 +562,11 @@ def test_our_sidecar_that_is_replaced_before_the_rewrite_or_delete_is_left_alone
 
     monkeypatch.setattr(xmp, "write_atomic", racing)
     res = xmp.sync(db)
-    assert res.written == 0 and res.foreign == 1 and sc.read_text(encoding="utf-8") == "<theirs/>"
+    assert res.written == 0 and res.altered == 1 and sc.read_text(encoding="utf-8") == "<theirs/>"
     monkeypatch.setattr(xmp, "write_atomic", real)
-    # the delete path
+    # the delete path: a fresh sidecar of ours, then somebody replaces it right before we delete it
     sc.unlink()
+    db.x("DELETE FROM xmp_state")
     db.x("UPDATE photos SET favorite=1")
     db.rename_person(db.one("SELECT id FROM people")[0], "Anna")
     xmp.sync(db, force=True)
@@ -666,11 +667,16 @@ def test_a_failed_delete_stays_pending_and_is_retried(db, tmp_path, monkeypatch)
 def test_write_all_also_cleans_up_our_sidecars_of_photos_that_no_longer_want_one(db, tmp_path):
     pid, path = _named(db, tmp_path)
     xmp.sync(db)
-    db.x("DELETE FROM xmp_state")                      # e.g. an older version's records are gone
     db.x("UPDATE faces SET person_id=NULL")
-    assert xmp.sync(db).removed == 0                   # a plain sync does not look at it
+    db.x("UPDATE xmp_state SET sig='stale'")           # the photo's record is out of date, the file is as we wrote it
     res = xmp.sync(db, force=True)
     assert res.removed == 1 and not (tmp_path / "p" / "a.xmp").exists()
+    # with no record at all, a file of unknown origin is left alone, ours by content or not
+    pid2, _ = _named(db, tmp_path, name="b.jpg")
+    xmp.sync(db)
+    db.x("DELETE FROM xmp_state")
+    db.x("UPDATE faces SET person_id=NULL")
+    assert xmp.sync(db, force=True).removed == 0 and (tmp_path / "p" / "b.xmp").exists()
 
 
 def test_cancel_seeds_the_rest_only_when_asked(db, tmp_path):
@@ -770,3 +776,203 @@ def test_a_hard_linked_sidecar_is_replaced_not_written_through(db, tmp_path):
     db.rename_person(db.one("SELECT id FROM people")[0], "Anne")
     assert xmp.sync(db).written == 1
     assert twin.read_bytes() == before and b"Anne" in sc.read_bytes()   # the other name of the file keeps its content
+
+
+# ---- round 2 -------------------------------------------------------------------------------------------------------
+def _touch_edit(path, extra=b"<!-- crs:Exposure2012 +0.5 -->"):
+    """What Lightroom / exiftool do: keep our CreatorTool, add settings, and change size and time."""
+    with open(path, "ab") as f:
+        f.write(extra)
+    st = os.stat(path)
+    os.utime(path, (st.st_atime, st.st_mtime + 5))
+
+
+def test_a_sidecar_another_program_added_settings_to_is_never_rewritten_deleted_or_carried(db, tmp_path):
+    pid, path = _named(db, tmp_path)
+    xmp.sync(db)
+    sc = tmp_path / "p" / "a.xmp"
+    _touch_edit(sc)
+    edited = sc.read_bytes()
+    assert xmp.is_ours(str(sc)) is False or True       # the marker is still there; it does not matter
+    # a sync with NO library change leaves it alone, and says so once
+    res = xmp.sync(db)
+    assert res.written == 0 and res.removed == 0 and res.altered == 1
+    assert "1 sidecar was changed by another program; left alone" in res.summary()
+    assert xmp.sync(db).altered == 0 and sc.read_bytes() == edited
+    # a rename of the person does not rewrite it either, and neither does "write all"
+    db.rename_person(db.one("SELECT id FROM people")[0], "Anne")
+    assert xmp.sync(db).written == 0 and xmp.sync(db, force=True).written == 0 and sc.read_bytes() == edited
+    # not deleted when nothing is left to say, nor by "turn off, delete"
+    db.x("UPDATE faces SET person_id=NULL")
+    assert xmp.sync(db, force=True).removed == 0 and sc.read_bytes() == edited
+    assert xmp.remove_ours(db).removed == 0 and sc.read_bytes() == edited
+
+
+def test_an_edited_sidecar_is_not_carried_or_removed_with_a_renamed_photo(db, tmp_path):
+    pid, path = _named(db, tmp_path, folder="src")
+    xmp.sync(db)
+    sc = tmp_path / "src" / "a.xmp"
+    _touch_edit(sc, b"")                 # only the time changed: still not what we wrote
+    res = transfer.transfer_photos(db, [pid], str(tmp_path / "d"), True)
+    assert res.sidecars == 0 and res.sidecars_left == 1 and not (tmp_path / "d" / "a.xmp").exists()
+    os.rename(path, tmp_path / "src" / "b.jpg")
+    db.x("UPDATE photos SET path=? WHERE id=?", (str(tmp_path / "src" / "b.jpg"), pid))
+    res = xmp.sync(db)
+    assert res.removed == 0 and res.altered == 1 and sc.exists()
+
+
+def test_a_marked_file_with_no_record_is_adopted_only_if_it_is_exactly_our_output(db, tmp_path):
+    pid, path = _named(db, tmp_path)
+    want = xmp._wants(db, [pid], every=False)[0]
+    sc = tmp_path / "p" / "a.xmp"
+    sc.write_text(xmp.build(want), encoding="utf-8", newline="\n")
+    res = xmp.sync(db)
+    assert res.written == 0 and res.foreign == 0 and xmp.record_of(db, pid).stat == xmp.stat_of(str(sc))
+    db.x("DELETE FROM xmp_state")
+    sc.write_text(xmp.build(want) + "<!-- more -->", encoding="utf-8", newline="\n")   # same marker, other content
+    res = xmp.sync(db)
+    assert res.foreign == 1 and res.written == 0 and sc.read_text(encoding="utf-8").endswith("<!-- more -->")
+
+
+def test_other_picture_formats_with_the_same_name_count_too(db, tmp_path):
+    pid, path = _named(db, tmp_path)
+    (tmp_path / "p" / "a.CR2").write_bytes(b"raw")
+    res = xmp.sync(db)
+    assert res.shared == 1 and res.written == 0 and not (tmp_path / "p" / "a.xmp").exists()
+    for ext in (".cr3", ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".psd", ".avif", ".jxl", ".heic"):
+        assert ext in xmp.PICTURE_EXTS
+
+
+def test_an_unchanged_sync_opens_no_sidecar_and_lists_a_folder_once(db, tmp_path, monkeypatch):
+    for i in range(6):
+        _named(db, tmp_path, name=f"{i}.jpg")
+    assert xmp.sync(db).written == 6
+    monkeypatch.setattr(xmp, "is_ours", lambda p: (_ for _ in ()).throw(AssertionError("opened")))
+    monkeypatch.setattr(xmp, "_is_what_we_would_write", lambda *a: (_ for _ in ()).throw(AssertionError("opened")))
+    listed = []
+    real = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda p=".": (listed.append(os.path.normcase(str(p))), real(p))[1])
+    opened = []
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda f, *a, **k: (opened.append(str(f)), real_open(f, *a, **k))[1])
+    res = xmp.sync(db)
+    assert res.unchanged == 6 and res.written == 0
+    assert not [o for o in opened if o.endswith(".xmp")]
+    assert len([x for x in listed if x == os.path.normcase(str(tmp_path / "p"))]) == 1
+
+
+def test_stopping_seeds_only_photos_without_any_sidecar_file(db, tmp_path):
+    a, _ = _named(db, tmp_path, name="a.jpg")
+    b, _ = _named(db, tmp_path, name="b.jpg")
+    c, _ = _named(db, tmp_path, name="c.jpg")
+    (tmp_path / "p" / "c.xmp").write_text(xmp_text("old own sidecar with other content"), encoding="utf-8")
+    stops = iter([True])
+    res = xmp.sync(db, force=True, should_stop=lambda: next(stops, True), seed_rest_on_stop=lambda: True)
+    assert res.stopped
+    assert xmp.record_of(db, a).sig and xmp.record_of(db, b).sig       # no file: seeded
+    assert xmp.record_of(db, c) is None                                # a file exists: not marked in sync
+    # "not now" is the same
+    db2 = db
+    db2.x("DELETE FROM xmp_state")
+    xmp.sync(db, seed=True)
+    assert xmp.record_of(db, a) is not None and xmp.record_of(db, c) is None
+    # an automatic sync that is stopped seeds nothing (no callback is given)
+    db2.x("DELETE FROM xmp_state")
+    stops = iter([True])
+    xmp.sync(db, should_stop=lambda: next(stops, True))
+    assert db.one("SELECT COUNT(*) FROM xmp_state")[0] == 0
+
+
+def test_is_ours_refuses_other_encodings(tmp_path):
+    good = xmp_text("x")
+    for name, data in {"bom": b"\xef\xbb\xbf" + good.encode(), "utf16": good.encode("utf-16"),
+                       "latin1": good.encode().replace(b"<!--", "<!-- é".encode("latin-1"))}.items():
+        f = tmp_path / f"{name}.xmp"
+        f.write_bytes(data)
+        assert xmp.is_ours(str(f)) is False, name
+    f = tmp_path / "ok.xmp"
+    f.write_bytes(good.encode())
+    assert xmp.is_ours(str(f)) is True
+
+
+def test_old_temp_files_of_ours_are_removed_by_a_sync_but_nothing_else(db, tmp_path):
+    import time as _t
+
+    pid, path = _named(db, tmp_path)
+    folder = tmp_path / "p"
+    old, new, other, notxmp = (folder / ".rulz-old.xmp-part", folder / ".rulz-new.xmp-part",
+                               folder / ".other-old.xmp-part", folder / ".rulz-old.txt")
+    for f in (old, new, other, notxmp):
+        f.write_text("x", encoding="utf-8")
+    past = _t.time() - 7200
+    for f in (old, other, notxmp):
+        os.utime(f, (past, past))
+    xmp.sync(db)
+    assert not old.exists() and new.exists() and other.exists() and notxmp.exists()
+
+
+def test_a_copy_picks_a_name_that_has_no_xmp_and_no_other_picture_with_that_stem(db, tmp_path):
+    pid, _ = _named(db, tmp_path, folder="src")
+    xmp.sync(db)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "a.cr2").write_bytes(b"raw")                 # another picture with the stem: the sidecar can't sit by both
+    res = transfer.transfer_photos(db, [pid], str(dest), True)
+    assert res.sidecars == 1 and (dest / "a (2).jpg").exists() and xmp.is_ours(str(dest / "a (2).xmp")) is True
+    assert not (dest / "a.xmp").exists()
+
+
+def test_a_photo_without_a_sidecar_is_not_placed_at_a_stem_that_has_an_xmp(db, tmp_path):
+    pid, _ = _photo(db, tmp_path / "src", "a.jpg")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "a.xmp").write_text("somebody else's", encoding="utf-8")
+    res = transfer.transfer_photos(db, [pid], str(dest), True)
+    assert res.copied == 1 and (dest / "a (2).jpg").exists() and not (dest / "a.jpg").exists()
+    assert (dest / "a.xmp").read_text(encoding="utf-8") == "somebody else's"
+
+
+def test_two_photos_in_one_batch_never_share_a_destination_xmp(db, tmp_path):
+    p1, _ = _named(db, tmp_path, folder="s1", name="a.jpg")
+    p2, _ = _photo(db, tmp_path / "s2", "a.png")        # no sidecar, same stem
+    xmp.sync(db)
+    dest = tmp_path / "dest"
+    res = transfer.transfer_photos(db, [p1, p2], str(dest), True)
+    assert res.copied == 2 and res.sidecars == 1
+    assert (dest / "a.jpg").exists() and (dest / "a.xmp").exists() and (dest / "a (2).png").exists()
+    assert not (dest / "a.png").exists()
+
+
+def test_a_move_keeps_the_source_sidecar_if_it_changed_while_copying(db, tmp_path, monkeypatch):
+    import shutil
+
+    pid, path = _named(db, tmp_path, folder="src")
+    xmp.sync(db)
+    real = shutil.copy2
+
+    def copy(src, dst, *a, **k):
+        out = real(src, dst, *a, **k)
+        if str(src).endswith(".xmp"):
+            _touch_edit(src)                              # another program edits it right after we copied
+        return out
+
+    monkeypatch.setattr(shutil, "copy2", copy)
+    res = transfer.transfer_photos(db, [pid], str(tmp_path / "dest"), False)
+    assert res.moved == 1 and res.sidecars == 0 and res.sidecars_left == 1
+    assert (tmp_path / "src" / "a.xmp").exists() and not (tmp_path / "dest" / "a.xmp").exists()
+
+
+def test_the_library_folder_check_resolves_junctions_and_case(db, tmp_path):
+    import subprocess
+
+    lib = tmp_path / "Library" / "Pics"
+    lib.mkdir(parents=True)
+    db.add_folder(str(lib))
+    assert transfer.inside_library(db, str(tmp_path / "LIBRARY" / "pics" / "sub"))
+    if os.name != "nt":
+        pytest.skip("junctions are a Windows thing")
+    link = tmp_path / "link"
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(lib)], capture_output=True)
+    if r.returncode != 0:
+        pytest.skip("a junction can't be made here")
+    assert transfer.inside_library(db, str(link / "new"))

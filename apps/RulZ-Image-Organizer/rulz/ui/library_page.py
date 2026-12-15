@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLis
                                QProgressBar, QScrollArea, QSlider, QVBoxLayout, QWidget)
 
 from .. import config, xmp
-from . import dialogs, theme
+from . import dialogs, theme, worker
 from .ai_panel import AICard
 from .common import Segmented, button, label, plural
 
@@ -152,7 +152,9 @@ class LibraryPage(QWidget):
         self.xmp_status = label("", "Muted", wrap=True)
         xmp_card.lay.addWidget(self.xmp_status)
         lay.addWidget(xmp_card)
+        self._off_pending = False
         ctx.scanner.sidecars_done.connect(self.xmp_status.setText)
+        ctx.scanner.ended.connect(self._job_ended)
 
         # AI tagging and search ----------------------------------------------------
         self.ai_card = AICard(ctx)
@@ -228,7 +230,7 @@ class LibraryPage(QWidget):
         self.xmp_box.blockSignals(False)
         self._xmp_buttons()
         self.ai_card.refresh()
-        if not self.ctx.scanner.running:
+        if not self.ctx.scanner.busy:
             self.status.setText(self.ctx.scanner.last_message or "Up to date.")
 
     def _style_folder(self, it: QListWidgetItem, exists: bool) -> None:
@@ -330,7 +332,7 @@ class LibraryPage(QWidget):
             self.ctx.db.set_setting("match_threshold", f"{self.slider.value() / 100:.2f}")
 
     def _xmp_buttons(self):
-        self.xmp_all_btn.setEnabled(self.xmp_box.isChecked() and not self.ctx.scanner.running)
+        self.xmp_all_btn.setEnabled(self.xmp_box.isChecked() and not self.ctx.scanner.busy)
 
     def _xmp_toggled(self, on: bool):
         """Sidecars on or off. On: offer to write them for every photo now (else only later changes are written).
@@ -354,9 +356,24 @@ class LibraryPage(QWidget):
             else:
                 self.ctx.scanner.seed_sidecars()
         else:
-            self.ctx.scanner.cancel_sidecars()  # before asking: nothing is writing while the user decides
-            if dialogs.ask_delete_sidecars(self):
-                self.ctx.scanner.remove_sidecars()
+            # Nothing waits on the UI thread: the running job is asked to stop, the box stays off-limits, and the
+            # question comes when the job has really ended.
+            self.xmp_box.setEnabled(False)
+            if self.ctx.scanner.cancel_sidecars():
+                self._off_pending = True
+            else:
+                self._xmp_off_done()
+        self._xmp_buttons()
+
+    def _job_ended(self, job: str):
+        if self._off_pending and job in worker.SIDECAR_JOBS:
+            self._off_pending = False
+            QTimer.singleShot(0, self._xmp_off_done)  # after the controller has started what is queued
+
+    def _xmp_off_done(self):
+        self.xmp_box.setEnabled(True)
+        if dialogs.ask_delete_sidecars(self):
+            self.ctx.scanner.remove_sidecars()
         self._xmp_buttons()
 
     def _regroup(self):
@@ -365,7 +382,7 @@ class LibraryPage(QWidget):
 
     # ---- scan status -----------------------------------------------------------
     def _scan_state(self):
-        running = self.ctx.scanner.running
+        running = self.ctx.scanner.busy  # the quiet sidecar sync does not lock Scan now or Apply and regroup
         self.scan_btn.setEnabled(not running)
         # Pause only does something for a scan: a regroup can't be paused, and pausing during a folder removal
         # would drop the scan that follows it.
@@ -378,6 +395,8 @@ class LibraryPage(QWidget):
             self.progress.setRange(0, 0)
 
     def _progress(self, done: int, total: int, msg: str):
+        if not self.ctx.scanner.busy:
+            return  # the quiet sidecar sync shows nothing here
         self.status.setText(msg)
         if total:
             self.progress.setRange(0, total)
@@ -387,5 +406,6 @@ class LibraryPage(QWidget):
 
     def _finished(self, msg: str):
         self._scan_state()
-        self.status.setText(msg)
+        if msg:  # (the quiet sidecar sync ends with no message of its own)
+            self.status.setText(msg)
         self.refresh()

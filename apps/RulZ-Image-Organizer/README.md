@@ -123,18 +123,22 @@ photos only to the AI server you choose, and asks before sending any to another 
 - **XMP sidecars** (Library ▸ Other photo programs, off by default): writes a small `.xmp` file next to each
   photo (`photo.jpg` gets `photo.xmp`) with the names of the people in it and where their faces are, and a
   5-star rating for favourites, so Lightroom, digiKam and others can read them. Photos themselves are never
-  changed. A sidecar counts as RulZ's only if it is an XML file whose `xmp:CreatorTool` says "RulZ Image
-  Organizer"; any other file (another program's, a link, anything unreadable) is never changed or deleted: those
-  photos are counted ("already had a sidecar from another program; left alone"). Two pictures with the same name
-  in a folder (`a.jpg` and `a.png`) would share `a.xmp`, so they get none ("share a name with another file").
+  changed. RulZ remembers the size and time of each sidecar right after writing it and only rewrites, deletes or
+  copies one that is still exactly that. A file another program made, or one RulZ wrote that Lightroom, digiKam,
+  exiftool and the like have changed since (they keep the creator tag), is left alone for good and counted
+  ("already had a sidecar from another program" / "were changed by another program"). Two pictures with the
+  same name in a folder (`a.jpg` and `a.png`, or a raw file such as `a.cr2`) would share `a.xmp`, so they get
+  none ("share a name with another file"). Leftover temporary files of RulZ older than an hour are cleaned up.
   A photo that is missing or waits to be read again gets none until it is read. When it is on, a couple of
   seconds after a name, merge, face move, favourite or undo the sidecars of the photos that changed are
-  rewritten as a background job (queued behind a running scan, copy or export, stopped by one, and stopped with
-  the sidebar **Cancel**: photos not reached are then written only by the next **Write sidecars for all photos
-  now** or when they change). A sidecar is removed from a photo that has no named person and isn't a favourite
+  rewritten as a quiet background job (no dialog, no progress bar; only the photos that changed are looked at,
+  without opening unchanged sidecars). It queues behind a running copy or export, is interrupted by a scan,
+  regroup or any other job and starts again afterwards, and the sidebar **Cancel** appears if it runs longer
+  than 2 seconds: cancelled, the rest wait for the next change. Cancelling **Write sidecars for all photos
+  now** (or choosing "Not now") marks only photos with no sidecar file as up to date. A sidecar is removed from a photo that has no named person and isn't a favourite
   any more, and the old sidecar of a photo that was renamed or left the library is removed if it is still the
   one RulZ wrote. Turning it on offers **Write sidecars for all photos now** (also a button there); turning it
-  off stops a running sync, then asks whether to delete the sidecars RulZ wrote (they are kept by default; the
+  off stops a running sync (the box waits, nothing freezes), then asks whether to delete the sidecars RulZ wrote (they are kept by default; the
   orphans of renamed photos are found too). A write is made through a temporary file with a random name and
   checked again just before it is renamed into place; a read-only folder or a locked file is counted, listed
   and tried again at the next sync, never one message per file.

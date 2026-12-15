@@ -483,15 +483,22 @@ def _write_portrait(db: Database, person, res: ExportResult, taken: set[str]) ->
         res.problems.append((path, f"portrait.jpg can't be made ({transfer._why(e)})"))
 
 
+def _cell(text: str) -> str:
+    """A CSV cell that a spreadsheet will not run as a formula: one that starts with = + - @ (or a tab / CR) gets a
+    ' in front."""
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
 def _write_csv(res: ExportResult, rows: list[list[str]], taken: set[str]) -> None:
     def write(tmp: str) -> None:
-        with open(tmp, "w", encoding="utf-8-sig", newline="") as f:
+        # errors="replace": a lone surrogate in a file name (they exist on Windows) must not end the job
+        with open(tmp, "w", encoding="utf-8-sig", errors="replace", newline="") as f:
             w = csv.writer(f)
             w.writerow(CSV_HEADER)
-            w.writerows(rows)
+            w.writerows([[_cell(c) for c in row] for row in rows])
 
     try:
         final = _claim_new(res.dest, "photos.csv", write, taken)
         res.extras.append(os.path.basename(final))
-    except OSError as e:
+    except Exception as e:  # noqa: BLE001 - the copies are made: the summary must still be shown
         res.problems.append((os.path.join(res.dest, "photos.csv"), f"photos.csv can't be written ({transfer._why(e)})"))

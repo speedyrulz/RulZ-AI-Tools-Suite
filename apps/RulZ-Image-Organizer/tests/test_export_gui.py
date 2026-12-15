@@ -654,7 +654,8 @@ def test_cancel_in_the_sidebar_stops_the_automatic_sync_and_it_is_not_resumed(qa
     monkeypatch.setattr(xmp, "sync", slow)
     window.data_changed()
     _wait(qapp, lambda: slow.active == 1)
-    assert window.scanner.cancelable and window.job_cancel_btn.isVisibleTo(window)
+    assert window.scanner.cancelable and not window.job_cancel_btn.isVisibleTo(window)   # quiet at first
+    _wait(qapp, lambda: window.job_cancel_btn.isVisibleTo(window), timeout=10)           # Cancel after about 2 s
     window.job_cancel_btn.click()
     _wait(qapp, lambda: not window.scanner.running)
     time.sleep(0.3)
@@ -717,7 +718,10 @@ def test_turning_sidecars_off_cancels_a_running_sync_before_asking(qapp, window,
 
     monkeypatch.setattr(dialogs, "ask_delete_sidecars", ask)
     window.library.xmp_box.setChecked(False)
+    assert not window.library.xmp_box.isEnabled() and not state     # nothing blocked: the job is only asked to stop
+    _wait(qapp, lambda: bool(state))
     assert state == {"running": False, "queued": []} and slow.stopped == 1
+    assert window.library.xmp_box.isEnabled()
     _wait(qapp, lambda: not window.scanner.running)
     assert slow.calls == 1
 
@@ -736,3 +740,43 @@ def test_closing_stops_the_sync_and_nothing_new_starts(qapp, window, tmp_path, m
     assert t.isFinished() and slow.stopped == 1
     window.scanner.request_sidecars()
     assert not window.scanner._auto_timer.isActive()
+
+
+# ---- round 2 -------------------------------------------------------------------------------------------------------
+def test_the_automatic_sync_is_quiet_and_does_not_lock_scan_or_regroup(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    person, ids = _library(window, tmp_path, "Anna", 2)
+    _sidecars_on(window)
+    shown = []
+    monkeypatch.setattr(dialogs, "info", lambda *a: shown.append(a))
+    slow = _SlowSync(xmp.sync, limit=3.0)
+    monkeypatch.setattr(xmp, "sync", slow)
+    window.library.refresh()
+    window.side_status.setText("before")
+    window.data_changed()
+    _wait(qapp, lambda: slow.active == 1)
+    qapp.processEvents()
+    assert not window.side_progress.isVisibleTo(window) and window.side_status.text() != "Working…"
+    assert not window.job_cancel_btn.isVisibleTo(window)                      # no Cancel for the first 2 seconds
+    assert window.library.scan_btn.isEnabled() and window.library.regroup_btn.isEnabled()
+    assert not window.scanner.busy and window.scanner.running
+    # starting a scan interrupts it; it is queued again afterwards
+    window.library.scan_btn.click()
+    _wait(qapp, lambda: slow.stopped == 1)
+    _wait(qapp, lambda: not window.scanner.running and slow.calls >= 2)
+    assert not shown
+
+
+def test_a_failing_automatic_sync_shows_no_dialog_only_the_library_status(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    person, ids = _library(window, tmp_path, "Anna", 2)
+    _sidecars_on(window)
+    shown = []
+    monkeypatch.setattr(dialogs, "info", lambda *a: shown.append(a))
+    monkeypatch.setattr(xmp, "sync", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    window.data_changed()
+    _wait(qapp, lambda: "boom" in window.library.xmp_status.text())
+    _wait(qapp, lambda: not window.scanner.running)
+    assert not shown

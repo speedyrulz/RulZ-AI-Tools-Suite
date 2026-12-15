@@ -91,12 +91,20 @@ class _Thread(QThread):
                 self.transferred.emit(f"Could not copy the photos: {e}", [])
             elif self.job in FILE_JOBS:
                 self.done.emit(f"Could not finish: {e}")
-                self.reported.emit(FILE_JOBS[self.job], f"Could not finish: {e}", [])
+                self._report_failure(f"Could not finish: {e}")
             else:
                 self.done.emit(f"Scan failed: {e}")
         finally:
             if db is not None:
                 db.close()
+
+    def _report_failure(self, msg: str) -> None:
+        """A job failed. The automatic sidecar sync is quiet: only the status line in the Library card says so; every
+        other job ends with a message."""
+        if self.job == "sidecars_auto":
+            self.sidecars_done.emit(msg)
+        else:
+            self.reported.emit(FILE_JOBS[self.job], msg, [])
 
     def _run_file_job(self, db: Database) -> None:
         """An export or a sidecar job: runs with progress, stops at the next photo when cancelled, and ends with a
@@ -116,13 +124,11 @@ class _Thread(QThread):
                 self.done.emit("Sidecars are on. Changes from now on are written.")
                 return
             elif self.job == "sidecars_auto":
-                # The photos not reached when the user cancels are written only by the next "Write all" or when
-                # they change next, never by a silent resume.
-                res = xmp.sync(db, progress=self.progress.emit, should_stop=stop,
-                               seed_rest_on_stop=lambda: self.cancelled)
+                # Cancelled, it seeds nothing: the next automatic sync carries on with the photos not reached.
+                res = xmp.sync(db, progress=self.progress.emit, should_stop=stop)
                 if res.notable:
                     self.sidecars_done.emit(res.summary())
-                self.done.emit(res.summary() if res.notable else "")
+                self.done.emit("")  # quiet: the summary went to the Library card through sidecars_done
                 return
             else:
                 res = xmp.sync(db, force=True, progress=self.progress.emit, should_stop=stop,
@@ -130,7 +136,7 @@ class _Thread(QThread):
         except Exception as e:
             traceback.print_exc()
             self.done.emit(f"Could not finish: {e}")
-            self.reported.emit(FILE_JOBS[self.job], f"Could not finish: {e}", [])
+            self._report_failure(f"Could not finish: {e}")
             return
         msg = res.summary()
         if self.job in SIDECAR_JOBS:
@@ -155,6 +161,7 @@ class ScanController(QObject):
     transferred = Signal(str, list)  # a copy / move ended: summary, [(path, problem)]
     reported = Signal(str, str, list)  # an export or sidecar job ended: title, summary, [(path, problem)]
     sidecars_done = Signal(str)  # a sidecar job did something worth saying: its summary
+    ended = Signal(str)  # a job's thread has ended (its name); the next one starts after this
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -170,6 +177,12 @@ class ScanController(QObject):
     @property
     def running(self) -> bool:
         return self.thread is not None
+
+    @property
+    def busy(self) -> bool:
+        """A job is running that the user should wait for: the quiet automatic sidecar sync does not count (a scan
+        or a regroup that starts interrupts it)."""
+        return self.thread is not None and self.thread.job != "sidecars_auto"
 
     @property
     def removing(self) -> set[int]:
@@ -231,16 +244,17 @@ class ScanController(QObject):
         if on and not self._shut:
             self._enqueue("sidecars_auto", None)
 
-    def cancel_sidecars(self, wait_ms: int = 3000):
-        """Sidecars were turned off: drop every queued sidecar job and the waiting request, and stop a running one
-        (at its next photo; waits for it so nothing is writing when the question about deleting is asked)."""
+    def cancel_sidecars(self) -> bool:
+        """Sidecars were turned off: drop every queued sidecar job and the waiting request, and ask a running one
+        to stop at its next photo. True if one is still stopping: ``ended`` says when it has (nothing blocks)."""
         self._auto_timer.stop()
         self.queued = [q for q in self.queued if q[0] not in SIDECAR_JOBS]
         t = self.thread
         if t is not None and t.job in SIDECAR_JOBS:
             t.cancelled = True
             t.stop_requested = True
-            t.wait(wait_ms)
+            return True
+        return False
 
     def shutdown(self, wait_ms: int = 5000):
         """The window is closing: no more automatic syncs; a running sidecar job ends at its next photo."""
@@ -326,6 +340,7 @@ class ScanController(QObject):
     def _on_finished(self):
         t, self.thread = self.thread, None
         if t is not None:
+            self.ended.emit(t.job)
             t.deleteLater()
             if t.interrupted and not t.cancelled and not self._shut:
                 if ("sidecars_auto", None) not in self.queued:

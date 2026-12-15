@@ -53,7 +53,9 @@ class TransferResult:
 
 
 def _norm(path: str) -> str:
-    return os.path.normcase(os.path.abspath(path))
+    """The path with links, junctions and mapped drives resolved where Windows can, and case folded: two spellings
+    of one folder compare equal."""
+    return os.path.normcase(os.path.realpath(path))
 
 
 def _same_drive(a: str, b: str) -> bool:
@@ -71,7 +73,7 @@ def _library_folder(db: Database, dest: str):
             return row, []
         prefix = root.rstrip("\\/") + os.sep
         if norm.startswith(prefix):
-            rest = os.path.abspath(dest)[len(os.path.abspath(row["path"]).rstrip("\\/")) + 1:]
+            rest = os.path.realpath(dest)[len(os.path.realpath(row["path"]).rstrip("\\/")) + 1:]
             return row, [p for p in rest.replace("/", os.sep).split(os.sep) if p]
     return None
 
@@ -159,10 +161,15 @@ def _take_name(src: str, dest: str, name: str, taken: set[str], with_sidecar: bo
     for cand in _candidates(name):
         if cand.lower() in taken:
             continue
-        if with_sidecar:
-            sc = os.path.splitext(cand)[0] + ".xmp"
-            if sc.lower() in taken or os.path.lexists(os.path.join(dest, sc)):
-                continue
+        stem = os.path.splitext(cand)[0]
+        sc = stem + ".xmp"
+        # No photo is ever placed where an .xmp of that name already is (it would be read as that photo's
+        # sidecar), and a photo that carries its sidecar needs the name to itself.
+        if sc.lower() in taken or os.path.lexists(os.path.join(dest, sc)):
+            continue
+        if with_sidecar and any(n != cand.lower() and os.path.splitext(n)[0] == stem.lower()
+                                and os.path.splitext(n)[1] in xmp.PICTURE_EXTS for n in taken):
+            continue
         final = os.path.join(dest, cand)
         try:
             _claim(src, final)
@@ -258,7 +265,7 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
     # is picked together with the photo's, so the two always match.
     sc = xmp.carriable(db, row["id"], src)
     if sc is None:
-        _note_left(res, src)
+        _note_left(db, res, src)
     if keep:
         final = _copy_in(src, dest_dir, name, taken, sc is not None)
         _carry_sidecar(db, res, row, sc, final, taken, move=False, target=None)
@@ -334,41 +341,52 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
                                       "the next scan removes it"))
 
 
-def _note_left(res: TransferResult, src: str) -> None:
+def _note_left(db: Database, res: TransferResult, src: str) -> None:
     """A sidecar of ours sits next to the photo but can't go along (not written for this photo, changed since, or
     its name is shared): it stays where it is, and the summary says so."""
     sc = xmp.sidecar_path(src)
-    if os.path.isfile(sc) and xmp.is_ours(sc):
+    if os.path.isfile(sc) and (xmp.is_ours(sc) or xmp.written_by_us(_record_for(db, src), sc)):
         res.sidecars_left += 1
 
 
-def _carry_sidecar(db: Database, res: TransferResult, row, sc: str | None, final: str, taken: set[str],
+def _record_for(db: Database, src: str):
+    row = db.one("SELECT id FROM photos WHERE path=?", (src,))
+    return xmp.record_of(db, row["id"]) if row else None
+
+
+def _carry_sidecar(db: Database, res: TransferResult, row, sc, final: str, taken: set[str],
                    move: bool, target) -> None:
-    """Copy the photo's sidecar ``sc`` (checked before the photo was placed) next to ``final``, under the name that
-    was kept free for it. A move takes the old one away and moves the record along (or forgets it when the photo
-    leaves the library); a copy leaves the original's record alone."""
+    """Copy the photo's sidecar ``sc`` = (path, size and time RulZ recorded) next to ``final``, under the name that
+    was kept free for it. A move takes the old one away (only if it is still unchanged) and moves the record along
+    (or forgets it when the photo leaves the library); a copy leaves the original's record alone."""
     if sc is None:
         return
+    sc_path, expect = sc
     sc_dest = xmp.sidecar_path(final)
     sc_name = os.path.basename(sc_dest)
+    if xmp.stat_of(sc_path) != expect:  # changed since it was checked
+        res.sidecars_left += 1
+        return
     try:
-        if xmp.stat_of(sc) is None or xmp.is_ours(sc) is not True:  # changed while the photo was copied
-            res.sidecars_left += 1
-            return
         tmp = _temp_name(os.path.dirname(sc_dest), sc_name)
         try:
-            shutil.copy2(sc, tmp)
+            shutil.copy2(sc_path, tmp)
             _claim(tmp, sc_dest)
         except BaseException:
             _remove_quietly(tmp)
             raise
-        taken.add(sc_name.lower())
-        res.sidecars += 1
     except OSError:
         res.sidecars_left += 1
         return
+    taken.add(sc_name.lower())
+    if xmp.stat_of(sc_path) != expect:  # changed while it was copied: the copy may not match; keep the original
+        _remove_quietly(sc_dest)
+        taken.discard(sc_name.lower())
+        res.sidecars_left += 1
+        return
+    res.sidecars += 1
     if move:
-        _remove_quietly(sc)
+        _remove_quietly(sc_path)
         try:
             if target is not None:
                 placed = os.path.join(target[1], os.path.basename(final))

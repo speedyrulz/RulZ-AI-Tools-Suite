@@ -91,6 +91,8 @@ class MainWindow(QMainWindow):
         self.scanner.reported.connect(self._reported)
         self.scanner.started.connect(self._scan_started)
         self.scanner.finished.connect(self._scan_finished)
+        self._auto_cancel_timer = QTimer(self, singleShot=True, interval=2000)
+        self._auto_cancel_timer.timeout.connect(self._show_auto_cancel)
         self._note_timer = QTimer(self, singleShot=True, interval=20_000)
         self._note_timer.timeout.connect(self._clear_note)
         self._ai_timer = QTimer(self, singleShot=True, interval=AI_REFRESH_MS)
@@ -520,7 +522,7 @@ class MainWindow(QMainWindow):
             self._note = f"{plural(len(ids), 'photo')} already in “{album.name}”."
         self._note_timer.start()
         self.data_changed(quiet=self.root.currentWidget() is self.viewer)
-        if not self.scanner.running:
+        if not self.scanner.busy:
             self._refresh_status()
         return True
 
@@ -608,7 +610,7 @@ class MainWindow(QMainWindow):
 
     def _clear_note(self):
         self._note = ""
-        if not self.scanner.running:
+        if not self.scanner.busy:
             self._refresh_status()
 
     # ---- AI tagging and Look for -------------------------------------------------
@@ -774,7 +776,7 @@ class MainWindow(QMainWindow):
         ThumbLoader.instance().failed.clear()  # thumbnails that didn't exist yet may exist now
         # Rebuilding the timeline is O(photos): while a scan runs, do it every few seconds at most.
         # The first refresh of a scan stays quick so newly found photos show up right away.
-        interval = SCAN_REFRESH_MS if self.scanner.running and self._scan_stats is not None else REFRESH_MS
+        interval = SCAN_REFRESH_MS if self.scanner.busy and self._scan_stats is not None else REFRESH_MS
         if not self._refresh_timer.isActive() or self._refresh_timer.remainingTime() > interval:
             self._refresh_timer.start(interval)
 
@@ -789,7 +791,7 @@ class MainWindow(QMainWindow):
             loader.invalidate(config.face_crop_file(fid))
 
     def _scheduled_refresh(self):
-        if self.scanner.running:
+        if self.scanner.busy:
             s = self.db.stats()
             if s == self._scan_stats:
                 return  # e.g. only expressions were filled in: nothing visible changed
@@ -801,7 +803,7 @@ class MainWindow(QMainWindow):
     def _refresh_visible(self):
         for p in (self.photos, self.people, self.albums, self.library):
             p.dirty = True
-        if not self.scanner.running:
+        if not self.scanner.busy:
             self._refresh_status()
         if self.root.currentWidget() is self.viewer:
             return
@@ -819,6 +821,13 @@ class MainWindow(QMainWindow):
         self._update_undo_button()  # paused while a regroup or folder removal runs
         if self._closing:
             return  # a confirmed folder removal still runs; keep saying "Finishing…"
+        if not self.scanner.busy:
+            # The automatic sidecar sync is quiet: no "Working…", no progress. Its Cancel shows only if it runs long.
+            self.side_progress.hide()
+            self.job_cancel_btn.hide()
+            self._auto_cancel_timer.start()
+            return
+        self._auto_cancel_timer.stop()
         self.side_progress.show()
         self.side_progress.setRange(0, 0)
         file_job = self.scanner.cancelable  # an export or sidecar job: Cancel stops it
@@ -826,8 +835,15 @@ class MainWindow(QMainWindow):
         self.job_cancel_btn.setVisible(file_job)
         self.side_status.setText("Working…" if file_job else "Scanning…")
 
+    def _show_auto_cancel(self):
+        """The automatic sidecar sync has run for a while: offer Cancel (still no other noise)."""
+        t = self.scanner.thread
+        if t is not None and t.job == "sidecars_auto" and not self._closing:
+            self.job_cancel_btn.setEnabled(True)
+            self.job_cancel_btn.show()
+
     def _progress(self, done: int, total: int, msg: str):
-        if self._closing:
+        if self._closing or not self.scanner.busy:
             return
         self.side_status.setText(msg)
         if total:
@@ -842,6 +858,7 @@ class MainWindow(QMainWindow):
             return
         self.side_progress.hide()
         self.job_cancel_btn.hide()
+        self._auto_cancel_timer.stop()
         self._schedule_refresh(sidecars=False)
 
     def closeEvent(self, e):

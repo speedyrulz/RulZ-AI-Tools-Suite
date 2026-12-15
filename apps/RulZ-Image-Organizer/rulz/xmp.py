@@ -46,6 +46,13 @@ FORMAT = "2"                      # part of every fingerprint: change it to make
 NS_XMP = "http://ns.adobe.com/xap/1.0/"
 _NS_X = "adobe:ns:meta/"
 MAX_SIDECAR = 4 * 1024 * 1024     # a bigger file is not ours
+# Files that count as "another picture with that name" (they would share the .xmp): what RulZ reads, plus the
+# raw and other picture formats other programs keep next to a JPEG.
+PICTURE_EXTS = set(config.IMAGE_EXTS) | {
+    ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng", ".raf", ".orf", ".rw2", ".pef", ".srw",
+    ".x3f", ".3fr", ".iiq", ".erf", ".kdc", ".mrw", ".rwl", ".dcr", ".psd", ".psb", ".avif", ".jxl", ".tga", ".exr",
+}
+STALE_TEMP_SECONDS = 3600         # a ".rulz-*.xmp-part" file older than this is a leftover of ours
 _DOCTYPE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.I)
 
 
@@ -93,6 +100,12 @@ def is_ours(path: str) -> bool | None:
 
 
 def _creator_is_ours(data: bytes) -> bool:
+    if data.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")):  # a BOM / UTF-16: not what we write
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
     if _DOCTYPE.search(data):  # no entity can be defined, so nothing expands (and nothing is fetched)
         return False
     try:
@@ -201,12 +214,12 @@ def _claim(src: str, final: str) -> None:
 
 
 def _check_target(path: str, expect) -> None:
-    """The target must be absent (``expect`` None) or still the regular file we checked, and still ours."""
+    """The target must be absent (``expect`` None) or still the regular file we wrote (same size and time)."""
     if expect is None:
         if os.path.lexists(path):
             raise SidecarChanged("a file appeared where the sidecar goes")
         return
-    if stat_of(path) != tuple(expect) or is_ours(path) is not True:
+    if stat_of(path) != tuple(expect):
         raise SidecarChanged("the sidecar was changed by another program")
 
 
@@ -246,7 +259,7 @@ def write_atomic(path: str, text: str, expect=None) -> None:
 
 
 def remove_checked(path: str, expect) -> None:
-    """Delete our sidecar if it is still the file we checked (size and time ``expect``) and still ours."""
+    """Delete our sidecar if it is still the file we wrote (size and time ``expect``)."""
     _check_target(path, expect)
     os.remove(path)
 
@@ -257,6 +270,7 @@ class SidecarResult:
     written: int = 0
     removed: int = 0
     foreign: int = 0                # photos whose sidecar came from another program: left alone
+    altered: int = 0                # sidecars RulZ wrote that another program changed since: left alone
     shared: int = 0                 # photos that share their name with another file in the folder: no sidecar
     pending: int = 0                # photos missing or waiting to be read again: skipped for now
     unchanged: int = 0
@@ -271,7 +285,7 @@ class SidecarResult:
 
     @property
     def notable(self) -> bool:
-        return bool(self.written or self.removed or self.failed or self.foreign or self.shared)
+        return bool(self.written or self.removed or self.failed or self.foreign or self.altered or self.shared)
 
     def summary(self) -> str:
         def n(k: int, noun: str) -> str:
@@ -284,6 +298,9 @@ class SidecarResult:
             parts.append(f"{n(self.removed, 'sidecar')} removed")
         if self.foreign:
             parts.append(f"{n(self.foreign, 'photo')} already had a sidecar from another program; left alone")
+        if self.altered:
+            parts.append(f"{n(self.altered, 'sidecar')} {'was' if self.altered == 1 else 'were'} changed by another "
+                         "program; left alone")
         if self.shared:
             parts.append(f"{n(self.shared, 'photo')} share a name with another file in their folder: no sidecar")
         if self.pending:
@@ -373,12 +390,14 @@ def _stem_key(path: str) -> tuple[str, str]:
 
 class _Names:
     """Which stems are used by more than one picture file: the library's photos, and any other file in the folder
-    with an extension RulZ reads as a photo."""
+    with an extension of a picture format. A folder is listed once per instance. With ``clean``, a folder it lists
+    also loses the leftover temporary files of ours (``.rulz-*.xmp-part`` older than an hour)."""
 
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, clean: bool = False):
         paths = [r[0] for r in db.q("SELECT path FROM photos")]
         self.lib = Counter(_stem_key(p) for p in paths)
         self.owners = {os.path.normcase(sidecar_path(p)) for p in paths}
+        self.clean = clean
         self._folders: dict[str, Counter | None] = {}
 
     def folder(self, folder: str) -> Counter | None:
@@ -389,8 +408,10 @@ class _Names:
             except OSError:
                 self._folders[key] = None
             else:
+                if self.clean:
+                    _remove_stale_temps(folder, names)
                 self._folders[key] = Counter(os.path.normcase(os.path.splitext(n)[0]) for n in names
-                                             if os.path.splitext(n)[1].lower() in config.IMAGE_EXTS)
+                                             if os.path.splitext(n)[1].lower() in PICTURE_EXTS)
         return self._folders[key]
 
     def shared(self, path: str) -> bool:
@@ -399,6 +420,19 @@ class _Names:
             return True
         stems = self.folder(os.path.dirname(path))
         return stems is not None and stems[key[1]] > 1
+
+
+def _remove_stale_temps(folder: str, names: list[str]) -> None:
+    now = time.time()
+    for n in names:
+        if n.startswith(".rulz-") and n.endswith(".xmp-part"):
+            full = os.path.join(folder, n)
+            try:
+                st = os.lstat(full)
+                if statmod.S_ISREG(st.st_mode) and not _is_link_stat(st) and now - st.st_mtime > STALE_TEMP_SECONDS:
+                    os.remove(full)
+            except OSError:
+                pass
 
 
 def shared_stem(db: Database, photo_path: str) -> bool:
@@ -415,18 +449,23 @@ def shared_stem(db: Database, photo_path: str) -> bool:
     return sum(1 for p in same if _stem_key(p) == key) > 1
 
 
-def carriable(db: Database, photo_id: int, photo_path: str) -> str | None:
-    """The path of the sidecar that goes along with this photo in Copy to folder: ours, written for this very photo
-    (the record names this photo's path and sidecar), unchanged since, and its name not shared. None otherwise."""
+def written_by_us(rec: Record | None, path: str) -> bool:
+    """True if the file at ``path`` is exactly what RulZ recorded after its own write (a sidecar that was
+    written for it, same size and time): anything else has been changed or made by another program."""
+    return (rec is not None and not rec.sig.startswith("foreign:") and rec.spath is not None
+            and rec.stat is not None and os.path.normcase(rec.spath) == os.path.normcase(path)
+            and stat_of(path) == rec.stat)
+
+
+def carriable(db: Database, photo_id: int, photo_path: str):
+    """``(sidecar path, its size and time)`` of the sidecar that goes along with this photo in Copy to folder:
+    written by RulZ for this very photo (the record names this photo's path and sidecar), not changed since, and
+    its name not shared. None otherwise."""
     rec = record_of(db, photo_id)
     path = sidecar_path(photo_path)
-    if rec is None or rec.ppath != photo_path or rec.spath is None or rec.stat is None:
+    if rec is None or rec.ppath != photo_path or not written_by_us(rec, path) or shared_stem(db, photo_path):
         return None
-    if os.path.normcase(rec.spath) != os.path.normcase(path) or stat_of(path) != rec.stat:
-        return None
-    if is_ours(path) is not True or shared_stem(db, photo_path):
-        return None
-    return path
+    return path, rec.stat
 
 
 def rebind(db: Database, photo_id: int, new_photo_path: str | None, new_sidecar_path: str | None) -> None:
@@ -446,18 +485,20 @@ def _why(e: BaseException) -> str:
 
 
 def _drop_old(rec: Record, names: _Names, res: SidecarResult) -> bool:
-    """Remove the sidecar a record names when its photo was renamed or left the library: only if it is still ours
-    and unchanged, and no photo in the library owns that path now. True when nothing is left to retry."""
+    """Remove the sidecar a record names when its photo was renamed or left the library: only if it is still
+    exactly what RulZ wrote, and no photo in the library owns that path now. True when nothing is left to retry."""
     if not rec.spath or rec.stat is None or os.path.normcase(rec.spath) in names.owners:
         return True
-    if not os.path.lexists(rec.spath):
+    if rec.sig.startswith("foreign:") or not os.path.lexists(rec.spath):
         return True
     try:
-        if stat_of(rec.spath) == rec.stat and is_ours(rec.spath):
+        if written_by_us(rec, rec.spath):
             remove_checked(rec.spath, rec.stat)
             res.removed += 1
+        else:
+            res.altered += 1  # another program changed it: not ours to delete any more
     except SidecarChanged:
-        pass  # changed meanwhile: not ours to delete any more
+        res.altered += 1
     except OSError as e:
         res.failed += 1
         res.problems.append((rec.spath, _why(e)))
@@ -478,7 +519,7 @@ def sync(db: Database, photo_ids: list[int] | None = None, *, force: bool = Fals
     res = SidecarResult()
     should_stop = should_stop or (lambda: False)
     recs = records(db)
-    names = _Names(db)
+    names = _Names(db, clean=True)
     pending: list[tuple] = []   # (photo id, sig or None to forget, photo path, sidecar path, stat)
 
     def flush() -> None:
@@ -507,10 +548,12 @@ def sync(db: Database, photo_ids: list[int] | None = None, *, force: bool = Fals
             if should_stop():
                 res.stopped = True
                 if seed_rest_on_stop is not None and seed_rest_on_stop():
+                    # only photos with no sidecar file at all: one that exists may differ from what is wanted
                     for rest in wants[n:]:
-                        if rest.done and rest.wanted() and not names.shared(rest.path):
+                        if (rest.done and rest.wanted() and recs.get(rest.photo_id) is None
+                                and not os.path.lexists(sidecar_path(rest.path)) and not names.shared(rest.path)):
                             pending.append((rest.photo_id, rest.signature(), rest.path, sidecar_path(rest.path),
-                                            stat_of(sidecar_path(rest.path))))
+                                            None))
                 break
             if progress is not None and n % 25 == 0:
                 progress(n, total, f"Writing sidecars… {n + 1:,} of {total:,}")
@@ -522,9 +565,8 @@ def sync(db: Database, photo_ids: list[int] | None = None, *, force: bool = Fals
             shared = names.shared(want.path)
             sig = want.signature() if want.wanted() and not shared else None
             if seed:
-                if sig is not None and rec is None:
-                    pending.append((want.photo_id, sig, want.path, sidecar_path(want.path),
-                                    stat_of(sidecar_path(want.path))))
+                if sig is not None and rec is None and not os.path.lexists(sidecar_path(want.path)):
+                    pending.append((want.photo_id, sig, want.path, sidecar_path(want.path), None))
                 continue
             _apply(want, sig, shared, rec, force, res, pending)
             if len(pending) >= 200:
@@ -539,103 +581,119 @@ def sync(db: Database, photo_ids: list[int] | None = None, *, force: bool = Fals
 def _apply(want: Want, sig: str | None, shared: bool, rec: Record | None, force: bool, res: SidecarResult,
            pending: list) -> None:
     """Write, rewrite or remove one photo's sidecar and queue what to remember. Nothing is queued for a failure,
-    so the next sync tries again."""
+    so the next sync tries again.
+
+    RulZ rewrites or deletes a sidecar only when its size and time are still what RulZ recorded after writing it;
+    any other file there (another program's, or ours after another program edited it) is left alone for good."""
     path = sidecar_path(want.path)
-    ppath = want.path
-    exists = os.path.lexists(path)
-    mine = rec is not None and rec.spath is not None and os.path.normcase(rec.spath) == os.path.normcase(path)
+    mine_rec = (rec is not None and rec.spath is not None
+                and os.path.normcase(rec.spath) == os.path.normcase(path))
     try:
+        exists = os.path.lexists(path)
+        st = stat_of(path) if exists else None
+        is_mine = bool(exists and st is not None and mine_rec and written_by_us(rec, path))
         if sig is None:  # no sidecar for this photo: nothing to say, or the name is shared
             if shared:
                 res.shared += 1
-            if exists:
-                ours = is_ours(path)
-                if ours is None:
-                    raise OSError("the existing sidecar can't be read")
-                st = stat_of(path)
-                # Only a sidecar we wrote for this photo and that is unchanged; "write all" also cleans up ours
-                # for a photo that no longer wants one (not for a shared name: it can't tell whose it was).
-                if ours and st is not None and ((mine and rec.stat == st) or (force and not shared)):
-                    remove_checked(path, st)
-                    res.removed += 1
+            if is_mine:
+                remove_checked(path, st)
+                res.removed += 1
+            elif mine_rec and exists and not rec.sig.startswith("foreign:") and rec.stat is not None:
+                res.altered += 1  # we wrote it, somebody changed it: it stays
             pending.append((want.photo_id, None, None, None, None))
             return
         expect = None
-        if exists:
-            ours = is_ours(path)
-            if ours is None:
-                raise OSError("the existing sidecar can't be read")
-            st = stat_of(path)
-            if not ours or st is None:
-                _foreign(want, sig, path, st, rec, res, pending)
+        if not exists:
+            if mine_rec and rec.sig == sig and not force:
+                res.unchanged += 1  # seeded, or deleted by the user: not brought back until it changes or "write all"
                 return
-            expect = st
-            if rec is not None and rec.sig == sig and mine and rec.stat == st and not force:
+        elif is_mine:
+            if rec.sig == sig and not force:
                 res.unchanged += 1
                 return
-        elif rec is not None and rec.sig == sig and mine and not force:
-            res.unchanged += 1  # seeded, or deleted by the user: not brought back until it changes or "write all"
+            expect = st
+        else:  # a file we did not write (or that was changed since): never touched
+            if st is None:
+                _foreign(want, sig, path, None, mine_rec, rec, res, pending)
+                return
+            if rec is not None and rec.sig.startswith("foreign:") and mine_rec and rec.stat == st:
+                res.unchanged += 1  # already counted
+                return
+            if _is_what_we_would_write(want, path):  # an exact copy of our own output: adopt it
+                pending.append((want.photo_id, sig, want.path, path, st))
+                res.unchanged += 1
+                return
+            _foreign(want, sig, path, st, mine_rec, rec, res, pending)
             return
         if not os.path.isdir(os.path.dirname(want.path)):
             raise OSError("the folder is missing")
         try:
             write_atomic(path, build(want), expect)
         except SidecarChanged:
-            _foreign(want, sig, path, stat_of(path), rec, res, pending)
+            _foreign(want, sig, path, stat_of(path), mine_rec, rec, res, pending)
             return
         res.written += 1
-        pending.append((want.photo_id, sig, ppath, path, stat_of(path)))
+        pending.append((want.photo_id, sig, want.path, path, stat_of(path)))
     except OSError as e:
         res.failed += 1
         res.problems.append((path, _why(e)))
 
 
-def _foreign(want: Want, sig: str, path: str, st, rec: Record | None, res: SidecarResult, pending: list) -> None:
-    """Another program's sidecar is there: left alone, and counted once (until it changes)."""
+def _is_what_we_would_write(want: Want, path: str) -> bool:
+    try:
+        if os.path.getsize(path) > MAX_SIDECAR:
+            return False
+        with open(path, "rb") as f:
+            return f.read() == build(want).encode("utf-8")
+    except OSError:
+        return False
+
+
+def _foreign(want: Want, sig: str, path: str, st, was_ours: bool, rec: Record | None, res: SidecarResult,
+             pending: list) -> None:
+    """Another program's sidecar is there (or another program changed ours): left alone, and counted once."""
     marker = f"foreign:{sig}"
-    if rec is not None and rec.sig == marker and rec.stat == st:
+    if rec is not None and rec.sig.startswith("foreign:") and rec.stat == st:
         res.unchanged += 1
         return
-    res.foreign += 1
-    res.problems.append((path, "a sidecar from another program is already there; left alone"))
+    if was_ours:
+        res.altered += 1
+        res.problems.append((path, "another program changed this sidecar; left alone"))
+    else:
+        res.foreign += 1
+        res.problems.append((path, "a sidecar from another program is already there; left alone"))
     pending.append((want.photo_id, marker, want.path, path, st))
 
 
 def remove_ours(db: Database, progress: Progress | None = None,
                 should_stop: Callable[[], bool] | None = None) -> SidecarResult:
-    """Delete every sidecar this app wrote next to the library's photos, and the ones recorded for photos that were
-    renamed or left the library (their old paths are in the records), then forget what was written. A sidecar that
-    is not ours (another program's, a link) stays."""
+    """Delete the sidecars RulZ wrote (the files its records name, including the old ones of photos that were
+    renamed or left the library) as long as each is still exactly what RulZ wrote; then forget what was written.
+    A file another program made or changed stays."""
     res = SidecarResult()
     should_stop = should_stop or (lambda: False)
-    paths: dict[str, str] = {}
-    for rec in records(db).values():
-        if rec.spath:
-            paths.setdefault(os.path.normcase(rec.spath), rec.spath)
-    for r in db.q("SELECT path FROM photos ORDER BY id"):
-        p = sidecar_path(r["path"])
-        paths.setdefault(os.path.normcase(p), p)
-    todo = list(paths.values())
+    todo = [r for r in records(db).values() if r.spath and r.stat is not None and not r.sig.startswith("foreign:")]
     total = len(todo)
-    for n, path in enumerate(todo):
+    for n, rec in enumerate(todo):
         if should_stop():
             res.stopped = True
             break
         if progress is not None and n % 50 == 0:
             progress(n, total, f"Removing sidecars… {n + 1:,} of {total:,}")
         res.checked += 1
-        st = stat_of(path)
-        if st is None:
+        if not os.path.lexists(rec.spath):
             continue
         try:
-            if is_ours(path) is True:
-                remove_checked(path, st)
+            if written_by_us(rec, rec.spath):
+                remove_checked(rec.spath, rec.stat)
                 res.removed += 1
+            else:
+                res.altered += 1
         except SidecarChanged:
-            continue
+            res.altered += 1
         except OSError as e:
             res.failed += 1
-            res.problems.append((path, _why(e)))
+            res.problems.append((rec.spath, _why(e)))
     if not res.stopped and not res.failed:
         db.x("DELETE FROM xmp_state")
     if progress is not None and not res.stopped:
