@@ -43,6 +43,18 @@ Double-click **`install.bat`** to install the app for your user account. It does
 
 Run `install.bat` again to update the installed copy after changing the code. `uninstall.bat` removes the app and shortcuts, and asks before deleting your settings. It never touches your images or Losers folders.
 
+## Send the champion to Image Preparer
+
+When the tournament is decided, a **Send to Image Preparer** button appears beside **Show in Explorer**. It hands the
+champion picture to RulZ Image Preparer through the RulZ AI Tools Suite launcher: the launcher asks you first, then opens
+Image Preparer with the picture. The picture itself is not changed, moved or copied.
+
+The button shows only when the launcher has been run on this PC (its shortcut in `%APPDATA%\RulZ AI Tools Suite\send`) and
+nothing else is going on in the window. The app leaves a small request file in that folder's `requests` folder and asks
+Windows to open the launcher's shortcut; it never starts the launcher or another app itself. To use another folder (tests,
+a portable copy), set `RULZ_SEND_DIR`; set and blank, it turns Send to off. The rules are in the suite's
+`docs/send-to-contract.md`, and `build.ps1 -Test` runs the suite's shared test cases for them.
+
 ## Build
 
 ```powershell

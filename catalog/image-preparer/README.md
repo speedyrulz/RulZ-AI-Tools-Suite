@@ -124,6 +124,24 @@ NVIDIA GPU (about 2 GB of video memory).
 Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/WebP/TIFF; a gray TIFF
 with transparency loses it when it's cleaned up).
 
+## Send to other RulZ apps
+
+With the RulZ AI Tools Suite launcher installed, pictures can come here from other RulZ apps, and the saved folder can
+go on to the Training Captioner. Nothing is moved or copied by either.
+
+- **Receiving:** the Image Crawler, Image Organizer and Image Tournament can send pictures, and the Image Organizer a
+  folder (its pictures and its subfolders'). They arrive in the list with a note in the status bar such as "Added 12
+  pictures from RulZ Image Crawler"; the window comes forward. The note also counts what was already in the list, what
+  was not found, and pictures of a type this app cannot open (GIF, HEIC, AVIF, JPEG XL). While a save runs or a dialog
+  is open, they wait and are added when it is over.
+- **Sending:** after **Save all**, the box that says where the pictures were saved has a **Send to Training Captioner**
+  button beside **Open folder**. It sends the whole output folder, also files that were already in it, and it shows only
+  when at least one picture was saved. When some failed or you cancelled, the box says the folder is incomplete. A folder
+  on a network share or a whole drive is refused with a message.
+- It only works while the launcher's `%APPDATA%\RulZ AI Tools Suite\send` folder exists (`RULZ_SEND_DIR` names another
+  one, or blank for none); without it the button is not shown and nothing is looked for. The launcher asks you before it
+  opens anything.
+
 ## Running
 
 Double-click `Launch RulZ Image Preparer.bat`. The first run creates a `.venv` and installs the

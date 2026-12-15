@@ -260,6 +260,27 @@ download and load time from the offer's speed, plus a seconds-per-image figure p
   can't be opened at all (another program has it locked) is left alone: the app doesn't save over it while it
   runs, and says so when you press OK in Settings or save a prompt.
 - The log (View ▸ Log) shows llama-server output, useful if a model fails to load.
+- When a captioning job that ran a minute or more ends (not one you stopped), the RulZ AI Tools Suite launcher shows a notification.
+
+## Send to other RulZ apps
+
+With the RulZ AI Tools Suite launcher installed, folders can come here from the Image Preparer, and a dataset folder can
+go on to RulZ AI Trainer. The launcher always asks you first, and nothing is moved or copied by either app.
+
+- **Receiving:** a folder sent by the Image Preparer is added to the list with its subfolders, like **Add Folder (with
+  subfolders)**. The window comes forward and the status bar says what arrived and from whom, also when the folder held
+  no images or all of them were in the list already. What is in the list, and any caption you are typing, stays. While
+  a dialog or a menu is open the folder waits and is added when it is closed; captioning running does not hold it up,
+  just as **Add Folder** works then too. A hand-over that cannot be used gives a message instead.
+- **Sending:** after **Export dataset** the dialog has a **Send to RulZ AI Trainer** button beside **Show in Explorer**
+  that sends the exported folder; it says so when captioning was still running or images failed, because the dataset
+  may then be incomplete. **File > Send folder to RulZ AI Trainer...** sends the folder all listed images lie in (or
+  under), saving open captions first. It is off, with the reason in its tooltip, while captioning runs, when the list
+  is empty, or when the images are not in one folder (use **Export dataset** then). RulZ AI Trainer reads the whole
+  folder, so you are asked first when it holds images that are not in the list or listed images have no caption.
+- It only works while the launcher's `%APPDATA%\RulZ AI Tools Suite\send` folder exists (`RULZ_SEND_DIR` names another
+  one, or blank for none); without it the button and menu entry are not shown and nothing is looked for. `rulz-receive.json`
+  next to `main.py` tells the launcher this app can receive folders.
 
 ## Settings folder
 

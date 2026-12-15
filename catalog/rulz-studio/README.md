@@ -150,6 +150,25 @@ small muted player, and shows it only once it scrolls into view. Create, Edit an
 Studio reads the servers set up in RulZ ComfyUI Launcher, and you can add others by address. Servers inside WSL
 (and on this PC) are treated as sharing one pool of RAM.
 
+## Send to: a LoRA from RulZ AI Trainer
+
+RulZ AI Trainer can hand over a LoRA it has copied to ComfyUI: its **Send to** button asks the RulZ AI Tools Suite
+launcher, which asks you and then opens Studio. Studio opens the Create page, reads the chosen server's LoRA list again
+(not the cached one) and adds the LoRA to the LoRA list by its exact name. Nothing else of the recipe changes, and nothing
+is rendered or queued.
+
+- If ComfyUI does not list the LoRA (another server chosen, ComfyUI offline, or it needs a restart to see new files),
+  Studio says so and keeps it: press **Try again** after fixing that, or dismiss the message.
+- If the LoRA was trained for another model than the recipe on the page, it is added anyway, with a warning, as when you
+  add it by hand.
+- If a window (a dialog) is open on another page, Studio does not close it: the message has an **Open in Create** button
+  for when you are ready.
+- Nothing is moved, copied or deleted. A phone cannot see or start any of this.
+
+The installer ships `resources\rulz-receive.json` (`{ "version": 1, "kinds": ["lora"] }`) beside the app, which is how the
+launcher knows this version of Studio can receive. The launcher's shared folder is used only by an installed Studio; a run
+from the source (or `STUDIO_NO_SERVERS=1`) follows `RULZ_SEND_DIR` only, and the tests set it blank.
+
 ## Phone access
 
 Version 0.7.0 adds phone access for **RulZ Studio for Android**. Phone access is off by default. When you turn it on,
@@ -229,6 +248,8 @@ closing the window quits Studio, as before.
   so free VRAM is shown on the Queue page but never makes a job wait.
 - **nvfp4 recipes** (Krea 2 Turbo, MiniMax H3 Image) prefer an RTX 50 card; after that, the server measured faster
   for that recipe, then the one with fewer jobs. **Video recipes** are stricter: only an RTX 50 card, never another.
+- **Notification.** When the render queue runs empty after at least a minute of work (not when you only cancelled), the RulZ
+  AI Tools Suite launcher shows one notification for the whole queue.
 
 ## Where things are kept
 
