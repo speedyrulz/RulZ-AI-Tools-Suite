@@ -175,6 +175,9 @@ function makeWorld(): World {
 
 async function fresh() {
   vi.resetModules()
+  // As the project store does it (it is a stand-in here).
+  const { setOnScreen } = await import('../src/stores/projectUse')
+  setOnScreen(() => h.state.openApp)
   const { useCapture } = await import('../src/stores/capture')
   await useCapture.getState().init()
   return useCapture
@@ -220,23 +223,43 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('1. project ownership', () => {
-  it('never closes a project (the computer lets go of the phone’s projects when it disconnects)', async () => {
+  const closes = (): number => h.state.calls.filter((c) => c === 'novel:closeProject').length
+
+  it('closes a project it opened when the notes are added or the list is read, and never the one on screen', async () => {
     const store = await fresh()
-    expect((await send(store, 'Hello')).status).toBe('added')
+    // Two notes for one project: closed once, after the last.
+    await Promise.all([send(store, 'Hello'), send(store, 'Hello again')])
+    await tick()
+    expect(blocks(fileOf(INBOX), BLOCK('Hello again'))).toBe(1)
+    expect(closes()).toBe(1)
+    expect(world().owners.get(FOLDER)?.has('phone')).toBe(false)
     await store.getState().loadEntries(FOLDER)
-    expect(h.state.calls).not.toContain('novel:closeProject')
+    await tick()
+    expect(closes()).toBe(2)
+    expect(world().owners.get(FOLDER)?.has('phone')).toBe(false)
+    h.state.openApp = FOLDER
+    expect((await send(store, 'Hello')).status).toBe('added')
+    await tick()
+    expect(closes()).toBe(2)
     expect(world().owners.get(FOLDER)?.has('phone')).toBe(true)
   })
 
   it('leaves the app’s project open when the app opens it while a note is being added', async () => {
-    // The app's own openProject reaches the computer during the save; its answer arrives after the note is added.
-    h.state.before['novel:saveFile'] = once(() => {
-      world().owners.get(FOLDER)!.add('phone')
+    // The app's own openProject reaches the computer during the save; its answer is taken after the note is added.
+    const store = await fresh()
+    const use = await import('../src/stores/projectUse')
+    let release = (): void => undefined
+    h.state.before['novel:saveFile'] = once(async () => {
+      release = use.holdProject(FOLDER)
+      await use.openProject(FOLDER)
       return undefined
     })
-    const store = await fresh()
     expect((await send(store, 'Hello')).status).toBe('added')
+    await tick()
     h.state.openApp = FOLDER
+    release()
+    await tick()
+    expect(closes()).toBe(0)
     expect(world().owners.get(FOLDER)?.has('phone')).toBe(true)
   })
 

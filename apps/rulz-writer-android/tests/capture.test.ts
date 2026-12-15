@@ -272,6 +272,9 @@ describe('adding notes (store)', () => {
 
   async function fresh() {
     vi.resetModules()
+    // As the project store does it (it is a stand-in here).
+    const { setOnScreen } = await import('../src/stores/projectUse')
+    setOnScreen(() => h.state.openApp)
     const { useCapture } = await import('../src/stores/capture')
     await useCapture.getState().init()
     return useCapture
@@ -305,11 +308,12 @@ describe('adding notes (store)', () => {
   })
   afterEach(() => vi.useRealTimers())
 
-  it('adds the note to the end of the Inbox and leaves the project open (the computer lets go of it on disconnect)', async () => {
+  it('adds the note to the end of the Inbox and closes the project it opened for that', async () => {
     const store = await fresh()
     expect(await send(store, 'Ask Mara about the ferry.')).toEqual({ status: 'added' })
     expect(fileOf('bible/inbox.md')).toBe(`---\nname: Inbox\nkind: other\n---\nOld note.\n\n${BLOCK('Ask Mara about the ferry.')}\n`)
-    expect(h.state.closed).toEqual([])
+    await new Promise((r) => setImmediate(r))
+    expect(h.state.closed).toEqual([FOLDER])
     expect(queueOf(store.getState().queue, 'pc1')).toEqual([])
     expect(h.state.prefs.captureQueue).toEqual({})
   })
@@ -318,6 +322,7 @@ describe('adding notes (store)', () => {
     h.state.openApp = FOLDER
     const store = await fresh()
     expect((await send(store, 'Hello')).status).toBe('added')
+    await new Promise((r) => setImmediate(r))
     expect(h.state.closed).toEqual([])
   })
 

@@ -30,8 +30,8 @@ def make_video(path, codec="libx264", n=75, fps=25, gop=12, size=(160, 96)):
     with av.open(path, "w") as out:
         opts = {"x265-params": "log-level=error"} if codec == "libx265" else {}
         st = out.add_stream(codec, rate=fps, options=opts)
-        st.width, st.height, st.pix_fmt = w, h, "yuv420p"
-        st.codec_context.gop_size = gop
+        cc = st.codec_context
+        cc.width, cc.height, cc.pix_fmt, cc.gop_size = w, h, "yuv420p", gop
         for i in range(n):
             img = np.full((h, w, 3), (i * 3) % 256, dtype=np.uint8)
             for pkt in st.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
@@ -203,7 +203,17 @@ def test_lossless_from_the_file_start_does_not_seek():
     cmd = build_command(_info(), 2.0, 4.0, "out.mkv", ExportSettings(mode="lossless"))
     nudge = lossless_seek_nudge(_info())
     assert _opt(cmd, "-ss") == pytest.approx(2.0 + nudge)
-    assert _opt(cmd, "-t", after_input=True) == pytest.approx(1.92 - nudge)
+    assert _opt(cmd, "-itsoffset") == pytest.approx(nudge, abs=1e-6)     # time 0 stays at In
+    assert _opt(cmd, "-t", after_input=True) == pytest.approx(1.92)
+
+
+def test_lossless_seek_aims_at_the_dts_of_the_keyframe_in_flv_and_avi():
+    for container in ("flv", "avi"):
+        info = _info(container=container)
+        ahead = 2.0 - info.keyframe_dts[2.0]
+        assert ahead > 0
+        assert lossless_seek_nudge(info, 2.0) == pytest.approx(lossless_seek_nudge(info) - ahead)
+    assert lossless_seek_nudge(_info(), 2.0) == lossless_seek_nudge(_info())      # Matroska: pts
 
 
 def test_filters_crop_and_drop_frames_before_the_lut_and_scale():

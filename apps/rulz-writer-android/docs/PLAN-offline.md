@@ -102,8 +102,8 @@ the linked computer, any project, one at a time:
 1. Skip a file an editor has open, is opening or is leaving: the editor sends that one.
 2. Take the file's lock (per computer, folder and path). Every save of an editor holds it too, so a save still under way
    after `drop()` counts, and `editor.open()` waits for it before it reads. A file is never sent by two at once.
-3. Open the project if it isn't open on this connection (as quick notes do). A project or computer that is not there: the
-   draft stays, marked "needs you".
+3. Open the project (as quick notes do), and hold it open until the sending ends (see "What is open on the computer"). A
+   project or computer that is not there: the draft stays, marked "needs you".
 4. Read the file.
    - Its text is the draft's: already there. Forget the draft.
    - Its hash is the draft's base, or its text is one of the draft's `unanswered`: save on the hash just read, with `snapshot`
@@ -168,6 +168,30 @@ save tests count the saves that went out and fail a batch in which too few did, 
 - A file that could not be saved because it was not plain text is looked at again before the next save.
 - "The copies were deleted" is only said when they were. Turning copies on reads the project list too.
 - In the workspace a lost connection is a line under the top bar; the floating notice covered the buttons under the text.
+
+## What is open on the computer
+
+The phone holds open on the computer exactly the project on screen and what running background work needs. This replaces
+the earlier rule that quick notes never closes a project: that rule was there because the phone has one owner id per
+connection, so one close closes a project for everything on the phone.
+
+- `src/stores/projectUse.ts` is the only place that sends `novel:openProject`, `novel:closeProject` and
+  `novel:createProject`. It counts who holds each project: opening it, opening it again, going live from the copy, the
+  sending of waiting texts, quick notes, and reading a list of entries.
+- A project is closed when nothing holds it and it is not on screen, if this phone asked for it on the present
+  connection. Looking and sending are one step, so an open asked for later arrives later. Work that opens a project lets
+  go of it only after the project is on screen.
+- "Asked for" counts, not "answered": an answer can be lost, or come when the owner has already gone on.
+- While a new project is being made no close goes out: its folder is not known yet, and can be one this phone asked for
+  before.
+- A close never goes over another connection than the open did. The next one may belong to another computer with a
+  project at the same path.
+- A project that can't be used because another one is in its folder is not wanted open, and is closed.
+- Computers before LLM Suite 0.67.2 can run a close before an open that is still reading the project, and leave it open
+  until the phone disconnects. The project on screen is open on those too.
+- A new project whose answer is lost stays open until the phone disconnects: the phone never learns its folder.
+
+Both random tests check this whenever the phone is connected and nothing is under way, against both kinds of computer.
 
 ## Order of work
 
