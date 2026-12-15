@@ -41,9 +41,11 @@ export function ApprovalDialog() {
           <Button className="h-10 px-4 text-sm" onClick={() => decide('deny')} aria-disabled={!armed} autoFocus>
             Don’t allow
           </Button>
-          <Button className="h-10 px-4 text-sm" onClick={() => decide('allow-task')} aria-disabled={!armed}>
-            Allow for this task
-          </Button>
+          {!req?.once && (
+            <Button className="h-10 px-4 text-sm" onClick={() => decide('allow-task')} aria-disabled={!armed}>
+              Allow for this task
+            </Button>
+          )}
           <Button variant="primary" className="h-10 px-5 text-sm" onClick={() => decide('allow')} aria-disabled={!armed}>
             Allow
           </Button>
