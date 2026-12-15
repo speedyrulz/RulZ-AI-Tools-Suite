@@ -9,6 +9,10 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 
 CREATE_NO_WINDOW = 0x08000000  # keep console windows from popping up on Windows
+# A picture track's clock stepping back or ahead by more than this (seconds) is where joined recordings
+# meet (joins.py splits a file there).
+JOIN_BACK = 0.1
+JOIN_AHEAD = 10.0
 
 
 def _run(args: list[str], on_start=None) -> str:
@@ -59,6 +63,9 @@ class VideoInfo:
     open_cuts: dict[float, float] = field(default_factory=dict)
     hidden_end: float | None = None   # pts of the keyframe an MP4's edit list hides at its end
     steady_clock: bool = False        # scanned, and neither picture nor sound jumps in time (.mpg, .vob only)
+    # scanned, and the picture's clock steps back or far ahead somewhere (recordings joined into one file,
+    # see joins.py); the limits are the ones that decide where a recording ends there
+    clock_jumps: bool = False
 
     def set_keyframes(self, kfs: list[float], dts: dict[float, float]):
         """Take what scan_keyframes() found."""
@@ -66,6 +73,7 @@ class VideoInfo:
         self.open_cuts = getattr(dts, "open_cuts", {})
         self.hidden_end = getattr(dts, "hidden_end", None)
         self.steady_clock = getattr(dts, "steady_clock", False)
+        self.clock_jumps = getattr(dts, "clock_jumps", False)
         if self.hidden_end is not None and self.hidden_end > self.start_time:
             # (the stream's own duration still counts the hidden frame)
             self.duration = min(self.duration, self.hidden_end - self.start_time)
@@ -199,6 +207,7 @@ class KeyframeTimes(dict):
         self.open_cuts: dict[float, float] = {}
         self.hidden_end: float | None = None
         self.steady_clock = False
+        self.clock_jumps = False
 
 
 def needs_clock_check(info: VideoInfo) -> bool:
@@ -264,6 +273,10 @@ def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False) -> tu
     # dts of the last one seen. They follow their keyframe directly; the first packet after them
     # ends the run. A packet without the time needed ends it too, with nothing recorded.
     lead_key = lead_dts = None
+    # The dts of the previous picture packet (see clock_jumps): a step back by more than 0.1 s or ahead
+    # by more than 10 s, the limits joins.plan() splits a file at. Seen here for every file and every
+    # container, so the scan costs no second run of ffprobe.
+    last_dts = None
     # Packets an edit list hides (D flag), as (pts, is a keyframe), until a later packet is shown
     # after them: what is left at the end of the file lies past the visible end.
     hidden: list[tuple[float, bool]] = []
@@ -274,6 +287,10 @@ def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False) -> tu
             continue
         pts, dts, flags = parts[0], parts[1], parts[2]
         is_key, is_hidden = "K" in flags, "D" in flags
+        if dts not in ("", "N/A"):
+            if last_dts is not None and not -JOIN_BACK <= float(dts) - last_dts <= JOIN_AHEAD:
+                kfs.clock_jumps = True
+            last_dts = float(dts)
         shown = shown or not is_hidden
         if not (is_key or is_hidden or hidden or lead_key is not None):
             continue
