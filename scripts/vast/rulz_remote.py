@@ -572,6 +572,9 @@ def extract(stream, dest: Path, *, progress=None, allowed=None) -> list[str]:
                     tar.extract(member, stage, filter=check)  # the check (and the data filter) runs first
                 raw = member.name.rstrip("/")  # the path as tar wrote it (a backslash is a separator only on Windows)
                 name = PureWindowsPath(raw).as_posix()  # as the listing names it
+                if os.sep != "\\" and "\\" in raw + (member.linkname if member.islnk() or member.issym() else ""):
+                    # elsewhere a backslash is part of a name: the file would not be the listed one
+                    raise UnsafeMember(f"the instance sent a name with a backslash: {raw[:120]!r}")
                 # the filter checked the path against the staging folder; check the real place too, so a folder link
                 # inside dest cannot carry the file outside it
                 if not lands_inside(real_dest, os.path.realpath(dest / raw)):

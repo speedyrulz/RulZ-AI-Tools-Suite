@@ -456,3 +456,25 @@ def test_review_a_lora_test_pull_with_a_missing_file_is_not_marked_pulled(tmp_pa
     with pytest.raises(OSError, match="did not arrive"):
         webui.lt_pull_once(target, dest, 7, "t20261214-000000-abcd", rr=RR(), pulls=pulls)
     assert not (webui.lt_read_json(dest / webui.LT_REMOTE_MARK) or {}).get("pulled")
+
+
+def test_review2_a_refused_edit_does_not_copy_the_damaged_file_again(tmp_path):
+    fleet = new_fleet(tmp_path)
+    with fleet.edit() as st:
+        st["queue"]["paused"] = True
+    fleet.state_file.write_bytes(b"{")
+    for _ in range(3):
+        with pytest.raises(rulz_fleet.Refused):
+            with fleet.edit():
+                raise rulz_fleet.Refused("no such entry")
+    assert len(list(fleet.home.glob("state.json.corrupt-*"))) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a backslash separates parts on Windows")
+@pytest.mark.parametrize("members", [[("job\\a.png", b"x")],
+                                     [("job/a.png", b"x"), ("job/b.png", None, "job\\a.png")]])
+def test_review2_a_backslash_name_is_refused_where_it_is_not_a_separator(tmp_path, members):
+    dest = tmp_path / "d"
+    with pytest.raises(tarfile.TarError):
+        remote.extract(io.BytesIO(tar_of(members)), dest, allowed=["job/a.png", "job/b.png"])
+    assert not (dest / "job" / "b.png").exists() and not (dest / "job\\a.png").exists()
