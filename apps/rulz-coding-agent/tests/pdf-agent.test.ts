@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { DEFAULT_SETTINGS, REMOTE_PROTOCOL } from '../src/shared/defaults'
 import { cleanRequestFields } from '../src/shared/modes'
@@ -551,6 +551,86 @@ describe('the pdf channels', () => {
     who = 'phone-a'
     await h.uploadChunk(uploadId, 0, Buffer.from('%PDF-1.4\n').toString('base64'))
     expect((await h.uploadEnd(uploadId)).pages).toBe(2)
+  })
+
+  describe('a phone\'s unsent PDFs when the project closes', () => {
+    /** Uploads a PDF to the harness's project as a phone (or the window) does. */
+    const begin = async (h: Harness, owner: string, images = false): Promise<string> => {
+      const bytes = Buffer.from(buildPdf([['x']]))
+      const { uploadId } = await h.store.begin(h.root, 'a.pdf', bytes.length, owner, images)
+      await h.store.chunk(uploadId, 0, bytes.toString('base64'), owner)
+      return uploadId
+    }
+
+    it('removes a finished upload nobody sent, and keeps what a message or the window has', async () => {
+      const h = await harness([{ content: 'a' }])
+      try {
+        const sent = (await h.store.end(await begin(h, 'phone-a'), 'phone-a')).id
+        const { attachments } = await startArguments(h.session, 'Go', [sent])
+        await h.run('Go', { attachments })
+        const orphan = (await h.store.end(await begin(h, 'phone-a'), 'phone-a')).id
+        // Another upload begun since does not make the desktop forget the finished one.
+        await begin(h, 'phone-a')
+        // A message that was refused has not taken it either.
+        await expect(h.session.attachmentsFor([orphan, '0000000000000000'])).rejects.toThrow(/not known here/)
+        const ofWindow = (await h.store.end(await begin(h, 'window', true), 'window')).id
+        const byPath = (await h.attach('b.pdf', ['b'])).id
+        expect(await h.store.resolve(h.root, orphan)).not.toBeNull()
+
+        // While the files are still being deleted, a project opened again meanwhile no longer sees the PDF.
+        let release!: () => void
+        const held = new Promise<void>((r) => (release = r))
+        const realRm = fs.rm.bind(fs)
+        const rm = vi.spyOn(fs, 'rm').mockImplementation(async (...args) => {
+          await held
+          return realRm(...args)
+        })
+        try {
+          const dropped = h.store.dropProject(h.root)
+          expect(existsSync(join(h.dataDir, 'attachments', projectKey(h.root), orphan, 'attachment.json'))).toBe(true)
+          expect(await h.store.resolve(h.root, orphan)).toBeNull()
+          release()
+          await dropped
+        } finally {
+          release()
+          rm.mockRestore()
+        }
+        expect((await h.store.list(h.root)).map((a) => a.id).sort()).toEqual([sent, ofWindow, byPath].sort())
+        expect((await fs.readdir(join(h.dataDir, 'attachments', projectKey(h.root)))).sort()).toEqual([sent, ofWindow, byPath].sort())
+      } finally {
+        await h.close()
+      }
+    }, 60_000)
+
+    it('removes one whose message was checked but then refused', async () => {
+      const h = await harness([{ content: 'a' }])
+      try {
+        const id = (await h.store.end(await begin(h, 'phone-a'), 'phone-a')).id
+        const { attachments } = await startArguments(h.session, 'Go', [id])
+        // The computer starts another task just before.
+        const other = h.run('Something else')
+        expect(() => h.session.start('Go', { attachments })).toThrow(/already running/)
+        await other
+        await h.store.dropProject(h.root)
+        expect(await h.store.resolve(h.root, id)).toBeNull()
+      } finally {
+        await h.close()
+      }
+    }, 60_000)
+
+    it('leaves other projects alone, and the uploads of a phone that has disconnected (it may come back for them)', async () => {
+      const h = await harness([{ content: 'a' }])
+      try {
+        const id = (await h.store.end(await begin(h, 'phone-a'), 'phone-a')).id
+        await h.store.dropProject(join(base, 'another-project'))
+        expect(await h.store.resolve(h.root, id)).not.toBeNull()
+        await h.store.cancelOwner('phone-a')
+        await h.store.dropProject(h.root)
+        expect(await h.store.resolve(h.root, id)).not.toBeNull()
+      } finally {
+        await h.close()
+      }
+    }, 60_000)
   })
 
   it('keeps pdf:attachPath and the file chooser to this computer', () => {
