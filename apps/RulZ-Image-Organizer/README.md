@@ -69,7 +69,7 @@ photos only to the AI server you choose, and asks before sending any to another 
   `2019` is only reached with quotes (`“2019”`). Dates use your local time and need a date taken (or file
   date) on the photo. Years from 1800 to 2099 count; months can be written in full or with three letters.
   Dates before 1970 are read from the photo's date taken (an approximation for time zones back then); a
-  date before 1901, as on a scan of an old print, counts as well. Photos added before 1.12.0 get such a date from
+  date before 1901, as on a scan of an old print, counts as well. Photos added before 1.13.0 get such a date from
   the one background read described under [Duplicates](#duplicates); other photos analyzed before 1.9.0 keep
   their old dates until they are analyzed again.
 - **On this day**: while the search box is empty, the Photos page can show a card of photos taken on
@@ -249,7 +249,7 @@ next scan adds them again as new photos.
 `.xmp` sidecars are never moved or removed, so a removed photo's sidecar stays in its folder.
 
 To compare photos, and to read dates before 1901 and the place a photo was taken (kept in the library for a later
-version), RulZ reads every photo added before 1.12.0 once more in the background, after a scan ("Reading photo
+version), RulZ reads every photo added before 1.13.0 once more in the background, after a scan ("Reading photo
 details…"). Until that is done, the Look alike list says how many are left.
 
 ### How corrections stick
