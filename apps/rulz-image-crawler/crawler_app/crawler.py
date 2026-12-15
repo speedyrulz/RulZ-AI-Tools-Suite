@@ -15,6 +15,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from .urls import (
     best_from_srcsets,
+    browser_url,
     css_urls,
     looks_like_image_file,
     normalize_image_url,
@@ -143,6 +144,7 @@ async def guarded_get(
     (RobotsBlocked; the caller has checked `url` itself). Other errors are Playwright's. The caller disposes the
     answer. `timeout` (ms) is for all hops together, as Playwright's own is; asking `allowed` doesn't count."""
     left = kwargs.pop("timeout", None)
+    out_of_time = False
     for hop in range(MAX_REDIRECTS + 1):
         if guard is not None and guard(url):
             raise RiskyAddress(url)
@@ -153,7 +155,8 @@ async def guarded_get(
         asked_at = time.monotonic()
         resp = await api.get(url, max_redirects=0, **kwargs)
         if left:
-            left = max(1.0, left - (time.monotonic() - asked_at) * 1000)
+            left -= (time.monotonic() - asked_at) * 1000
+            out_of_time = left <= 0
         try:
             target = redirect_target(url, resp.status, resp.headers)
         except ValueError:  # a Location nobody can read: a failed fetch, never an exception past the caller
@@ -168,6 +171,8 @@ async def guarded_get(
             raise PlaywrightError("redirected to an address that cannot be read")
         if not target.startswith(("http://", "https://")):
             raise PlaywrightError(f"redirected to an unsupported address: {target[:200]}")
+        if out_of_time:
+            raise PlaywrightError("the redirects took longer than the download timeout")
         url = target
     raise PlaywrightError(f"more than {MAX_REDIRECTS} redirects")
 
@@ -350,7 +355,7 @@ _UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 def _normalize_pct(s: str) -> str:
     """RFC 9309 matching form: non-ASCII characters percent-encoded, %XX in upper case, and %XX of an
     unreserved character turned back into the character (so /%7Efoo and /~foo are one path)."""
-    s = quote(s, safe="%" + "".join(_UNRESERVED) + ":/?#[]@!$&'()*+,;=")
+    s = quote(s, safe="%" + "".join(_UNRESERVED) + ":/?#[]@!$&()*+,;=")  # ' is sent as %27
 
     def one(m: re.Match) -> str:
         ch = chr(int(m.group(1), 16))
@@ -433,7 +438,7 @@ class RobotsRules:
     def can_fetch(self, url: str) -> bool:
         if self.disallow_all:
             return False
-        p = urlsplit(whatwg_clean(url))
+        p = urlsplit(browser_url(url))
         target = _normalize_pct(remove_dot_segments(p.path) + ("?" + p.query if p.query else ""))
         best_len, allow = -1, True
         for is_allow, length, pat in self._rules:

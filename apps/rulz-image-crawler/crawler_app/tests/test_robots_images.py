@@ -12,6 +12,7 @@ from collections import deque
 
 import pytest
 from conftest import _QuietHandler, _shape
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 from crawler_app.config import AppSettings
@@ -290,7 +291,10 @@ def test_redirect_resolution_matches_chromium():
     """resolve_url against Chromium's own URL parser."""
     base = "https://cdn.example/go/x/y.jpg?q=1"
     refs = ["img//big.jpg", "../a.jpg", "/a/../b//c.jpg", "//other.example/a/../b", "https://o.example/x/%2e%2e/y?z=../1",
-            "?only=query", "./", "..", "/", "a;b=1/c.jpg", "https://o.example", "\\a\\..\\b.jpg"]
+            "?only=query", "./", "..", "/", "a;b=1/c.jpg", "https://o.example", "\\a\\..\\b.jpg",
+            "///o.example/a.jpg", "https:///o.example/a.jpg", "http:/o.example/private/a.jpg", "http:o.example/a.jpg",
+            "https:/a/b.jpg", "https:b.jpg", "HTTPS://o.example\\x\\..\\y.jpg",
+            "////o.example//a//b.jpg", "https:\\\\o.example\\a", "a/%2e/b/.%2E/c", "/a?b=/../c", "#frag", "/%2e%2e"]
 
     async def chromium() -> list[str]:
         async with async_playwright() as pw:
@@ -308,6 +312,10 @@ def test_a_rule_cannot_be_walked_around_with_dots():
     rules = RobotsRules("User-agent: *\nDisallow: /private/\n")
     assert not rules.can_fetch("https://a.example/open/../private/a.jpg")
     assert not rules.can_fetch("https://a.example/open/%2e%2e/private/a.jpg")
+    assert not rules.can_fetch("https://a.example\\private/a.jpg")
+    assert not rules.can_fetch("http:/a.example/private/a.jpg")
+    quoted = RobotsRules("User-agent: *\nDisallow: /img?q=a%27b\n")
+    assert not quoted.can_fetch("https://a.example/img?q=a'b")
     assert rules.can_fetch("https://a.example/private/../open/a.jpg")
 
 
@@ -331,11 +339,17 @@ def test_one_timeout_for_the_whole_redirect_chain():
 
     asyncio.run(guarded_get(Api(), "https://a.example/a", None, allowed, timeout=1000))
     assert given[0] == 1000 and 800 < given[1] < 960
+    given.clear()
+    with pytest.raises(PlaywrightError, match="timeout"):  # used up by the first hop: no second request
+        asyncio.run(guarded_get(Api(), "https://a.example/a", None, allowed, timeout=20))
+    assert given == [20]
 
 
 def test_one_site_however_its_address_is_written():
     assert url_origin("https://CDN.example:443/a") == url_origin("https://cdn.example/b") == "https://cdn.example"
     assert url_origin("http://cdn.example:8080/a") == "http://cdn.example:8080"
+    assert url_origin("https://cdn.example\\folder/a.jpg") == url_origin("https:/cdn.example/a") == "https://cdn.example"
+    assert url_origin("https://User:Pass@CDN.example/a") == "https://User:Pass@cdn.example"
 
 
 def test_a_blocked_redirect_keeps_what_an_earlier_search_saw(tmp_path, redirect_site, fake_service, monkeypatch):
