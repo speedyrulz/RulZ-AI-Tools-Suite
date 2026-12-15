@@ -1,13 +1,14 @@
 import { mkdirSync, mkdtempSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { DEFAULT_SETTINGS } from '../src/shared/defaults'
 import { PHONE_EVENTS, PHONE_INVOKE, PHONE_PATH, PHONE_PROTOCOL } from '../src/shared/phone'
+import type { NovelChange } from '../src/shared/novel'
 import type { AppSettings } from '../src/shared/types'
 import { parseSettings } from '../src/main/settings/schema'
-import { NovelStore } from '../src/main/novel/store'
+import { NovelStore, runAs, WINDOW_OWNER } from '../src/main/novel/store'
 import { PhoneAccess } from '../src/main/phone/access'
 import { createPhoneService, type PhoneService } from '../src/main/phone/host'
 import { settingsForRenderer, settingsPatchFromRenderer } from '../src/main/phone/settings'
@@ -493,6 +494,31 @@ describe('the phone service (allowlist and restrictions)', () => {
     expect(await b.invoke('novel:readFile', folder, 'style.md')).toMatchObject(refused)
   })
 
+  it('runs the opens and closes of one phone for one project in the order they came', async () => {
+    const t = await service()
+    const folder = await t.folderOf('Book') // open for the window too
+    const owner = 'phone:quick'
+    const ask = (channel: string, f = folder): Promise<unknown> => t.svc.host.invoke(owner, channel, [f])
+    // Left while it was still opening.
+    await Promise.all([ask('novel:openProject'), ask('novel:closeProject')])
+    expect(t.store.ownersOf(folder)).toEqual(['window'])
+    // Opened again right after that.
+    await Promise.all([ask('novel:openProject'), ask('novel:closeProject'), ask('novel:openProject')])
+    expect(t.store.ownersOf(folder)).toEqual(['window', owner])
+    // A refused open does not hold up what follows it, and the folder may be written differently.
+    const other = folder + (process.platform === 'win32' ? '\\' : '/')
+    await Promise.all([ask('novel:closeProject'), ask('novel:openProject', other), ask('novel:closeProject')])
+    expect(t.store.ownersOf(folder)).toEqual(['window'])
+    const refused = ask('novel:openProject', join(folder, 'bible'))
+    const closed = ask('novel:closeProject', join(folder, 'bible'))
+    await expect(refused).rejects.toThrow('projects folder')
+    await closed
+    // Nobody else has it open: it is really let go of.
+    await t.store.closeProject(folder)
+    await Promise.all([ask('novel:openProject'), ask('novel:closeProject')])
+    expect(t.store.hasOpenProject()).toBe(false)
+  })
+
   it('does not keep a project for a phone whose connection ended while its open was still running', async () => {
     const t = await service()
     const folder = await t.folderOf('Book')
@@ -542,6 +568,78 @@ describe('the phone service (allowlist and restrictions)', () => {
     const hash = (saved.value as { hash: string }).hash
     const heard = await b.next((m) => m.t === 'event')
     expect(heard).toEqual({ t: 'event', channel: 'novel:changed', payload: { kind: 'text', folder, path, hash } })
+  })
+
+  it('sends a phone the new word counts after saves on the computer, and the window nothing', async () => {
+    const t = await service()
+    const folder = await t.folderOf('Book')
+    const st = await t.store.openProject(folder)
+    const path = `manuscript/${st.outline.chapters[0].scenes[0].file}`
+    const told: { kind: string; origin: string | undefined }[] = []
+    const opts = (t.store as unknown as { opts: { emit: (c: NovelChange, origin?: string) => void } }).opts
+    const emit = opts.emit
+    opts.emit = (c, origin) => {
+      told.push({ kind: c.kind, origin })
+      emit(c, origin)
+    }
+    let hash = (await t.store.readFile(folder, path)).hash
+    const save = async (text: string, rel = path, base = hash): Promise<void> => {
+      const r = await runAs(WINDOW_OWNER, () => t.store.saveFile({ folder, path: rel, text, baseHash: base }))
+      expect(r.ok).toBe(true)
+      if (r.ok && rel === path) hash = r.hash
+    }
+    // No phone has it open (a running AI job is none): nothing more than the save itself is told.
+    await t.store.openProject(folder, 'job:1')
+    told.splice(0)
+    await save('One.\n')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(told.map((x) => x.kind)).toEqual(['text'])
+
+    const p = await t.connect()
+    await p.invoke('novel:openProject', folder)
+    p.messages.splice(0)
+    told.splice(0)
+    await save('One two three.\n')
+    const words = (m: Msg): number | undefined => (m.payload as { state?: { words: Record<string, number> } } | undefined)?.state?.words[path]
+    expect(words(await p.next((m) => m.t === 'event' && words(m) !== undefined))).toBe(3)
+    // Saves that come while the state can't be built yet are told together, and the last text counts.
+    const inner = t.store as unknown as { get: (f: string) => object; exclusive: (p: object, fn: () => Promise<void>) => Promise<void>; state: (p: object) => Promise<unknown> }
+    const open = inner.get(folder)
+    let go = (): void => undefined
+    const held = inner.exclusive(open, () => new Promise<void>((r) => (go = r)))
+    told.splice(0)
+    for (const n of [4, 5, 6, 7, 8]) await save(`${'word '.repeat(n)}\n`)
+    go()
+    await held
+    await p.next((m) => words(m) === 8)
+    // As the window's own change: the window has these already (index.ts sends it everything but its own).
+    expect(told.filter((x) => x.kind === 'state')).toEqual([{ kind: 'state', origin: WINDOW_OWNER }])
+
+    // A state that took longer than one begun after it is old by then, and not sent any more.
+    const build = inner.state.bind(t.store)
+    let slow = true
+    let finish = (): void => undefined
+    inner.state = async (x) => {
+      const s = await build(x)
+      if (slow) {
+        slow = false
+        await new Promise<void>((r) => (finish = r))
+      }
+      return s
+    }
+    await save('One.\n')
+    await vi.waitFor(() => expect(slow).toBe(false))
+    expect(await p.invoke('novel:saveFile', { folder, path, text: 'One two.\n', baseHash: hash })).toMatchObject({ value: { ok: true } })
+    hash = (await t.store.readFile(folder, path)).hash
+    await p.next((m) => words(m) === 2)
+    finish()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(p.messages.filter((m) => words(m) !== undefined)).toEqual([])
+    // What else follows from a text: the name of a Bible entry.
+    const { id: entryId } = await t.store.createEntry(folder, 'Mara', 'character')
+    const entry = await t.store.readFile(folder, `bible/${entryId}.md`)
+    await save(entry.text.replace('Mara', 'Mara Venn'), `bible/${entryId}.md`, entry.hash)
+    await p.next((m) => JSON.stringify(m.payload ?? '').includes('"name":"Mara Venn"'))
   })
 
   it('sends a guided event only to the phones holding its project, through the real host (S3)', async () => {

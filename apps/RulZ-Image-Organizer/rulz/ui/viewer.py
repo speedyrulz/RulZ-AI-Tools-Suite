@@ -263,7 +263,7 @@ class FaceRow(QFrame):
         if tags:
             t = QLabel(" · ".join(tags))
             t.setWordWrap(True)
-            t.setStyleSheet(f"color: {theme.C['accent']}; font-size: 12px; font-weight: 600;")
+            t.setStyleSheet(f"color: {theme.C['muted']}; font-size: 12px; font-weight: 600;")
             t.setToolTip("Estimated automatically")
             col.addWidget(t)
         lay.addLayout(col, 1)

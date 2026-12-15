@@ -38,6 +38,13 @@ function safeName(input: string, ext: 'pdf' | 'png' | 'jpg' = 'pdf'): string {
 
 export class AttachmentStore {
   private uploads = new Map<string, Upload>()
+  /**
+   * Finished uploads of connected phones that no message has taken yet, by id. A phone forgets its unsent PDFs when the open
+   * project changes, so dropProject removes these. In memory only: anything missing here is left to the sweep.
+   */
+  private unsent = new Map<string, { owner: unknown; project: string }>()
+  /** Attachments removed, or being removed right now, by their folder: they no longer count as stored (an id is never used twice). */
+  private removed = new Set<string>()
   private now: () => number
   private schedule: (fn: () => void, ms: number) => Timer
   private unschedule: (timer: Timer) => void
@@ -78,7 +85,7 @@ export class AttachmentStore {
     if (picture && Number.isSafeInteger(bytes) && bytes > MAX_IMAGE_INPUT_BYTES) throw new Error('A picture can be at most 10 MB.')
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_PDF_ATTACH_BYTES) throw new Error('PDF must be between 1 byte and 50 MB.')
     // A new upload takes the place of the same owner's earlier one (cancelled on the phone, which just stops sending).
-    await this.cancelOwner(owner)
+    await this.discardOf(owner)
     if (this.uploads.size >= 2) throw new Error('Too many uploads are in progress.')
     const id = randomBytes(8).toString('hex')
     const folder = this.folder(projectPath)
@@ -131,16 +138,25 @@ export class AttachmentStore {
       await fs.mkdir(target)
       if (picture) await fs.writeFile(join(target, item.name), picture.bytes, { flag: 'wx' })
       else await fs.rename(u.temp, join(target, item.name))
+      // Only a phone's (`images` is the computer's window, whose unsent files stay with their project). Noted before
+      // attachment.json makes it usable, so taken() always comes after it.
+      if (!u.images) this.unsent.set(u.id, { owner, project: u.project })
       await fs.writeFile(join(target, 'attachment.json'), JSON.stringify(item), { flag: 'wx' })
       if (this.uploads.get(id) !== u) throw new Error('Upload cancelled.')
       await this.discard(u)
       return item
-    } catch (e) { if (target) await fs.rm(target, { recursive: true, force: true }); await this.discard(u); throw e }
+    } catch (e) { this.unsent.delete(u.id); if (target) await fs.rm(target, { recursive: true, force: true }); await this.discard(u); throw e }
   }
   private folderForKey(key: string): string { return join(this.dir, 'attachments', key) }
   async cancel(id: string, owner: unknown): Promise<void> { await this.discard(this.get(id, owner)) }
+  /** The project is being closed: stops its uploads, and removes the PDFs phones uploaded to it that were never sent. */
   async dropProject(projectPath: string): Promise<void> {
-    await Promise.all([...this.uploads.values()].filter((u) => u.project === projectKey(projectPath)).map((u) => this.discard(u)))
+    const key = projectKey(projectPath)
+    const unsent = [...this.unsent].filter(([, a]) => a.project === key).map(([id]) => id)
+    await Promise.all([
+      ...[...this.uploads.values()].filter((u) => u.project === key).map((u) => this.discard(u)),
+      ...unsent.map((id) => this.remove(projectPath, id))
+    ])
   }
   async attachPath(projectPath: string, path: string): Promise<PdfAttachment> {
     const real = await localFile(path)
@@ -156,7 +172,7 @@ export class AttachmentStore {
     } catch (e) { const u = this.uploads.get(uploadId); if (u) await this.discard(u); throw e }
   }
   private async metadata(project: string, id: string): Promise<PdfAttachment | null> {
-    if (!ID.test(id)) return null
+    if (!ID.test(id) || this.wasRemoved(project, id)) return null
     try {
       const folder = join(this.folder(project), id)
       const stat = await fs.lstat(folder)
@@ -211,6 +227,10 @@ export class AttachmentStore {
   }
   /** Stops every upload of one owner (a phone that disconnected), removing its partial files. */
   async cancelOwner(owner: unknown): Promise<void> {
+    for (const [id, a] of this.unsent) if (a.owner === owner) this.unsent.delete(id)
+    await this.discardOf(owner)
+  }
+  private async discardOf(owner: unknown): Promise<void> {
     await Promise.all([...this.uploads.values()].filter((u) => u.owner === owner).map((u) => this.discard(u)))
   }
   /** Stops every upload (the app is closing). */
@@ -235,7 +255,7 @@ export class AttachmentStore {
         } else if (ID.test(name) && !referenced.has(name)) {
           const st = await fs.lstat(path)
           if (this.now() - st.mtimeMs >= olderThanMs) {
-            await fs.rm(path, { recursive: true, force: true })
+            await this.remove(projectPath, name)
             removed.push(name)
           }
         }
@@ -245,8 +265,24 @@ export class AttachmentStore {
     }
     return removed
   }
+  /** A message uses these attachments now: they stay when the project closes. */
+  taken(ids: Iterable<string>): void {
+    for (const id of ids) this.unsent.delete(id)
+  }
+  /** Whether this attachment was removed since the app started, or is being removed. */
+  wasRemoved(projectPath: string, id: string): boolean {
+    return this.removed.has(join(this.folder(projectPath), id))
+  }
   async remove(projectPath: string, id: string): Promise<void> {
     if (!ID.test(id)) return
-    await fs.rm(join(this.folder(projectPath), id), { recursive: true, force: true })
+    this.unsent.delete(id)
+    const folder = join(this.folder(projectPath), id)
+    this.removed.add(folder)
+    try {
+      await fs.rm(folder, { recursive: true, force: true })
+    } catch (e) {
+      this.removed.delete(folder)
+      throw e
+    }
   }
 }

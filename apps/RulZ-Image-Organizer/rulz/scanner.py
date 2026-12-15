@@ -519,14 +519,14 @@ def backfill_attributes(db: Database, engine: FaceEngine | Callable[[], FaceEngi
     return total
 
 
-# An EXIF date before this is stored by backfill_meta: releases before 1.12.0 took those dates for "no date".
+# An EXIF date before this is stored by backfill_meta: releases before 1.13.0 took those dates for "no date".
 _OLD_DATES = imaging.local_timestamp(datetime(1901, 1, 1))
 META_BATCH = 100
 
 
 def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
                   should_stop: Callable[[], bool]) -> int:
-    """Read what photos analyzed before 1.12.0 don't have yet: the hashes look-alike photos are found with, where the
+    """Read what photos analyzed before 1.13.0 don't have yet: the hashes look-alike photos are found with, where the
     photo was taken, and a date before 1901. Each file is decoded once, on a few threads; the results are saved in
     small batches, so a stopped scan goes on from there. Nothing is saved for a file that isn't the one the row is
     about (the next scan sees the change), or that can't be read now (it is tried again)."""

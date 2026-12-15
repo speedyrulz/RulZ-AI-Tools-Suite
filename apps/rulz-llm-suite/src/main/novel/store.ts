@@ -219,6 +219,11 @@ interface OpenProject {
   chain: Promise<unknown>
   entryCache: Map<string, { key: string; entry: BibleEntry }>
   wordCache: Map<string, { key: string; words: number }>
+  /** A state for the others who have the project open is waiting to be built (tellOthers). */
+  tellOthers?: boolean
+  /** How many states were begun for an announcement, and the newest of those that was sent. */
+  stateBegun?: number
+  stateSent?: number
   /** state.json as last read or written (stage 3). */
   stateDoc: StateDoc
   stateProblem: string | null
@@ -491,9 +496,15 @@ export class NovelStore {
     }
   }
 
-  /** The new outline/project/bible state, announced and returned. */
-  private async publish(p: OpenProject): Promise<NovelProjectState> {
+  /**
+   * The new outline/project/bible state, announced and returned. `unlessOlder`: not announced when one begun after it
+   * was sent meanwhile (that one has everything this one has).
+   */
+  private async publish(p: OpenProject, unlessOlder = false): Promise<NovelProjectState> {
+    const n = (p.stateBegun = (p.stateBegun ?? 0) + 1)
     const state = await this.state(p)
+    if (unlessOlder && (p.stateSent ?? 0) > n) return state
+    p.stateSent = Math.max(p.stateSent ?? 0, n)
     this.announce({ kind: 'state', folder: p.folder, state })
     return state
   }
@@ -1286,6 +1297,21 @@ export class NovelStore {
     const origin = originStore.getStore()
     const keepJournal = origin !== undefined && origin !== WINDOW_OWNER
     let wrote = false
+    /** What this save writes, once it has started to. */
+    let mine: string | null = null
+    // After a write nothing may turn the answer into an error: the file holds the text. (An edit copy that could not be
+    // cleared is offered again only if its text differs from the file.)
+    const clearJournal = async (): Promise<void> => {
+      if (!keepJournal) await deleteJournal(p.folder, rel).catch((err) => console.warn('Writing: the unsaved-edits copy was not cleared:', errText(err)))
+    }
+    const saved = async (hash: string): Promise<NovelSaveResult> => {
+      p.hashes.set(lc(rel), hash)
+      await clearJournal()
+      // The watcher's event for this write is ignored (the hash is known now), so announce it here.
+      this.announce({ kind: 'text', folder: p.folder, path: rel, hash })
+      wrote = true
+      return { ok: true, hash }
+    }
     const result = await serialized(target, async (): Promise<NovelSaveResult> => {
       try {
         // The project can have become blocked while this save waited in the queue.
@@ -1320,7 +1346,7 @@ export class NovelStore {
         if (d && disk && req.text.replace(/\r\n/g, '\n') === d.text) {
           const before = p.hashes.get(key)
           p.hashes.set(key, diskHash)
-          if (!keepJournal) await deleteJournal(p.folder, rel)
+          await clearJournal()
           // Nothing was written, but if this is the first the app hears of the disk version, others should too.
           if (before !== diskHash) this.announce({ kind: 'text', folder: p.folder, path: rel, hash: diskHash })
           return { ok: true, hash: diskHash }
@@ -1335,28 +1361,48 @@ export class NovelStore {
           const now = await readBytes(p.folder, target)
           return (now ? sha256(now) : '') === diskHash
         }
+        mine = sha256(bytes)
         if (!(await writeBytesAtomic(p.folder, target, join(p.folder, '.rulz', 'tmp'), bytes, unchanged))) {
           const now = await readBytes(p.folder, target)
+          // A network drive can report an error although it replaced the file; the retry then finds it changed.
+          if (now && sha256(now) === mine) return await saved(mine)
           const nd = now ? decodeBytes(now) : null
           return { ok: false, reason: 'conflict', diskHash: nd?.hash ?? '', diskText: nd?.text ?? '' }
         }
-        const hash = sha256(bytes)
-        p.hashes.set(key, hash)
-        if (!keepJournal) await deleteJournal(p.folder, rel)
-        // The watcher's event for this write is ignored (the hash is known now), so announce it here.
-        this.announce({ kind: 'text', folder: p.folder, path: rel, hash })
-        wrote = true
-        return { ok: true, hash }
+        return await saved(mine)
       } catch (err) {
+        // The same for an error that is not tried again: what the file holds decides.
+        const now = mine === null ? null : await readBytes(p.folder, target).catch(() => null)
+        if (mine !== null && now && sha256(now) === mine) return await saved(mine)
         return { ok: false, reason: 'error', error: errText(err) }
       }
     })
     // The window gets its own saves back in the reply; everyone else also needs what follows from the text
     // (word counts, a bible entry's name, aliases and triggers), which the suppressed watcher event would have sent.
-    if (wrote && keepJournal && this.projects.get(projectKey(p.folder)) === p) {
-      await this.publish(p).catch((err) => console.warn('Writing: state after save failed:', err))
+    if (wrote && this.projects.get(projectKey(p.folder)) === p) {
+      if (keepJournal) await this.publish(p).catch((err) => console.warn('Writing: state after save failed:', err))
+      else this.tellOthers(p)
     }
     return result
+  }
+
+  /**
+   * The state after a save by the window, for the phones that have the project open. It is announced as the window's own
+   * change, so the window does not get it. The save does not wait for it, and saves that come while one is still waiting
+   * to be built share it. It is built on the project's chain, so no outline or entry change lands halfway through.
+   */
+  private tellOthers(p: OpenProject): void {
+    if (p.tellOthers || ![...p.owners].some((o) => o.startsWith('phone:'))) return
+    p.tellOthers = true
+    void runAs(WINDOW_OWNER, () =>
+      this.exclusive(p, async () => {
+        p.tellOthers = false
+        if (this.projects.get(projectKey(p.folder)) === p) await this.publish(p, true)
+      })
+    ).catch((err) => {
+      p.tellOthers = false
+      console.warn('Writing: state after save failed:', err)
+    })
   }
 
   async journal(folder: string, rel: string, text: string, baseHash: string): Promise<void> {
@@ -2045,7 +2091,7 @@ export class NovelStore {
       if (hash) this.announce({ kind: 'text', folder: p.folder, path: rel, hash })
       else if (known) this.announce({ kind: 'deleted', folder: p.folder, path: rel })
       // The outline tree (words, missing, orphans) and the bible list follow the files.
-      this.announce({ kind: 'state', folder: p.folder, state: await this.state(p) })
+      await this.publish(p)
     })
   }
 }
