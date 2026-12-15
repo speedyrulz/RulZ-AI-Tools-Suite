@@ -1,0 +1,124 @@
+// Search and Replace across a project: pure functions, so they can be tested.
+//
+// - The query is literal text: every regex character in it is escaped.
+// - One regex with the u flag does all the matching, with the i flag when the case does not matter. Its match indices
+//   are used as they are: lowercasing both strings instead would shift every index after a character whose lowercase is
+//   longer ('İ').
+// - Whole words: the match may not have a letter, a combining mark, a digit or _ right before or after it (Unicode
+//   classes, not \b, which knows only ASCII). A mark counts as part of a word, so "cafe" is not found inside a
+//   decomposed "café" (replacing it would leave the accent on the replacement).
+// - Matches do not overlap: left to right, each one starts where the last one ended.
+// - A replacement is spliced in by match index, never through String.replace (its $& and $1 would expand).
+
+export interface SearchOptions {
+  matchCase: boolean
+  wholeWord: boolean
+}
+
+export interface Match {
+  from: number
+  to: number
+}
+
+export interface Snippet {
+  before: string
+  match: string
+  after: string
+}
+
+/** Escapes the characters that mean something in a u-flag regex (only those: `\-` is an error with the u flag). */
+export function escapeRegExp(s: string): string {
+  return s.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')
+}
+
+const WORD = '[\\p{L}\\p{M}\\p{N}_]'
+
+/** The regex for a query (global, u flag), or null for an empty query. */
+export function matcher(query: string, opts: SearchOptions): RegExp | null {
+  if (!query) return null
+  const body = escapeRegExp(query)
+  const source = opts.wholeWord ? `(?<!${WORD})${body}(?!${WORD})` : body
+  return new RegExp(source, opts.matchCase ? 'gu' : 'giu')
+}
+
+/** Every match of the query in the text, left to right, not overlapping. */
+export function findMatches(text: string, query: string, opts: SearchOptions): Match[] {
+  const re = matcher(query, opts)
+  if (!re || !text) return []
+  const out: Match[] = []
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    const to = m.index + m[0].length
+    // An empty match cannot happen with a non-empty escaped query; guard the loop anyway.
+    if (to === m.index) {
+      re.lastIndex = m.index + 1
+      continue
+    }
+    out.push({ from: m.index, to })
+  }
+  return out
+}
+
+/** The text with each match replaced by `replacement`, inserted as it is. `matches` must be sorted and not overlap. */
+export function replaceMatches(text: string, matches: Match[], replacement: string): string {
+  if (!matches.length) return text
+  const parts: string[] = []
+  let at = 0
+  for (const m of matches) {
+    parts.push(text.slice(at, m.from), replacement)
+    at = m.to
+  }
+  parts.push(text.slice(at))
+  return parts.join('')
+}
+
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+/** The text as the computer keeps it after a save: LF line ends (it reads files that way), and UTF-8 has no lone surrogates. */
+export function computerText(t: string): string {
+  return t.replace(/\r\n/g, '\n').replace(LONE_SURROGATE, '�')
+}
+
+const isHigh = (c: number): boolean => c >= 0xd800 && c <= 0xdbff
+const isLow = (c: number): boolean => c >= 0xdc00 && c <= 0xdfff
+const oneLine = (s: string): string => s.replace(/\s+/g, ' ')
+
+/** The match with up to `radius` characters of text on each side, on one line, with … where it was cut. */
+export function snippet(text: string, from: number, to: number, radius = 40): Snippet {
+  let start = Math.max(0, from - radius)
+  let end = Math.min(text.length, to + radius)
+  // Never start on the second half of a pair, nor end after the first half of one.
+  if (start > 0 && isLow(text.charCodeAt(start)) && isHigh(text.charCodeAt(start - 1))) start++
+  if (end < text.length && isLow(text.charCodeAt(end)) && isHigh(text.charCodeAt(end - 1))) end--
+  return {
+    before: (start > 0 ? '…' : '') + oneLine(text.slice(start, from)),
+    match: oneLine(text.slice(from, to)),
+    after: oneLine(text.slice(to, end)) + (end < text.length ? '…' : '')
+  }
+}
+
+export interface ReplacePlan {
+  /** The new text, as the computer will keep it once saved. */
+  text: string
+  /** How many matches change (a match that already reads as the replacement is no change). */
+  count: number
+  changes: { before: Snippet; after: Snippet }[]
+}
+
+/**
+ * What Replace all does to one text: the new text (the replacement normalised once, the way the computer saves text),
+ * how many matches change, and a before and after snippet for each change.
+ */
+export function planReplace(text: string, query: string, opts: SearchOptions, replacement: string, radius = 40): ReplacePlan {
+  const rep = computerText(replacement)
+  const changing = findMatches(text, query, opts).filter((m) => text.slice(m.from, m.to) !== rep)
+  if (!changing.length) return { text, count: 0, changes: [] }
+  const next = replaceMatches(text, changing, rep)
+  let shift = 0
+  const changes = changing.map((m) => {
+    const at = m.from + shift
+    shift += rep.length - (m.to - m.from)
+    return { before: snippet(text, m.from, m.to, radius), after: snippet(next, at, at + rep.length, radius) }
+  })
+  return { text: computerText(next), count: changing.length, changes }
+}
