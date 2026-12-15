@@ -3631,6 +3631,8 @@ def fleet_loop(services: Services = SERVICES, every: float = 2.0, sleep=time.sle
                 fleet.step()
         except Exception as e:  # noqa: BLE001  (the loop must outlive one bad look)
             print(f"[fleet] {type(e).__name__}: {e}", flush=True)
+            if type(e).__name__ == "StateDamaged":  # a damaged state file waits for a hand: say so twice a minute
+                wait = 30.0
         sleep(wait)
 
 
