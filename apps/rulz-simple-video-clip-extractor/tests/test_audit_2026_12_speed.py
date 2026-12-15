@@ -8,6 +8,7 @@ import os
 import subprocess
 import threading
 import time
+import warnings
 from array import array
 from collections import deque
 
@@ -21,6 +22,7 @@ from PySide6.QtCore import QLineF, QPointF  # noqa: E402
 from PySide6.QtGui import QFont, QImage, QPen  # noqa: E402
 
 from simplecut import probe, scenes, theme, waveform  # noqa: E402
+from simplecut.decoder import Decoder  # noqa: E402
 from simplecut.probe import have_ffmpeg  # noqa: E402
 from simplecut.timeline import Timeline  # noqa: E402
 from simplecut.waveform import RATE, Envelope, WaveformStrip  # noqa: E402
@@ -48,7 +50,7 @@ def _old_scan(path: str) -> scenes.SceneScores:
     """scan() as it was before the audit: the same maths one frame at a time."""
     with av.open(path) as container:
         stream = container.streams.video[0]
-        stream.thread_type = "AUTO"
+        stream.codec_context.thread_type = "AUTO"
         cc = stream.codec_context
         tw, th = scenes._thumb_size(cc.width or 16, cc.height or 9)
         times, mafd = array("d"), array("f")
@@ -122,6 +124,21 @@ def test_scores_are_bit_identical_to_the_old_scan(two_videos):
             assert a.dtype == b.dtype and np.array_equal(a, b), name
         assert old.cuts() == new.cuts() and len(new.cuts()) >= 3
     assert not _pool_threads()
+
+
+def test_pyav_decodes_on_every_core_without_outdated_calls(two_videos):
+    """Since PyAV 19 a stream's own thread_type is deprecated; the codec context's works in all versions."""
+    path = str(two_videos[0])
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        dec = Decoder(path)
+        try:
+            assert dec.stream.codec_context.thread_type.name == "AUTO"
+            assert dec.seek(0.5) is not None
+        finally:
+            dec.close()
+        scenes.scan(path)
+    assert not [str(w.message) for w in seen if "thread_type" in str(w.message)]
 
 
 def test_a_stop_mid_scan_ends_it_promptly_and_leaves_no_threads(two_videos):

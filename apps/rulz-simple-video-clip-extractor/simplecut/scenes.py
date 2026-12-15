@@ -117,7 +117,7 @@ def scan(path: str, progress=None, cancelled=None) -> SceneScores:
     cancelled() returning True stops the scan with Cancelled."""
     with av.open(path) as container:
         stream = container.streams.video[0]
-        stream.thread_type = "AUTO"
+        stream.codec_context.thread_type = "AUTO"
         cc = stream.codec_context
         tw, th = _thumb_size(cc.width or 16, cc.height or 9)
         tb = stream.time_base

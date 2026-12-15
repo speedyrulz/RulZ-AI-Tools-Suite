@@ -115,7 +115,7 @@ def check_bursts(env: Envelope, offset: float = 0.0, tol: float = 0.03):
 @pytest.mark.parametrize("kind", ["aac", "s16", "s24", "f32", "u8"])
 def test_the_envelope_shows_the_tones_and_the_silence_between(media, kind):
     with av.open(media[kind]) as c:
-        fmt = c.streams.audio[0].format.name
+        fmt = c.streams.audio[0].codec_context.format.name
     assert fmt == {"aac": "fltp", "s16": "s16", "s24": "s32", "f32": "flt", "u8": "u8"}[kind]
     env = waveform.read_envelope(media[kind])
     assert env is not None and abs(env.start) < 0.05 and env.end == pytest.approx(DUR, abs=0.1)
