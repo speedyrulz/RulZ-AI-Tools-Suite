@@ -874,6 +874,33 @@ describe('handing over', () => {
   })
 })
 
+describe('a folder or an app that does not answer', () => {
+  it('counts as active while the requests are still being read', async () => {
+    const s = sendTo()
+    await request()
+    const run = s.run(refuse)
+    expect(s.active).toBe(true)
+    await until(() => questions.length === 1)
+    s.close()
+    await run
+    expect(s.active).toBe(false)
+  })
+
+  it('gives up on the receiver check after its limit and says so', async () => {
+    receive = () => new Promise(() => undefined)
+    const s = sendTo()
+    await request()
+    const run = s.run(refuse)
+    await until(() => timers.filter((t) => t.ms === STEP_LIMIT_MS).length === 1 && s.active && questions.length === 0)
+    await until(async () => (await waiting()).length === 0)
+    await until(() => timers.some((t) => t.ms === STEP_LIMIT_MS))
+    await fire(STEP_LIMIT_MS)
+    await run
+    expect(problems).toHaveLength(1)
+    expect(await inbox()).toEqual([])
+  })
+})
+
 describe('a quit', () => {
   it('closes an open question as a No, and drops what waits', async () => {
     autoAnswer = null

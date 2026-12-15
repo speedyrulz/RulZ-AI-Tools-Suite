@@ -805,8 +805,10 @@ async function main(): Promise<void> {
     if (choice !== 1) return false
     // Nothing is closed yet, so an answer to this second question can still keep the launcher as it was.
     if (askAgain({ decision, destroyRun }, { hasJobs: apps.hasActiveJobs(), destroyRun: rentals.destroyRunning() })) return confirmQuit()
-    // Certain from here on: no new Destroy (nor install, see cancelAll), and nothing more is asked.
+    // Certain from here on: no new Destroy (nor install, see cancelAll), and nothing more is asked or handed over, also
+    // not during the up to 15 s the jobs take to stop.
     rentals.close()
+    sendTo.close()
     if (decision === 'ask-destroy') {
       quitting = true
       return true

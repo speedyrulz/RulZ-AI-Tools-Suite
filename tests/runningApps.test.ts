@@ -1404,3 +1404,12 @@ describe('a look that a Stop overtook', () => {
     expect(listCalls).toBe(2)
   })
 })
+
+describe('an app located by its .bat file (runsNow)', () => {
+  it('is not known to run or not', async () => {
+    const m = await manager([CAP], (_id, dir) => ({ managed: false, launchPath: join(dir, 'run.bat') }))
+    await writeFile(join(dirOf(CAP), 'run.bat'), '')
+    pcs = [proc(7, 99, CAP, '.venv\\Scripts\\pythonw.exe')]
+    expect(await m.runsNow(CAP)).toBeNull()
+  })
+})

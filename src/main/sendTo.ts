@@ -100,6 +100,8 @@ interface Item {
 interface HandOver {
   file: string
   started: boolean
+  /** Writing the file took too long and was given up: a file that still comes is deleted. */
+  late: boolean
 }
 
 const codeOf = (e: unknown): string => (e as NodeJS.ErrnoException)?.code ?? 'error'
@@ -128,6 +130,8 @@ export class SendTo {
   /** Everything under way that a windowless launcher has to wait for. */
   private work = new Set<Promise<void>>()
   private looks: Promise<unknown> = Promise.resolve()
+  /** Looks for requests that are waiting or under way. */
+  private looking = 0
   /** Requests that were read but could not be deleted: not read again. */
   private undeletable = new Set<string>()
   /** Drives that have not answered yet. */
@@ -138,9 +142,9 @@ export class SendTo {
 
   constructor(private readonly deps: SendToDeps) {}
 
-  /** True while a request is being checked, asked about or handed over. */
+  /** True while requests are being read, checked, asked about or handed over. */
   get active(): boolean {
-    return this.work.size > 0
+    return this.looking > 0 || this.work.size > 0
   }
 
   /**
@@ -179,7 +183,13 @@ export class SendTo {
     // One look after another, never joined: a request written while a look is under way would be missed.
     const look = this.looks.then(() => this.look(refuse))
     this.looks = look.catch(() => undefined)
-    const done = await this.within(look, STEP_LIMIT_MS)
+    this.looking++
+    let done: unknown
+    try {
+      done = await this.within(look, STEP_LIMIT_MS)
+    } finally {
+      this.looking--
+    }
     if (!done && !this.closed) throw new Error('The Send to folder did not answer.')
     await this.idle()
   }
@@ -356,33 +366,42 @@ export class SendTo {
   /** Never rejects. */
   private async deliver(item: Item): Promise<void> {
     const r = item.request
-    const h: HandOver = { file: '', started: false }
+    const h: HandOver = { file: '', started: false, late: false }
     let problem: string | null
+    let writing: Promise<void> | null = null
     try {
       // The question may have been open for long: an update or an uninstall can have begun since.
       problem = await this.receiver(r)
       if (this.closed) return
       if (!problem) {
-        h.file = await this.write(r)
-        problem = await this.seeItTaken(r, h)
+        // (a folder that does not answer must not keep a launcher without a window running for ever)
+        writing = this.write(r, h)
+        const written = await this.within(writing, STEP_LIMIT_MS)
+        if (written) problem = await this.seeItTaken(r, h)
+        else {
+          h.late = true
+          problem = sendProblem.notWritten(r)
+        }
       }
     } catch (e) {
       this.warn(`A Send to hand-over failed: ${codeOf(e)}`)
       problem = sendProblem.notWritten(r)
     }
     if (this.closed) {
-      // The app was started for it: it may still take the file, which expires otherwise.
+      // The app was started for it: it may still take the file, which expires otherwise. (The quit waits for this, but
+      // has a limit of its own.)
+      await writing?.catch(() => undefined)
       if (h.file && !h.started) await this.remove(h.file)
       return
     }
     if (!problem) return
     // Taken at the very last moment: it arrived after all.
-    if (h.file && (await this.remove(h.file)) === 'gone') return
+    if (h.file && (await this.within(this.remove(h.file), STEP_LIMIT_MS))?.value === 'gone') return
     this.refuse(item, problem)
   }
 
   /** Writes the hand-over under its final name. Its time is now: a question can stay open longer than a hand-over lives. */
-  private async write(r: SendRequest): Promise<string> {
+  private async write(r: SendRequest, h: HandOver): Promise<void> {
     const at = this.deps.now()
     const dir = join(this.deps.folder!, 'inbox', r.to)
     const file = join(dir, sendFileName(at, r.from, randomBytes(4).toString('hex')))
@@ -395,7 +414,9 @@ export class SendTo {
       await this.remove(tmp)
       throw e
     }
-    return file
+    // Finished after the time limit, or while the launcher quits: nobody is told about it any more.
+    if (h.late) await this.remove(file)
+    else h.file = file
   }
 
   /** Makes sure the app runs and waits for it to take the file. Null: taken (or the launcher quits); else the problem. */
@@ -437,7 +458,10 @@ export class SendTo {
    */
   private async taken(h: HandOver, ms: number, enough: () => boolean = () => false): Promise<boolean> {
     for (let waited = 0; ; waited += TAKE_POLL_MS) {
-      if (await this.isGone(h.file)) return true
+      // (one look that hangs ends the wait: the folder does not answer)
+      const look = await this.within(this.isGone(h.file), STEP_LIMIT_MS)
+      if (look?.value) return true
+      if (!look) return false
       if (this.closed || waited >= ms || enough()) return false
       await this.sleep(TAKE_POLL_MS)
     }

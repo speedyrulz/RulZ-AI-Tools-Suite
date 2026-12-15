@@ -1917,7 +1917,12 @@ export class AppManager {
     if (!info) return `${app.name} isn't installed. Install it, then send again.`
     if (this.busy(appId)) return `Wait for ${app.name} to finish installing, updating or uninstalling, then send again.`
     if (info.needsSetup) return `${app.name}'s setup didn't finish. Use Repair to run it again.`
-    if (!existsSync(info.launchPath)) return `${info.launchPath} is missing. Reinstall ${app.name}.`
+    // Not existsSync: a drive that does not answer would stop the whole launcher, and the caller has a time limit.
+    const there = await stat(info.launchPath).then(
+      () => true,
+      (e) => !['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')
+    )
+    if (!there) return `${info.launchPath} is missing. Reinstall ${app.name}.`
     // Only a version that can receive has this file (a source install's version is a commit, which does not tell).
     let data: unknown = null
     if (app.receives) {
@@ -1942,12 +1947,14 @@ export class AppManager {
 
   /**
    * Whether the app runs now, whoever started it: one look of its own at its folder (`found` is only kept while the
-   * window shows). Null when the programs can't be listed.
+   * window shows). Null when that can't be told: the programs can't be listed, or the app was located by its .bat file,
+   * whose programs are not known to be the app's.
    */
   async runsNow(appId: string): Promise<boolean | null> {
     if (this.running.has(appId)) return true
     const target = this.targetOf(appId)
-    if (!target || !targetUsable(target)) return false
+    if (!target) return false
+    if (!targetUsable(target) || (!target.managed && !target.exe)) return null
     const procs = await this.tools.list(targetDirs(target))
     return procs ? (this.ownPrograms(procs, [target]).get(appId)?.length ?? 0) > 0 : null
   }
