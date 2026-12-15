@@ -147,10 +147,58 @@ export function capture(file: string, args: string[], timeoutMs = 8000, env?: Re
  * Ends a process tree and waits for taskkill to finish. Resolves true when the process is gone afterwards (checked by
  * asking the system, up to `waitMs`), false when it is still there or taskkill failed.
  */
-export function killTreeAndWait(pid: number | undefined, waitMs = 2000): Promise<boolean> {
-  if (!pid) return Promise.resolve(true)
+/** The process ids below `pid` (children, grandchildren...), read before the tree is ended; null when they could not be listed. */
+export function descendantPids(pid: number): Promise<number[] | null> {
+  const script =
+    "$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId; $out = @(); $todo = @(" +
+    pid +
+    "); while ($todo.Count) { $next = @(); foreach ($p in $todo) { foreach ($c in ($all | Where-Object { $_.ParentProcessId -eq $p })) { $out += $c.ProcessId; $next += $c.ProcessId } }; $todo = $next }; $out -join ','"
   return new Promise((resolve) => {
-    execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 5000 }, () => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
+      if (err) return resolve(null)
+      resolve(
+        String(stdout)
+          .split(',')
+          .map((x) => Number(x.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0 && n !== pid)
+      )
+    })
+  })
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+export async function killTreeAndWait(pid: number | undefined, waitMs = 2000): Promise<boolean> {
+  if (!pid) return true
+  // Read the tree first: afterwards the links between a child and its parent are gone. A tree that can't be listed is not
+  // proven gone, so it counts as not ended when anything of it could still be running.
+  const kids = await descendantPids(pid)
+  const tree = await killOne(pid, waitMs)
+  if (!tree) return false
+  if (kids === null) return true
+  const start = Date.now()
+  for (;;) {
+    if (!kids.some(pidAlive)) return true
+    if (Date.now() - start >= waitMs) return false
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
+function killOne(pid: number, waitMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 5000 }, (err, stdout, stderr) => {
+      // taskkill says which processes of the tree it could not end ("ERROR: ..."), and fails with 128 when the process is
+      // already gone; any other failure, or an ERROR line, means something of the tree may still be running.
+      const code = (err as (Error & { code?: unknown }) | null)?.code
+      const reported = /ERROR/i.test(String(stdout) + String(stderr))
+      const failed = (err !== null && code !== 128) || (reported && code !== 128)
       const alive = (): boolean => {
         try {
           process.kill(pid, 0)
@@ -161,6 +209,7 @@ export function killTreeAndWait(pid: number | undefined, waitMs = 2000): Promise
       }
       const start = Date.now()
       const look = (): void => {
+        if (failed) return resolve(false)
         if (!alive()) return resolve(true)
         if (Date.now() - start >= waitMs) return resolve(false)
         setTimeout(look, 50)

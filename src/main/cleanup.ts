@@ -203,14 +203,13 @@ export class CleanupSession {
     for (let n = 0; n < queue.length; n++) {
       const { rec } = queue[n]
       const stop = (message: string): CleanupResult => {
-        // Nothing more moves: the rest is reported as not moved, by path.
-        for (const left of queue.slice(n)) result.failed.push({ path: left.rec.path, reason: `Not moved: ${message}` })
-        if (!result.moved.length) {
-          result.failed.length = 0
-          result.error = message
-        } else result.error = `${message}. Some folders were moved before that`
+        // Nothing more moves. `error` says only what went wrong; what was moved is in `moved`, and the rest is listed by path.
+        result.error = message
+        if (result.moved.length) for (const left of queue.slice(n)) result.failed.push({ path: left.rec.path, reason: `Not moved: ${message}` })
         return result
       }
+      const expired = (): boolean => this.now() > confirm.expires
+      if (expired()) return stop('The list you confirmed has expired (after 10 minutes)')
       try {
         const ctx = await within(snapshot(), this.ms())
         const verdict = cleanupVerdict(rec.path, ctx)
@@ -238,6 +237,8 @@ export class CleanupSession {
       } catch (e) {
         return stop(e instanceof StepTimeout ? 'The disk did not answer in time, so Clean up stopped' : e instanceof Error ? e.message : String(e))
       }
+      // The list may have run out during the checks above or an earlier, slow move.
+      if (expired()) return stop('The list you confirmed has expired (after 10 minutes)')
       try {
         await this.deps.trash(rec.path)
         result.moved.push(rec.path)

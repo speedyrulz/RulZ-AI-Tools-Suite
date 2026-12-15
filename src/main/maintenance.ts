@@ -81,6 +81,22 @@ export class Maintenance {
     }
   }
 
+  /** The saved report's state: none (no file), complete, incomplete, or unknown (a file that can't be read or understood). */
+  private async savedState(): Promise<'none' | 'complete' | 'incomplete' | 'unknown'> {
+    let text: string
+    try {
+      text = await readLocked(this.file)
+    } catch (e) {
+      return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'none' : 'unknown'
+    }
+    try {
+      const saved = cleanDiskReport(JSON.parse(text))
+      return !saved ? 'unknown' : saved.incomplete ? 'incomplete' : 'complete'
+    } catch {
+      return 'unknown'
+    }
+  }
+
   diskStatus(): { running: boolean; progress: DiskProgress | null } {
     return { running: !!this.measuring, progress: this.measuring ? this.lastProgress : null }
   }
@@ -104,8 +120,9 @@ export class Maintenance {
       .then(async (report) => {
         if (report) {
           // A run with unreadable folders has sizes that are too low: it never replaces a complete saved report.
-          const saved = report.incomplete ? await this.cachedDisk() : null
-          if (!saved || saved.incomplete) await writeJson(this.file, report).catch(() => undefined)
+          // A saved report that can't be read counts as a complete one that is not known: it is not replaced either.
+          const saved = report.incomplete ? await this.savedState() : 'none'
+          if (saved === 'none' || saved === 'incomplete') await writeJson(this.file, report).catch(() => undefined)
         }
         return report
       })
@@ -155,7 +172,7 @@ export class Maintenance {
       } catch (e) {
         const code = (e as NodeJS.ErrnoException)?.code
         if (code === 'ENOENT' || code === 'ENOTDIR') continue
-        throw new Error("Couldn't check where an installed app's folder really is, so nothing was moved")
+        throw new Error("Couldn't check where an installed app's folder really is")
       }
     }
     const pip = cacheFolders(this.o.env, this.o.home).find((c) => c.id === 'pip')!

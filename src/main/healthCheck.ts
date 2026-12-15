@@ -131,12 +131,17 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
   // 2. The Python environment.
   const found = await findVenv(app, dir, deps)
   const venv = found.venv
+  // A failed look at any candidate is said, also when another candidate works: the failed one may be the one in use.
+  if (found.failed && venvNames(app).length) {
+    items.push(item('warn', "Couldn't look at the Python environment (no access, or the folder did not answer), so it was not fully checked."))
+  }
   if (venv) {
     const exe = join(dir, venv, 'Scripts', 'python.exe')
     const out = await guard(() => deps.python(exe), null, PYTHON_TIMEOUT_MS + 12_000)
     const stuck = !!out && typeof out === 'object'
     const version = typeof out === 'string' ? parsePythonProbe(out) : null
     if (stuck) {
+      repair = false
       items.push(item('danger', `The check could not stop the Python of ${venv} it started: it is still running. End python.exe in Task Manager before using Repair.`))
     } else if (version) {
       items.push(item('ok', `Python ${version} runs in ${venv}`))
@@ -145,9 +150,7 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
       repair = repair || installed.managed
     }
     items.push(...(await packageChecks(view, join(dir, venv, 'Lib', 'site-packages'), exe, deps, shared)))
-  } else if (found.failed && venvNames(app).length) {
-    items.push(item('warn', "Couldn't look at the Python environment (no access, or the folder did not answer), so it was not checked."))
-  } else if (venvNames(app).length && installed.managed && !installed.needsSetup) {
+  } else if (venvNames(app).length && !found.failed && installed.managed && !installed.needsSetup) {
     items.push(item('danger', 'The Python environment folder (.venv or venv) is missing. Repair makes it again.'))
     repair = true
   }
@@ -180,8 +183,7 @@ async function findVenv(app: AppView['app'], dir: string, deps: HealthDeps): Pro
   // Asked together, so one name that hangs costs one time limit, not one each.
   const looks = await Promise.all(names.map((n) => guard<boolean | undefined>(() => deps.exists(join(dir, n, 'Scripts', 'python.exe')), undefined)))
   const at = looks.findIndex((x) => x === true)
-  if (at >= 0) return { venv: names[at], failed: false }
-  return { venv: null, failed: looks.some((x) => x === undefined) }
+  return { venv: at >= 0 ? names[at] : null, failed: looks.some((x) => x === undefined) }
 }
 
 /** PyTorch against the driver, and the onnxruntime clash, read from the environment's package folders. */
@@ -311,12 +313,17 @@ export function realDeps(): HealthDeps {
  * runs) and reads what it prints. It is our own child: when it takes longer than the limit its whole process tree is ended
  * (a venv's python.exe is a launcher that starts the real one).
  */
-export function runPythonProbe(exe: string, timeoutMs = PYTHON_TIMEOUT_MS): Promise<string | null | PythonStuck> {
+export function runPythonProbe(
+  exe: string,
+  timeoutMs = PYTHON_TIMEOUT_MS,
+  args: readonly string[] = PY_PROBE_ARGS,
+  kill: (pid: number | undefined) => Promise<boolean> = killTreeAndWait
+): Promise<string | null | PythonStuck> {
   return new Promise((resolve) => {
     let out = ''
     let done = false
-    let exited = false
-    const child = spawn(exe, PY_PROBE_ARGS, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    let timedOut = false
+    const child = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
     const finish = (value: string | null | PythonStuck): void => {
       if (done) return
       done = true
@@ -324,16 +331,18 @@ export function runPythonProbe(exe: string, timeoutMs = PYTHON_TIMEOUT_MS): Prom
       resolve(value)
     }
     const timer = setTimeout(() => {
-      // Our own child: end its process tree, wait for taskkill, and check that it is really gone.
-      void killTreeAndWait(child.pid).then((gone) => finish(gone || exited ? null : { stuck: true }))
+      // Our own child: end its process tree. From here the answer waits for that: the probe's own exit does not settle it.
+      timedOut = true
+      void kill(child.pid)
+        .catch(() => false)
+        .then((ended) => finish(ended ? null : { stuck: true }))
     }, timeoutMs)
     child.stdout?.on('data', (d: Buffer) => {
       if (out.length < 4096) out += d.toString('utf8')
     })
     child.on('error', () => finish(null))
-    child.on('exit', () => {
-      exited = true
+    child.on('close', (code) => {
+      if (!timedOut) finish(code === 0 ? out : null)
     })
-    child.on('close', (code) => finish(code === 0 ? out : null))
   })
 }

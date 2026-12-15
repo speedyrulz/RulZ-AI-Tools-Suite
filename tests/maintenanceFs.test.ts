@@ -236,6 +236,35 @@ describe('Clean up on real folders', () => {
     expect(trash).not.toHaveBeenCalled()
   })
 
+  it('stops when the list runs out during the first move, and reports the rest', async () => {
+    const l = await list()
+    let first = true
+    trash.mockImplementation(async () => {
+      if (first) {
+        first = false
+        clock += CONFIRM_TTL_MS + 1 // the first move is slow
+      }
+    })
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => ctx())
+    expect(r.moved).toHaveLength(1)
+    expect(trash).toHaveBeenCalledTimes(1)
+    expect(r.error).toMatch(/expired/)
+    expect(r.failed).toHaveLength(l.items.length - 1)
+    expect(r.failed.every((f) => /^Not moved: .*expired/.test(f.reason))).toBe(true)
+  })
+
+  it('stops when the list runs out between the checks and the move of an item', async () => {
+    const l = await list()
+    let calls = 0
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => {
+      if (++calls === 2) clock += CONFIRM_TTL_MS + 1
+      return ctx()
+    })
+    expect(r.moved).toHaveLength(1)
+    expect(trash).toHaveBeenCalledTimes(1)
+    expect(r.error).toMatch(/expired/)
+  })
+
   it('looks at the rule again just before the move: a job that started since stops it', async () => {
     const l = await list()
     busy = true
@@ -311,11 +340,13 @@ describe('Clean up on real folders', () => {
     const l = await list()
     let calls = 0
     const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => {
-      if (++calls === 2) throw new Error("Couldn't check where an installed app's folder really is, so nothing was moved")
+      if (++calls === 2) throw new Error("Couldn't check where an installed app's folder really is")
       return ctx()
     })
     expect(r.moved).toEqual([app('A.rulz-new')])
-    expect(r.error).toMatch(/Some folders were moved before that/)
+    // The error only says what failed; what was moved is in `moved`.
+    expect(r.error).toBe("Couldn't check where an installed app's folder really is")
+    expect(r.error).not.toMatch(/moved/i)
     expect(r.failed.map((f) => f.path)).toEqual([app('B.rulz-new'), pip()])
     expect(trash).toHaveBeenCalledTimes(1)
     const first = await list()
@@ -459,7 +490,7 @@ describe('Maintenance: the lock, one at a time, the kept folders', () => {
         throw Object.assign(new Error('denied'), { code: 'EACCES' })
       }
     })
-    await expect(failing.cleanupList()).rejects.toThrow(/nothing was moved/)
+    await expect(failing.cleanupList()).rejects.toThrow(/Couldn't check where an installed app's folder really is/)
     const gone = new Maintenance({
       userData: join(root, 'ud'),
       views: () => [viewOf('a', dirA())],
@@ -495,7 +526,8 @@ describe('Maintenance: the lock, one at a time, the kept folders', () => {
     locks.length = 0
     const r = await late.cleanup(ll.confirmId!, ll.items.map((i) => i.id))
     expect(r.moved).toEqual([])
-    expect(r.error).toMatch(/nothing was moved/)
+    expect(r.error).toMatch(/Couldn't check where an installed app's folder really is/)
+    expect(r.error).not.toMatch(/moved/i)
     expect(locks).toEqual([true, false])
     expect(trash).not.toHaveBeenCalled()
   })
@@ -797,6 +829,24 @@ describe('checkAll on a fake PC', () => {
     expect(row.repair).toBe(false)
   })
 
+  it('reports a failed look at one venv folder even when the other one works', async () => {
+    const pc = fakePc({
+      files: trainerFiles,
+      exists: (p) => (/\.venv\\Scripts/i.test(p) ? Promise.reject(new Error('EACCES')) : Promise.resolve(trainerFiles.some((f) => f.toLowerCase() === p.toLowerCase())))
+    })
+    const [row] = await checkAll([view('rulz-trainer', {})], pc)
+    expect(row.level).toBe('warn')
+    expect(row.items.some((i) => i.level === 'warn' && /Couldn't look at the Python environment/.test(i.text))).toBe(true)
+    expect(row.items.some((i) => /Python 3\.12\.4 runs in venv/.test(i.text))).toBe(true)
+  })
+
+  it('offers no Repair when the probe is stuck, even when setup is not finished', async () => {
+    const [row] = await checkAll([view('rulz-trainer', { needsSetup: true })], fakePc({ files: trainerFiles, python: async () => ({ stuck: true }) }))
+    expect(row.items.some((i) => /Setup is not finished/.test(i.text))).toBe(true)
+    expect(row.items.some((i) => /could not stop the Python/.test(i.text))).toBe(true)
+    expect(row.repair).toBe(false)
+  })
+
   it('names no WSL distro in what it reports', async () => {
     const files = ['D:\\Apps\\C']
     const a = view('comfyui-launcher', { dir: 'D:\\Apps\\C', launchPath: 'D:\\Apps\\C\\x.exe', managed: false })
@@ -880,6 +930,20 @@ describe('runPythonProbe', () => {
   it('leaves nothing hanging when the program rejects the probe at once', async () => {
     const r = await runPythonProbe(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), 300)
     expect(r).toBeNull()
+  })
+
+  it('waits for the kill: the probe is stuck when the tree could not be ended, whatever the child does', async () => {
+    const ping = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE')
+    let finished = false
+    let release: (v: boolean) => void = () => undefined
+    const kill = (): Promise<boolean> => new Promise((r) => (release = r))
+    const run = runPythonProbe(ping, 150, ['-n', '30', '127.0.0.1'], kill).then((v) => ((finished = true), v))
+    await new Promise((r) => setTimeout(r, 600))
+    expect(finished).toBe(false) // the kill has not answered yet
+    release(false)
+    expect(await run).toEqual({ stuck: true })
+    const ok = await runPythonProbe(ping, 150, ['-n', '30', '127.0.0.1'], async () => true)
+    expect(ok).toBeNull()
   })
 
   it('killTreeAndWait ends a running process and says it is gone', async () => {

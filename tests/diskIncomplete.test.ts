@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,15 +6,20 @@ import { findApp } from '@shared/catalog'
 import type { AppView } from '@shared/types'
 
 // opendir is wrapped so that a folder named "unreadable" fails on its second read: a read error, not the end of the folder.
-const state = { mode: 'eio' as 'eio' | 'eacces-open' | 'off' }
+const state = { mode: 'eio' as 'eio' | 'eacces-open' | 'off', statFail: '' }
 vi.mock('node:fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs/promises')>()
   return {
     ...real,
+    stat: async (path: string, ...rest: unknown[]) => {
+      if (state.statFail && String(path).endsWith(state.statFail)) throw Object.assign(new Error('denied'), { code: 'EACCES' })
+      return (real.stat as (...a: unknown[]) => Promise<import('node:fs').Stats>)(path, ...rest)
+    },
     opendir: async (path: string, ...rest: unknown[]) => {
+      // The simulated open failure comes before the real open: no handle is made and left open.
+      if (state.mode === 'eacces-open' && /unreadable$/.test(path)) throw Object.assign(new Error('denied'), { code: 'EACCES' })
       const handle = await (real.opendir as (...a: unknown[]) => Promise<import('node:fs').Dir>)(path, ...rest)
       if (state.mode === 'off' || !/unreadable$/.test(path)) return handle
-      if (state.mode === 'eacces-open') throw Object.assign(new Error('denied'), { code: 'EACCES' })
       let reads = 0
       return {
         read: async () => {
@@ -33,6 +38,7 @@ const { Maintenance } = await import('../src/main/maintenance')
 let root: string
 beforeEach(async () => {
   state.mode = 'eio'
+  state.statFail = ''
   root = await mkdtemp(join(await realpath(tmpdir()), 'rulz-incomplete-'))
   await mkdir(join(root, 'App', 'unreadable'), { recursive: true })
   await writeFile(join(root, 'App', 'unreadable', 'a.bin'), Buffer.alloc(10))
@@ -63,6 +69,42 @@ describe('a measurement that could not read everything', () => {
     expect((await measureAll(target, env, root))?.incomplete).toBe(true)
     state.mode = 'off'
     expect((await measureAll(target, env, root))?.incomplete).toBeUndefined()
+  })
+
+  it('marks the report incomplete when an install or cache root cannot be looked at (not just missing)', async () => {
+    state.mode = 'off'
+    const target = [{ appId: 'a', name: 'A', dir: join(root, 'App') }]
+    const env = { HF_HOME: join(root, 'x1'), TORCH_HOME: join(root, 'x2'), LOCALAPPDATA: join(root, 'x3') }
+    expect((await measureAll(target, env, root))?.incomplete).toBeUndefined()
+    state.statFail = 'App'
+    expect((await measureAll(target, env, root))?.incomplete).toBe(true)
+    state.statFail = 'x1'
+    expect((await measureAll([], env, root))?.incomplete).toBe(true)
+    // A folder that is simply not there is not a failure.
+    state.statFail = ''
+    expect((await measureAll([{ appId: 'z', name: 'Z', dir: join(root, 'nothing') }], env, root))?.incomplete).toBeUndefined()
+  })
+
+  it('never replaces a saved report that cannot be read, and replaces nothing when there is none', async () => {
+    await mkdir(join(root, 'ud'), { recursive: true })
+    const view = { app: { ...findApp('rulz-trainer')!, id: 'a' }, installed: { dir: join(root, 'App'), managed: true } } as unknown as AppView
+    const m = new Maintenance({
+      userData: join(root, 'ud'),
+      views: () => [view],
+      anyBusy: () => false,
+      setLock: () => undefined,
+      trash: async () => undefined,
+      open: async () => '',
+      env: { HF_HOME: join(root, 'x1'), TORCH_HOME: join(root, 'x2'), LOCALAPPDATA: join(root, 'x3') },
+      home: root,
+      emitRow: () => undefined,
+      emitProgress: () => undefined
+    })
+    const file = join(root, 'ud', 'maintenance-disk.json')
+    await writeFile(file, '{ this is not json')
+    const bad = await m.measureDisk()
+    expect(bad?.incomplete).toBe(true)
+    expect(await readFile(file, 'utf8')).toBe('{ this is not json')
   })
 
   it('never overwrites a complete saved report with an incomplete or cancelled one', async () => {

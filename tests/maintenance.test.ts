@@ -364,6 +364,16 @@ describe('the report', () => {
     expect(text).toContain('2026-12-14 10:30')
   })
 
+  it('also redacts the PowerShell spelling of a home folder with an apostrophe', () => {
+    const home = "C:\\Users\\O'Neil"
+    const fix = onnxFix(home + '\\Apps\\T\\venv\\Scripts\\python.exe')
+    expect(fix).toContain("O''Neil")
+    const row: CheckRow = { appId: 'a', name: 'App A', level: 'warn', repair: false, items: [{ level: 'warn', text: 'Fix: ' + fix + ' and ' + home + '\\x' }] }
+    const text = reportText([row], home, new Date('2026-12-14T10:30:00Z'))
+    expect(text).not.toMatch(/Neil/)
+    expect(text).toContain('%USERPROFILE%')
+  })
+
   it('leaves paths outside the home folder alone, and handles a home with regex characters', () => {
     expect(redactHome('D:\\Apps\\X and C:\\Users\\a.b+c\\f', 'C:\\Users\\a.b+c')).toBe('D:\\Apps\\X and %USERPROFILE%\\f')
     expect(redactHome('C:\\Users\\axb+c\\f', 'C:\\Users\\a.b+c')).toBe('C:\\Users\\axb+c\\f')

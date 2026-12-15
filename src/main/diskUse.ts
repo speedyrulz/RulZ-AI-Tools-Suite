@@ -198,10 +198,11 @@ async function measureTop(dir: string, name: string, sizes: Sizes, o: WalkOption
   }
 }
 
-async function present(path: string): Promise<boolean> {
+/** Whether a root folder is there: 'no' only for "not there"; any other failure (no access, a disk error) is 'unknown'. */
+async function lookAt(path: string): Promise<'yes' | 'no' | 'unknown'> {
   return stat(path).then(
-    () => true,
-    () => false
+    () => 'yes' as const,
+    (e) => (gone(e) ? ('no' as const) : ('unknown' as const))
   )
 }
 
@@ -241,7 +242,9 @@ export async function measureAll(
   const apps: DiskApp[] = []
   for (const t of targets) {
     if (o.signal?.aborted) return null
-    if (!(await present(t.dir))) continue
+    const there = await lookAt(t.dir)
+    if (there === 'unknown') incomplete = true
+    if (there !== 'yes') continue
     label = t.name
     report(true)
     const sizes = await measureInstall(t.dir, walk)
@@ -253,7 +256,9 @@ export async function measureAll(
     if (o.signal?.aborted) return null
     label = c.label
     report(true)
-    caches.push({ ...c, bytes: (await present(c.path)) ? await folderSize(c.path, walk) : null })
+    const there = await lookAt(c.path)
+    if (there === 'unknown') incomplete = true
+    caches.push({ ...c, bytes: there === 'yes' ? await folderSize(c.path, walk) : null })
   }
   if (o.signal?.aborted) return null
   report(true)

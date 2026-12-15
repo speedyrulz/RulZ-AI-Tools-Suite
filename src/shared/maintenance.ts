@@ -442,11 +442,18 @@ export interface CleanupResult {
 export function redactHome(text: string, home: string): string {
   const h = home.trim().replace(/[\\/]+$/, '')
   if (!h) return text
-  const escaped = h
-    .split(/[\\/]+/)
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('[\\\\/]+')
-  return text.replace(new RegExp(escaped, 'gi'), '%USERPROFILE%')
+  const pattern = (path: string): RegExp =>
+    new RegExp(
+      path
+        .split(/[\\/]+/)
+        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('[\\\\/]+'),
+      'gi'
+    )
+  // The PowerShell commands in a report double a ' in a path (O'Neil -> O''Neil): that spelling goes too, first.
+  const quoted = h.replace(/'/g, "''")
+  const out = quoted !== h ? text.replace(pattern(quoted), '%USERPROFILE%') : text
+  return out.replace(pattern(h), '%USERPROFILE%')
 }
 
 export function reportText(rows: readonly CheckRow[], home: string, at: Date = new Date()): string {
