@@ -38,6 +38,7 @@ import { stopReading } from '../lib/speech'
 import { draftNeedsOwner, hasDraftNow, loadDrafts, useDrafts, useEntry } from './editor'
 import { currentComputer, linkedComputerId } from './link'
 import { useProject } from './project'
+import { holdProject, holdProjects, openProject } from './projectUse'
 import { useUi } from './ui'
 
 // Quick capture: notes from the Share sheet or the "Quick note" shortcut, added to the end of a Bible entry on the
@@ -45,9 +46,10 @@ import { useUi } from './ui'
 //
 // The rules that keep a note from being lost, added twice or added to the wrong place:
 // - Every request of quick notes (adding notes and loading entry lists) runs one at a time, in one queue.
-// - Quick notes never closes a project: the phone has one owner id on the computer, shared with the app's own open
-//   project, so a close would close the app's project too. The computer lets go of everything when the phone
-//   disconnects. A project closed under a note ("not open on this phone") is opened again and the step tried once more.
+// - Quick notes holds every project it opens until the notes are sent (or the list is read), and never sends a close
+//   itself: the phone has one owner id on the computer, shared with the app's own open project, so a close would close the
+//   app's project too. stores/projectUse.ts closes a project when nothing holds it and it is not on screen. One closed
+//   under a note all the same ("not open on this phone") is opened again and the step tried once more.
 // - A note goes only to the computer it was written for, and only on the connection its delivery started on: after
 //   every wait both are checked again, and on a change the delivery stops and the note stays where it is.
 // - Before each save the entry is read, the copies of the note's block in it are counted (whole blocks only), and that
@@ -210,8 +212,8 @@ const entriesOf = (state: Pick<NovelProjectState, 'bible'>): EntryChoice[] => st
 const goneMessage = (name: string): string => `“${name}” is not in the project any more. Send the note to another entry, or copy it.`
 
 /**
- * Runs one request of a delivery. A refusal because the project is not open (the app closed it, which closes it for
- * the whole phone) opens it again and runs the request once more. Every answer is checked against the lease.
+ * Runs one request of a delivery. A refusal because the project is not open (something closed it for the whole phone)
+ * opens it again and runs the request once more. Every answer is checked against the lease.
  */
 async function call<T>(l: Lease, folder: string, fn: () => Promise<T>): Promise<T> {
   try {
@@ -222,7 +224,7 @@ async function call<T>(l: Lease, folder: string, fn: () => Promise<T>): Promise<
     keep(l)
     if (!(e instanceof RemoteError) || !NOT_OPEN.test(e.message)) throw e
   }
-  await link.invoke('novel:openProject', folder)
+  await openProject(folder)
   keep(l)
   const r = await fn()
   keep(l)
@@ -362,7 +364,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
     await loadDrafts()
     keep(l)
     // Opened at every delivery: it is harmless when already open, and the entry list is fresh.
-    const state = await call(l, folder, () => link.invoke('novel:openProject', folder))
+    const state = await call(l, folder, () => openProject(folder))
     rememberEntries(l.computerId, folder, entriesOf(state))
     // A save whose outcome is unknown is checked in the entry it was sent to, before the destination is looked up again
     // (an Inbox note may find another entry named Inbox by now). More copies there than before: it was written.
@@ -452,9 +454,9 @@ export const useCapture = create<CaptureStore>((set, get) => {
     done()
   }
 
-  const flushOnce = async (): Promise<void> => {
+  const flushOnce = async (hold: (folder: string) => void): Promise<void> => {
     try {
-      await flushLoop()
+      await flushLoop(hold)
     } finally {
       // Stopped (not reachable, nothing more to send, the computer changed): every note still waiting stays queued.
       // Only when no further pass runs: a flush asked for meanwhile (a new note's submit) sends it in that pass.
@@ -462,7 +464,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
     }
   }
 
-  const flushLoop = async (): Promise<void> => {
+  const flushLoop = async (hold: (folder: string) => void): Promise<void> => {
     for (;;) {
       const computer = currentComputer()
       if (!computer) return
@@ -474,6 +476,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
       const note = ready[0]
       if (!note) return
       set({ sendingId: note.id })
+      hold(note.folder)
       try {
         await serial(() => deliver(note.id, l))
         if (!valid(l)) return
@@ -513,14 +516,16 @@ export const useCapture = create<CaptureStore>((set, get) => {
       return running
     }
     running = (async () => {
+      const projects = holdProjects()
       try {
         do {
           again = false
-          await flushOnce()
+          await flushOnce(projects.hold)
         } while (again)
       } finally {
         // In the same step as the last check of `again`: a flush asked for after it starts a new run.
         running = null
+        projects.release()
       }
     })()
     return running
@@ -637,16 +642,19 @@ export const useCapture = create<CaptureStore>((set, get) => {
       else if (id) {
         const l = leaseFor(id)
         if (l) {
+          const release = holdProject(folder)
           try {
-            // In the same queue as the notes: never at the same time as a delivery, and never closed afterwards.
+            // In the same queue as the notes: never at the same time as a delivery.
             entries = await serial(async () => {
               keep(l)
-              const state = await link.invoke('novel:openProject', folder)
+              const state = await openProject(folder)
               keep(l)
               return entriesOf(state)
             })
           } catch {
             entries = null
+          } finally {
+            release()
           }
         }
       }

@@ -1,21 +1,25 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Quick notes against a pretend computer, driven by a seeded random sequence. Every request, every answer and every
-// Preferences write waits until the sequence lets it happen, so any order can occur: lost answers (before or after the
-// computer wrote), refusals, conflicts with another writer, deleted entries, the app opening and closing projects with
-// the same phone connection (one owner per phone, as on the desktop), entry lists loaded at the same time, computer
-// switches, and kills (the app restarts from Preferences as they were at that moment).
+// Quick notes and the real project store against a pretend computer, driven by a seeded random sequence. Every request,
+// every answer and every Preferences write waits until the sequence lets it happen, so any order can occur: lost answers
+// (before or after the computer wrote), refusals, conflicts with another writer, deleted entries, the app opening and
+// closing projects with the same phone connection (one owner per phone, as on the desktop), entry lists loaded at the
+// same time, computer switches, and kills (the app restarts from Preferences as they were at that moment).
 //
 // When everything has settled (each computer connected, no faults, every refused note tried again), each note must be
 // in its own entry on its own computer exactly once, or still waiting on the phone with an error because its entry is
-// gone. A note the phone said it could not keep must be nowhere. The app's own open project must stay open on the
-// computer whenever the app has been told it is open on the current connection.
+// gone. A note the phone said it could not keep must be nowhere.
+//
+// All the time: (a) the app's own open project is open on the computer whenever no request is under way, and (b) no
+// other project is when no Preferences write is either. Every second seed has an older computer, where a close can
+// overtake an open that is still running and leave the project open: (b) is not asked of that one, (a) is. A close goes
+// only to a project that was opened over the same connection.
 //
 // FUZZ_COUNT (runs per profile, default 40), FUZZ_SEED (one seed), FUZZ_PROFILE (all, merge, close), FUZZ_LOG (lines
-// of the sequence shown with a failure, default 60).
+// of the sequence shown with a failure, default 60), FUZZ_COMPUTER (ordered or older, for all seeds).
 
 type Fn = (...args: never[]) => unknown
-const h = vi.hoisted(() => ({ w: null as unknown as Record<string, Fn> & { connected: boolean } }))
+const h = vi.hoisted(() => ({ w: null as unknown as Record<string, Fn> & { connected: boolean; state: unknown } }))
 
 vi.mock('../src/lib/native', () => ({
   isNative: false,
@@ -23,22 +27,25 @@ vi.mock('../src/lib/native', () => ({
   savePref: (key: string, value: unknown) => (h.w.savePref as (k: string, v: unknown) => Promise<boolean>)(key, value)
 }))
 vi.mock('../src/lib/speech', () => ({ stopReading: () => undefined }))
+vi.mock('sonner', () => ({ toast: { error: () => undefined, success: () => undefined } }))
 vi.mock('../src/stores/link', () => ({
   currentComputer: () => (h.w.current as () => unknown)(),
   // The socket belongs to the current computer here (a switch disconnects first).
   linkedComputerId: () => ((h.w.current as () => { id: string })()).id
 }))
-vi.mock('../src/stores/project', () => ({
-  useProject: { getState: () => ({ state: (h.w.appState as () => unknown)() }), subscribe: () => () => undefined }
-}))
 vi.mock('../src/lib/remote', () => {
-  class RemoteError extends Error {}
+  class RemoteError extends Error {
+    readonly refused = true
+  }
   ;(globalThis as { __FuzzRemoteError?: typeof RemoteError }).__FuzzRemoteError = RemoteError
   return {
     RemoteError,
     link: {
       get connected() {
         return h.w.connected
+      },
+      get state() {
+        return h.w.state
       },
       onState: (fn: (s: { kind: string }) => void) => (h.w.onState as (f: typeof fn) => () => void)(fn),
       on: () => () => undefined,
@@ -137,6 +144,9 @@ interface Made {
 }
 type Profile = 'all' | 'merge' | 'close'
 
+/** Over all runs: the situations in which a project can be left open, or closed under somebody, must occur. */
+const held = { looked: 0, openDuringOpen: { AB: 0, ABA: 0, AA: 0 }, leftOpening: 0, lostInUse: 0, sameFolder: 0, overtaken: 0, closes: 0 }
+
 function file(text: string) {
   return { text, hash: hashOf(text) }
 }
@@ -161,7 +171,16 @@ class Sim {
   log: string[] = []
   computers: Record<string, Map<string, Project>> = {}
   connected = false
+  /** (A new object for every connection, as RemoteLink has it.) */
+  state: { kind: string } = { kind: 'idle' }
   conn = 0
+  /** Runs a close before an open that came first and is still reading the project. */
+  readonly older: boolean
+  /** Projects the phone asked this connection to open, and has not asked to close since. */
+  asked = new Set<string>()
+  /** The computer before the last switch, and what was open there. */
+  before: { pc: string; open: Set<string> } | null = null
+  problem: string | null = null
   currentId = 'pc1'
   listeners: ((s: { kind: string }) => void)[] = []
   requests: Req[] = []
@@ -169,13 +188,15 @@ class Sim {
   prefOps: { key: string; raw: string; resolve: (ok: boolean) => void }[] = []
   refuseNextSave = false
   proc = 0
-  /** The app's own open project (as useProject holds it), and the connection its open was answered on. */
-  app: { state: { folder: string; bible: Entry[] } | null; token: number; validConn: number } = { state: null, token: 0, validConn: -1 }
+  /** The app's project store, and the projects it is opening for the owner, in the order they were tapped. */
+  app!: typeof import('../src/stores/project').useProject
+  opening: string[] = []
   made: Made[] = []
   others = 0
 
   constructor(seed: number) {
     this.rnd = mulberry32(seed)
+    this.older = process.env.FUZZ_COMPUTER ? process.env.FUZZ_COMPUTER === 'older' : seed % 2 === 1
     for (const pc of PCS) this.computers[pc] = new Map(FOLDERS.map((f) => [f, newProject()]))
   }
 
@@ -197,7 +218,6 @@ class Sim {
 
   // The mocks call these.
   current = () => ({ id: this.currentId, name: this.currentId })
-  appState = () => this.app.state
   onState = (fn: (s: { kind: string }) => void) => {
     this.listeners.push(fn)
     return () => undefined
@@ -209,6 +229,12 @@ class Sim {
   }
   invoke = (channel: string, args: unknown[]): Promise<unknown> => {
     if (!this.connected) return Promise.reject(new Error(`Not connected to ${this.currentId}.`))
+    const folder = String(args[0])
+    if (channel === 'novel:openProject') this.asked.add(folder)
+    if (channel === 'novel:closeProject') {
+      held.closes++
+      if (!this.asked.delete(folder)) this.problem ??= `${folder} was closed on ${this.currentId}, which was not asked to open it on this connection`
+    }
     return new Promise((resolve, reject) => {
       this.requests.push({ conn: this.conn, pc: this.currentId, channel, args: structuredClone(args), processed: false, orphan: false, resolve, reject })
     })
@@ -222,12 +248,17 @@ class Sim {
     try {
       if (!p) throw this.remoteError('That folder does not exist.')
       const guarded = ['novel:readFile', 'novel:saveFile', 'novel:createEntry']
-      if (guarded.includes(r.channel) && !p.owners.has('phone')) throw this.remoteError('That project is not open on this phone.')
+      if (guarded.includes(r.channel) && !p.owners.has('phone')) {
+        // (The phone would open it and try again, so nothing else shows that it was closed under its work.)
+        if (r.conn === this.conn && !r.orphan) this.problem ??= `${r.channel} for ${folder}, which was not open on the computer`
+        throw this.remoteError('That project is not open on this phone.')
+      }
       let value: unknown
       switch (r.channel) {
         case 'novel:openProject':
           p.owners.add('phone')
-          value = { folder, bible: p.bible.map((e) => ({ ...e })) }
+          if (this.before && this.before.pc !== r.pc && this.before.open.delete(folder)) held.sameFolder++
+          value = { folder, project: { id: folder, title: folder }, outline: { chapters: [] }, words: {}, bible: p.bible.map((e) => ({ ...e })) }
           break
         case 'novel:closeProject':
           p.owners.delete('phone')
@@ -277,8 +308,16 @@ class Sim {
   // ---- the steps -------------------------------------------------------------------------------------------------
 
   processOne(): boolean {
-    const r = this.requests.find((x) => !x.processed)
+    let r = this.requests.find((x) => !x.processed)
     if (!r) return false
+    if (this.older && r.channel === 'novel:openProject' && this.chance(0.6)) {
+      const { args } = r
+      const close = this.requests.find((x) => !x.processed && x.channel === 'novel:closeProject' && x.args[0] === args[0])
+      if (close) {
+        held.overtaken++
+        r = close
+      }
+    }
     this.run(r)
     if (r.orphan) this.requests.splice(this.requests.indexOf(r), 1)
     return true
@@ -314,6 +353,7 @@ class Sim {
   disconnect(dead = false): void {
     if (!this.connected && this.requests.length === 0) return
     const pc = this.requests[0]?.pc ?? this.currentId
+    if (this.connected && this.requests.some((r) => ['novel:openProject', 'novel:readFile', 'novel:saveFile'].includes(r.channel))) held.lostInUse++
     for (const r of [...this.requests]) {
       if (!r.processed && this.chance(0.5)) this.run(r)
       if (!dead && !r.orphan) r.reject(new Error(`Lost the connection to ${r.pc}.`))
@@ -323,41 +363,43 @@ class Sim {
     for (const p of this.computers[this.currentId].values()) p.owners.delete('phone')
     const was = this.connected
     this.connected = false
-    if (was && !dead) for (const l of [...this.listeners]) l({ kind: 'connecting' })
+    this.state = { kind: 'connecting' }
+    if (was && !dead) for (const l of [...this.listeners]) l(this.state)
   }
   connect(): void {
     if (this.connected) return
     this.connected = true
     this.conn++
-    for (const l of [...this.listeners]) l({ kind: 'connected' })
+    this.state = { kind: 'connected' }
+    this.asked = new Set()
+    for (const l of [...this.listeners]) l(this.state)
     // The app opens its project again after every connection (App.tsx).
-    if (this.app.state) this.appOpen(this.app.state.folder, true)
+    void this.app.getState().reopen(true)
   }
-  appOpen(folder: string, reopen = false): void {
+  appOpen(folder: string): void {
     if (!this.connected) return
-    const token = reopen ? this.app.token : ++this.app.token
-    const conn = this.conn
-    const pc = this.currentId
-    const old = this.app.state
-    this.note(`app ${reopen ? 'reopens' : 'opens'} ${folder}`)
-    void this.invoke('novel:openProject', [folder]).then(
-      (state) => {
-        if (token !== this.app.token || pc !== this.currentId) return
-        if (!reopen && old && old.folder !== folder) void this.invoke('novel:closeProject', [old.folder]).catch(() => undefined)
-        this.app.state = state as { folder: string; bible: Entry[] }
-        this.app.validConn = conn
-      },
-      () => undefined
-    )
+    this.note(`app opens ${folder}`)
+    const { opening } = this
+    if (opening.length) held.openDuringOpen[opening.at(-1) === folder ? 'AA' : opening.includes(folder) ? 'ABA' : 'AB']++
+    opening.push(folder)
+    void this.app
+      .getState()
+      .open(folder)
+      .then(() => opening.splice(opening.indexOf(folder), 1))
   }
   appClose(): void {
-    const s = this.app.state
-    this.app.token++
-    this.app.state = null
-    if (s) {
-      this.note(`app closes ${s.folder}`)
-      void this.invoke('novel:closeProject', [s.folder]).catch(() => undefined)
-    }
+    const folder = this.app.getState().state?.folder
+    if (!folder && !this.opening.length) return
+    if (this.opening.length) held.leftOpening++
+    this.note(`app closes ${folder ?? 'what it is opening'}`)
+    void this.app.getState().close()
+  }
+  /** Another computer is chosen (App.tsx). */
+  switchTo(pc: string): void {
+    this.before = { pc: this.currentId, open: new Set([...this.computers[this.currentId]].filter(([, p]) => p.owners.size > 0).map(([folder]) => folder)) }
+    this.disconnect()
+    this.currentId = pc
+    this.app.getState().reset()
   }
   otherWriter(): void {
     const p = this.computers[this.pick(PCS)].get(this.pick(FOLDERS))!
@@ -379,11 +421,17 @@ class Sim {
   quiet(): boolean {
     return this.requests.length === 0 && this.prefOps.length === 0
   }
-  /** The app's open project must be open on the computer once its open was answered on the current connection. */
+  /** The app's open project must be open on the computer once its open was answered, and nothing else. */
   checkApp(): string | null {
-    if (!this.connected || !this.app.state || this.app.validConn !== this.conn || this.requests.length > 0) return null
-    const p = this.computers[this.currentId].get(this.app.state.folder)!
-    return p.owners.has('phone') ? null : `the app has ${this.app.state.folder} open, but the computer closed it for the phone`
+    if (this.problem) return this.problem
+    if (!this.connected || this.requests.length > 0) return null
+    const { state, fromCopy } = this.app.getState()
+    const projects = this.computers[this.currentId]
+    if (state && !fromCopy && !projects.get(state.folder)!.owners.has('phone')) return `(a) the app has ${state.folder} open, but the computer closed it for the phone`
+    if (this.older || !this.quiet()) return null
+    held.looked++
+    const left = [...projects].find(([folder, p]) => folder !== state?.folder && p.owners.has('phone'))
+    return left ? `(b) ${left[0]} is open on the computer, and the app has ${state?.folder ?? 'nothing'} open` : null
   }
 }
 
@@ -397,6 +445,8 @@ async function start(sim: Sim): Promise<Store> {
   sim.listeners = []
   vi.resetModules()
   const { useCapture } = await import('../src/stores/capture')
+  sim.app = (await import('../src/stores/project')).useProject
+  sim.opening = []
   void useCapture.getState().init()
   for (let i = 0; i < 3; i++) await tick()
   return useCapture
@@ -511,10 +561,7 @@ async function runOnce(seed: number, profile: Profile, steps: number): Promise<s
         sim.deleteMara()
         break
       case 'switch': {
-        sim.disconnect()
-        sim.currentId = sim.currentId === 'pc1' ? 'pc2' : 'pc1'
-        sim.app.token++
-        sim.app.state = null
+        sim.switchTo(sim.currentId === 'pc1' ? 'pc2' : 'pc1')
         sim.note(`switch to ${sim.currentId}`)
         break
       }
@@ -527,7 +574,6 @@ async function runOnce(seed: number, profile: Profile, steps: number): Promise<s
         sim.prefOps = []
         sim.disconnect(true)
         for (const m of sim.made) if (m.status === 'pending') m.status = 'killed'
-        sim.app = { state: null, token: sim.app.token + 1, validConn: -1 }
         sim.note('kill')
         store = await start(sim)
         break
@@ -566,12 +612,7 @@ async function runOnce(seed: number, profile: Profile, steps: number): Promise<s
     return null
   }
   for (const pc of PCS) {
-    if (sim.currentId !== pc) {
-      sim.disconnect()
-      sim.currentId = pc
-      sim.app.token++
-      sim.app.state = null
-    }
+    if (sim.currentId !== pc) sim.switchTo(pc)
     sim.note(`settle ${pc}`)
     sim.connect()
     for (let round = 0; round < 3; round++) {
@@ -653,4 +694,13 @@ describe('quick notes under a random sequence of events', () => {
       }
     })
   }
+
+  it('the runs reached what they are meant to check', () => {
+    if (ONE !== null || COUNT < 40 || PROFILES.length < 3) return
+    if (process.env.FUZZ_COMPUTER !== 'older') expect(held.looked / COUNT).toBeGreaterThan(5)
+    for (const n of Object.values(held.openDuringOpen)) expect(n).toBeGreaterThan(0)
+    for (const n of [held.leftOpening, held.lostInUse, held.sameFolder, held.closes]) expect(n).toBeGreaterThan(0)
+    if (COUNT >= 200 && !process.env.FUZZ_COMPUTER) expect(held.overtaken).toBeGreaterThan(0)
+  })
+  afterAll(() => console.log(`${COUNT} runs per profile: ${JSON.stringify(held)}`))
 })
