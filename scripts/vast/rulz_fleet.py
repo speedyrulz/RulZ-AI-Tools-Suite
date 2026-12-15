@@ -151,7 +151,8 @@ STATE_READ_TRIES = 10  # MT: reads of state.json before it counts as damaged (a 
 def state_shape_ok(data: dict) -> bool:
     """MT (from RT 4.113.1): whether the parts _read fills in have the types it expects (a hand edit or a damaged
     write can leave {"queue": null}: that is a damaged file too, not something to crash on)."""
-    kinds = {"instances": dict, "ignored": list, "queue": dict, "watches": list, "settings": dict, "readers": dict}
+    kinds = {"instances": dict, "ignored": list, "queue": dict, "watches": list, "settings": dict, "readers": dict,
+             "races": dict}  # MT: races too (a damaged backup must not replace them with {})
     if any(name in data and not isinstance(data[name], kind) for name, kind in kinds.items()):
         return False
     queue = data.get("queue") or {}
@@ -498,10 +499,10 @@ class Fleet:
         key = (st.st_mtime_ns, st.st_size)
         if self._pull_cache and self._pull_cache[0] == key:
             return self._pull_cache[1]
-        data = self._settings_state()  # MT (from RT 4.113.1): the backup when state.json is damaged
+        data, from_state = self._settings_state(with_source=True)  # MT (from RT 4.113.1): the backup when damaged
         settings = data.get("settings") if isinstance(data, dict) else None
         found = {k: settings.get(k) for k in ("pulls_dir", "pulls_roots", "move", "output_root")}             if isinstance(settings, dict) else {}  # MT: output_root
-        if time.time() - st.st_mtime > 2:
+        if from_state and time.time() - st.st_mtime > 2:  # MT: never cache what the backup said (keyed on state.json)
             self._pull_cache = (key, found)
         return found
 
@@ -632,14 +633,16 @@ class Fleet:
             move = self._pull_settings().get("move")
         return storage.journal_live(move, "downloads")
 
-    def _settings_state(self) -> dict:
+    def _settings_state(self, with_source: bool = False):
         """MT (from RT 4.113.1): the state file as it is, without the lock, for the download-folder settings:
         state.json.bak (the last good write) when state.json is damaged, so a pull never goes to the default folder
         instead of the chosen one."""
         status, data = self._load_state_file(self.state_file)
-        if status == "bad":
+        from_state = status != "bad"
+        if not from_state:
             status, data = self._load_state_file(self.bak_file)
-        return data if status == "ok" and isinstance(data, dict) else {}
+        data = data if status == "ok" and isinstance(data, dict) else {}
+        return (data, from_state) if with_source else data
 
     # ---------------------------------------------------------------- storage
 

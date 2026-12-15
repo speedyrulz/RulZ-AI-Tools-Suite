@@ -117,3 +117,49 @@ def test_any_failure_to_put_a_file_in_place_keeps_the_staged_copy(tmp_path):
         remote.extract(io.BytesIO(tar_of([("job/a.log", b"new")])), dest)
     staged = list(dest.glob(".rulz_partial-*/job/a.log"))
     assert len(staged) == 1 and staged[0].read_bytes() == b"new"
+
+
+def test_the_webui_fleet_loop_slows_down_on_a_damaged_state():
+    from types import SimpleNamespace
+
+    from rulzmusic.webui import vastui
+
+    def step():
+        raise rulz_fleet.StateDamaged("The Fleet's state file is damaged")
+
+    waits = []
+    services = SimpleNamespace(get_fleet=lambda: SimpleNamespace(step=step))
+    vastui.fleet_loop(services, every=2.0, sleep=waits.append, rounds=1)
+    assert waits == [30.0]
+
+
+def test_a_backup_with_damaged_races_is_not_used(tmp_path):
+    fleet = new_fleet(tmp_path)
+    with fleet.edit() as st:
+        st["queue"]["paused"] = True
+    fleet.state_file.write_bytes(b'{"queue": null}')
+    fleet.bak_file.write_bytes(b'{"races": null}')
+    with pytest.raises(rulz_fleet.StateDamaged):
+        with fleet.edit():
+            pass
+    assert fleet.bak_file.read_bytes() == b'{"races": null}'
+
+
+def test_settings_from_the_backup_are_not_cached(tmp_path):
+    import json
+    import time as _time
+
+    fleet = new_fleet(tmp_path)
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    with fleet.edit() as st:
+        st["settings"]["pulls_dir"] = str(first)
+    fleet.state_file.write_bytes(b"{")
+    old = _time.time() - 60
+    os.utime(fleet.state_file, (old, old))  # an old damaged file: its settings would be cached
+    assert fleet.pulls == first
+    data = json.loads(fleet.bak_file.read_text(encoding="utf-8"))
+    data["settings"]["pulls_dir"] = str(second)  # the backup mended by hand
+    fleet.bak_file.write_text(json.dumps(data), encoding="utf-8")
+    assert fleet.pulls == second
