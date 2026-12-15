@@ -64,7 +64,7 @@ vi.mock('../src/lib/native', () => ({
   }
 }))
 vi.mock('../src/lib/speech', () => ({ stopReading: () => void h.state.stops++ }))
-vi.mock('../src/stores/link', () => ({ currentComputer: () => ({ id: h.state.computerId, name: h.state.computerId }) }))
+vi.mock('../src/stores/link', () => ({ currentComputer: () => ({ id: h.state.computerId, name: h.state.computerId }), linkedComputerId: () => h.state.computerId }))
 vi.mock('../src/stores/project', () => ({
   useProject: {
     getState: () => ({ state: h.state.openApp ? { folder: h.state.openApp, bible: h.state.worlds[h.state.computerId].bible } : null }),
@@ -342,6 +342,8 @@ describe('2. duplicate check: whole blocks, counted before each save', () => {
     expect(saves()).toBe(0)
     expect(fileOf(INBOX)).not.toContain('Hello')
     expect(queued(store).map((n) => n.text)).toEqual(['Hello'])
+    // No save went out: the note has no stored count (so it can still be sent to another entry).
+    expect(queued(store)[0].sentCount).toBeUndefined()
   })
 })
 
@@ -549,5 +551,151 @@ describe('7. the entry open in the phone’s Bible editor', () => {
     expect(blocks(text, BLOCK('Quick one'))).toBe(1)
     expect(queued(store)).toEqual([])
     useEntry.getState().drop()
+  })
+})
+
+describe('10. last round: submit, the stored count, the Inbox by name, deleting a refused note', () => {
+  const gate = (): { wait: Promise<void>; open: () => void } => {
+    let open!: () => void
+    const wait = new Promise<void>((r) => (open = r))
+    return { wait, open }
+  }
+  const within = <T>(p: Promise<T>, ms = 300): Promise<T | 'still waiting'> => Promise.race([p, new Promise<'still waiting'>((r) => setTimeout(() => r('still waiting'), ms))])
+
+  it('B: submit answers once its own note is added, while a later note is still being delivered', async () => {
+    const first = gate()
+    const second = gate()
+    let n = 0
+    h.state.before['novel:saveFile'] = async () => {
+      n++
+      await (n === 1 ? first.wait : second.wait)
+      return undefined
+    }
+    const store = await fresh()
+    const one = send(store, 'One')
+    for (let i = 0; i < 10; i++) await tick()
+    const two = send(store, 'Two')
+    for (let i = 0; i < 10; i++) await tick()
+    first.open()
+    expect(await within(one)).toEqual({ status: 'added' })
+    second.open()
+    expect(await two).toEqual({ status: 'added' })
+    expect(blocks(fileOf(INBOX), BLOCK('Two'))).toBe(1)
+  })
+
+  it('B: tells the screen the note is kept on the phone before its delivery is answered', async () => {
+    const save = gate()
+    h.state.before['novel:saveFile'] = once(async () => {
+      await save.wait
+      return undefined
+    })
+    const store = await fresh()
+    const kept = vi.fn()
+    const adding = store.getState().submit({ folder: FOLDER, projectTitle: 'Ferry', entryId: null, entryName: 'Inbox', text: 'Hello', onKept: kept } as never)
+    for (let i = 0; i < 10; i++) await tick()
+    expect(saves()).toBe(1)
+    expect(kept).toHaveBeenCalledTimes(1)
+    expect((h.state.prefs.captureQueue as Record<string, QueuedNote[]>).pc1.map((x) => x.text)).toEqual(['Hello'])
+    save.open()
+    expect((await adding).status).toBe('added')
+    expect(kept).toHaveBeenCalledTimes(1)
+  })
+
+  it('B: a note that is not kept never says it is', async () => {
+    h.state.prefFail = (key) => key === 'captureQueue'
+    const store = await fresh()
+    const kept = vi.fn()
+    const r = await store.getState().submit({ folder: FOLDER, projectTitle: 'Ferry', entryId: null, entryName: 'Inbox', text: 'Hello', onKept: kept } as never)
+    expect(r.status).toBe('failed')
+    expect(kept).not.toHaveBeenCalled()
+  })
+
+  it('D: keeps the stored count when the project could not be opened after a save whose answer was lost', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    expect((await send(store, 'Hello')).status).toBe('queued')
+    expect(queued(store)[0].sentCount).toBe(0)
+    h.state.before['novel:openProject'] = once(() => {
+      throw new h.RemoteError('The computer is busy.')
+    })
+    await store.getState().flush()
+    expect(queued(store)[0].error).toBe('The computer is busy.')
+    expect(queued(store)[0].sentCount).toBe(0)
+    await store.getState().retry()
+    expect(blocks(fileOf(INBOX), BLOCK('Hello'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('D: takes a save answered with an error as unknown: the count stays, and a copy written anyway is not added again', async () => {
+    h.state.after['novel:saveFile'] = once(() => ({ ok: false, reason: 'error', error: 'The disk is full.' }))
+    const store = await fresh()
+    const r = await send(store, 'Hello')
+    expect(r).toMatchObject({ status: 'refused', error: 'The disk is full.' })
+    expect(queued(store)[0].sentCount).toBe(0)
+    expect((h.state.prefs.captureQueue as Record<string, QueuedNote[]>).pc1[0].sentCount).toBe(0)
+    await store.getState().retry()
+    expect(blocks(fileOf(INBOX), BLOCK('Hello'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('D: does not send a note to another entry while its last save may have been written', async () => {
+    h.state.after['novel:saveFile'] = once(() => ({ ok: false, reason: 'error', error: 'The disk is full.' }))
+    const store = await fresh()
+    await send(store, 'Hello')
+    const [n] = queued(store)
+    await store.getState().retarget(n.id, { folder: FOLDER, projectTitle: 'Ferry', entryId: 'mara', entryName: 'Mara' })
+    expect(fileOf(MARA)).not.toContain('Hello')
+    expect(queued(store)[0]).toMatchObject({ entryId: null, sentCount: 0, error: 'The disk is full.' })
+  })
+
+  it('D: clears the count when the save itself is refused (nothing was written)', async () => {
+    h.state.before['novel:saveFile'] = once(() => {
+      throw new h.RemoteError('That file is locked.')
+    })
+    const store = await fresh()
+    expect(await send(store, 'Hello')).toMatchObject({ status: 'refused', error: 'That file is locked.' })
+    expect(queued(store)[0].sentCount).toBeUndefined()
+    h.state.before['novel:saveFile'] = once(() => ({ ok: false, reason: 'readOnly' }))
+    await store.getState().retry()
+    expect(queued(store)[0].error).toMatch(/can’t be changed/)
+    expect(queued(store)[0].sentCount).toBeUndefined()
+  })
+
+  it('F: an Inbox note goes to the entry named Inbox now, not to the old Inbox that was renamed', async () => {
+    h.state.connected = false
+    const store = await fresh()
+    await send(store, 'By name', { entryId: 'inbox', entryName: 'Inbox', inbox: true })
+    const inbox2 = '---\nname: Inbox\nkind: other\n---\n'
+    world().bible = [
+      { id: 'inbox', name: 'Old ideas', kind: 'other' },
+      { id: 'mara', name: 'Mara', kind: 'character' },
+      { id: 'inbox-2', name: 'Inbox', kind: 'other' }
+    ]
+    world().files.set('bible/inbox-2.md', { text: inbox2, hash: hashOf(inbox2) })
+    await connect(store)
+    expect(blocks(fileOf('bible/inbox-2.md'), BLOCK('By name'))).toBe(1)
+    expect(fileOf(INBOX)).not.toContain('By name')
+    expect(queued(store)).toEqual([])
+  })
+
+  it('F: a note for an entry chosen by itself still goes by id after a rename', async () => {
+    h.state.connected = false
+    const store = await fresh()
+    await send(store, 'For Mara', { entryId: 'mara', entryName: 'Mara' })
+    world().bible = world().bible.map((e) => (e.id === 'mara' ? { ...e, name: 'Mara Vos' } : e))
+    await connect(store)
+    expect(blocks(fileOf(MARA), BLOCK('For Mara'))).toBe(1)
+  })
+
+  it('H: deleting a refused note sends the notes that waited behind it', async () => {
+    h.state.before['novel:saveFile'] = once(() => ({ ok: false, reason: 'readOnly' }))
+    const store = await fresh()
+    expect((await send(store, 'One')).status).toBe('refused')
+    expect(await send(store, 'Two')).toMatchObject({ status: 'queued', behind: true })
+    await store.getState().remove(queued(store)[0].id)
+    for (let i = 0; i < 10; i++) await tick()
+    expect(blocks(fileOf(INBOX), BLOCK('Two'))).toBe(1)
+    expect(fileOf(INBOX)).not.toContain('One')
+    expect(queued(store)).toEqual([])
   })
 })

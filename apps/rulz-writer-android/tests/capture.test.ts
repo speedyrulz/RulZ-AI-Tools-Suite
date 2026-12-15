@@ -60,7 +60,7 @@ vi.mock('../src/lib/native', () => ({
   }
 }))
 vi.mock('../src/lib/speech', () => ({ stopReading: () => undefined }))
-vi.mock('../src/stores/link', () => ({ currentComputer: () => ({ id: h.state.computerId, name: 'pc' }) }))
+vi.mock('../src/stores/link', () => ({ currentComputer: () => ({ id: h.state.computerId, name: 'pc' }), linkedComputerId: () => h.state.computerId }))
 vi.mock('../src/stores/project', () => ({
   useProject: {
     getState: () => ({ state: h.state.openApp ? { folder: h.state.openApp, bible: h.state.bible } : null }),
@@ -163,6 +163,12 @@ describe('note text', () => {
     expect(appendBlock('Body\n\n\n', block)).toBe(`Body\n\n${block}\n`)
     expect(appendBlock('Body\r\nMore\r\n', block)).toBe(`Body\nMore\n\n${block}\n`)
     expect(appendBlock('---\nname: Inbox\n---\n', block)).toBe(`---\nname: Inbox\n---\n\n${block}\n`)
+  })
+
+  it('J: leaves a lone CR in the entry as it is (only CRLF is made plain, as countBlocks reads it)', () => {
+    const block = BLOCK('Hello')
+    expect(appendBlock('Old\rline\r\nMore', block)).toBe(`Old\rline\nMore\n\n${block}\n`)
+    expect(countBlocks(appendBlock('Old\rline', block), block)).toBe(1)
   })
 
   it('counts the block only where it stands as a whole block', () => {

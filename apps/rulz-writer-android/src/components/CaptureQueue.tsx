@@ -183,7 +183,8 @@ export function CaptureQueue() {
                         <RefreshCw size={14} /> Try again
                       </Button>
                     )}
-                    {n.error && (
+                    {/* Not while its last save may have been written (its count is unresolved): it could end up in two entries. */}
+                    {n.error && n.sentCount === undefined && (
                       <Button size="sm" disabled={!connected} onClick={() => setMoving(n.id)}>
                         <ArrowRightLeft size={14} /> Send to another entry
                       </Button>

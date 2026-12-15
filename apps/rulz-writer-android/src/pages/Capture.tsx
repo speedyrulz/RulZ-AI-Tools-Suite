@@ -3,7 +3,19 @@ import { ArrowLeft, CloudOff, Copy } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Button, Field, IconButton, Select, Textarea, TopBar } from '../components/ui'
-import { cleanNote, defaultEntry, defaultProject, findInbox, INBOX_NAME, nextEntryChoice, nextProjectChoice, type EntryChoice, type ProjectChoice } from '../lib/capture'
+import {
+  captureBack,
+  cleanNote,
+  defaultEntry,
+  defaultProject,
+  draftAfterAdd,
+  findInbox,
+  INBOX_NAME,
+  nextEntryChoice,
+  nextProjectChoice,
+  type EntryChoice,
+  type ProjectChoice
+} from '../lib/capture'
 import { useCapture } from '../stores/capture'
 import { useLink } from '../stores/link'
 import { useProject } from '../stores/project'
@@ -76,12 +88,27 @@ export function CaptureBody() {
   const [entryId, setEntryId] = useState('')
   const [entries, setEntries] = useState<EntryChoice[]>([])
   const [gone, setGone] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  /** The note being added: 'saving' until it is kept on the phone, then 'kept' while it is on its way. */
+  const [phase, setPhase] = useState<'idle' | 'saving' | 'kept'>('idle')
+  const busy = phase !== 'idle'
   const [error, setError] = useState('')
   const [outcome, setOutcome] = useState<Outcome | null>(null)
   const [asking, setAsking] = useState(false)
   const touched = useRef(false)
   const submitting = useRef(false)
+  /** The text of the note being added (the box stays editable meanwhile). */
+  const submitted = useRef('')
+  /** The text in the box now, for an add that finishes after more typing. */
+  const textRef = useRef(text)
+  textRef.current = text
+  /** False once the layer has closed: an add that finishes later only reports how it went. */
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
   /** The computer the project choice was made for: another computer starts again. */
   const chosenFor = useRef<string | null>(null)
 
@@ -101,14 +128,14 @@ export function CaptureBody() {
     useCapture.getState().dropIncoming(next.id)
   }, [incoming, busy, asking, text])
 
-  // The Android back button (and Escape): asks before dropping text that was not added.
+  // The Android back button (and Escape, and Cancel): asks before dropping text that was not added, closes the question
+  // when it is showing, and waits only while a note being added is not yet kept on the phone.
   const requestClose = (): void => {
-    if (busy) return
-    if (hasText) {
-      setAsking(true)
-      return
-    }
-    close()
+    const step = captureBack({ asking, phase, text, submitted: submitted.current })
+    if (step === 'wait') return
+    if (step === 'keep-writing') setAsking(false)
+    else if (step === 'ask') setAsking(true)
+    else close()
   }
   const requestRef = useRef(requestClose)
   requestRef.current = requestClose
@@ -192,7 +219,9 @@ export function CaptureBody() {
   const add = async (): Promise<void> => {
     if (submitting.current || !canAdd || !currentId) return
     submitting.current = true
-    setBusy(true)
+    const sent = text
+    submitted.current = sent
+    setPhase('saving')
     setError('')
     setOutcome(null)
     try {
@@ -204,17 +233,30 @@ export function CaptureBody() {
         entryId: entryId || null,
         entryName: target,
         inbox: !entryId || entryId === inbox?.id,
-        text
+        text: sent,
+        // Kept on the phone: Back and Cancel work again while it is on its way.
+        onKept: () => {
+          if (alive.current) setPhase('kept')
+        }
       })
+      if (!alive.current) {
+        // The layer was closed while the note was on its way (it was kept on the phone): only say how it went.
+        if (result.status === 'added') toast.success(`Added to ${target}.`)
+        else if (result.status === 'refused') toast.error(`${computerName} did not add the note: ${result.error} It waits with the other waiting notes on the Projects page.`)
+        else if (result.status === 'failed') toast.error(result.error)
+        return
+      }
       if (result.status === 'failed') {
         // Nothing was kept: the text stays in the box.
         setError(result.error)
         return
       }
-      setText('')
+      // Text typed while the note was being added stays in the box, as the next note.
+      const left = draftAfterAdd(sent, textRef.current)
+      setText(left)
       if (result.status === 'added') {
         toast.success(`Added to ${target}.`)
-        if (!useCapture.getState().incoming.length) close()
+        if (left === '' && !useCapture.getState().incoming.length) close()
         return
       }
       if (result.status === 'refused') {
@@ -231,7 +273,7 @@ export function CaptureBody() {
       }
     } finally {
       submitting.current = false
-      setBusy(false)
+      if (alive.current) setPhase('idle')
     }
   }
 
@@ -360,7 +402,7 @@ export function CaptureBody() {
         <Button size="lg" variant="primary" className="w-full" disabled={!canAdd} onClick={() => void add()}>
           Add note
         </Button>
-        <Button className="w-full" disabled={busy} onClick={requestClose}>
+        <Button className="w-full" disabled={phase === 'saving'} onClick={requestClose}>
           Cancel
         </Button>
       </>

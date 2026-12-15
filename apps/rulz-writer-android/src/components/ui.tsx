@@ -1,8 +1,9 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
 import { ArrowLeft, X } from 'lucide-react'
-import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { forwardRef, useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
+import { useUi } from '../stores/ui'
 
 // The computer app's controls, sized for fingers: taller buttons and fields, dialogs as sheets from the bottom.
 
@@ -114,7 +115,20 @@ export function Switch({
   )
 }
 
-/** A sheet that slides up from the bottom of the screen (the phone's version of the computer's dialogs). */
+/** Whether a Sheet is shown: under the quick note layer only one already on screen stays (see Sheet). */
+export function sheetShown(s: { open: boolean; captureOpen: boolean; inCapture: boolean; onScreen: boolean }): boolean {
+  return s.inCapture || !s.captureOpen ? s.open : s.open && s.onScreen
+}
+
+/**
+ * A sheet that slides up from the bottom of the screen (the phone's version of the computer's dialogs).
+ *
+ * While the quick note layer is open, a sheet of the page underneath that opens (or would show) renders closed until
+ * the layer closes: it would be the newest modal layer, taking the pointer and focus, but painted under the quick note
+ * layer, which would stop responding. Its open state stays with its owner, and onOpenChange is not called for it, so
+ * it shows when the layer closes. A sheet already on screen when the layer opened stays as it is, under the layer (the
+ * layer is the newest one there), so nothing inside it is reset. Sheets that are part of the layer pass `inCapture`.
+ */
 export function Sheet({
   open,
   onOpenChange,
@@ -123,7 +137,8 @@ export function Sheet({
   children,
   footer,
   full,
-  dismissable = true
+  dismissable = true,
+  inCapture = false
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -135,9 +150,19 @@ export function Sheet({
   full?: boolean
   /** False keeps it open when tapping outside (questions that need an answer). */
   dismissable?: boolean
+  /** Part of the quick note layer: shown while that layer is open. */
+  inCapture?: boolean
 }) {
+  const captureOpen = useUi((s) => s.captureOpen)
+  /** Whether the sheet was on screen at the last commit. */
+  const onScreen = useRef(false)
+  // Under the quick note layer, only a sheet that is already on screen stays; one that would appear waits.
+  const shown = sheetShown({ open, captureOpen, inCapture, onScreen: onScreen.current })
+  useEffect(() => {
+    onScreen.current = shown
+  })
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Root open={shown} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content

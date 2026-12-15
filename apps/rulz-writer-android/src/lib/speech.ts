@@ -173,9 +173,17 @@ function nativeEngine(plugin: TtsPlugin = Tts): Engine {
       }
     },
     async speak(chunks, rate, cb) {
-      await listen()
+      // The reading is this engine's current one before anything is awaited, so a stop() from now on ends it.
       const mine: Current = { cb, generation: undefined, known: false, pending: [] }
       current = mine
+      try {
+        await listen()
+      } catch {
+        if (current === mine) current = null
+        return false
+      }
+      // Stopped (or replaced) while the listeners were being added: the voice is never asked to speak.
+      if (current !== mine) return true
       try {
         const r = await plugin.speak({ chunks, rate })
         if (current !== mine) return true // stopped or replaced while the call was in flight

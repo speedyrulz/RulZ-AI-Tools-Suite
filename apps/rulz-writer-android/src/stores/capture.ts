@@ -32,7 +32,7 @@ import { entryPath } from '../lib/outlineOps'
 import { link, RemoteError } from '../lib/remote'
 import { stopReading } from '../lib/speech'
 import { useEntry } from './editor'
-import { currentComputer } from './link'
+import { currentComputer, linkedComputerId } from './link'
 import { useProject } from './project'
 import { useUi } from './ui'
 
@@ -48,14 +48,20 @@ import { useUi } from './ui'
 //   every wait both are checked again, and on a change the delivery stops and the note stays where it is.
 // - Before each save the entry is read, the copies of the note's block in it are counted (whole blocks only), and that
 //   count is stored with the note in Preferences before the request goes out. When a save gets no answer, the next try
-//   counts again: more copies than stored means the save was written.
+//   counts again: more copies than stored means the save was written. The count goes only with a definite answer to
+//   that save (written, a conflict, or the save request refused); while it stays, the note is not sent elsewhere.
+// - A note for the Inbox (by default or picked by name) goes to the entry named Inbox at the time of each delivery.
 // - A note for the entry open in the phone's Bible editor waits until that entry is saved, so a later "Keep mine" in
 //   the editor cannot drop it. (Typing that starts while the save is on its way can still meet a conflict there; the
 //   editor's conflict sheet shows the computer's text, note included.)
 
+interface SharedItem {
+  text?: string
+  subject?: string
+}
 interface CapturePlugin {
-  /** The text shared into the app and not handled yet; asking clears it. */
-  getPending(): Promise<{ pending?: boolean; text?: string; subject?: string }>
+  /** The texts shared into the app and not handled yet, oldest first (`items`; older builds: one `text`); asking clears them. */
+  getPending(): Promise<{ pending?: boolean; items?: SharedItem[]; text?: string; subject?: string }>
   addListener(event: 'share', fn: () => void): Promise<PluginListenerHandle>
 }
 const Capture = registerPlugin<CapturePlugin>('Capture')
@@ -122,7 +128,11 @@ interface CaptureStore {
   loadEntries: (folder: string) => Promise<EntryChoice[] | null>
   /** The entries of a project as last seen on this computer, at once. */
   cachedEntries: (folder: string) => EntryChoice[] | null
-  submit: (req: Destination & { text: string; computerId?: string }) => Promise<SubmitResult>
+  /**
+   * Keeps a note on the phone and sends it. Answers once this note has an outcome (added, refused, or left waiting);
+   * the rest of the queue goes on after that. `onKept`: called once the note is kept in Preferences (it is safe then).
+   */
+  submit: (req: Destination & { text: string; computerId?: string; onKept?: () => void }) => Promise<SubmitResult>
   /** Sends the waiting notes of the current computer, in order, if it is reachable. */
   flush: () => Promise<void>
   /** Tries a refused or held note again (or all of them). */
@@ -147,6 +157,8 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
 
 /** The computer or the connection changed during a delivery: stop, and leave the note as it is. */
 class Moved extends Error {}
+/** A definite answer to a save request that wrote nothing (refused, read-only, ...): the note's stored count goes. */
+class SaveRefused extends CaptureRefused {}
 /** The note waits on the phone for now (the entry is open with unsaved text). */
 class Held extends Error {
   constructor(readonly hold: Hold) {
@@ -159,8 +171,13 @@ interface Lease {
   computerId: string
   gen: number
 }
-const leaseFor = (computerId: string): Lease | null => (link.connected && currentComputer()?.id === computerId ? { computerId, gen: linkGen } : null)
-const valid = (l: Lease): boolean => link.connected && linkGen === l.gen && currentComputer()?.id === l.computerId
+/**
+ * A live connection to this computer: connected, the socket belongs to it (the link store names a new computer before
+ * it switches the socket), and it is the current computer.
+ */
+const liveFor = (computerId: string): boolean => link.connected && linkedComputerId() === computerId && currentComputer()?.id === computerId
+const leaseFor = (computerId: string): Lease | null => (liveFor(computerId) ? { computerId, gen: linkGen } : null)
+const valid = (l: Lease): boolean => linkGen === l.gen && liveFor(l.computerId)
 const keep = (l: Lease): void => {
   if (!valid(l)) throw new Moved('The computer or the connection changed.')
 }
@@ -302,12 +319,13 @@ export const useCapture = create<CaptureStore>((set, get) => {
     const state = await call(l, folder, () => link.invoke('novel:openProject', folder))
     rememberEntries(l.computerId, folder, entriesOf(state))
     let entryId = first.entryId ?? ''
-    const listed = first.entryId !== null && state.bible.some((e) => e.id === first.entryId)
-    if (isInboxNote(first) && !listed) {
-      // The Inbox, picked by default or by name, is one destination: found by name, or made when it is not there.
+    if (isInboxNote(first)) {
+      // The Inbox, picked by default or by name, is one destination: the entry named Inbox now (an id kept with the
+      // note may belong to an entry renamed since), or made when there is none.
       const inbox = findInbox(state.bible)
       entryId = inbox ? inbox.id : (await call(l, folder, () => link.invoke('novel:createEntry', folder, INBOX_NAME, 'other'))).id
-    } else if (!listed) {
+    } else if (!state.bible.some((e) => e.id === entryId)) {
+      // An entry chosen by itself goes by its id.
       throw new CaptureRefused(goneMessage(first.entryName))
     }
     const path = entryPath(entryId)
@@ -324,12 +342,25 @@ export const useCapture = create<CaptureStore>((set, get) => {
       if (note.sentCount !== undefined && count > note.sentCount) return
       // Checked again right before the save: typing may have started while the file was read.
       if (entryBusy(folder, path)) throw new Held({ message: waitMessage(first.entryName), folder, path })
-      if (!(await change((q) => patchNote(q, l.computerId, id, { sentCount: count })))) throw new CaptureRefused(COUNT_NOT_KEPT)
+      if (!(await change((q) => patchNote(q, l.computerId, id, { sentCount: count })))) {
+        // Not stored, and no save went out: the note keeps the count it had (refusals no longer clear it).
+        set((s) => ({ queue: patchNote(s.queue, l.computerId, id, { sentCount: note.sentCount }) }))
+        throw new CaptureRefused(COUNT_NOT_KEPT)
+      }
       keep(l)
-      const result = await call(l, folder, () => link.invoke('novel:saveFile', { folder, path, text: appendBlock(file.text, note.block), baseHash: file.hash }))
+      let result: NovelSaveResult
+      try {
+        result = await call(l, folder, () => link.invoke('novel:saveFile', { folder, path, text: appendBlock(file.text, note.block), baseHash: file.hash }))
+      } catch (e) {
+        // The computer refused the save request itself: nothing was written.
+        if (e instanceof RemoteError) throw new SaveRefused(e.message)
+        throw e
+      }
       if (result.ok) return
+      // "error": the computer may have failed after writing, so the outcome stays unknown and the count stays.
+      if (result.reason === 'error') throw new CaptureRefused(saveFailure(result))
+      if (result.reason !== 'conflict') throw new SaveRefused(saveFailure(result))
       // The entry changed since it was read: no copy was written. Read it again and count again.
-      if (result.reason !== 'conflict') throw new CaptureRefused(saveFailure(result))
       await change((q) => patchNote(q, l.computerId, id, { sentCount: undefined }))
       keep(l)
     }
@@ -339,13 +370,34 @@ export const useCapture = create<CaptureStore>((set, get) => {
   let running: Promise<void> | null = null
   let again = false
 
+  /** Submits waiting for their own note, by note id: told once the note has an outcome or can't be sent now. */
+  const waiters = new Map<string, () => void>()
+  const settle = (id: string): void => {
+    const done = waiters.get(id)
+    if (!done) return
+    waiters.delete(id)
+    done()
+  }
+
   const flushOnce = async (): Promise<void> => {
+    try {
+      await flushLoop()
+    } finally {
+      // Stopped (not reachable, nothing more to send, the computer changed): every note still waiting stays queued.
+      for (const id of [...waiters.keys()]) settle(id)
+    }
+  }
+
+  const flushLoop = async (): Promise<void> => {
     for (;;) {
       const computer = currentComputer()
       if (!computer) return
       const l = leaseFor(computer.id)
       if (!l) return
-      const note = sendable(queueOf(get().queue, computer.id), isHeld)[0]
+      const ready = sendable(queueOf(get().queue, computer.id), isHeld)
+      // A note that was added, refused, is held or waits behind another one has its outcome; its submit can answer.
+      for (const id of [...waiters.keys()]) if (!ready.some((n) => n.id === id)) settle(id)
+      const note = ready[0]
       if (!note) return
       set({ sendingId: note.id })
       try {
@@ -363,8 +415,10 @@ export const useCapture = create<CaptureStore>((set, get) => {
         }
         // The computer went away (or a save got no answer): the note stays, without an error, its count kept.
         if (!isRefusal(e)) return
-        // A definite answer: the error and the cleared count in one write.
-        await change((q) => patchNote(q, computer.id, note.id, { error: errorMessage(e), sentCount: undefined }))
+        // Refused. The count goes (in the same write as the error) only with a definite answer to its save: a refusal
+        // of a later request (opening the project, reading the entry) says nothing about the save before it.
+        const patch: Partial<QueuedNote> = e instanceof SaveRefused ? { error: errorMessage(e), sentCount: undefined } : { error: errorMessage(e) }
+        await change((q) => patchNote(q, computer.id, note.id, patch))
       } finally {
         set({ sendingId: null })
       }
@@ -378,13 +432,16 @@ export const useCapture = create<CaptureStore>((set, get) => {
       return running
     }
     running = (async () => {
-      do {
-        again = false
-        await flushOnce()
-      } while (again)
-    })().finally(() => {
-      running = null
-    })
+      try {
+        do {
+          again = false
+          await flushOnce()
+        } while (again)
+      } finally {
+        // In the same step as the last check of `again`: a flush asked for after it starts a new run.
+        running = null
+      }
+    })()
     return running
   }
 
@@ -392,9 +449,16 @@ export const useCapture = create<CaptureStore>((set, get) => {
     try {
       const r = await Capture.getPending()
       if (!r.pending) return
-      const text = sharedToNote(r.subject, r.text)
-      if (!text) return
-      set((s) => ({ incoming: [...s.incoming, { id: ++shareCount, text }] }))
+      // Every share kept by the phone is a note of its own, in the order they came.
+      const items: SharedItem[] = Array.isArray(r.items) ? r.items : [{ text: r.text, subject: r.subject }]
+      const texts: string[] = []
+      for (const item of items) {
+        const text = sharedToNote(item?.subject, item?.text)
+        if (!text) continue
+        texts.push(text)
+      }
+      if (!texts.length) return
+      set((s) => ({ incoming: [...s.incoming, ...texts.map((text) => ({ id: ++shareCount, text }))] }))
       openCapture()
     } catch {
       // The phone has nothing waiting (or an older app build without the plugin).
@@ -531,10 +595,20 @@ export const useCapture = create<CaptureStore>((set, get) => {
         set((s) => ({ queue: dequeue(s.queue, computerId, note.id) }))
         return { status: 'failed', error: NOT_KEPT }
       }
+      // Kept: the note is safe on the phone from here on.
+      try {
+        req.onKept?.()
+      } catch {
+        // The screen's own business; the note is kept either way.
+      }
       const last = { ...get().lastCapture, [computerId]: req.folder }
       set({ lastCapture: last })
       void savePref(LAST_CAPTURE_KEY, last)
-      await flush()
+      // Waits for this note only: added, refused, held, or left waiting (not reachable, or behind another note). The
+      // notes after it go on without this answer; a flush that ends first answers too.
+      const answered = new Promise<void>((resolve) => waiters.set(note.id, resolve))
+      await Promise.race([answered, flush()])
+      waiters.delete(note.id)
       const list = queueOf(get().queue, computerId)
       const left = list.find((n) => n.id === note.id)
       if (!left) return { status: 'added' }
@@ -565,8 +639,9 @@ export const useCapture = create<CaptureStore>((set, get) => {
       const computer = currentComputer()
       if (!computer || get().sendingId === id) return
       const n = queueOf(get().queue, computer.id).find((x) => x.id === id)
-      // Only a note the computer refused (a definite answer) moves: one whose save got no answer may already be written.
-      if (!n || !n.error) return
+      // Only a note the computer refused (a definite answer) moves: one whose save got no answer, or an answer "error",
+      // may already be written (its stored count is still there).
+      if (!n || !n.error || n.sentCount !== undefined) return
       await change((q) =>
         moveToEnd(
           patchNote(q, computer.id, id, {
@@ -592,7 +667,8 @@ export const useCapture = create<CaptureStore>((set, get) => {
         const { [id]: _gone, ...rest } = s.holds
         return { holds: rest }
       })
-      await change((q) => dequeue(q, computer.id, id))
+      // The notes held back behind it (a refused note holds back the later ones for its entry) go now.
+      if (await change((q) => dequeue(q, computer.id, id))) await flush()
     }
   }
 })

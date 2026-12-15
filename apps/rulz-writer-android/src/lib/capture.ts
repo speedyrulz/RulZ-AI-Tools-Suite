@@ -31,8 +31,9 @@ export interface QueuedNote {
   block: string
   /**
    * How many copies of the block the entry held just before the last save request was sent, while that request's
-   * outcome is unknown (no answer came). A fresh read holding more copies means that save was written. Cleared by any
-   * answer.
+   * outcome is unknown. A fresh read holding more copies means that save was written. Cleared only by a definite answer
+   * to that save (written, a conflict, or the save request refused); an answer "error" is not one (the computer may
+   * have written before it failed), nor is a refusal of a later request.
    */
   sentCount?: number
   /** Why the computer refused it, if it did. */
@@ -98,7 +99,8 @@ export function countBlocks(fileText: string, block: string): number {
 
 /** The entry's text with the block added at the end, after a blank line. */
 export function appendBlock(fileText: string, block: string): string {
-  const base = fileText.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+  // Only CRLF is made plain, as countBlocks reads it: a lone CR in the entry stays as the computer keeps it.
+  const base = fileText.replace(/\r\n/g, '\n').replace(/\n+$/, '')
   return base === '' ? `${block}\n` : `${base}\n\n${block}\n`
 }
 
@@ -236,6 +238,24 @@ export function sanitizeQueue(raw: unknown): CaptureQueue {
     })
   }
   return out
+}
+
+/** The text left in the quick note box after an add: cleared only when it still holds exactly the text that was added. */
+export function draftAfterAdd(submitted: string, current: string): string {
+  return current === submitted ? '' : current
+}
+
+/**
+ * What Back (or Cancel) does on the quick note layer. `phase`: 'saving' while the note being added is not yet kept on
+ * the phone, 'kept' once it is (it may still be on its way to the computer), 'idle' otherwise.
+ */
+export function captureBack(s: { asking: boolean; phase: 'idle' | 'saving' | 'kept'; text: string; submitted: string }): 'keep-writing' | 'wait' | 'ask' | 'close' {
+  // The "Discard this note?" question is showing: Back closes it, and the writer goes on writing.
+  if (s.asking) return 'keep-writing'
+  if (s.phase === 'saving') return 'wait'
+  // Once kept, the note's own text is safe; only text typed since then would be lost.
+  const draft = s.phase === 'kept' ? draftAfterAdd(s.submitted, s.text) : s.text
+  return cleanNote(draft) ? 'ask' : 'close'
 }
 
 /** "1 note waiting to be added" / "2 notes waiting to be added". */

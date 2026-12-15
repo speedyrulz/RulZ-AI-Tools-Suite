@@ -23,7 +23,11 @@ vi.mock('../src/lib/native', () => ({
   savePref: (key: string, value: unknown) => (h.w.savePref as (k: string, v: unknown) => Promise<boolean>)(key, value)
 }))
 vi.mock('../src/lib/speech', () => ({ stopReading: () => undefined }))
-vi.mock('../src/stores/link', () => ({ currentComputer: () => (h.w.current as () => unknown)() }))
+vi.mock('../src/stores/link', () => ({
+  currentComputer: () => (h.w.current as () => unknown)(),
+  // The socket belongs to the current computer here (a switch disconnects first).
+  linkedComputerId: () => ((h.w.current as () => { id: string })()).id
+}))
 vi.mock('../src/stores/project', () => ({
   useProject: { getState: () => ({ state: (h.w.appState as () => unknown)() }), subscribe: () => () => undefined }
 }))

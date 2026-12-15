@@ -277,6 +277,28 @@ describe('the phone voice and reading generations', () => {
     expect(useSpeech.getState().reading).toBe(true)
   })
 
+  it('I: a reading stopped before the voice was asked to speak never starts the voice', async () => {
+    const p = fakePlugin()
+    let ready!: () => void
+    const listening = new Promise<void>((r) => (ready = r))
+    const add = p.addListener
+    p.addListener = async (name: string, fn: Handler) => {
+      await listening
+      return add(name, fn)
+    }
+    const speak = vi.spyOn(p, 'speak')
+    setSpeechEngineForTests(createNativeEngineForTests(p))
+    const starting = startReading('One.')
+    await new Promise((r) => setTimeout(r, 0))
+    // Stop (or the quick note layer opening) while the engine is still getting ready.
+    stopReading()
+    ready()
+    expect(await starting).toBe('started')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(speak).not.toHaveBeenCalled()
+    expect(useSpeech.getState().reading).toBe(false)
+  })
+
   it('ignores an error from an earlier reading but ends the current one on its error', async () => {
     const p = fakePlugin()
     setSpeechEngineForTests(createNativeEngineForTests(p))

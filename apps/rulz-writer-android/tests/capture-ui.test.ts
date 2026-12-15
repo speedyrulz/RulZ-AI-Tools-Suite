@@ -8,6 +8,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   stops: 0,
   shares: [] as { text: string; subject?: string }[],
+  /** Shares the phone kept before the app asked, handed over in one answer (CapturePlugin's FIFO). */
+  batch: null as null | { text: string; subject: string }[],
   shareListener: null as null | (() => void),
   prefs: {} as Record<string, unknown>
 }))
@@ -16,6 +18,11 @@ vi.mock('@capacitor/core', () => ({
   Capacitor: { isNativePlatform: () => true },
   registerPlugin: () => ({
     getPending: async () => {
+      if (h.batch) {
+        const items = h.batch
+        h.batch = null
+        return { pending: items.length > 0, items }
+      }
       const next = h.shares.shift()
       return next ? { pending: true, ...next } : { pending: false }
     },
@@ -53,6 +60,7 @@ beforeEach(() => {
   vi.resetModules()
   h.stops = 0
   h.shares = []
+  h.batch = null
   h.shareListener = null
   h.prefs = {}
 })
@@ -107,6 +115,45 @@ describe('9. shared text', () => {
     const incoming = useCapture.getState().incoming as unknown
     const list = (Array.isArray(incoming) ? incoming : incoming ? [incoming] : []) as { text: string }[]
     expect(list.map((x) => x.text)).toEqual(['First share', 'Second share'])
+  })
+
+  it('G: takes shares the phone kept before the app asked as separate notes, in order (an empty one is skipped)', async () => {
+    h.batch = [
+      { text: 'First share', subject: '' },
+      { text: '', subject: '' },
+      { text: 'Second share', subject: 'Ferry' }
+    ]
+    const { useCapture } = await import('../src/stores/capture')
+    await useCapture.getState().init()
+    await tick()
+    expect(useCapture.getState().incoming.map((x) => x.text)).toEqual(['First share', 'Ferry\nSecond share'])
+  })
+})
+
+describe('A, B and K: the quick note screen’s decisions (pure helpers)', () => {
+  it('A: after an add, the box is cleared only when it still holds the text that was added', async () => {
+    const { draftAfterAdd } = await import('../src/lib/capture')
+    expect(draftAfterAdd('Hello', 'Hello')).toBe('')
+    expect(draftAfterAdd('Hello', 'Hello, and then')).toBe('Hello, and then')
+    expect(draftAfterAdd('Hello', 'Other')).toBe('Other')
+    expect(draftAfterAdd('Hello', '')).toBe('')
+  })
+
+  it('K: Back while “Discard this note?” is showing closes the question', async () => {
+    const { captureBack } = await import('../src/lib/capture')
+    expect(captureBack({ asking: true, phase: 'idle', text: 'Hello', submitted: '' })).toBe('keep-writing')
+    expect(captureBack({ asking: true, phase: 'kept', text: 'More', submitted: 'Hello' })).toBe('keep-writing')
+  })
+
+  it('B: Back waits only until the note is kept on the phone, then closes (or asks about new text)', async () => {
+    const { captureBack } = await import('../src/lib/capture')
+    expect(captureBack({ asking: false, phase: 'saving', text: 'Hello', submitted: 'Hello' })).toBe('wait')
+    // Kept on the phone and still being delivered: the text in the box is safe.
+    expect(captureBack({ asking: false, phase: 'kept', text: 'Hello', submitted: 'Hello' })).toBe('close')
+    // Typed while it was being added: that new text would be lost.
+    expect(captureBack({ asking: false, phase: 'kept', text: 'Hello again', submitted: 'Hello' })).toBe('ask')
+    expect(captureBack({ asking: false, phase: 'idle', text: 'Hello', submitted: '' })).toBe('ask')
+    expect(captureBack({ asking: false, phase: 'idle', text: ' \n', submitted: '' })).toBe('close')
   })
 })
 
