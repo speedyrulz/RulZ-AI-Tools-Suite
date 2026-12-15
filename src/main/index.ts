@@ -489,6 +489,7 @@ async function main(): Promise<void> {
   handle('maintenance:diskMeasure', () => maintenance.measureDisk())
   handle('maintenance:diskCancel', () => maintenance.cancelDisk())
   handle('maintenance:diskStatus', () => maintenance.diskStatus())
+  handle('maintenance:diskAttach', () => maintenance.attachDisk())
   handle('maintenance:cleanupList', () => maintenance.cleanupList())
   handle('maintenance:cleanup', (confirmId, ids) => maintenance.cleanup(confirmId, ids))
   handle('maintenance:openFolder', (path) => maintenance.openKept(path))

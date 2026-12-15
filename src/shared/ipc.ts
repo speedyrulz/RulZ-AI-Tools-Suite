@@ -145,6 +145,8 @@ export interface IpcInvoke {
   'maintenance:diskCancel': () => void
   /** Whether a measurement is running, and how far it has got (the page asks when it opens). */
   'maintenance:diskStatus': () => { running: boolean; progress: DiskProgress | null }
+  /** For a page opened again: the running measurement's result when it ends, else the last saved result. Never starts a measurement. */
+  'maintenance:diskAttach': () => DiskReport | null
   /** The folders Clean up would move to the Recycle Bin now, with sizes, and a confirmation id that names this list. */
   'maintenance:cleanupList': () => CleanupList
   /** Moves the chosen items of that list (once, within 10 minutes), each after a new look at the rule and at the folder itself. */

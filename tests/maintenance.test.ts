@@ -269,8 +269,11 @@ describe('the Clean up rule', () => {
     expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', inside)).toMatchObject({ ok: false })
     const around = ctx({ installs: [...installs, { appId: 'odd', dir: 'D:\\Apps', managed: false }] })
     expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', around)).toMatchObject({ ok: false })
-    const real = ctx({ realDirs: ['E:\\Real'], installs: [...installs, { appId: 'odd', dir: 'D:\\Link', managed: false }] })
-    expect(cleanupVerdict('E:\\Real\\x.rulz-new', real)).toMatchObject({ ok: false })
+    // A found install recorded at a link: only its resolved path shows that it lies inside the leftover.
+    const linked = [...installs, { appId: 'odd', dir: 'D:\\Link', managed: false }]
+    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', ctx({ installs: linked }))).toMatchObject({ ok: true })
+    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', ctx({ installs: linked, realDirs: ['D:\\Apps\\RulzTrainer.rulz-new\\Inner'] }))).toMatchObject({ ok: false })
+    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', ctx({ installs: linked, realDirs: ['D:\\'] }))).toMatchObject({ ok: false })
     // A sibling whose name only starts the same is not "inside".
     const sibling = ctx({ installs: [...installs, { appId: 'odd', dir: 'D:\\Apps\\RulzTrainer.rulz-new2', managed: false }] })
     expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', sibling)).toMatchObject({ ok: true })
@@ -327,8 +330,10 @@ describe('CUDA fit, the Python probe and the onnxruntime fix text', () => {
 
   it('names the environment\'s own Python in the fix', () => {
     const t = onnxFix('D:\\Apps\\T\\venv\\Scripts\\python.exe')
-    expect(t).toContain('"D:\\Apps\\T\\venv\\Scripts\\python.exe -m pip uninstall -y onnxruntime"')
-    expect(t).toContain('"D:\\Apps\\T\\venv\\Scripts\\python.exe -m pip install --force-reinstall onnxruntime-gpu"')
+    expect(t).toContain("& 'D:\\Apps\\T\\venv\\Scripts\\python.exe' -m pip uninstall -y onnxruntime")
+    expect(t).toContain("& 'D:\\Apps\\T\\venv\\Scripts\\python.exe' -m pip install --force-reinstall onnxruntime-gpu")
+    // A quote in the path is doubled, so the pasted line still runs the right program.
+    expect(onnxFix("C:\\Users\\O'Neil\\venv\\Scripts\\python.exe")).toContain("& 'C:\\Users\\O''Neil\\venv\\Scripts\\python.exe' -m pip uninstall")
   })
 })
 

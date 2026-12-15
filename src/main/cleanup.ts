@@ -5,6 +5,7 @@ import {
   cacheFolders,
   canonPath,
   cleanupVerdict,
+  JOBS_RUNNING,
   leftoverPaths,
   type CleanupContext,
   type CleanupItem,
@@ -21,6 +22,26 @@ import { folderSize } from './diskUse'
 
 /** How long a confirmed list stays valid. */
 export const CONFIRM_TTL_MS = 10 * 60_000
+/** How long one look at the disk (a realpath, an lstat, the install snapshot) may take while the cleanup lock is held. */
+export const STEP_MS = 10_000
+
+/** A look at the disk that did not answer in time. */
+export class StepTimeout extends Error {
+  constructor() {
+    super('The disk did not answer in time')
+  }
+}
+
+/** Gives the step's answer, or rejects with StepTimeout after `ms`. */
+export function within<T>(step: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    step,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new StepTimeout()), ms)
+    })
+  ]).finally(() => clearTimeout(timer))
+}
 
 type FolderState = 'folder' | 'link' | 'file' | 'gone' | 'error'
 
@@ -45,6 +66,8 @@ export interface CleanupDeps {
   trash: (path: string) => Promise<void>
   realpath?: (path: string) => Promise<string>
   now?: () => number
+  /** The limit of one look at the disk (tests make it short). */
+  stepMs?: number
 }
 
 interface Record_ {
@@ -56,13 +79,19 @@ interface Record_ {
  * No link anywhere above the folder: the real path of its parent must be the parent as written. A junction in the chain
  * could make "D:\Apps\X.rulz-new" a folder of another drive or app.
  */
-export async function parentIsPlain(path: string, real: (p: string) => Promise<string> = realpath): Promise<boolean> {
+export async function parentState(path: string, real: (p: string) => Promise<string> = realpath): Promise<'plain' | 'link' | 'error'> {
   const parent = dirname(path)
   try {
-    return canonPath(await real(parent)) === canonPath(parent)
-  } catch {
-    return false
+    return canonPath(await real(parent)) === canonPath(parent) ? 'plain' : 'link'
+  } catch (e) {
+    // Fails closed: a parent that can't be resolved (for any reason, a missing one included) is not plain.
+    if (e instanceof StepTimeout) throw e
+    return 'error'
   }
+}
+
+export async function parentIsPlain(path: string, real: (p: string) => Promise<string> = realpath): Promise<boolean> {
+  return (await parentState(path, real)) === 'plain'
 }
 
 /** The lists shown to the user, and the single-use records that bind a confirmation to what is moved. */
@@ -76,9 +105,13 @@ export class CleanupSession {
   }
 
   /** What Clean up would move now and what it only shows. Folders that are links, or behind a link, are left out. */
+  private ms(): number {
+    return this.deps.stepMs ?? STEP_MS
+  }
+
   async list(ctx: CleanupContext, env: Record<string, string | undefined>, home: string, names: (appId: string) => string): Promise<CleanupList> {
     this.confirms.clear()
-    const real = this.deps.realpath ?? realpath
+    const real = (p: string): Promise<string> => within((this.deps.realpath ?? realpath)(p), this.ms())
     const kept: KeptFolder[] = []
     const items: CleanupItem[] = []
     const records = new Map<string, Record_>()
@@ -135,47 +168,75 @@ export class CleanupSession {
   }
 
   /**
-   * Moves the chosen items of a list. The confirmation is used up by this call. Each item is checked again right before
-   * its move: it must be on the list, the list must not have expired, the rule must still allow it, no link may be in
-   * its path, and it must be the same folder (device and file id) as when it was listed. One failing does not stop the
-   * others. The caller holds the launcher's cleanup lock for the whole call.
+   * Moves the chosen items of a list. The confirmation is used up by this call. Before EACH move the install snapshot is
+   * taken again (`snapshot`) and everything is checked against it: the item must be on the list, the list must not have
+   * expired, the rule (with the overlap of any known install, found ones and real paths included) must still allow it, no
+   * link may be in its path, and it must be the same folder (device and file id) as when it was listed. Every look at the
+   * disk has a time limit; one that fails to answer, or a snapshot that cannot be made, stops the cleanup before the next
+   * move and says what was and was not moved. A move already started is awaited. One folder failing its own check does
+   * not stop the others. The caller holds the launcher's cleanup lock for the whole call.
    */
-  async run(confirmId: string, ids: readonly string[], ctx: CleanupContext): Promise<CleanupResult> {
+  async run(confirmId: string, ids: readonly string[], snapshot: () => Promise<CleanupContext>): Promise<CleanupResult> {
     const result: CleanupResult = { moved: [], failed: [] }
     const confirm = this.confirms.get(confirmId)
     this.confirms.delete(confirmId)
-    const real = this.deps.realpath ?? realpath
-    const seen = new Set<string>()
-    for (const id of Array.isArray(ids) ? ids : []) {
-      if (typeof id !== 'string' || seen.has(id)) continue
-      seen.add(id)
-      const rec = confirm?.items.get(id)
-      if (!confirm || this.now() > confirm.expires) {
-        result.failed.push({ path: rec?.path ?? id, reason: 'The list you confirmed has expired: open Clean up again' })
-        continue
+    if (!confirm) {
+      result.error = 'That list is no longer valid: open Clean up again'
+      return result
+    }
+    if (this.now() > confirm.expires) {
+      result.error = 'The list you confirmed has expired (after 10 minutes): open Clean up again'
+      return result
+    }
+    const real = (p: string): Promise<string> => within((this.deps.realpath ?? realpath)(p), this.ms())
+    const wanted: string[] = []
+    for (const id of Array.isArray(ids) ? ids : []) if (typeof id === 'string' && !wanted.includes(id)) wanted.push(id)
+    let unlisted = 0
+    const queue: { id: string; rec: Record_ }[] = []
+    for (const id of wanted) {
+      const rec = confirm.items.get(id)
+      if (rec) queue.push({ id, rec })
+      else unlisted++
+    }
+    if (unlisted) result.notes = [`${unlisted} ${unlisted === 1 ? 'item was' : 'items were'} not on the list you confirmed and left alone`]
+
+    for (let n = 0; n < queue.length; n++) {
+      const { rec } = queue[n]
+      const stop = (message: string): CleanupResult => {
+        // Nothing more moves: the rest is reported as not moved, by path.
+        for (const left of queue.slice(n)) result.failed.push({ path: left.rec.path, reason: `Not moved: ${message}` })
+        if (!result.moved.length) {
+          result.failed.length = 0
+          result.error = message
+        } else result.error = `${message}. Some folders were moved before that`
+        return result
       }
-      if (!rec) {
-        result.failed.push({ path: id, reason: 'It was not on the list you confirmed' })
-        continue
-      }
-      const verdict = cleanupVerdict(rec.path, ctx)
-      if (!verdict.ok) {
-        result.failed.push({ path: rec.path, reason: verdict.reason })
-        continue
-      }
-      if (!(await parentIsPlain(rec.path, real))) {
-        result.failed.push({ path: rec.path, reason: 'A link lies in its path' })
-        continue
-      }
-      const now = await look(rec.path)
-      if (now.state !== 'folder') {
-        const reason = now.state === 'link' ? 'It is a link, and links are never moved' : now.state === 'gone' ? 'It is already gone' : now.state === 'file' ? 'It is a file, not a folder' : "Couldn't look at it"
-        result.failed.push({ path: rec.path, reason })
-        continue
-      }
-      if (now.key !== rec.key) {
-        result.failed.push({ path: rec.path, reason: 'It is not the same folder that was listed' })
-        continue
+      try {
+        const ctx = await within(snapshot(), this.ms())
+        const verdict = cleanupVerdict(rec.path, ctx)
+        if (!verdict.ok) {
+          // A job that started since the list was made refuses the whole cleanup, not each folder.
+          if (verdict.reason === JOBS_RUNNING) return stop(verdict.reason)
+          result.failed.push({ path: rec.path, reason: verdict.reason })
+          continue
+        }
+        const parent = await parentState(rec.path, real)
+        if (parent !== 'plain') {
+          result.failed.push({ path: rec.path, reason: parent === 'link' ? 'A link lies in its path' : "Couldn't check where its parent folder really is" })
+          continue
+        }
+        const now = await within(look(rec.path), this.ms())
+        if (now.state !== 'folder') {
+          const reason = now.state === 'link' ? 'It is a link, and links are never moved' : now.state === 'gone' ? 'It is already gone' : now.state === 'file' ? 'It is a file, not a folder' : "Couldn't look at it"
+          result.failed.push({ path: rec.path, reason })
+          continue
+        }
+        if (now.key !== rec.key) {
+          result.failed.push({ path: rec.path, reason: 'It is not the same folder that was listed' })
+          continue
+        }
+      } catch (e) {
+        return stop(e instanceof StepTimeout ? 'The disk did not answer in time, so Clean up stopped' : e instanceof Error ? e.message : String(e))
       }
       try {
         await this.deps.trash(rec.path)
@@ -187,4 +248,3 @@ export class CleanupSession {
     return result
   }
 }
-

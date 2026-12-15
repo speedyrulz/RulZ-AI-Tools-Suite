@@ -19,6 +19,16 @@ export interface WalkOptions {
   signal?: AbortSignal
   /** Called with the number of entries counted since the last call. */
   onEntries?: (n: number) => void
+  /** Something could not be read for a reason other than being gone (no access, a disk error): the total is too low. */
+  onUnreadable?: () => void
+}
+
+/** A file or folder that vanished while measuring is not a problem; anything else is. */
+const gone = (e: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '')
+
+/** Reads the next entry of an opened folder: the entry, null at the end of the folder, or throws on a read error. */
+async function nextEntry(handle: { read: () => Promise<{ name: string } | null> }): Promise<{ name: string } | null> {
+  return handle.read()
 }
 
 /**
@@ -45,15 +55,28 @@ export async function folderSize(root: string, o: WalkOptions = {}): Promise<num
     let handle
     try {
       handle = await opendir(dir)
-    } catch {
+    } catch (e) {
+      if (!gone(e)) o.onUnreadable?.()
       return
     }
     try {
       for (;;) {
         const names: string[] = []
+        let ended = false
         while (names.length < BATCH && !aborted()) {
-          const entry = await handle.read().catch(() => null)
-          if (!entry) break
+          let entry
+          try {
+            entry = await nextEntry(handle)
+          } catch (e) {
+            // A read error is not the end of the folder: what was not read is missing from the total.
+            if (!gone(e)) o.onUnreadable?.()
+            ended = true
+            break
+          }
+          if (!entry) {
+            ended = true
+            break
+          }
           names.push(entry.name)
         }
         if (!names.length) return
@@ -69,13 +92,13 @@ export async function folderSize(root: string, o: WalkOptions = {}): Promise<num
                 stack.push(path)
                 wake()
               }
-            } catch {
-              // gone, or not allowed: skipped
+            } catch (e) {
+              if (!gone(e)) o.onUnreadable?.()
             }
           })
         )
         if (counted) o.onEntries?.(counted)
-        if (names.length < BATCH) return
+        if (ended || names.length < BATCH) return
       }
     } finally {
       await handle.close().catch(() => undefined)
@@ -105,7 +128,8 @@ export async function folderSize(root: string, o: WalkOptions = {}): Promise<num
   try {
     const st = await lstat(root)
     if (!st.isDirectory() || st.isSymbolicLink()) return st.size
-  } catch {
+  } catch (e) {
+    if (!gone(e)) o.onUnreadable?.()
     return 0
   }
   await Promise.all(Array.from({ length: WORKERS }, worker))
@@ -125,19 +149,27 @@ export async function measureInstall(dir: string, o: WalkOptions = {}): Promise<
       return sizes
     }
     if (!root.isDirectory()) return null
-  } catch {
+  } catch (e) {
+    if (!gone(e)) o.onUnreadable?.()
     return null
   }
   let handle
   try {
     handle = await opendir(dir)
-  } catch {
+  } catch (e) {
+    if (!gone(e)) o.onUnreadable?.()
     return null
   }
   try {
     for (;;) {
       if (o.signal?.aborted) break
-      const entry = await handle.read().catch(() => null)
+      let entry
+      try {
+        entry = await nextEntry(handle)
+      } catch (e) {
+        if (!gone(e)) o.onUnreadable?.()
+        break
+      }
       if (!entry) break
       await measureTop(dir, entry.name, sizes, o)
     }
@@ -153,7 +185,8 @@ async function measureTop(dir: string, name: string, sizes: Sizes, o: WalkOption
     let st
     try {
       st = await lstat(path)
-    } catch {
+    } catch (e) {
+      if (!gone(e)) o.onUnreadable?.()
       return
     }
     o.onEntries?.(1)
@@ -194,8 +227,12 @@ export async function measureAll(
     last = t
     o.onProgress?.({ files, label })
   }
+  let incomplete = false
   const walk: WalkOptions = {
     signal: o.signal,
+    onUnreadable: () => {
+      incomplete = true
+    },
     onEntries: (n) => {
       files += n
       report()
@@ -220,5 +257,5 @@ export async function measureAll(
   }
   if (o.signal?.aborted) return null
   report(true)
-  return { measuredAt: (o.now ?? Date.now)(), apps, caches }
+  return { measuredAt: (o.now ?? Date.now)(), apps, caches, ...(incomplete ? { incomplete: true } : {}) }
 }

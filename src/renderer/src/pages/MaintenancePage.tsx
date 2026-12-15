@@ -187,10 +187,23 @@ function DiskUse({ onOpenApp }: { onOpenApp: (id: string) => void }) {
     // Back on the page while a measurement still runs: take it up again (asking again shares the run in progress).
     void invoke('maintenance:diskStatus')
       .then((st) => {
-        if (alive && st.running) {
-          measure()
-          if (st.progress) setProgress(st.progress)
-        }
+        if (!alive || !st.running) return
+        // Attach to the run in progress: this asks for its result and never starts another one.
+        measuringNow.current = true
+        setMeasuring(true)
+        if (st.progress) setProgress(st.progress)
+        void invoke('maintenance:diskAttach')
+          .then((r) => {
+            if (alive && r) setReport(r)
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            measuringNow.current = false
+            if (alive) {
+              setMeasuring(false)
+              setProgress(null)
+            }
+          })
       })
       .catch(() => undefined)
     return () => {
@@ -221,7 +234,7 @@ function DiskUse({ onOpenApp }: { onOpenApp: (id: string) => void }) {
     <Section
       icon={<HardDrive />}
       title="Disk use"
-      hint={report ? `Measured ${when(report.measuredAt)}` : 'Not measured yet. Measuring reads every file name in the apps\' folders, which can take a minute.'}
+      hint={report ? `Measured ${when(report.measuredAt)}${report.incomplete ? '. Some folders couldn\'t be read, so these sizes are too low' : ''}` : 'Not measured yet. Measuring reads every file name in the apps\' folders, which can take a minute.'}
       actions={
         measuring ? (
           <Button variant="secondary" onClick={() => void invoke('maintenance:diskCancel')}>
@@ -373,6 +386,18 @@ function CleanUp() {
       )}
       {result && (
         <div className="space-y-2 border-t border-border px-6 py-3 text-[13px]" aria-live="polite">
+          {result.result.error && (
+            <p className="text-muted">
+              <Status level="warn" className="mr-2" />
+              {result.result.error}.
+            </p>
+          )}
+          {result.result.notes?.map((n) => (
+            <p key={n} className="text-muted">
+              <Status level="warn" className="mr-2" />
+              {n}.
+            </p>
+          ))}
           {result.result.moved.length > 0 && (
             <p className="text-muted">
               <Status level="ok" className="mr-2" />

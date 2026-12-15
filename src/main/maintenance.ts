@@ -40,6 +40,8 @@ export interface MaintenanceOptions {
   deps?: HealthDeps
   realpath?: (path: string) => Promise<string>
   now?: () => number
+  /** The limit of one look at the disk while the cleanup lock is held. */
+  stepMs?: number
 }
 
 /** The Maintenance page's work in the main process: the health check, the disk use and Clean up. */
@@ -52,7 +54,7 @@ export class Maintenance {
   private readonly session: CleanupSession
 
   constructor(private readonly o: MaintenanceOptions) {
-    this.session = new CleanupSession({ trash: o.trash, realpath: o.realpath, now: o.now })
+    this.session = new CleanupSession({ trash: o.trash, realpath: o.realpath, now: o.now, stepMs: o.stepMs })
   }
 
   private get file(): string {
@@ -100,7 +102,11 @@ export class Maintenance {
       }
     })
       .then(async (report) => {
-        if (report) await writeJson(this.file, report).catch(() => undefined)
+        if (report) {
+          // A run with unreadable folders has sizes that are too low: it never replaces a complete saved report.
+          const saved = report.incomplete ? await this.cachedDisk() : null
+          if (!saved || saved.incomplete) await writeJson(this.file, report).catch(() => undefined)
+        }
         return report
       })
       .finally(() => {
@@ -109,6 +115,18 @@ export class Maintenance {
       })
     this.measuring = { abort, done }
     return done
+  }
+
+  /**
+   * For a page that is opened again: the measurement in progress (its result when it ends), else the last saved result.
+   * It never starts a measurement. While one runs, its latest progress is sent again so the page can show it.
+   */
+  attachDisk(): Promise<DiskReport | null> {
+    if (this.measuring) {
+      if (this.lastProgress) this.o.emitProgress(this.lastProgress)
+      return this.measuring.done
+    }
+    return this.cachedDisk()
   }
 
   cancelDisk(): void {
@@ -122,14 +140,23 @@ export class Maintenance {
       .map((v) => ({ appId: v.app.id, dir: v.installed!.dir, managed: v.installed!.managed }))
   }
 
-  /** The rule's view of the PC right now: every known install (found ones too) and the real paths behind them. */
+  /**
+   * The rule's view of the PC right now: every known install (found ones too) and the real paths behind them. An install
+   * whose folder can't be resolved for any reason but "it is not there" fails the whole look: what could lie inside it is
+   * not known, so nothing may be moved.
+   */
   private async context(): Promise<CleanupContext> {
     const installs = this.installs()
     const real = this.o.realpath ?? realpath
     const realDirs: string[] = []
     for (const i of installs) {
-      const r = await real(i.dir).catch(() => null)
-      if (r) realDirs.push(r)
+      try {
+        realDirs.push(await real(i.dir))
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException)?.code
+        if (code === 'ENOENT' || code === 'ENOTDIR') continue
+        throw new Error("Couldn't check where an installed app's folder really is, so nothing was moved")
+      }
     }
     const pip = cacheFolders(this.o.env, this.o.home).find((c) => c.id === 'pip')!
     return { installs, realDirs, pipCache: pip.path, anyBusy: this.o.anyBusy }
@@ -148,10 +175,11 @@ export class Maintenance {
   cleanup(confirmId: string, itemIds: string[]): Promise<CleanupResult> {
     const work = async (): Promise<CleanupResult> => {
       const ids = Array.isArray(itemIds) ? itemIds : []
-      if (this.o.anyBusy()) return { moved: [], failed: ids.map((id) => ({ path: String(id), reason: JOBS_RUNNING })) }
+      if (this.o.anyBusy()) return { moved: [], failed: [], error: JOBS_RUNNING }
       this.o.setLock(true)
       try {
-        return await this.session.run(typeof confirmId === 'string' ? confirmId : '', ids, await this.context())
+        // The snapshot is taken again before each move (see CleanupSession.run).
+        return await this.session.run(typeof confirmId === 'string' ? confirmId : '', ids, () => this.context())
       } finally {
         this.o.setLock(false)
       }

@@ -143,6 +143,33 @@ export function capture(file: string, args: string[], timeoutMs = 8000, env?: Re
   })
 }
 
+/**
+ * Ends a process tree and waits for taskkill to finish. Resolves true when the process is gone afterwards (checked by
+ * asking the system, up to `waitMs`), false when it is still there or taskkill failed.
+ */
+export function killTreeAndWait(pid: number | undefined, waitMs = 2000): Promise<boolean> {
+  if (!pid) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 5000 }, () => {
+      const alive = (): boolean => {
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch (e) {
+          return (e as NodeJS.ErrnoException).code === 'EPERM'
+        }
+      }
+      const start = Date.now()
+      const look = (): void => {
+        if (!alive()) return resolve(true)
+        if (Date.now() - start >= waitMs) return resolve(false)
+        setTimeout(look, 50)
+      }
+      look()
+    })
+  })
+}
+
 export function killTree(pid: number | undefined): void {
   if (!pid) return
   execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true }, () => undefined)

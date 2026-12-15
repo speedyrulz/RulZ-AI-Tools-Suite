@@ -114,7 +114,9 @@ export function onnxruntimeClash(entries: readonly string[]): boolean {
 
 /** The fix, in the environment's own Python, for the person to run by hand (nothing is run for them). */
 export function onnxFix(pythonExe: string): string {
-  return `Fix it by hand: run "${pythonExe} -m pip uninstall -y onnxruntime" and then "${pythonExe} -m pip install --force-reinstall onnxruntime-gpu".`
+  // PowerShell: the program is quoted on its own after &, and a ' in the path is doubled.
+  const exe = `& '${pythonExe.replace(/'/g, "''")}'`
+  return `Fix it by hand, in PowerShell: ${exe} -m pip uninstall -y onnxruntime   and then   ${exe} -m pip install --force-reinstall onnxruntime-gpu`
 }
 
 /** What the environment's Python is asked to print, so that any other output is not mistaken for it. */
@@ -239,6 +241,8 @@ export interface DiskCache {
 }
 
 export interface DiskReport {
+  /** Some folders could not be read (not just missing): the sizes are lower than the real ones. */
+  incomplete?: boolean
   measuredAt: number
   apps: DiskApp[]
   caches: DiskCache[]
@@ -287,7 +291,7 @@ export function cleanDiskReport(raw: unknown): DiskReport | null {
     if (!c || (c.id !== 'huggingface' && c.id !== 'pip' && c.id !== 'torch') || typeof c.label !== 'string' || typeof c.path !== 'string') continue
     caches.push({ id: c.id, label: c.label, path: c.path, bytes: typeof c.bytes === 'number' && Number.isFinite(c.bytes) ? c.bytes : null })
   }
-  return { measuredAt: r.measuredAt, apps, caches }
+  return { measuredAt: r.measuredAt, apps, caches, ...(r.incomplete === true ? { incomplete: true } : {}) }
 }
 
 // ---------- Clean up ----------
@@ -424,8 +428,12 @@ export function cleanupVerdict(path: string, ctx: CleanupContext): CleanupVerdic
 export interface CleanupResult {
   /** Paths moved. */
   moved: string[]
-  /** Paths left alone, each with the plain reason. */
+  /** Folders left alone, each with its path and the plain reason. */
   failed: { path: string; reason: string }[]
+  /** The whole cleanup was refused or stopped (a job running, the list expired, a check that could not finish): one message, no per-folder lines for what it covers. */
+  error?: string
+  /** Other lines for the person, e.g. that items not on the confirmed list were left alone. */
+  notes?: string[]
 }
 
 // ---------- The report ----------

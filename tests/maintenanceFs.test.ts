@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,7 @@ import { CleanupSession, CONFIRM_TTL_MS, parentIsPlain } from '../src/main/clean
 import { folderSize, measureAll, measureInstall } from '../src/main/diskUse'
 import { checkAll, guard, mapLimit, realDeps, runPythonProbe, type HealthDeps } from '../src/main/healthCheck'
 import { Maintenance } from '../src/main/maintenance'
+import { killTreeAndWait } from '../src/main/process'
 
 let root: string
 beforeEach(async () => {
@@ -188,24 +190,29 @@ describe('Clean up on real folders', () => {
   it('moves the chosen items, once: the confirmation is used up', async () => {
     const l = await list()
     const ids = l.items.map((i) => i.id)
-    const r = await session.run(l.confirmId!, ids, ctx())
+    const r = await session.run(l.confirmId!, ids, async () => ctx())
     expect(r.moved).toEqual([app('A.rulz-new'), app('B.rulz-new'), pip()])
     expect(r.failed).toEqual([])
     expect(trash.mock.calls.map((c) => c[0])).toEqual(r.moved)
     trash.mockClear()
-    const again = await session.run(l.confirmId!, ids, ctx())
+    const again = await session.run(l.confirmId!, ids, async () => ctx())
     expect(again.moved).toEqual([])
     expect(trash).not.toHaveBeenCalled()
   })
 
   it('moves only the ids it is given, never one that is not on the list, never a ".rulz-old"', async () => {
     const l = await list()
-    const r = await session.run(l.confirmId!, [l.items[0].id, 'made-up-id', app('A.rulz-old'), app('A')], ctx())
+    const r = await session.run(l.confirmId!, [l.items[0].id, 'made-up-id', app('A.rulz-old'), app('A')], async () => ctx())
     expect(r.moved).toEqual([app('A.rulz-new')])
-    expect(r.failed.map((f) => f.reason)).toEqual(['It was not on the list you confirmed', 'It was not on the list you confirmed', 'It was not on the list you confirmed'])
+    // Items that were not on the list are one note, never a line with an id.
+    expect(r.failed).toEqual([])
+    expect(r.notes).toEqual(['3 items were not on the list you confirmed and left alone'])
+    expect(JSON.stringify(r)).not.toContain('made-up-id')
     expect(trash).toHaveBeenCalledTimes(1)
-    const wrong = await session.run('not-a-confirm-id', [l.items[1].id], ctx())
+    const wrong = await session.run('not-a-confirm-id', [l.items[1].id], async () => ctx())
     expect(wrong.moved).toEqual([])
+    expect(wrong.error).toMatch(/no longer valid/)
+    expect(wrong.failed).toEqual([])
   })
 
   it('leaves an item alone when the folder is not the one that was listed', async () => {
@@ -214,7 +221,7 @@ describe('Clean up on real folders', () => {
     await file(join(app('Filler'), 'x'), 1)
     await mkdir(app('A.rulz-new'), { recursive: true })
     await file(join(app('A.rulz-new'), 'other.bin'), 5)
-    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => ctx())
     expect(r.failed.map((f) => f.reason)).toEqual(['It is not the same folder that was listed'])
     expect(r.moved).toEqual([app('B.rulz-new'), pip()])
   })
@@ -222,19 +229,20 @@ describe('Clean up on real folders', () => {
   it('leaves everything alone once the list is older than 10 minutes', async () => {
     const l = await list()
     clock += CONFIRM_TTL_MS + 1
-    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => ctx())
     expect(r.moved).toEqual([])
-    expect(r.failed).toHaveLength(3)
-    expect(r.failed[0].reason).toMatch(/expired/)
+    expect(r.failed).toEqual([])
+    expect(r.error).toMatch(/expired/)
     expect(trash).not.toHaveBeenCalled()
   })
 
   it('looks at the rule again just before the move: a job that started since stops it', async () => {
     const l = await list()
     busy = true
-    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => ctx())
     expect(r.moved).toEqual([])
-    expect(r.failed.every((f) => f.reason === JOBS_RUNNING)).toBe(true)
+    expect(r.failed).toEqual([])
+    expect(r.error).toBe(JOBS_RUNNING)
   })
 
   it('refuses a candidate that holds or lies inside an install, at list time and again before the move', async () => {
@@ -243,7 +251,7 @@ describe('Clean up on real folders', () => {
     expect((await list(ctx({ installs: [...installs, inner] }))).items.map((i) => i.appId)).toEqual(['b', null])
     expect((await list(ctx({ installs: [...installs, around] }))).items.map((i) => i.kind)).toEqual(['pip'])
     const l = await list()
-    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx({ installs: [...installs, inner] }))
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => ctx({ installs: [...installs, inner] }))
     expect(r.failed).toHaveLength(1)
     expect(r.moved).toEqual([app('B.rulz-new'), pip()])
   })
@@ -263,9 +271,9 @@ describe('Clean up on real folders', () => {
     // A junction put in the chain after the list was made.
     const fresh = await list()
     jx = true
-    const r = await session.run(fresh.confirmId!, fresh.items.map((i) => i.id), ctx())
+    const r = await session.run(fresh.confirmId!, fresh.items.map((i) => i.id), async () => ctx())
     expect(r.moved).toEqual([])
-    expect(r.failed.every((f) => f.reason === 'A link lies in its path')).toBe(true)
+    expect(r.failed.map((f) => f.reason)).toEqual(['A link lies in its path', 'A link lies in its path', 'A link lies in its path'])
   })
 
   it('refuses a junction with the right name, a file with it, and a folder that is gone', async () => {
@@ -277,11 +285,72 @@ describe('Clean up on real folders', () => {
     await rm(app('A.rulz-new'), { recursive: true })
     await writeFile(app('A.rulz-new'), 'x')
     await rm(pip(), { recursive: true })
-    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => ctx())
     expect(trash).not.toHaveBeenCalled()
     expect(r.failed.map((f) => f.reason)).toEqual(['It is a file, not a folder', 'It is a link, and links are never moved', 'It is already gone'])
     const after = await list()
     expect(after.items).toEqual([])
+  })
+
+  it('takes the install snapshot again before EACH move, and checks overlap against the new one', async () => {
+    const l = await list()
+    let calls = 0
+    const intruder = { appId: 'odd', dir: join(app('B.rulz-new'), 'Inner'), managed: false }
+    // Between the first and the second move another install appears inside B's leftover.
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => {
+      calls++
+      return calls >= 2 ? ctx({ installs: [...installs, intruder] }) : ctx()
+    })
+    expect(calls).toBe(3)
+    expect(r.moved).toEqual([app('A.rulz-new'), pip()])
+    expect(r.failed.map((f) => f.path)).toEqual([app('B.rulz-new')])
+    expect(r.failed[0].reason).toMatch(/installed app/)
+  })
+
+  it('fails closed: a snapshot that cannot be made stops the cleanup before the next move', async () => {
+    const l = await list()
+    let calls = 0
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => {
+      if (++calls === 2) throw new Error("Couldn't check where an installed app's folder really is, so nothing was moved")
+      return ctx()
+    })
+    expect(r.moved).toEqual([app('A.rulz-new')])
+    expect(r.error).toMatch(/Some folders were moved before that/)
+    expect(r.failed.map((f) => f.path)).toEqual([app('B.rulz-new'), pip()])
+    expect(trash).toHaveBeenCalledTimes(1)
+    const first = await list()
+    const none = await session.run(first.confirmId!, first.items.map((i) => i.id), async () => {
+      throw new Error('no snapshot')
+    })
+    expect(none.moved).toEqual([])
+    expect(none.failed).toEqual([])
+    expect(none.error).toBe('no snapshot')
+  })
+
+  it('stops on a look at the disk that does not answer, awaits a move already started, and reports both', async () => {
+    const hang = new CleanupSession({ trash, now: () => clock, stepMs: 40, realpath: async (p) => p })
+    const l = await hang.list(ctx(), env(), join(root, 'home'), (id) => id)
+    let calls = 0
+    let trashDone = false
+    trash.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 60))
+      trashDone = true
+    })
+    const r = await hang.run(l.confirmId!, l.items.map((i) => i.id), async () => {
+      if (++calls === 2) return new Promise<CleanupContext>(() => undefined)
+      return ctx()
+    })
+    // The first move was started and awaited to its end before the second look hung.
+    expect(trashDone).toBe(true)
+    expect(r.moved).toEqual([app('A.rulz-new')])
+    expect(r.error).toMatch(/did not answer in time/)
+    expect(r.failed.map((f) => f.path)).toEqual([app('B.rulz-new'), pip()])
+  })
+
+  it('refuses a folder whose parent cannot be resolved, instead of moving it', async () => {
+    const odd = new CleanupSession({ trash, now: () => clock, realpath: async (p) => (p === app('B.rulz-new') || p.endsWith('Apps') ? Promise.reject(new Error('EACCES')) : p) })
+    const l = await odd.list(ctx(), env(), join(root, 'home'), (id) => id)
+    expect(l.items.map((i) => i.kind)).toEqual(['pip'])
   })
 
   it('goes on after a failing move', async () => {
@@ -289,7 +358,7 @@ describe('Clean up on real folders', () => {
       if (p.endsWith('A.rulz-new')) throw new Error('in use')
     })
     const l = await list()
-    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), async () => ctx())
     expect(r.failed).toEqual([{ path: app('A.rulz-new'), reason: 'in use' }])
     expect(r.moved).toEqual([app('B.rulz-new'), pip()])
   })
@@ -351,7 +420,8 @@ describe('Maintenance: the lock, one at a time, the kept folders', () => {
     busy = true
     const r = await m.cleanup(l.confirmId!, l.items.map((i) => i.id))
     expect(r.moved).toEqual([])
-    expect(r.failed.every((f) => f.reason === JOBS_RUNNING)).toBe(true)
+    expect(r.failed).toEqual([])
+    expect(r.error).toBe(JOBS_RUNNING)
     expect(locks).toEqual([])
     expect(trash).not.toHaveBeenCalled()
   })
@@ -370,6 +440,76 @@ describe('Maintenance: the lock, one at a time, the kept folders', () => {
     await Promise.all([m.cleanup(l.confirmId!, ids), m.cleanup(l.confirmId!, ids)])
     expect(most).toBe(1)
     expect(locks).toEqual([true, false, true, false])
+  })
+
+  it('refuses the whole cleanup when an install\'s real path cannot be resolved, but not when it is just not there', async () => {
+    const l = await m.cleanupList()
+    const failing = new Maintenance({
+      userData: join(root, 'ud'),
+      views: () => [viewOf('a', dirA())],
+      anyBusy: () => false,
+      setLock: (on) => locks.push(on),
+      trash,
+      open: async () => '',
+      env: { LOCALAPPDATA: join(root, 'Local') },
+      home: join(root, 'home'),
+      emitRow: () => undefined,
+      emitProgress: () => undefined,
+      realpath: async () => {
+        throw Object.assign(new Error('denied'), { code: 'EACCES' })
+      }
+    })
+    await expect(failing.cleanupList()).rejects.toThrow(/nothing was moved/)
+    const gone = new Maintenance({
+      userData: join(root, 'ud'),
+      views: () => [viewOf('a', dirA())],
+      anyBusy: () => false,
+      setLock: () => undefined,
+      trash,
+      open: async () => '',
+      env: { LOCALAPPDATA: join(root, 'Local') },
+      home: join(root, 'home'),
+      emitRow: () => undefined,
+      emitProgress: () => undefined,
+      realpath: async (p) => (p === dirA() ? Promise.reject(Object.assign(new Error('x'), { code: 'ENOENT' })) : p)
+    })
+    expect((await gone.cleanupList()).items.length).toBeGreaterThan(0)
+    expect(l.items.length).toBeGreaterThan(0)
+    // And a failure that appears after the list was made stops the run, with the lock released.
+    let fail = false
+    const late = new Maintenance({
+      userData: join(root, 'ud'),
+      views: () => [viewOf('a', dirA())],
+      anyBusy: () => false,
+      setLock: (on) => locks.push(on),
+      trash,
+      open: async () => '',
+      env: { LOCALAPPDATA: join(root, 'Local') },
+      home: join(root, 'home'),
+      emitRow: () => undefined,
+      emitProgress: () => undefined,
+      realpath: async (p) => (fail ? Promise.reject(Object.assign(new Error('x'), { code: 'EIO' })) : p)
+    })
+    const ll = await late.cleanupList()
+    fail = true
+    locks.length = 0
+    const r = await late.cleanup(ll.confirmId!, ll.items.map((i) => i.id))
+    expect(r.moved).toEqual([])
+    expect(r.error).toMatch(/nothing was moved/)
+    expect(locks).toEqual([true, false])
+    expect(trash).not.toHaveBeenCalled()
+  })
+
+  it('attaches to a running measurement or gives the saved result, and never starts one', async () => {
+    await mkdir(join(root, 'ud'), { recursive: true })
+    expect(await m.attachDisk()).toBeNull()
+    expect(m.diskStatus().running).toBe(false)
+    for (let i = 0; i < 40; i++) await file(join(dirA(), 'd' + i, 'f'), 1)
+    const run = m.measureDisk()
+    const attached = m.attachDisk()
+    expect(await attached).toEqual(await run)
+    expect((await m.attachDisk())?.measuredAt).toBe((await run)?.measuredAt)
+    expect(m.diskStatus().running).toBe(false)
   })
 
   it('opens only a kept ".rulz-old" folder of an install', async () => {
@@ -548,7 +688,10 @@ describe('checkAll on a fake PC', () => {
     const pc = fakePc({ list: real.list, exists: real.exists })
     const [row] = await checkAll([view('rulz-trainer', { dir: root, launchPath: join(root, 'run_webui.bat') })], pc)
     expect(row.items.find((i) => /onnxruntime/.test(i.text))?.level).toBe('danger')
-    expect(row.items.find((i) => /onnxruntime/.test(i.text))?.text).toContain(`"${join(root, 'venv', 'Scripts', 'python.exe')} -m pip uninstall -y onnxruntime"`)
+    const exe = join(root, 'venv', 'Scripts', 'python.exe')
+    const text = row.items.find((i) => /onnxruntime/.test(i.text))!.text
+    expect(text).toContain(`& '${exe}' -m pip uninstall -y onnxruntime`)
+    expect(text).toContain(`& '${exe}' -m pip install --force-reinstall onnxruntime-gpu`)
   })
 
   it('treats a Python probe without the marker as a Python that does not run', async () => {
@@ -593,6 +736,65 @@ describe('checkAll on a fake PC', () => {
       fakePc({ files: ['D:\\Apps\\L', 'D:\\Apps\\L\\.venv\\Scripts\\python.exe'], site: { [lightSite]: ['numpy-2.0.dist-info'] } })
     )
     expect(light.items.some((i) => /PyTorch/.test(i.text))).toBe(false)
+  })
+
+  it('warns about a missing PyTorch only for apps whose own setup installs it', async () => {
+    expect(findApp('rulz-trainer')!.needsTorch).toBe(true)
+    expect(findApp('training-captioner')!.gpuHeavy).toBe(true)
+    expect(findApp('training-captioner')!.needsTorch).toBeFalsy()
+    expect(findApp('image-preparer')!.needsTorch).toBeFalsy()
+    const dir = 'D:\\Apps\\Cap'
+    const site = `${dir}\\.venv\\Lib\\site-packages`
+    const [cap] = await checkAll(
+      [view('training-captioner', { dir, launchPath: `${dir}\\.venv\\Scripts\\pythonw.exe` })],
+      fakePc({ files: [dir, `${dir}\\.venv\\Scripts\\python.exe`], site: { [site]: ['numpy-2.0.dist-info'] } })
+    )
+    expect(cap.items.some((i) => /PyTorch/.test(i.text))).toBe(false)
+    const [tr] = await checkAll([view('rulz-trainer', {})], fakePc({ files: trainerFiles, site: { [SITE]: ['numpy-2.0.dist-info'] } }))
+    expect(tr.items.find((i) => /No PyTorch found/.test(i.text))?.level).toBe('warn')
+    // The CUDA-versus-driver check still runs for any app where torch is found.
+    const meta = { [`${site}\\torch-2.10.0+cu130.dist-info\\METADATA`]: 'Version: 2.10.0+cu130\n' }
+    const [found] = await checkAll(
+      [view('training-captioner', { dir, launchPath: 'x' })],
+      fakePc({ files: [dir, `${dir}\\.venv\\Scripts\\python.exe`], site: { [site]: ['torch-2.10.0+cu130.dist-info'] }, meta })
+    )
+    expect(found.items.find((i) => /CUDA 13.0/.test(i.text))?.level).toBe('danger')
+  })
+
+  it('says so when it could not look, for the install folder and for the Python environment, found installs too', async () => {
+    const boom = async (): Promise<boolean> => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    }
+    const [folder] = await checkAll([view('rulz-trainer', {})], fakePc({ exists: boom }))
+    expect(folder.level).toBe('warn')
+    expect(folder.items[0].text).toMatch(/Couldn't look at the install folder/)
+    expect(folder.items.some((i) => /not found/.test(i.text))).toBe(false)
+    const onlyEnv = fakePc({
+      files: ['D:\\Apps\\T'],
+      exists: async (p) => {
+        if (/python\.exe$/i.test(p)) throw new Error('EIO')
+        return p.toLowerCase() === 'd:\\apps\\t'
+      }
+    })
+    for (const managed of [true, false]) {
+      const [row] = await checkAll([view('rulz-trainer', { managed })], onlyEnv)
+      expect(row.items.find((i) => /Couldn't look at the Python environment/.test(i.text))?.level).toBe('warn')
+      expect(row.items.some((i) => /environment folder.*missing/.test(i.text))).toBe(false)
+      expect(row.repair).toBe(false)
+    }
+    // A hanging look is the same as a failing one.
+    const hung = fakePc({ files: ['D:\\Apps\\T'], exists: (p) => (/python\.exe$/i.test(p) ? new Promise<boolean>(() => undefined) : Promise.resolve(p.toLowerCase() === 'd:\\apps\\t')) })
+    const t0 = Date.now()
+    const [h] = await checkAll([view('rulz-trainer', {})], hung)
+    expect(h.items.some((i) => /Couldn't look at the Python environment/.test(i.text))).toBe(true)
+    expect(Date.now() - t0).toBeGreaterThan(1000)
+  }, 30_000)
+
+  it('reports a Python probe that could not be stopped, and offers no Repair for it', async () => {
+    const [row] = await checkAll([view('rulz-trainer', {})], fakePc({ files: trainerFiles, python: async () => ({ stuck: true }) }))
+    expect(row.level).toBe('danger')
+    expect(row.items.find((i) => /could not stop the Python/.test(i.text))).toBeDefined()
+    expect(row.repair).toBe(false)
   })
 
   it('names no WSL distro in what it reports', async () => {
@@ -660,7 +862,7 @@ describe('checkAll on a fake PC', () => {
     expect(most).toBeGreaterThan(1)
     expect(rows).toHaveLength(6)
     // A step that throws counts as failed (here: the folder cannot be confirmed), and the others go on.
-    expect(rows[2].level).toBe('danger')
+    expect(rows[2].level).toBe('warn')
     expect(rows.filter((r) => r.level === 'ok')).toHaveLength(5)
     expect(seen).toHaveLength(6)
   })
@@ -673,6 +875,19 @@ describe('checkAll on a fake PC', () => {
 describe('runPythonProbe', () => {
   it('gives null for a program that is not there', async () => {
     expect(await runPythonProbe(join(root, 'no-python.exe'))).toBeNull()
+  })
+
+  it('leaves nothing hanging when the program rejects the probe at once', async () => {
+    const r = await runPythonProbe(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), 300)
+    expect(r).toBeNull()
+  })
+
+  it('killTreeAndWait ends a running process and says it is gone', async () => {
+    const child = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), ['-n', '60', '127.0.0.1'], { stdio: 'ignore', windowsHide: true })
+    await new Promise((r) => setTimeout(r, 200))
+    expect(await killTreeAndWait(child.pid)).toBe(true)
+    expect(() => process.kill(child.pid!, 0)).toThrow()
+    expect(await killTreeAndWait(undefined)).toBe(true)
   })
 })
 

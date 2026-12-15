@@ -25,7 +25,7 @@ import {
   type CudaVersion
 } from '@shared/maintenance'
 import type { AppView } from '@shared/types'
-import { killTree, nvidiaSmiText } from './process'
+import { killTreeAndWait, nvidiaSmiText } from './process'
 
 // "Check all apps": reads each installed app's folders and its Python environment and says in plain words what is fine
 // and what is not. It starts no app and loads no model: PyTorch's version is read from its package folder, never by
@@ -38,15 +38,20 @@ export const PYTHON_TIMEOUT_MS = 5000
 /** Apps checked at the same time. */
 export const CHECK_PARALLEL = 3
 
+/** The probe's Python did not end when its process tree was ended: it is still running. */
+export interface PythonStuck {
+  stuck: true
+}
+
 export interface HealthDeps {
-  /** Whether the path is there (a stat with the step timeout around it). */
+  /** Whether the path is there. Answers false only for "not there"; any other failure (no access, a disk error) rejects. */
   exists: (path: string) => Promise<boolean>
   /** The names in a folder; null when it can't be read. */
   list: (dir: string) => Promise<string[] | null>
   /** The first bytes of a text file; null when it can't be read. */
   head: (file: string, bytes: number) => Promise<string | null>
   /** Starts the environment's python.exe with PY_PROBE_ARGS (isolated, no site); its output, or null on failure or after the timeout (the probe's own process tree is ended). */
-  python: (exe: string) => Promise<string | null>
+  python: (exe: string) => Promise<string | null | PythonStuck>
   /** The plain nvidia-smi text; null when it is missing or fails. */
   nvidia: () => Promise<string | null>
   /** The WSL distros (wsl.exe -l -q); null when WSL can't be asked. */
@@ -101,7 +106,12 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
   const dir = installed.dir
 
   // 1. The folder, the program file and the setup: the same facts as "Files missing" and "Setup incomplete" on the cards.
-  if (!(await guard(() => deps.exists(dir), false))) {
+  const here = await guard<boolean | undefined>(() => deps.exists(dir), undefined)
+  if (here === undefined) {
+    items.push(item('warn', `Couldn't look at the install folder ${dir} (no access, or the drive did not answer), so it was not checked.`))
+    return { appId: app.id, name, level: 'warn', items, repair: false }
+  }
+  if (!here) {
     items.push(item('danger', `Install folder not found: ${dir}. If it is on another drive, connect that drive.`))
     return { appId: app.id, name, level: 'danger', items, repair: false }
   }
@@ -119,18 +129,24 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
   }
 
   // 2. The Python environment.
-  const venv = await findVenv(app, dir, deps)
+  const found = await findVenv(app, dir, deps)
+  const venv = found.venv
   if (venv) {
     const exe = join(dir, venv, 'Scripts', 'python.exe')
-    const out = await guard(() => deps.python(exe), null, PYTHON_TIMEOUT_MS + 2000)
-    const version = parsePythonProbe(out)
-    if (version) {
+    const out = await guard(() => deps.python(exe), null, PYTHON_TIMEOUT_MS + 12_000)
+    const stuck = !!out && typeof out === 'object'
+    const version = typeof out === 'string' ? parsePythonProbe(out) : null
+    if (stuck) {
+      items.push(item('danger', `The check could not stop the Python of ${venv} it started: it is still running. End python.exe in Task Manager before using Repair.`))
+    } else if (version) {
       items.push(item('ok', `Python ${version} runs in ${venv}`))
     } else {
       items.push(item('danger', `The Python in ${venv} does not start (or took longer than 5 seconds). ${installed.managed ? 'Repair rebuilds it.' : ''}`.trim()))
       repair = repair || installed.managed
     }
     items.push(...(await packageChecks(view, join(dir, venv, 'Lib', 'site-packages'), exe, deps, shared)))
+  } else if (found.failed && venvNames(app).length) {
+    items.push(item('warn', "Couldn't look at the Python environment (no access, or the folder did not answer), so it was not checked."))
   } else if (venvNames(app).length && installed.managed && !installed.needsSetup) {
     items.push(item('danger', 'The Python environment folder (.venv or venv) is missing. Repair makes it again.'))
     repair = true
@@ -159,9 +175,13 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
 }
 
 /** The folder of the app's Python environment (.venv or venv) that has a python.exe, or null (also for an app without one). */
-async function findVenv(app: AppView['app'], dir: string, deps: HealthDeps): Promise<string | null> {
-  for (const n of venvNames(app)) if (await guard(() => deps.exists(join(dir, n, 'Scripts', 'python.exe')), false)) return n
-  return null
+async function findVenv(app: AppView['app'], dir: string, deps: HealthDeps): Promise<{ venv: string | null; failed: boolean }> {
+  const names = venvNames(app)
+  // Asked together, so one name that hangs costs one time limit, not one each.
+  const looks = await Promise.all(names.map((n) => guard<boolean | undefined>(() => deps.exists(join(dir, n, 'Scripts', 'python.exe')), undefined)))
+  const at = looks.findIndex((x) => x === true)
+  if (at >= 0) return { venv: names[at], failed: false }
+  return { venv: null, failed: looks.some((x) => x === undefined) }
 }
 
 /** PyTorch against the driver, and the onnxruntime clash, read from the environment's package folders. */
@@ -175,7 +195,7 @@ async function packageChecks(view: AppView, site: string, pythonExe: string, dep
   const meta = torchDir ? await guard(() => deps.head(join(site, torchDir, 'METADATA'), 4096), null) : null
   const torch = meta ? parseTorchVersion(meta) : null
   if (torchDir && !torch) items.push(item('warn', "Couldn't read the version of the installed PyTorch."))
-  else if (!torchDir && heavy) items.push(item('warn', 'No PyTorch found in the Python environment, and this app needs it. Repair installs it.'))
+  else if (!torchDir && view.app.needsTorch) items.push(item("warn", "No PyTorch found in the Python environment, and this app's setup installs it. Repair installs it."))
   if (torch) {
     if (torch.build === 'cuda' && torch.cuda) {
       const driver = await shared.nvidia()
@@ -246,7 +266,11 @@ export function realDeps(): HealthDeps {
     exists: (p) =>
       stat(p).then(
         () => true,
-        () => false
+        (e) => {
+          // Only "not there" is an answer; any other failure is not known.
+          if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return false
+          throw e
+        }
       ),
     list: (dir) => readdir(dir).catch(() => null),
     head: async (file, bytes) => {
@@ -287,25 +311,29 @@ export function realDeps(): HealthDeps {
  * runs) and reads what it prints. It is our own child: when it takes longer than the limit its whole process tree is ended
  * (a venv's python.exe is a launcher that starts the real one).
  */
-export function runPythonProbe(exe: string, timeoutMs = PYTHON_TIMEOUT_MS): Promise<string | null> {
+export function runPythonProbe(exe: string, timeoutMs = PYTHON_TIMEOUT_MS): Promise<string | null | PythonStuck> {
   return new Promise((resolve) => {
     let out = ''
     let done = false
+    let exited = false
     const child = spawn(exe, PY_PROBE_ARGS, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    const finish = (value: string | null): void => {
+    const finish = (value: string | null | PythonStuck): void => {
       if (done) return
       done = true
       clearTimeout(timer)
       resolve(value)
     }
     const timer = setTimeout(() => {
-      killTree(child.pid)
-      finish(null)
+      // Our own child: end its process tree, wait for taskkill, and check that it is really gone.
+      void killTreeAndWait(child.pid).then((gone) => finish(gone || exited ? null : { stuck: true }))
     }, timeoutMs)
     child.stdout?.on('data', (d: Buffer) => {
       if (out.length < 4096) out += d.toString('utf8')
     })
     child.on('error', () => finish(null))
+    child.on('exit', () => {
+      exited = true
+    })
     child.on('close', (code) => finish(code === 0 ? out : null))
   })
 }
