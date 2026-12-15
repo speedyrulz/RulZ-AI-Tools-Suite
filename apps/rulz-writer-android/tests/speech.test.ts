@@ -11,6 +11,7 @@ vi.mock('../src/lib/native', () => ({
 }))
 
 import {
+  createNativeEngineForTests,
   DEFAULT_MAX_CHUNK,
   loadReadingRate,
   onReadingError,
@@ -217,6 +218,86 @@ describe('reading in progress', () => {
   })
 })
 
+describe('the phone voice and reading generations', () => {
+  type Handler = (e: never) => void
+  function fakePlugin() {
+    const handlers: Record<string, Handler> = {}
+    let next = 0
+    let release: (() => void) | null = null
+    const p = {
+      handlers,
+      hold: false,
+      stops: 0,
+      isAvailable: async () => ({ available: true, maxLength: 4000 }),
+      speak: async () => {
+        const generation = ++next
+        if (p.hold) await new Promise<void>((r) => (release = r))
+        return { generation }
+      },
+      release: () => release?.(),
+      stop: async () => {
+        p.stops++
+      },
+      addListener: async (name: string, fn: Handler) => {
+        handlers[name] = fn
+        return { remove: async () => undefined }
+      }
+    }
+    return p
+  }
+  const emit = (p: ReturnType<typeof fakePlugin>, name: string, e: object) => (p.handlers[name] as unknown as (e: object) => void)(e)
+
+  afterEach(() => {
+    stopReading()
+    onReadingError(null)
+    setSpeechEngineForTests(null)
+  })
+
+  it('ignores a late done from an earlier reading', async () => {
+    const p = fakePlugin()
+    setSpeechEngineForTests(createNativeEngineForTests(p))
+    await startReading('One.')
+    await startReading('Two.')
+    emit(p, 'done', { generation: 1 })
+    expect(useSpeech.getState().reading).toBe(true)
+    emit(p, 'done', { generation: 2 })
+    expect(useSpeech.getState().reading).toBe(false)
+  })
+
+  it('holds events that arrive before speak() resolves and drops those of another generation', async () => {
+    const p = fakePlugin()
+    setSpeechEngineForTests(createNativeEngineForTests(p))
+    await startReading('One.')
+    p.hold = true
+    const starting = startReading('Two.')
+    await new Promise((r) => setTimeout(r, 0))
+    emit(p, 'done', { generation: 1 })
+    p.release()
+    await starting
+    expect(useSpeech.getState().reading).toBe(true)
+  })
+
+  it('ignores an error from an earlier reading but ends the current one on its error', async () => {
+    const p = fakePlugin()
+    setSpeechEngineForTests(createNativeEngineForTests(p))
+    const seen = vi.fn()
+    onReadingError(seen)
+    await startReading('One.')
+    await startReading('Two.')
+    emit(p, 'error', { generation: 1, message: 'old' })
+    expect(seen).not.toHaveBeenCalled()
+    expect(useSpeech.getState().reading).toBe(true)
+    emit(p, 'error', { generation: 2, message: 'new' })
+    expect(seen).toHaveBeenCalledWith('new')
+    expect(useSpeech.getState().reading).toBe(false)
+  })
+
+  it('stopReading is safe when nothing is being read', () => {
+    expect(() => stopReading()).not.toThrow()
+    expect(useSpeech.getState().reading).toBe(false)
+  })
+})
+
 describe('the browser voice', () => {
   type Utt = { text: string; rate: number; onstart?: () => void; onend?: () => void; onerror?: (e: { error: string }) => void }
   const spoken: Utt[] = []
@@ -254,6 +335,20 @@ describe('the browser voice', () => {
     expect(cancels).toBeGreaterThan(1)
     spoken[spoken.length - 1].onerror?.({ error: 'canceled' })
     expect(useSpeech.getState().reading).toBe(false)
+  })
+
+  it('a voice error on one chunk cancels the rest of the queue and ignores what follows', async () => {
+    const seen = vi.fn()
+    onReadingError(seen)
+    await startReading('One.\n\nTwo.\n\nThree.')
+    const before = cancels
+    spoken[1].onerror?.({ error: 'synthesis-failed' })
+    expect(seen).toHaveBeenCalledWith('synthesis-failed')
+    expect(cancels).toBeGreaterThan(before)
+    expect(useSpeech.getState().reading).toBe(false)
+    seen.mockClear()
+    spoken[2].onerror?.({ error: 'synthesis-failed' })
+    expect(seen).not.toHaveBeenCalled()
   })
 
   it('reports no voice when the browser has none', async () => {

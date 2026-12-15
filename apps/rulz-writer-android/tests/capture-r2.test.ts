@@ -1,0 +1,553 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { QueuedNote } from '../src/lib/capture'
+
+// Quick notes, second round: project ownership, whole-block duplicate check, text round trip, queue safety, the right
+// computer, deleted entries and the entry open in the phone's Bible editor. The pretend computers keep files in
+// memory per computer, keep a set of owners per open project (like the desktop's NovelStore), and normalise text the
+// way the desktop does on save (CRLF to LF; a lone surrogate becomes U+FFFD in UTF-8).
+
+interface FakeFile {
+  text: string
+  hash: string
+}
+interface Entry {
+  id: string
+  name: string
+  kind: string
+}
+interface World {
+  bible: Entry[]
+  files: Map<string, FakeFile>
+  /** Open projects: folder -> owners ('phone' is this phone's connection). */
+  owners: Map<string, Set<string>>
+}
+type Hook = (args: unknown[]) => unknown
+
+const h = vi.hoisted(() => {
+  class RemoteError extends Error {}
+  const state = {
+    connected: true,
+    computerId: 'pc1',
+    worlds: {} as Record<string, World>,
+    /** The folder the app itself has open, if any. */
+    openApp: null as string | null,
+    calls: [] as string[],
+    prefs: {} as Record<string, unknown>,
+    prefFail: (_key: string): boolean => false,
+    listeners: [] as ((s: { kind: string }) => void)[],
+    before: {} as Record<string, Hook>,
+    after: {} as Record<string, Hook>,
+    loseAnswer: false,
+    readOnly: false,
+    active: 0,
+    maxActive: 0,
+    stops: 0
+  }
+  return { RemoteError, state }
+})
+
+const hashOf = (text: string): string => {
+  let x = 2166136261
+  for (let i = 0; i < text.length; i++) x = Math.imul(x ^ text.charCodeAt(i), 16777619) >>> 0
+  return `h${x.toString(16)}`
+}
+/** What the desktop keeps of a saved text: LF line ends, and UTF-8 has no lone surrogates. */
+const computerText = (t: string): string => t.replace(/\r\n/g, '\n').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
+
+vi.mock('../src/lib/native', () => ({
+  isNative: false,
+  loadPref: async (key: string, fallback: unknown) => (key in h.state.prefs ? structuredClone(h.state.prefs[key]) : fallback),
+  savePref: async (key: string, value: unknown) => {
+    if (h.state.prefFail(key)) return false
+    h.state.prefs[key] = structuredClone(value)
+    return true
+  }
+}))
+vi.mock('../src/lib/speech', () => ({ stopReading: () => void h.state.stops++ }))
+vi.mock('../src/stores/link', () => ({ currentComputer: () => ({ id: h.state.computerId, name: h.state.computerId }) }))
+vi.mock('../src/stores/project', () => ({
+  useProject: {
+    getState: () => ({ state: h.state.openApp ? { folder: h.state.openApp, bible: h.state.worlds[h.state.computerId].bible } : null }),
+    subscribe: () => () => undefined
+  }
+}))
+vi.mock('../src/lib/remote', () => ({
+  RemoteError: h.RemoteError,
+  link: {
+    get connected() {
+      return h.state.connected
+    },
+    onState: (fn: (s: { kind: string }) => void) => {
+      h.state.listeners.push(fn)
+      return () => undefined
+    },
+    on: () => () => undefined,
+    invoke: async (channel: string, ...args: unknown[]) => {
+      const s = h.state
+      s.calls.push(channel)
+      if (!s.connected) throw new Error('Not connected to pc.')
+      s.active++
+      s.maxActive = Math.max(s.maxActive, s.active)
+      try {
+        const hooked = await s.before[channel]?.(args)
+        if (hooked !== undefined) return hooked
+        if (!s.connected) throw new Error('Lost the connection to pc.')
+        const w = s.worlds[s.computerId]
+        const folder = channel === 'novel:saveFile' ? (args[0] as { folder: string }).folder : String(args[0])
+        const guarded = ['novel:readFile', 'novel:saveFile', 'novel:createEntry', 'novel:deleteEntry']
+        if (guarded.includes(channel) && !w.owners.get(folder)?.has('phone')) throw new h.RemoteError('That project is not open on this phone.')
+        const result = await (async () => {
+          switch (channel) {
+            case 'novel:openProject': {
+              if (!w.owners.has(folder)) w.owners.set(folder, new Set())
+              w.owners.get(folder)!.add('phone')
+              return { folder, bible: w.bible.map((e) => ({ ...e })) }
+            }
+            case 'novel:closeProject':
+              w.owners.get(folder)?.delete('phone')
+              return undefined
+            case 'novel:createEntry': {
+              const name = String(args[1])
+              const entry = { id: name.toLowerCase(), name, kind: String(args[2]) }
+              w.bible.push(entry)
+              const text = `---\nname: ${name}\n---\n`
+              w.files.set(`bible/${entry.id}.md`, { text, hash: hashOf(text) })
+              return entry
+            }
+            case 'novel:readFile': {
+              const f = w.files.get(String(args[1])) ?? { text: '', hash: '' }
+              return { path: args[1], text: f.text, hash: f.hash, meta: { bom: false, eol: 'lf' }, readOnly: s.readOnly, journal: null }
+            }
+            case 'novel:saveFile': {
+              const req = args[0] as { path: string; text: string; baseHash: string }
+              const f = w.files.get(req.path) ?? { text: '', hash: '' }
+              if (req.baseHash !== f.hash) return { ok: false, reason: 'conflict', diskHash: f.hash, diskText: f.text }
+              const text = computerText(req.text)
+              const hash = hashOf(text)
+              w.files.set(req.path, { text, hash })
+              if (s.loseAnswer) {
+                s.loseAnswer = false
+                throw new Error('Lost the connection to pc.')
+              }
+              return { ok: true, hash }
+            }
+          }
+          throw new Error(`unexpected ${channel}`)
+        })()
+        const after = await s.after[channel]?.(args)
+        return after !== undefined ? after : result
+      } finally {
+        s.active--
+      }
+    }
+  }
+}))
+
+const FOLDER = 'C:\\Novels\\Ferry'
+const NOON = new Date(2026, 11, 14, 15, 30).getTime()
+const BLOCK = (text: string, stamp = '2026-12-14 15:30'): string => `**${stamp}**\n${text}`
+const INBOX = 'bible/inbox.md'
+const MARA = 'bible/mara.md'
+
+const world = (pc = h.state.computerId): World => h.state.worlds[pc]
+const fileOf = (path: string, pc?: string): string => world(pc).files.get(path)?.text ?? ''
+/** Whole-paragraph count: notes here never hold a blank line, so a note is exactly one paragraph. */
+const blocks = (text: string, block: string): number => text.split(/\n{2,}/).filter((p) => p.replace(/\n+$/, '') === block).length
+const queued = (store: Store, pc = 'pc1'): QueuedNote[] => store.getState().queue[pc] ?? []
+const saves = (): number => h.state.calls.filter((c) => c === 'novel:saveFile').length
+const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
+
+function makeWorld(): World {
+  const inbox = '---\nname: Inbox\nkind: other\n---\nOld note.\n'
+  const mara = '---\nname: Mara\n---\nShe sails.\n'
+  return {
+    bible: [
+      { id: 'inbox', name: 'Inbox', kind: 'other' },
+      { id: 'mara', name: 'Mara', kind: 'character' }
+    ],
+    files: new Map([
+      [INBOX, { text: inbox, hash: hashOf(inbox) }],
+      [MARA, { text: mara, hash: hashOf(mara) }]
+    ]),
+    owners: new Map()
+  }
+}
+
+async function fresh() {
+  vi.resetModules()
+  const { useCapture } = await import('../src/stores/capture')
+  await useCapture.getState().init()
+  return useCapture
+}
+type Store = Awaited<ReturnType<typeof fresh>>
+type Req = { entryId?: string | null; entryName?: string; inbox?: boolean }
+const send = (store: Store, text: string, extra: Req = {}) =>
+  store.getState().submit({ folder: FOLDER, projectTitle: 'Ferry', entryId: extra.entryId ?? null, entryName: extra.entryName ?? 'Inbox', text, ...(extra.inbox ? { inbox: true } : {}) } as never)
+const connect = async (store: Store): Promise<void> => {
+  h.state.connected = true
+  for (const l of h.state.listeners) l({ kind: 'connected' })
+  await store.getState().flush()
+}
+const once = (fn: Hook): Hook => {
+  let done = false
+  return (args) => {
+    if (done) return undefined
+    done = true
+    return fn(args)
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOON)
+  const s = h.state
+  s.connected = true
+  s.computerId = 'pc1'
+  s.worlds = { pc1: makeWorld(), pc2: makeWorld() }
+  s.openApp = null
+  s.calls = []
+  s.prefs = {}
+  s.prefFail = () => false
+  s.listeners = []
+  s.before = {}
+  s.after = {}
+  s.loseAnswer = false
+  s.readOnly = false
+  s.active = 0
+  s.maxActive = 0
+  s.stops = 0
+})
+afterEach(() => vi.useRealTimers())
+
+describe('1. project ownership', () => {
+  it('never closes a project (the computer lets go of the phone’s projects when it disconnects)', async () => {
+    const store = await fresh()
+    expect((await send(store, 'Hello')).status).toBe('added')
+    await store.getState().loadEntries(FOLDER)
+    expect(h.state.calls).not.toContain('novel:closeProject')
+    expect(world().owners.get(FOLDER)?.has('phone')).toBe(true)
+  })
+
+  it('leaves the app’s project open when the app opens it while a note is being added', async () => {
+    // The app's own openProject reaches the computer during the save; its answer arrives after the note is added.
+    h.state.before['novel:saveFile'] = once(() => {
+      world().owners.get(FOLDER)!.add('phone')
+      return undefined
+    })
+    const store = await fresh()
+    expect((await send(store, 'Hello')).status).toBe('added')
+    h.state.openApp = FOLDER
+    expect(world().owners.get(FOLDER)?.has('phone')).toBe(true)
+  })
+
+  it('still adds the note when the project was closed under it (the app left it), by opening it again', async () => {
+    h.state.before['novel:readFile'] = once(() => {
+      world().owners.get(FOLDER)!.delete('phone')
+      return undefined
+    })
+    const store = await fresh()
+    expect((await send(store, 'Hello')).status).toBe('added')
+    expect(blocks(fileOf(INBOX), BLOCK('Hello'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('loads the entry list only after the note being added is done: one request at a time', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    h.state.before['novel:saveFile'] = once(async () => {
+      await gate
+      return undefined
+    })
+    const store = await fresh()
+    const adding = send(store, 'Hello')
+    for (let i = 0; i < 5; i++) await tick()
+    const loading = store.getState().loadEntries(FOLDER)
+    for (let i = 0; i < 5; i++) await tick()
+    expect(h.state.maxActive).toBe(1)
+    release()
+    expect((await adding).status).toBe('added')
+    expect((await loading)?.map((e) => e.id)).toEqual(['inbox', 'mara'])
+    expect(h.state.maxActive).toBe(1)
+  })
+})
+
+describe('2. duplicate check: whole blocks, counted before each save', () => {
+  it('adds a note whose text is the start of an earlier note written in the same minute', async () => {
+    const store = await fresh()
+    await send(store, 'Hello world')
+    expect((await send(store, 'Hello')).status).toBe('added')
+    const text = fileOf(INBOX)
+    expect(blocks(text, BLOCK('Hello world'))).toBe(1)
+    expect(blocks(text, BLOCK('Hello'))).toBe(1)
+  })
+
+  it('adds two identical notes written in the same minute, both', async () => {
+    const store = await fresh()
+    await send(store, 'Same')
+    expect((await send(store, 'Same')).status).toBe('added')
+    expect(blocks(fileOf(INBOX), BLOCK('Same'))).toBe(2)
+  })
+
+  it('adds an identical note whose save answer was lost once: not merged with the first, not written twice', async () => {
+    const store = await fresh()
+    await send(store, 'Same')
+    h.state.loseAnswer = true
+    expect((await send(store, 'Same')).status).toBe('queued')
+    await connect(store)
+    expect(blocks(fileOf(INBOX), BLOCK('Same'))).toBe(2)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('after a kill, an identical note whose save was written but not answered is not added again', async () => {
+    const first = await fresh()
+    await send(first, 'Same')
+    h.state.loseAnswer = true
+    await send(first, 'Same')
+    // The app is killed and started again from what Preferences held.
+    h.state.listeners = []
+    const store = await fresh()
+    expect(queued(store)).toHaveLength(1)
+    await connect(store)
+    expect(blocks(fileOf(INBOX), BLOCK('Same'))).toBe(2)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('writes the time the note was written, also when the phone’s time zone changes before it is sent', async () => {
+    const tz = process.env.TZ
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    try {
+      process.env.TZ = 'UTC'
+      vi.setSystemTime(Date.UTC(2026, 11, 14, 15, 30))
+      h.state.connected = false
+      const store = await fresh()
+      await send(store, 'Ferry at dawn')
+      process.env.TZ = 'Asia/Tokyo'
+      h.state.loseAnswer = true
+      await connect(store)
+      await connect(store)
+      const text = fileOf(INBOX)
+      expect(blocks(text, BLOCK('Ferry at dawn', '2026-12-14 15:30'))).toBe(1)
+      expect(text).not.toContain('2026-12-15 00:30')
+    } finally {
+      // Deleting TZ does not bring the old zone back in Node: name it again.
+      process.env.TZ = tz ?? zone
+    }
+  })
+
+  it('sends nothing when the phone could not store the entry’s count before the save', async () => {
+    let writes = 0
+    h.state.prefFail = (key) => key === 'captureQueue' && ++writes > 1
+    const store = await fresh()
+    await send(store, 'Hello')
+    expect(saves()).toBe(0)
+    expect(fileOf(INBOX)).not.toContain('Hello')
+    expect(queued(store).map((n) => n.text)).toEqual(['Hello'])
+  })
+})
+
+describe('3. text round trip', () => {
+  it('finds a note with a broken character again after a lost answer (the computer stores U+FFFD)', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    expect((await send(store, 'Smile \uD83D now')).status).toBe('queued')
+    await connect(store)
+    expect(blocks(fileOf(INBOX), BLOCK('Smile \uFFFD now'))).toBe(1)
+    expect(fileOf(INBOX).split('Smile').length - 1).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('keeps spaces at the end of the note’s own lines, like the computer does', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    await send(store, 'Line one  \r\nLine two\t')
+    await connect(store)
+    expect(blocks(fileOf(INBOX), BLOCK('Line one  \nLine two'))).toBe(1)
+    expect(fileOf(INBOX).split('Line one').length - 1).toBe(1)
+  })
+})
+
+describe('4. queue safety', () => {
+  it('keeps a note the computer refused at once in the queue, with its error, also in Preferences', async () => {
+    h.state.readOnly = true
+    const store = await fresh()
+    const r = await send(store, 'Hello')
+    expect(r.status).not.toBe('added')
+    expect(r.status).not.toBe('queued')
+    const left = queued(store)
+    expect(left.map((n) => n.text)).toEqual(['Hello'])
+    expect(left[0].error).toContain('can’t be changed')
+    expect((h.state.prefs.captureQueue as Record<string, QueuedNote[]>).pc1[0].error).toContain('can’t be changed')
+  })
+
+  it('says the note could not be kept when the phone can’t store it and it was not added', async () => {
+    h.state.prefFail = (key) => key === 'captureQueue'
+    h.state.loseAnswer = true
+    const store = await fresh()
+    const r = await send(store, 'Hello')
+    expect(r).toMatchObject({ status: 'failed' })
+    expect(r.status === 'failed' && r.error).toMatch(/could not keep/)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('tells a new note held back behind a refused one for the same entry that it waits for that one', async () => {
+    h.state.before['novel:saveFile'] = once(() => ({ ok: false, reason: 'error', error: 'The disk is full.' }))
+    const store = await fresh()
+    expect((await send(store, 'One')).status).not.toBe('added')
+    const r = await send(store, 'Two')
+    expect(r).toMatchObject({ status: 'queued', behind: true })
+    expect(queued(store).map((n) => [n.text, n.error])).toEqual([
+      ['One', 'The disk is full.'],
+      ['Two', undefined]
+    ])
+    expect(fileOf(INBOX)).not.toContain('Two')
+  })
+})
+
+describe('5. the right computer', () => {
+  it('stops when the computer changes during a delivery, and keeps the note for its own computer', async () => {
+    h.state.after['novel:readFile'] = once(() => {
+      h.state.computerId = 'pc2'
+      world('pc2').owners.set(FOLDER, new Set(['phone']))
+      for (const l of h.state.listeners) l({ kind: 'connecting' })
+      for (const l of h.state.listeners) l({ kind: 'connected' })
+      return undefined
+    })
+    const store = await fresh()
+    await send(store, 'For pc1')
+    await store.getState().flush()
+    expect(fileOf(INBOX, 'pc2')).not.toContain('For pc1')
+    expect(queued(store, 'pc1').map((n) => n.text)).toEqual(['For pc1'])
+    expect(queued(store, 'pc1')[0].error).toBeUndefined()
+    h.state.computerId = 'pc1'
+    await connect(store)
+    expect(blocks(fileOf(INBOX, 'pc1'), BLOCK('For pc1'))).toBe(1)
+    expect(queued(store, 'pc1')).toEqual([])
+  })
+
+  it('stops when the connection is replaced during a delivery, and adds the note on the new one', async () => {
+    h.state.after['novel:readFile'] = once(() => {
+      // The old connection ended: the computer let go of the phone's projects.
+      world().owners.clear()
+      for (const l of h.state.listeners) l({ kind: 'connecting' })
+      for (const l of h.state.listeners) l({ kind: 'connected' })
+      return undefined
+    })
+    const store = await fresh()
+    await send(store, 'Hello')
+    await store.getState().flush()
+    expect(blocks(fileOf(INBOX), BLOCK('Hello'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+})
+
+describe('6. deleted entries', () => {
+  it('refuses a note whose entry was deleted after the project was opened, and makes no file for it', async () => {
+    h.state.before['novel:readFile'] = once((args) => {
+      if (args[1] !== MARA) return undefined
+      world().bible = world().bible.filter((e) => e.id !== 'mara')
+      world().files.delete(MARA)
+      return undefined
+    })
+    const store = await fresh()
+    const r = await send(store, 'Afraid of water?', { entryId: 'mara', entryName: 'Mara' })
+    expect(r.status).not.toBe('added')
+    expect(world().files.has(MARA)).toBe(false)
+    expect(queued(store).map((n) => n.text)).toEqual(['Afraid of water?'])
+    expect(queued(store)[0].error).toMatch(/not in the project/)
+  })
+
+  it('takes the default Inbox and the Inbox picked by name as one destination', async () => {
+    h.state.connected = false
+    const store = await fresh()
+    await send(store, 'One')
+    await send(store, 'Two', { entryId: 'inbox', entryName: 'Inbox', inbox: true })
+    h.state.before['novel:saveFile'] = once(() => ({ ok: false, reason: 'error', error: 'The disk is full.' }))
+    await connect(store)
+    expect(queued(store).map((n) => [n.text, n.error])).toEqual([
+      ['One', 'The disk is full.'],
+      ['Two', undefined]
+    ])
+    expect(fileOf(INBOX)).not.toContain('Two')
+    await store.getState().retry()
+    const text = fileOf(INBOX)
+    expect(text.indexOf(BLOCK('One'))).toBeLessThan(text.indexOf(BLOCK('Two')))
+  })
+
+  it('makes the Inbox again for a note sent to the Inbox by name after the Inbox was deleted, like the default Inbox', async () => {
+    h.state.connected = false
+    const store = await fresh()
+    await send(store, 'By name', { entryId: 'inbox', entryName: 'Inbox', inbox: true })
+    await send(store, 'By default')
+    world().bible = world().bible.filter((e) => e.id !== 'inbox')
+    world().files.delete(INBOX)
+    await connect(store)
+    expect(queued(store)).toEqual([])
+    const made = world().bible.find((e) => e.name === 'Inbox')
+    expect(made).toBeTruthy()
+    const text = world().files.get(`bible/${made!.id}.md`)!.text
+    expect(blocks(text, BLOCK('By name'))).toBe(1)
+    expect(text.indexOf(BLOCK('By name'))).toBeLessThan(text.indexOf(BLOCK('By default')))
+  })
+
+  it('sends a refused note to another entry when asked', async () => {
+    world().bible = world().bible.filter((e) => e.id !== 'mara')
+    world().files.delete(MARA)
+    const store = await fresh()
+    await send(store, 'Afraid of water?', { entryId: 'mara', entryName: 'Mara' })
+    const [n] = queued(store)
+    expect(n.error).toMatch(/not in the project/)
+    const api = store.getState() as unknown as { retarget: (id: string, to: { folder: string; projectTitle: string; entryId: string | null; entryName: string; inbox?: boolean }) => Promise<void> }
+    await api.retarget(n.id, { folder: FOLDER, projectTitle: 'Ferry', entryId: null, entryName: 'Inbox', inbox: true })
+    expect(blocks(fileOf(INBOX), BLOCK('Afraid of water?'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+})
+
+describe('7. the entry open in the phone’s Bible editor', () => {
+  async function openEntry() {
+    world().owners.set(FOLDER, new Set(['phone']))
+    h.state.openApp = FOLDER
+    const store = await fresh()
+    const { useEntry, resetDraftCache } = await import('../src/stores/editor')
+    resetDraftCache()
+    expect(await useEntry.getState().open(FOLDER, INBOX)).toBe(true)
+    return { store, useEntry }
+  }
+  const changed = (useEntry: Awaited<ReturnType<typeof openEntry>>['useEntry']): void =>
+    useEntry.getState().onChange({ kind: 'text', folder: FOLDER, path: INBOX, hash: world().files.get(INBOX)!.hash })
+
+  it('saves the unsaved typing first, so a later Keep mine does not take the note out again', async () => {
+    const { store, useEntry } = await openEntry()
+    useEntry.getState().edit(`${useEntry.getState().buffer!.text}Typed on the phone.\n`)
+    await send(store, 'Quick one')
+    changed(useEntry)
+    for (let i = 0; i < 5; i++) await tick()
+    // The owner goes on and the editor saves; a conflict, if any, is answered with Keep mine.
+    await useEntry.getState().saveNow()
+    if (useEntry.getState().buffer?.conflict) await useEntry.getState().keepMine()
+    const text = fileOf(INBOX)
+    expect(text).toContain('Typed on the phone.')
+    expect(blocks(text, BLOCK('Quick one'))).toBe(1)
+    useEntry.getState().drop()
+  })
+
+  it('holds the note while the open entry has a conflict, and adds it once the conflict is answered', async () => {
+    const { store, useEntry } = await openEntry()
+    useEntry.getState().edit(`${useEntry.getState().buffer!.text}Typed on the phone.\n`)
+    const other = `${fileOf(INBOX)}Changed on the computer.\n`
+    world().files.set(INBOX, { text: other, hash: hashOf(other) })
+    await useEntry.getState().saveNow()
+    expect(useEntry.getState().buffer?.conflict).toBeTruthy()
+    const r = await send(store, 'Quick one')
+    expect(r.status).not.toBe('added')
+    expect(fileOf(INBOX)).not.toContain('Quick one')
+    await useEntry.getState().keepMine()
+    for (let i = 0; i < 10; i++) await tick()
+    await store.getState().flush()
+    const text = fileOf(INBOX)
+    expect(text).toContain('Typed on the phone.')
+    expect(blocks(text, BLOCK('Quick one'))).toBe(1)
+    expect(queued(store)).toEqual([])
+    useEntry.getState().drop()
+  })
+})

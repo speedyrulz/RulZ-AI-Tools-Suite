@@ -13,6 +13,7 @@ export class CaptureRefused extends Error {}
 /** A note waiting on the phone until the computer can take it. */
 export interface QueuedNote {
   id: string
+  /** The computer the note was written for; it is only ever sent there. */
   computerId: string
   /** The project folder on the computer. */
   folder: string
@@ -21,9 +22,19 @@ export interface QueuedNote {
   /** The Bible entry's id, or null for the Inbox, which is made when it does not exist yet. */
   entryId: string | null
   entryName: string
+  /** The writer chose the Inbox (by default, or by picking it): the same destination as entryId null. */
+  inbox?: boolean
   text: string
-  /** When the note was written (ms). The time shown in the entry is made from this, so a retry writes the same block. */
+  /** When the note was written (ms). */
   createdAt: number
+  /** The block that goes into the entry, fixed when the note was written (its time included), so a retry writes the same. */
+  block: string
+  /**
+   * How many copies of the block the entry held just before the last save request was sent, while that request's
+   * outcome is unknown (no answer came). A fresh read holding more copies means that save was written. Cleared by any
+   * answer.
+   */
+  sentCount?: number
   /** Why the computer refused it, if it did. */
   error?: string
 }
@@ -38,9 +49,19 @@ export function stampOf(ms: number): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
 }
 
-/** The note as the writer typed it: line endings made plain, blank lines at either end removed. */
+/**
+ * The note as the computer will keep it: line endings made plain, blank lines at the start and white space at the end
+ * removed, and a broken character (half of a surrogate pair, which UTF-8 cannot hold) replaced by U+FFFD as the
+ * computer's UTF-8 encoding does. The computer itself only turns CRLF into LF on save and read, keeps the spaces at the
+ * end of lines, and drops a byte order mark only at the very start of a file, where a note block (it starts with the
+ * time) never is. So the text read back holds the block exactly as made here.
+ */
 export function cleanNote(text: string): string {
-  return text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').replace(/\s+$/, '')
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .replace(/\s+$/, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '�')
 }
 
 /** The block that goes into the entry: the time in bold on its own line, then the note. */
@@ -48,9 +69,31 @@ export function noteBlock(text: string, createdAt: number): string {
   return `**${stampOf(createdAt)}**\n${cleanNote(text)}`
 }
 
-/** True when this exact block is already in the entry, so a save whose answer was lost is not written twice. */
-export function alreadyAdded(fileText: string, block: string): boolean {
-  return fileText.replace(/\r\n?/g, '\n').includes(block)
+/** Only blank lines (or nothing) from the start of the text up to `at`, or a blank line just before it. */
+function blankBefore(text: string, at: number): boolean {
+  const before = text.slice(0, at)
+  return /^(?:[ \t]*\n)*$/.test(before) || /\n[ \t]*\n$/.test(before)
+}
+
+/** Only blank lines (or nothing) from `at` to the end, or a blank line right after it. */
+function blankAfter(text: string, at: number): boolean {
+  const after = text.slice(at)
+  return /^(?:\n[ \t]*)*$/.test(after) || /^\n[ \t]*\n/.test(after)
+}
+
+/**
+ * How many times the block stands in the entry as a whole block: at the start of the file or after a blank line, and
+ * ending at a blank line or the end of the file. A note whose text is the start of another one's is not counted inside
+ * it, and two identical notes count two.
+ */
+export function countBlocks(fileText: string, block: string): number {
+  const text = fileText.replace(/\r\n/g, '\n')
+  if (!block) return 0
+  let count = 0
+  for (let at = text.indexOf(block); at !== -1; at = text.indexOf(block, at + 1)) {
+    if (blankBefore(text, at) && blankAfter(text, at + block.length)) count++
+  }
+  return count
 }
 
 /** The entry's text with the block added at the end, after a blank line. */
@@ -92,32 +135,72 @@ export function dequeue(queue: CaptureQueue, computerId: string, id: string): Ca
   return rest.length ? { ...others, [computerId]: rest } : others
 }
 
-/** Changes one waiting note (its error). */
+/** Changes one waiting note (its error, its count). A key set to undefined is removed. */
 export function patchNote(queue: CaptureQueue, computerId: string, id: string, patch: Partial<QueuedNote>): CaptureQueue {
   const list = queueOf(queue, computerId)
   if (!list.some((n) => n.id === id)) return queue
-  return { ...queue, [computerId]: list.map((n) => (n.id === id ? { ...n, ...patch } : n)) }
+  const apply = (n: QueuedNote): QueuedNote => {
+    const next: Record<string, unknown> = { ...n, ...patch }
+    for (const [k, v] of Object.entries(patch)) if (v === undefined) delete next[k]
+    return next as unknown as QueuedNote
+  }
+  return { ...queue, [computerId]: list.map((n) => (n.id === id ? apply(n) : n)) }
+}
+
+/** Moves a note to the end of its computer's queue (it is sent after the notes already waiting). */
+export function moveToEnd(queue: CaptureQueue, computerId: string, id: string): CaptureQueue {
+  const list = queueOf(queue, computerId)
+  const n = list.find((x) => x.id === id)
+  if (!n) return queue
+  return { ...queue, [computerId]: [...list.filter((x) => x.id !== id), n] }
+}
+
+/** True when the note goes to the project's Inbox (picked by default or by name). */
+export function isInboxNote(n: Pick<QueuedNote, 'entryId' | 'inbox'>): boolean {
+  return n.entryId === null || n.inbox === true
+}
+
+/** The destinations a note stands for: the Inbox (whichever way it was chosen) and its entry id. */
+export function destKeys(n: Pick<QueuedNote, 'folder' | 'entryId' | 'inbox'>): string[] {
+  const keys: string[] = []
+  if (isInboxNote(n)) keys.push(`${n.folder}\n\u0000inbox`)
+  if (n.entryId !== null) keys.push(`${n.folder}\n${n.entryId}`)
+  return keys
 }
 
 /**
  * The notes to send now, in the order they were written. A note that was refused keeps its error and is skipped, and so
- * are the later notes for the same entry, so notes for one entry never reach it out of order.
+ * are the later notes for the same destination, so notes for one entry never reach it out of order. `held` notes (not
+ * kept on the phone yet, or waiting for the open entry to be saved) hold back the ones behind them the same way.
  */
-export function sendable(list: QueuedNote[]): QueuedNote[] {
-  const blocked = new Set<string>()
-  const out: QueuedNote[] = []
+export function sendable(list: QueuedNote[], held: (n: QueuedNote) => boolean = () => false): QueuedNote[] {
+  const roots = blockers(list, held)
+  return list.filter((n) => !roots.has(n.id))
+}
+
+/** The earlier refused (or held) note this one waits for, or null when it can be sent (or is the refused one itself). */
+export function waitingFor(list: QueuedNote[], id: string, held: (n: QueuedNote) => boolean = () => false): QueuedNote | null {
+  const root = blockers(list, held).get(id)
+  return root && root.id !== id ? root : null
+}
+
+/** For each note that can't be sent now: the refused or held note at the head of its line (itself, if it is one). */
+function blockers(list: QueuedNote[], held: (n: QueuedNote) => boolean): Map<string, QueuedNote> {
+  const byKey = new Map<string, QueuedNote>()
+  const out = new Map<string, QueuedNote>()
   for (const n of list) {
-    const key = `${n.folder}\n${n.entryId ?? INBOX_NAME}`
-    if (n.error) {
-      blocked.add(key)
-      continue
-    }
-    if (!blocked.has(key)) out.push(n)
+    const keys = destKeys(n)
+    const before = keys.map((k) => byKey.get(k)).find((x) => !!x)
+    const root = before ?? (n.error || held(n) ? n : undefined)
+    if (!root) continue
+    out.set(n.id, root)
+    // A note held back holds back the ones behind it too, for each of its destinations.
+    for (const k of keys) if (!byKey.has(k)) byKey.set(k, root)
   }
   return out
 }
 
-/** The queue as it was saved, kept only where it has the right shape. */
+/** The queue as it was saved, kept only where it has the right shape. Notes saved by 0.17.0 get their block now. */
 export function sanitizeQueue(raw: unknown): CaptureQueue {
   const out: CaptureQueue = {}
   if (!raw || typeof raw !== 'object') return out
@@ -133,7 +216,24 @@ export function sanitizeQueue(raw: unknown): CaptureQueue {
         typeof (n as QueuedNote).createdAt === 'number' &&
         ((n as QueuedNote).entryId === null || typeof (n as QueuedNote).entryId === 'string')
     )
-    if (notes.length) out[computerId] = notes.map((n) => ({ ...n, computerId, projectTitle: String(n.projectTitle ?? ''), entryName: String(n.entryName ?? INBOX_NAME) }))
+    if (!notes.length) continue
+    out[computerId] = notes.map((n) => {
+      const note: QueuedNote = {
+        id: n.id,
+        computerId,
+        folder: n.folder,
+        projectTitle: String(n.projectTitle ?? ''),
+        entryId: n.entryId,
+        entryName: String(n.entryName ?? INBOX_NAME),
+        text: n.text,
+        createdAt: n.createdAt,
+        block: typeof n.block === 'string' && n.block ? n.block : noteBlock(n.text, n.createdAt)
+      }
+      if (n.inbox === true) note.inbox = true
+      if (typeof n.sentCount === 'number' && Number.isInteger(n.sentCount) && n.sentCount >= 0) note.sentCount = n.sentCount
+      if (typeof n.error === 'string' && n.error) note.error = n.error
+      return note
+    })
   }
   return out
 }
@@ -167,4 +267,29 @@ export function defaultProject(projects: ProjectChoice[], lastCapture: string | 
 /** The entry the capture screen starts on: the Inbox if there is one, else '' (the Inbox is made when the note is added). */
 export function defaultEntry(entries: EntryChoice[]): string {
   return findInbox(entries)?.id ?? ''
+}
+
+/**
+ * The entry choice after the project's entry list was loaded (again). '' is the Inbox to be made. A choice the writer
+ * made stays while its entry is in the list; when it is gone, `gone` names it and the writer chooses again. An untouched
+ * choice follows the Inbox.
+ */
+export function nextEntryChoice(
+  current: { entryId: string; touched: boolean; name: string },
+  entries: EntryChoice[]
+): { entryId: string; gone: string | null } {
+  if (!current.touched) return { entryId: defaultEntry(entries), gone: null }
+  if (current.entryId === '') return { entryId: defaultEntry(entries), gone: null }
+  if (entries.some((e) => e.id === current.entryId)) return { entryId: current.entryId, gone: null }
+  return { entryId: '', gone: current.name || 'The entry' }
+}
+
+/**
+ * The project choice after the list of projects changed. The choice stays while the project is listed, or while the
+ * list is empty (not loaded yet); a computer switch (`reset`) or a project that is gone picks the default again.
+ */
+export function nextProjectChoice(current: string, projects: ProjectChoice[], fallback: string, reset: boolean): string {
+  if (reset) return fallback
+  if (current && (projects.length === 0 || projects.some((p) => p.folder === current))) return current
+  return fallback
 }

@@ -6,7 +6,7 @@ import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { link } from './lib/remote'
 import { isNative, onBackButton, onPairingLink, onResume } from './lib/native'
-import { Capture } from './pages/Capture'
+import { CaptureOverlay, requestCaptureBack } from './pages/Capture'
 import { Computers, Connecting } from './pages/Computers'
 import { Projects } from './pages/Projects'
 import { Adventures, AdventureNew } from './pages/Adventures'
@@ -15,7 +15,7 @@ import { listenForAdventureChanges, useAdventure } from './stores/adventure'
 import { Settings } from './pages/Settings'
 import { leaveProject, Workspace } from './pages/Workspace'
 import { useAlerts } from './stores/alerts'
-import { useCapture } from './stores/capture'
+import { openCapture, useCapture } from './stores/capture'
 import { isDarkTheme, useApp } from './stores/app'
 import { listenForFileChanges, resyncEditors, useEntry, useScene } from './stores/editor'
 import { listenForGuidedChanges, useGuided } from './stores/guided'
@@ -76,15 +76,20 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   onPairingLink((url) => {
     // A tapped notification (rulzwriter://open/...): the app is already where the job is.
     if (/^rulzwriter:\/\/open\b/i.test(url)) return
-    // The "Quick note" shortcut: the capture screen, empty.
+    // The "Quick note" shortcut: the capture layer, over whatever is on screen.
     if (/^rulzwriter:\/\/capture\b/i.test(url)) {
-      useUi.getState().go('capture')
+      openCapture()
       return
     }
     const parsed = parsePairingLink(url)
     if (parsed) askToPair(parsed)
   })
   onBackButton(() => {
+    // The quick note layer is on top of everything (sheets included): Back closes it first, asking when text would be lost.
+    if (useUi.getState().captureOpen) {
+      requestCaptureBack()
+      return true
+    }
     if (document.querySelector('[role="dialog"]')) {
       // The conflict sheet needs an answer; the back button must not skip it.
       if (useScene.getState().buffer?.conflict || useEntry.getState().buffer?.conflict) return true
@@ -133,15 +138,13 @@ export function App() {
     useJobs.getState().clear()
     useAdventure.getState().close()
     useGuided.getState().reset()
-    // The capture screen stays: a shared note may arrive before the computer has been found.
-    useUi.setState((s) => ({ view: s.view === 'capture' ? 'capture' : 'projects', sceneId: null, focus: false }))
+    // The quick note layer stays open: a shared note may arrive before the computer has been found.
+    useUi.setState({ view: 'projects', sceneId: null, focus: false })
   }, [currentId])
 
   let page
   if (!loaded) page = <div className="flex h-full items-center justify-center text-sm text-faint">Starting…</div>
   else if (!currentId) page = <Computers />
-  // The capture screen works without the computer: the note waits on the phone.
-  else if (view === 'capture') page = <Capture />
   else if (!ready) page = <Connecting />
   else if (view === 'settings') page = <Settings />
   else if (view === 'adventures') page = <Adventures />
@@ -153,6 +156,8 @@ export function App() {
   return (
     <>
       {page}
+      {/* Over the page (and any open sheet): works without the computer, the note waits on the phone. */}
+      {loaded && <CaptureOverlay />}
       {ready && currentId && <LinkBanner />}
       <Sheet
         open={!!pairing}

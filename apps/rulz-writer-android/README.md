@@ -56,10 +56,15 @@ choose a path or type an action, and use the map to return to earlier passages. 
 - **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**.
   Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at
   the end with the date and time. When the computer can't be reached, the note waits on the phone and is added when
-  it is back; the Projects page shows the notes still waiting. A note is never added twice.
+  it is back; the Projects page shows the notes still waiting. The note screen opens on top of what you were doing,
+  so nothing underneath is lost. A note the computer refuses (for example, its entry was deleted) stays in the list
+  with the reason, where you can send it to another entry or copy its text. If that entry is open on the phone with
+  unsaved typing, the typing is saved first. A note is never added twice, and two notes with the same text are both
+  added.
 - **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows
   today's words and how many days in a row you met it. Words you type in scenes count once the computer has saved
-  them; accepted AI text and restored versions don't count. Counted on the phone only.
+  them. It counts the words a save adds: the save of an accepted AI result or a restored version doesn't count, but
+  redoing one later, or undoing a deletion, counts like typing. Counted on the phone only.
 - **Chapters and scenes**: status, rename, move up and down, add, delete (deleted scenes and chapters go to the
   project's trash on the computer; **Trash** restores them), edit a scene's beats.
 - **Write with AI**: Continue, Draft scene, Dialogue, Expand, Condense and Rewrite (tighter, more vivid, change tone,

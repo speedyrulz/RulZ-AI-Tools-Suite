@@ -118,30 +118,55 @@ interface Engine {
   stop(): void
 }
 
+/** Every event carries the generation of the speak call it belongs to. */
+type TtsEvent =
+  | { kind: 'progress'; generation?: number; index: number }
+  | { kind: 'done'; generation?: number }
+  | { kind: 'error'; generation?: number; message: string }
+
 interface TtsPlugin {
   isAvailable(): Promise<{ available: boolean; maxLength?: number }>
-  speak(options: { chunks: string[]; rate: number }): Promise<void>
+  speak(options: { chunks: string[]; rate: number }): Promise<{ generation?: number } | void>
   stop(): Promise<void>
-  addListener(event: 'progress', fn: (e: { index: number }) => void): Promise<PluginListenerHandle>
-  addListener(event: 'done', fn: () => void): Promise<PluginListenerHandle>
-  addListener(event: 'error', fn: (e: { message?: string }) => void): Promise<PluginListenerHandle>
+  addListener(event: 'progress', fn: (e: { generation?: number; index: number }) => void): Promise<PluginListenerHandle>
+  addListener(event: 'done', fn: (e: { generation?: number }) => void): Promise<PluginListenerHandle>
+  addListener(event: 'error', fn: (e: { generation?: number; message?: string }) => void): Promise<PluginListenerHandle>
 }
 
 const Tts = registerPlugin<TtsPlugin>('Tts')
 
-function nativeEngine(): Engine {
-  let current: Callbacks | null = null
+function nativeEngine(plugin: TtsPlugin = Tts): Engine {
+  /** The reading this engine is delivering events to. `generation` is unknown until speak() has resolved; events that come sooner wait in `pending`. */
+  interface Current {
+    cb: Callbacks
+    generation: number | undefined
+    known: boolean
+    pending: TtsEvent[]
+  }
+  let current: Current | null = null
   let listening: Promise<unknown> | null = null
+  const deliver = (c: Current, e: TtsEvent): void => {
+    if (c.generation !== undefined && e.generation !== c.generation) return
+    if (e.kind === 'progress') c.cb.onProgress(e.index)
+    else if (e.kind === 'done') c.cb.onDone()
+    else c.cb.onError(e.message)
+  }
+  const receive = (e: TtsEvent): void => {
+    const c = current
+    if (!c) return
+    if (!c.known) c.pending.push(e)
+    else deliver(c, e)
+  }
   const listen = (): Promise<unknown> =>
     (listening ??= Promise.all([
-      Tts.addListener('progress', (e) => current?.onProgress(e.index)),
-      Tts.addListener('done', () => current?.onDone()),
-      Tts.addListener('error', (e) => current?.onError(e?.message || 'The voice stopped.'))
+      plugin.addListener('progress', (e) => receive({ kind: 'progress', generation: e.generation, index: e.index })),
+      plugin.addListener('done', (e) => receive({ kind: 'done', generation: e?.generation })),
+      plugin.addListener('error', (e) => receive({ kind: 'error', generation: e?.generation, message: e?.message || 'The voice stopped.' }))
     ]))
   return {
     async available() {
       try {
-        const r = await Tts.isAvailable()
+        const r = await plugin.isAvailable()
         return { ok: !!r.available, maxLength: r.maxLength && r.maxLength > 0 ? r.maxLength : DEFAULT_MAX_CHUNK }
       } catch {
         return { ok: false, maxLength: DEFAULT_MAX_CHUNK }
@@ -149,20 +174,36 @@ function nativeEngine(): Engine {
     },
     async speak(chunks, rate, cb) {
       await listen()
-      current = cb
+      const mine: Current = { cb, generation: undefined, known: false, pending: [] }
+      current = mine
       try {
-        await Tts.speak({ chunks, rate })
+        const r = await plugin.speak({ chunks, rate })
+        if (current !== mine) return true // stopped or replaced while the call was in flight
+        mine.generation = r && typeof r.generation === 'number' ? r.generation : undefined
+        mine.known = true
+        const held = mine.pending
+        mine.pending = []
+        // Replay what arrived early; a callback may end this reading, so check each time.
+        for (const e of held) {
+          if (current !== mine) break
+          deliver(mine, e)
+        }
         return true
       } catch {
-        current = null
+        if (current === mine) current = null
         return false
       }
     },
     stop() {
       current = null
-      void Tts.stop().catch(() => undefined)
+      void plugin.stop().catch(() => undefined)
     }
   }
+}
+
+/** A phone voice engine on a pretend plugin (tests only). */
+export function createNativeEngineForTests(plugin: TtsPlugin): Engine {
+  return nativeEngine(plugin)
 }
 
 function webEngine(): Engine {
@@ -183,7 +224,11 @@ function webEngine(): Engine {
         u.onend = () => live && i === chunks.length - 1 && cb.onDone()
         u.onerror = (e) => {
           // cancel() makes the queued ones fail with these two; that is a stop, not a problem.
-          if (live && e.error !== 'canceled' && e.error !== 'interrupted') cb.onError(String(e.error))
+          if (!live || e.error === 'canceled' || e.error === 'interrupted') return
+          // A real failure ends the whole reading: the rest of the queue must not go on playing.
+          live = false
+          s.cancel()
+          cb.onError(String(e.error))
         }
         s.speak(u)
       })

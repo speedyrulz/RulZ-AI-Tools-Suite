@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  alreadyAdded,
   appendBlock,
   cleanNote,
+  countBlocks,
   defaultEntry,
   defaultProject,
   dequeue,
@@ -59,6 +59,7 @@ vi.mock('../src/lib/native', () => ({
     return true
   }
 }))
+vi.mock('../src/lib/speech', () => ({ stopReading: () => undefined }))
 vi.mock('../src/stores/link', () => ({ currentComputer: () => ({ id: h.state.computerId, name: 'pc' }) }))
 vi.mock('../src/stores/project', () => ({
   useProject: {
@@ -135,6 +136,7 @@ const note = (id: string, extra: Partial<QueuedNote> = {}): QueuedNote => ({
   entryName: 'Inbox',
   text: `Note ${id}`,
   createdAt: NOON,
+  block: BLOCK(`Note ${id}`),
   ...extra
 })
 
@@ -163,12 +165,19 @@ describe('note text', () => {
     expect(appendBlock('---\nname: Inbox\n---\n', block)).toBe(`---\nname: Inbox\n---\n\n${block}\n`)
   })
 
-  it('knows when the exact block is already in the entry', () => {
+  it('counts the block only where it stands as a whole block', () => {
     const block = BLOCK('Hello')
-    expect(alreadyAdded(appendBlock('Body', block), block)).toBe(true)
-    expect(alreadyAdded(appendBlock('Body', block).replace(/\n/g, '\r\n'), block)).toBe(true)
-    expect(alreadyAdded('Body\n\n**2026-12-14 15:31**\nHello\n', block)).toBe(false)
-    expect(alreadyAdded('Body', block)).toBe(false)
+    expect(countBlocks(appendBlock('Body', block), block)).toBe(1)
+    expect(countBlocks(appendBlock('Body', block).replace(/\n/g, '\r\n'), block)).toBe(1)
+    expect(countBlocks('Body\n\n**2026-12-14 15:31**\nHello\n', block)).toBe(0)
+    expect(countBlocks('Body', block)).toBe(0)
+    // A note whose text is the start of another note's is not counted inside it; two identical notes count two.
+    expect(countBlocks(appendBlock('Body', BLOCK('Hello world')), block)).toBe(0)
+    expect(countBlocks(appendBlock('Body', BLOCK('Hello\nworld')), block)).toBe(0)
+    expect(countBlocks(appendBlock(appendBlock('Body', block), block), block)).toBe(2)
+    expect(countBlocks(`${block}\n`, block)).toBe(1)
+    expect(countBlocks(`${block}\n\nMore\n`, block)).toBe(1)
+    expect(countBlocks(`Body\n${block}\n`, block)).toBe(0)
   })
 
   it('puts a shared subject on the first line', () => {
@@ -290,11 +299,11 @@ describe('adding notes (store)', () => {
   })
   afterEach(() => vi.useRealTimers())
 
-  it('adds the note to the end of the Inbox and lets go of the project it opened', async () => {
+  it('adds the note to the end of the Inbox and leaves the project open (the computer lets go of it on disconnect)', async () => {
     const store = await fresh()
     expect(await send(store, 'Ask Mara about the ferry.')).toEqual({ status: 'added' })
     expect(fileOf('bible/inbox.md')).toBe(`---\nname: Inbox\nkind: other\n---\nOld note.\n\n${BLOCK('Ask Mara about the ferry.')}\n`)
-    expect(h.state.closed).toEqual([FOLDER])
+    expect(h.state.closed).toEqual([])
     expect(queueOf(store.getState().queue, 'pc1')).toEqual([])
     expect(h.state.prefs.captureQueue).toEqual({})
   })
@@ -335,12 +344,13 @@ describe('adding notes (store)', () => {
     expect(fileOf('bible/inbox.md')).not.toContain('Afraid')
   })
 
-  it('refuses a note for an entry that is gone, without writing a file for it', async () => {
+  it('refuses a note for an entry that is gone, without writing a file for it, and keeps it waiting with the error', async () => {
     const store = await fresh()
     const r = await send(store, 'Hello', { entryId: 'gone', entryName: 'Old entry' })
-    expect(r).toEqual({ status: 'failed', error: '“Old entry” is not in the project any more.' })
+    expect(r.status).toBe('refused')
+    expect(r.status === 'refused' && r.error).toContain('“Old entry” is not in the project any more.')
     expect(h.state.files.has('bible/gone.md')).toBe(false)
-    expect(queueOf(store.getState().queue, 'pc1')).toEqual([])
+    expect(queueOf(store.getState().queue, 'pc1').map((n) => n.error)).toEqual([r.status === 'refused' ? r.error : ''])
   })
 
   it('reads again and retries when the entry changed meanwhile', async () => {
@@ -355,14 +365,14 @@ describe('adding notes (store)', () => {
     expect(text.indexOf('Changed on the computer.')).toBeLessThan(text.indexOf(BLOCK('Hello')))
   })
 
-  it('gives up after three tries and says why; the note is not kept twice', async () => {
+  it('gives up after three tries and says why; the note waits once, with the error', async () => {
     h.state.interfere = 3
     const store = await fresh()
     const r = await send(store, 'Hello')
-    expect(r.status).toBe('failed')
+    expect(r.status).toBe('refused')
     expect(h.state.calls.filter((c) => c === 'novel:saveFile')).toHaveLength(3)
     expect(fileOf('bible/inbox.md')).not.toContain('Hello')
-    expect(queueOf(store.getState().queue, 'pc1')).toEqual([])
+    expect(queueOf(store.getState().queue, 'pc1').map((n) => [n.text, !!n.error])).toEqual([['Hello', true]])
   })
 
   it('does not add a note twice when the answer to its save was lost', async () => {
@@ -488,13 +498,13 @@ describe('adding notes (store)', () => {
     expect(queueOf(store.getState().queue, 'pc1')).toEqual([])
   })
 
-  it('shows a refusal on the screen at once and does not keep that note as well', async () => {
+  it('shows a refusal on the screen at once and keeps that note waiting with its error (not twice)', async () => {
     h.state.readOnly = true
     const store = await fresh()
     const r = await send(store, 'Hello')
-    expect(r.status).toBe('failed')
-    expect(r.status === 'failed' && r.error).toContain('can’t be changed')
-    expect(queueOf(store.getState().queue, 'pc1')).toEqual([])
+    expect(r.status).toBe('refused')
+    expect(r.status === 'refused' && r.error).toContain('can’t be changed')
+    expect(queueOf(store.getState().queue, 'pc1').map((n) => n.text)).toEqual(['Hello'])
     expect(h.state.calls).not.toContain('novel:saveFile')
   })
 

@@ -16,9 +16,10 @@ import org.json.JSONException;
 
 /**
  * Read aloud: Android's text-to-speech with the default engine and the phone's language. The engine starts the first time
- * it is needed and is released when the app is destroyed. Events: "progress" { index } when a chunk starts, "done" when
- * the last chunk has been spoken, "error" { message } when the engine fails. Events from a reading that was stopped or
- * replaced are dropped (each speak call has its own number in the utterance ids).
+ * it is needed and is released when the app is destroyed. Events: "progress" { generation, index } when a chunk starts, "done" { generation } when
+ * the last chunk has been spoken, "error" { generation, message } when the engine fails (the rest of the queue is then
+ * cancelled). speak() resolves with { generation }. Events from a reading that was stopped or replaced are dropped
+ * (each speak call has its own number in the utterance ids).
  */
 @CapacitorPlugin(name = "Tts")
 public class TtsPlugin extends Plugin {
@@ -112,6 +113,7 @@ public class TtsPlugin extends Plugin {
             int[] id = parse(utteranceId);
             if (id == null) return;
             JSObject e = new JSObject();
+            e.put("generation", id[0]);
             e.put("index", id[1]);
             notifyListeners("progress", e);
         }
@@ -124,7 +126,11 @@ public class TtsPlugin extends Plugin {
             synchronized (lock) {
                 last = id[1] == chunkCount - 1;
             }
-            if (last) notifyListeners("done", new JSObject());
+            if (last) {
+                JSObject e = new JSObject();
+                e.put("generation", id[0]);
+                notifyListeners("done", e);
+            }
         }
 
         @Override
@@ -138,8 +144,17 @@ public class TtsPlugin extends Plugin {
         }
 
         private void fail(String utteranceId) {
-            if (parse(utteranceId) == null) return;
+            int[] id = parse(utteranceId);
+            if (id == null) return;
+            // One failed chunk ends the whole reading: drop the rest of the engine's queue and retire this generation,
+            // so the chunks still queued neither play nor send events after the Stop bar has gone.
+            synchronized (lock) {
+                if (id[0] != generation) return;
+                generation++;
+                if (tts != null) tts.stop();
+            }
             JSObject e = new JSObject();
+            e.put("generation", id[0]);
             e.put("message", "The voice stopped.");
             notifyListeners("error", e);
         }
@@ -197,12 +212,14 @@ public class TtsPlugin extends Plugin {
                 call.reject("no-voice");
                 return;
             }
+            final int mine;
             synchronized (lock) {
                 if (tts == null) {
                     call.reject("no-voice");
                     return;
                 }
                 generation++;
+                mine = generation;
                 tts.stop();
                 chunkCount = chunks.size();
                 tts.setSpeechRate(rate > 0 ? rate : 1.0f);
@@ -219,7 +236,9 @@ public class TtsPlugin extends Plugin {
                     }
                 }
             }
-            call.resolve();
+            JSObject result = new JSObject();
+            result.put("generation", mine);
+            call.resolve(result);
         });
     }
 
