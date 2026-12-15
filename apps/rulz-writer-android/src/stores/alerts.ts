@@ -153,7 +153,9 @@ export const useAlerts = create<AlertsState>((set, get) => {
       // The chapter check's summary: a notification only while the app is in the background; else it shows a toast.
       setChapterSummarySink(async (c) => {
         if (active || !get().prefs.finished) return 'foreground'
-        return (await show({ id: 100 + (finishedCount % 20), channel: 'finished', title: c.title, body: c.body })) ? 'sent' : 'failed'
+        if (await show({ id: 100 + (finishedCount % 20), channel: 'finished', title: c.title, body: c.body })) return 'sent'
+        // The app may have come back while the notification was failing: then a toast does it.
+        return active ? 'foreground' : 'failed'
       })
 
       useJobs.subscribe((s, prev) => {

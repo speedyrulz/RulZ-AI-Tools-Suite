@@ -65,6 +65,8 @@ type SummarySink = (s: { title: string; body: string }) => Promise<'sent' | 'for
 let sink: SummarySink | null = null
 /** A summary whose notification failed while the app was in the background: toasted when the app is back. */
 let pendingSummary: { title: string; body: string } | null = null
+/** Counts the times the app came back to the foreground. */
+let resumes = 0
 /** Failed listings in a row (while connected). */
 let misses = 0
 export function setChapterSummarySink(fn: SummarySink | null): void {
@@ -135,13 +137,13 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
     const s = summary(run, useProject.getState().state?.project.title)
     const say = (): void => void toast.success(`${s.title}. ${s.body}`)
     if (!sink) return say()
-    void sink(s).then(
-      (how) => {
-        if (how === 'foreground') say()
-        else if (how === 'failed') pendingSummary = s
-      },
-      () => (pendingSummary = s)
-    )
+    const mark = resumes
+    // A failed delivery is toasted at once when the app came back meanwhile; else when it next does.
+    const keep = (): void => (resumes !== mark ? say() : void (pendingSummary = s))
+    void sink(s).then((how) => {
+      if (how === 'foreground') say()
+      else if (how === 'failed') keep()
+    }, keep)
   }
   /** The run, only while its loop is current and its project is open on its computer. */
   const live = (gen: number): ChapterRun | null => {
@@ -215,16 +217,20 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
 
   /** Waits for the run's job, then records what became of it. */
   const settle = async (gen: number): Promise<'next' | 'stop'> => {
+    let deadline = Date.now() + chapterTiming.pollMs
     for (;;) {
       const run = live(gen)
       // Not its project or computer now: the job stays pending until they are back (maybeResume starts the loop again).
       if (!run || !run.jobId) return 'stop'
       const state = jobState(useJobs.getState().jobs, run.jobId)
       if (state.kind === 'waiting') {
-        // Events can be missed, so ask now and then.
-        if ((await sleepUntilChange(chapterTiming.pollMs)) === 'timeout' && link.connected) {
-          await list(run)
-          if (giveUp(gen)) return 'stop'
+        // Events can be missed, so ask now and then: the deadline holds across wake-ups from other jobs.
+        if ((await sleepUntilChange(Math.max(0, deadline - Date.now()))) === 'timeout') {
+          deadline = Date.now() + chapterTiming.pollMs
+          if (link.connected) {
+            await list(run)
+            if (giveUp(gen)) return 'stop'
+          }
         }
         continue
       }
@@ -386,6 +392,7 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
           })()
         })
         onResume(() => {
+          resumes++
           if (!pendingSummary) return
           const p = pendingSummary
           pendingSummary = null

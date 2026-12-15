@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { cn, formatNumber } from '../lib/format'
 import type { Snippet } from '../lib/search'
-import { canUndoOutcomes, canUndoReplace, isInterrupted, useSearch, type Outcome, type OutcomeStatus, type PreviewScene, type SceneHits, type SceneRef } from '../stores/search'
+import { canUndoOutcomes, isInterrupted, undoOffer, useSearch, type Outcome, type OutcomeStatus, type PreviewScene, type SceneHits, type SceneRef } from '../stores/search'
 import { Badge, Button, Field, Input, Sheet, Spinner } from './ui'
 
 /** How many hits or changes of a scene show before "Show all". */
@@ -36,6 +36,8 @@ function SnippetText({ s, tone = 'accent' }: { s: Snippet; tone?: 'accent' | 'ol
     </span>
   )
 }
+
+const replaceName = (r: { query: string; replacement: string }): string => `“${r.query}” with ${r.replacement ? `“${r.replacement}”` : 'nothing'}`
 
 /** Scenes grouped under their chapter's title, in the order given. */
 function byChapter<T extends SceneRef>(scenes: T[]): { title: string; scenes: T[] }[] {
@@ -162,7 +164,7 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
 
   const running = s.run !== null
   const interrupted = isInterrupted(s)
-  const undoable = !running && canUndoReplace(s.record)
+  const offer = running ? null : undoOffer(s.record)
 
   const openHit = (scene: SceneHits, from: number): void => {
     onOpenChange(false)
@@ -237,7 +239,7 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             ? 'There is nothing to replace.'
             : `With ${preview.replacement ? `“${preview.replacement}”` : 'nothing (the matches are deleted)'}. Check each change; nothing is written until you confirm. Each scene keeps its earlier version on the computer.`}
         </p>
-        {undoable && preview.scenes.length > 0 && (
+        {offer && preview.scenes.length > 0 && (
           <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Once this replace has changed a scene, the last one can no longer be undone here.</p>
         )}
         {byChapter(preview.scenes).map((g) => (
@@ -310,14 +312,24 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
           </div>
         </form>
         {s.error && <p className="rounded-xl bg-danger-bg px-3 py-2 text-[13.5px] text-danger-text">{s.error}</p>}
-        {undoable && s.record && (
+        {offer && (
           <div className={cn('space-y-2 rounded-2xl border p-3', interrupted ? 'border-warn/40 bg-warn/10' : 'border-border bg-panel-2')}>
             <p className="text-[14px]">
-              {interrupted ? 'The last replace was interrupted when the app closed. Nothing more is replaced by itself.' : 'The last replace can still be undone.'}{' '}
+              {interrupted
+                ? 'The last replace or undo was interrupted when the app closed. Nothing more is changed by itself.'
+                : offer.gone.length
+                  ? 'The replace before the last one can still be undone.'
+                  : 'The last replace can still be undone.'}{' '}
               <span className="text-muted">
-                “{s.record.query}” with {s.record.replacement ? `“${s.record.replacement}”` : 'nothing'}, {count(s.record.entries.filter((e) => e.state !== 'undone' && e.state !== 'kept').length, 'scene')}.
+                {replaceName(offer.record)}, {count(offer.record.entries.filter((e) => e.state !== 'undone' && e.state !== 'kept').length, 'scene')}.
               </span>
             </p>
+            {offer.gone.map((g, i) => (
+              <p key={i} className="text-[13px] text-muted">
+                The later replace of {replaceName(g)} can’t be undone now: {g.scenes.join(', ')} {g.scenes.length === 1 ? 'is' : 'are'} gone from the computer. Nothing is written to a deleted scene. If it is restored
+                there, Undo puts back the later replace first; the computer’s history may have its old text too.
+              </p>
+            ))}
             <Button size="sm" onClick={() => void s.undo()}>
               <Undo2 size={15} /> Undo the replace
             </Button>

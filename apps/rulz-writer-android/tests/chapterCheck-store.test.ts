@@ -499,6 +499,33 @@ function openOtherProject(): void {
   useProject.setState({ state: { folder: 'G', project: { title: 'Other' }, dismissed: {}, outline: { format: 1, chapters: [] } } as never })
 }
 
+describe('timing fixes', () => {
+  it('the poll deadline survives wake-ups from unrelated job updates', async () => {
+    await useChapterCheck.getState().start('c1')
+    await until(() => server.jobs.has('j1'))
+    const j = server.jobs.get('j1')!
+    server.jobs.set('j1', { ...j, status: 'done', result: { kind: 'check', sceneId: 's1', findings: [] } })
+    let n = 0
+    const noise = setInterval(() => useJobs.setState((s) => ({ receivedAt: { ...s.receivedAt, noise: n++ } })), 3)
+    try {
+      await until(() => run().index === 1, 'the refresh despite the noise')
+    } finally {
+      clearInterval(noise)
+    }
+  })
+
+  it('a summary whose notification fails after the app came back is toasted at once', async () => {
+    setChapterSummarySink(async () => {
+      h.resumeListeners.forEach((fn) => fn())
+      return 'failed'
+    })
+    server.files = { 'manuscript/a.md': '', 'manuscript/b.md': '', 'manuscript/c.md': '' }
+    await useChapterCheck.getState().start('c1')
+    await until(() => run().status === 'finished')
+    await until(() => vi.mocked(toast.success).mock.calls.length === 1)
+  })
+})
+
 describe('fix round', () => {
   it('A: a result that arrives while another project is open is kept until its own project is open, and no findings are wiped', async () => {
     await useChapterCheck.getState().start('c1')

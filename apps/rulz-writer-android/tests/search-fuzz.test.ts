@@ -15,11 +15,14 @@ import type { NovelProjectState, NovelSaveRequest } from '../src/shared/novel'
 // - No write of a run makes a file that is not there (the desktop may delete a scene at any time, and restore it).
 // - No write ever drops a marker that was on the computer (typed on the phone, or written on the desktop).
 // A replace that changed nothing (every scene skipped) leaves the undo of the replace before it as it was.
+// The undo of the replace before is never out of reach: after a restart it is not hidden behind a record with nothing
+// left to undo, and at the end Undo, tapped again and again, tries every scene it can put back unless a later replace
+// still has that scene, or one that is not deleted, to undo.
 // After each run that ends (not killed): every scene reported written was written by it, and none reported skipped or
 // not undone was. When everything has settled, a last Undo runs and is checked the same way, and a record left
 // running by a killed app shows as interrupted after the restart.
 //
-// FUZZ_COUNT (runs, default 40), FUZZ_SEED (one seed), FUZZ_STEPS (default 200), FUZZ_LOG (lines shown, default 80),
+// FUZZ_COUNT (runs, default 40), FUZZ_FROM (the first seed, default 1), FUZZ_SEED (one seed), FUZZ_STEPS (default 200, stacked ones twice that), FUZZ_LOG (lines shown, default 80),
 // FUZZ_STATS (a file to write what the runs reported to).
 
 interface FakeFile {
@@ -197,10 +200,16 @@ class Sim {
    * them: an empty file must not be taken for a missing one, nor the other way round.
    */
   emptying: boolean
+  /**
+   * Another fourth has few edits and, while a replace or an undo runs, more lost answers, deletions and restarts: a
+   * replace on top of one that can still be undone (it starts with one) then often ends unsure, killed, or with only deleted scenes.
+   */
+  stacked: boolean
 
   constructor(seed: number) {
     this.rnd = mulberry32(seed)
     this.emptying = seed % 4 === 0
+    this.stacked = seed % 4 === 1
     const text = (t: string): string => (this.emptying ? 'cat' : t)
     for (const pc of PCS) this.computers[pc] = new Map(SCENES.map((s) => [P(s.file), { text: text(s.text), hash: hashOf(text(s.text)) }]))
   }
@@ -356,6 +365,12 @@ class Sim {
     op.resolve(ok)
     return true
   }
+  /** The Preferences write under way says that a scene has nothing left to undo: a kill right after it matters. */
+  settling(): boolean {
+    const op = this.prefOps[0]
+    const open = (raw: string | undefined): number => (raw?.match(/"state":"(sending|written|unknown)"/g) ?? []).length
+    return op?.key === 'searchReplace' && open(op.raw) < open(this.prefs.searchReplace)
+  }
   disconnect(dead = false): void {
     for (const r of [...this.requests]) {
       if (!r.processed && this.chance(0.5)) this.run(r)
@@ -409,6 +424,8 @@ class Sim {
 const reasons = new Map<string, number>()
 /** Runs that wrote and then had their computer switched away (checked against the record instead of the outcomes). */
 let hidden = 0
+/** Undo runs started while the replace before could be undone too. */
+let stackedUndos = 0
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
 const ticks = async (n = 3): Promise<void> => {
   for (let i = 0; i < n; i++) await tick()
@@ -470,6 +487,7 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
     } else {
       const rec = s.record
       if (!rec || !m.search.canUndoReplace(rec)) return
+      if (rec.previous) stackedUndos++
       run = { id: ++runSeq, kind, proc: sim.proc, computerId: rec.computerId, ticked: new Map(), query: '', matchCase: false, wholeWord: false, replacement: '', written: new Set(), status: 'running' }
     }
     sim.runs.push(run)
@@ -482,6 +500,9 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
       return r && m.search.canUndoReplace(r) ? `${r.id}: ${r.entries.map((e) => `${e.path} ${e.state}`).join(', ')}` : 'nothing'
     }
     const undoBefore = canUndo()
+    const shown = store.getState().record
+    /** The replace an undo is of, and whether its record is the only one. */
+    const undoOf = kind === 'undo' ? { id: m.search.undoOffer(shown)!.record.id, alone: !shown!.previous } : null
     const done = kind === 'replace' ? store.getState().replace() : store.getState().undo()
     void done.then(() => {
       if (run.status !== 'running') return
@@ -494,8 +515,14 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
       if (!o || o.kind !== kind) {
         if (!run.written.size) return
         if (sim.linked === run.computerId) return sim.problem(`${kind} run ${run.id} was refused but wrote ${[...run.written].join(' ')}`)
-        const all = JSON.parse(sim.prefs.searchReplace ?? '{}') as Record<string, { entries: { path: string; state: string }[] }>
-        const entries = all[`${run.computerId}\n${FOLDER}`]?.entries ?? []
+        type Kept = { id: string; entries: { path: string; state: string }[]; previous?: Kept }
+        const top = (JSON.parse(sim.prefs.searchReplace ?? '{}') as Record<string, Kept>)[`${run.computerId}\n${FOLDER}`]
+        // A replace's record is the last one. An undo can be of a replace before it: its scenes are in that record,
+        // which is gone only when another one was kept beside it and nothing was left to undo in it.
+        let mine: Kept | undefined = top
+        if (undoOf) while (mine && mine.id !== undoOf.id) mine = mine.previous
+        if (undoOf && !mine && top && !undoOf.alone) return void hidden++
+        const entries = mine?.entries ?? []
         for (const path of run.written) {
           const e = entries.find((x) => x.path === path)
           if (!e || (kind === 'replace' && (e.state === 'undone' || e.state === 'kept'))) sim.problem(`${kind} run ${run.id} wrote ${path} before the switch, but its record says ${e ? e.state : 'nothing'}`)
@@ -525,33 +552,37 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
     const idle = !s.run
     // An emptied scene is the one a missing file can be taken for: its answers get lost and it gets deleted more.
     const empty = sim.replaceWrites.some((w) => w.after === '' && sim.computers[w.pc].get(w.path)?.text === '')
+    // A run while a replace before it can still be undone.
+    const again = sim.stacked && !!s.run && !!s.record && (s.run.kind === 'replace' ? m.search.canUndoReplace(s.record) : !!s.record.previous)
+    // Its first save is out: lost or killed now, that replace does not know whether it changed anything.
+    const unsure = again && s.run?.kind === 'replace' && sim.requests.some((r) => r.channel === 'novel:saveFile' && r.tag && !r.orphan)
     return [
-      ['type', sim.emptying ? 1 : 6],
+      ['type', sim.emptying ? 1 : sim.stacked ? 0.5 : 6],
       ['navigate', 4],
       ['use-disk', 1],
       ['restore-draft', 1],
       ['discard-draft', 0.5],
-      ['desktop-edit', sim.emptying ? 0.5 : 3],
-      ['desktop-delete', empty ? 6 : 1],
+      ['desktop-edit', sim.emptying || sim.stacked ? 0.5 : 3],
+      ['desktop-delete', empty ? 6 : again ? 4 : 1],
       ['desktop-restore', sim.trash.length ? 1 : 0],
       ['journal', 1.5],
       ['search', 1],
       ['preview', idle && !s.previewing ? (s.preview ? 1 : 6) : 0],
       ['untick', s.preview && idle ? 1.5 : 0],
-      ['replace', s.preview && idle ? 14 : 0],
-      ['undo', idle && m.search.canUndoReplace(s.record) ? 4 : 0],
+      ['replace', s.preview && idle ? (s.record?.previous ? 3 : 14) : 0],
+      ['undo', idle && m.search.canUndoReplace(s.record) ? (s.record?.previous ? (sim.connected ? 16 : 1) : 4) : 0],
       ['stop', s.run ? 0.8 : 0],
       ['process', 24],
       ['answer', 22],
-      ['lose-answer', empty ? 10 : 2],
-      ['timeout', 0.6],
+      ['lose-answer', empty || again ? 10 : 2],
+      ['timeout', unsure ? 8 : 0.6],
       ['pref', 16],
       ['pref-fail', 0.4],
       ['time', 5],
       ['disconnect', s.run ? 0.4 : 1],
       ['connect', sim.connected ? 0 : 6],
       ['switch', s.run ? 0.15 : 0.4],
-      ['kill', s.run ? 0.3 : 0.6]
+      ['kill', unsure ? 12 : again ? (s.run?.kind === 'undo' && sim.settling() ? 25 : 0.3) : s.run ? 0.3 : 0.6]
     ]
   }
   const choose = (): string => {
@@ -567,7 +598,28 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
     return `seed ${seed}: ${why}\n${sim.log.join('\n')}`
   }
 
-  for (sim.step = 0; sim.step < steps; sim.step++) {
+  /** Every request and write is answered, the editor's timers run, until nothing happens any more. */
+  const drain = async (): Promise<void> => {
+    for (let idle = 0, n = 0; idle < 6 && n < 4000; n++) {
+      if (sim.prefOne() || sim.processOne() || sim.answerOne()) idle = 0
+      else {
+        idle++
+        vi.advanceTimersByTime(6000)
+      }
+      await ticks(2)
+    }
+  }
+  if (sim.stacked) {
+    // Starts with a finished replace, so every later one is on top of it.
+    const st = m.search.useSearch.getState()
+    st.setQuery('cat')
+    st.setReplacement('dog')
+    void st.buildPreview()
+    await drain()
+    start('replace')
+    await drain()
+  }
+  for (sim.step = 0; sim.step < (sim.stacked ? steps * 2 : steps); sim.step++) {
     const op = choose()
     const scene = m.editor.useScene
     switch (op) {
@@ -720,6 +772,8 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
         sim.note('kill')
         m = await boot(sim)
         await m.search.useSearch.getState().loadRecord()
+        const back = m.search.useSearch.getState().record
+        if (back?.previous && !m.search.canUndoReplace(back)) sim.problem('after the restart the undo of the replace before is hidden behind a record with nothing to undo')
         // A record left running or undoing by the dead app shows as interrupted.
         const heads = sim.prefs.searchReplace ? (JSON.parse(sim.prefs.searchReplace) as Record<string, { status: string }>) : {}
         const head = heads[`${sim.linked}\n${FOLDER}`]
@@ -732,16 +786,6 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
   }
 
   // ---- settle: connected, every request and write answered, the editor's timers run, every run ended -------------
-  const drain = async (): Promise<void> => {
-    for (let idle = 0, n = 0; idle < 6 && n < 4000; n++) {
-      if (sim.prefOne() || sim.processOne() || sim.answerOne()) idle = 0
-      else {
-        idle++
-        vi.advanceTimersByTime(6000)
-      }
-      await ticks(2)
-    }
-  }
   connect()
   await drain()
   if (m.search.useSearch.getState().run) return fail('a run never ended after everything settled')
@@ -753,6 +797,22 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
     final = sim.runs[sim.runs.length - 1]
     await drain()
     if (m.search.useSearch.getState().run) return fail('the last undo never ended')
+  }
+  // Undo again and again: whatever can be put back is tried, also of a replace before the last one.
+  const tried = new Set<string>()
+  const left = (r: { entries: { path: string; state: string; hashAfter?: string }[] }) => r.entries.filter((e) => e.state === 'sending' || e.state === 'written' || e.state === 'unknown')
+  for (let i = 0; i < 5 && m.search.canUndoReplace(m.search.useSearch.getState().record); i++) {
+    start('undo')
+    await drain()
+    for (const o of m.search.useSearch.getState().outcomes?.list ?? []) tried.add(o.ref.path)
+  }
+  const files = sim.computers[sim.linked]
+  const later = new Set<string>()
+  for (let r = m.search.useSearch.getState().record; r; r = r.previous ?? null) {
+    for (const e of left(r)) if (r !== m.search.useSearch.getState().record && !later.has(e.path) && e.hashAfter && files.get(e.path)?.hash === e.hashAfter && !tried.has(e.path)) sim.problem(`${e.path} can be put back by the undo of the replace before, but Undo never got to it`)
+    // A later replace that still has a scene that exists (busy, a draft, a journal) is rightly first.
+    if (left(r).some((e) => files.has(e.path))) break
+    for (const e of left(r)) later.add(e.path)
   }
   if (sim.problems.length) return fail(sim.problems[0])
   for (const r of sim.runs) if (r.status === 'running') return fail(`${r.kind} run ${r.id} never ended`)
@@ -777,6 +837,7 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
 // ---- the test -----------------------------------------------------------------------------------------------------
 
 const COUNT = Number(process.env.FUZZ_COUNT ?? 40)
+const FROM = Number(process.env.FUZZ_FROM ?? 1)
 const ONE = process.env.FUZZ_SEED ? Number(process.env.FUZZ_SEED) : null
 const STEPS = Number(process.env.FUZZ_STEPS ?? 200)
 
@@ -785,7 +846,7 @@ describe('replace and undo under a random sequence of events', () => {
   afterEach(() => vi.useRealTimers())
 
   it('writes only what a correct history allows, and reports what it did', { timeout: 600_000 }, async () => {
-    const seeds = ONE !== null ? [ONE] : Array.from({ length: COUNT }, (_, i) => i + 1)
+    const seeds = ONE !== null ? [ONE] : Array.from({ length: COUNT }, (_, i) => FROM + i)
     const failures: string[] = []
     let replaced = 0
     let undone = 0
@@ -803,7 +864,7 @@ describe('replace and undo under a random sequence of events', () => {
     // FUZZ_STATS=<file>: what the runs reported, and how many writes they reached.
     if (process.env.FUZZ_STATS) {
       const lines = [...reasons].sort((x, y) => y[1] - x[1]).map(([k, v]) => `${v} ${k}`)
-      lines.push(`replace writes ${replaced}, undo writes ${undone}, scenes emptied ${emptied}, emptied scenes deleted ${deletedEmpty}, runs left behind by a switch ${hidden}, sequences ${seeds.length}`)
+      lines.push(`replace writes ${replaced}, undo writes ${undone}, scenes emptied ${emptied}, emptied scenes deleted ${deletedEmpty}, undos over an earlier replace ${stackedUndos}, runs left behind by a switch ${hidden}, sequences ${seeds.length}`)
       ;(await import('node:fs')).writeFileSync(process.env.FUZZ_STATS, lines.join('\n'))
     }
     if (failures.length) {

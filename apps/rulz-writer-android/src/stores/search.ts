@@ -36,7 +36,9 @@ import { useUi } from './ui'
 // - A file that is not there reads as an empty text with no hash. That is never taken for a scene the replace
 //   emptied: neither a replace nor Undo makes a deleted file again. Undo stays possible for when it is restored.
 // - A new replace takes the place of the last one's undo record only once it changed a scene; until then it carries
-//   that record along (`previous`), and a run that changed nothing leaves it as it was.
+//   that record along (`previous`), and a run that changed nothing leaves it as it was. A record with nothing left to
+//   undo gives way to the one before it in the same write (and at the start, see loadHeads). When only deleted scenes
+//   are left in it, Undo is of the one before (undoOffer), and the later one waits for its scenes to be restored.
 // - A run killed half way (the app closed) leaves its record marked as running: the next start shows it as
 //   interrupted and offers Undo. A replace is never resumed by itself.
 
@@ -66,6 +68,7 @@ export const MESSAGES = {
   notChanged: 'The replace had not changed it.',
   alreadyUndone: 'It already held the text from before the replace.',
   lostText: 'The phone no longer has its text from before the replace.',
+  undoChanged: 'The computer did not confirm that it was put back, and it has changed since, so it was left as it is.',
   undoUnconfirmed: 'The computer did not confirm that it was put back. Try Undo again.',
   replaceLeft: 'The replace stopped because another project or computer was opened. Open its project on its computer again to see it or undo it here.',
   undoLeft: 'The undo stopped because another project or computer was opened. Open its project on its computer again to undo the rest here.'
@@ -135,6 +138,8 @@ export interface EntryHead extends SceneRef {
   hashBefore: string
   hashAfter?: string
   state: 'sending' | 'written' | 'unknown' | 'undone' | 'kept'
+  /** Its file was not on the computer when last looked for (undo looks again before it passes this entry by). */
+  gone?: boolean
 }
 
 export interface EntryTexts {
@@ -203,19 +208,50 @@ export interface SearchStore {
   goTo: (ref: SceneRef, from: number) => Promise<string | null>
 }
 
-/** The record was left running or undoing by an app that was closed (nothing of it is under way here). */
-export function isInterrupted(s: Pick<SearchStore, 'record' | 'run'>): boolean {
-  return !!s.record && !s.run && (s.record.status === 'running' || s.record.status === 'undoing')
-}
+/** The scenes of a record that Undo can still put back (or has to check). */
+const leftToUndo = (rec: ReplaceRecord): EntryHead[] => rec.entries.filter((e) => e.state === 'sending' || e.state === 'written' || e.state === 'unknown')
 
 /** Undo has something to put back (or to check). */
 export function canUndoReplace(rec: ReplaceRecord | null): boolean {
-  return !!rec && rec.entries.some((e) => e.state === 'sending' || e.state === 'written' || e.state === 'unknown')
+  return !!rec && leftToUndo(rec).length > 0
+}
+
+export interface UndoOffer {
+  /** The replace Undo is of now. */
+  record: ReplaceRecord
+  /** Later replaces that can't be undone now, because the scenes left in them are gone from the computer. */
+  gone: { query: string; replacement: string; scenes: string[] }[]
+}
+
+/**
+ * Which replace Undo is of: the last one, or, when every scene left in it is gone from the computer, the one before
+ * it that has a scene to put back. A scene that a later replace still waits for does not count: the text it would
+ * come back with is the later one's. Null when there is nothing to undo.
+ */
+export function undoOffer(rec: ReplaceRecord | null): UndoOffer | null {
+  if (!rec || !canUndoReplace(rec)) return null
+  const waiting = new Set<string>()
+  const gone: UndoOffer['gone'] = []
+  for (let r: ReplaceRecord | undefined = rec; r; r = r.previous) {
+    const left = leftToUndo(r)
+    if (left.some((e) => !e.gone && !waiting.has(e.path))) return { record: r, gone }
+    for (const e of left) waiting.add(e.path)
+    gone.push({ query: r.query, replacement: r.replacement, scenes: left.map((e) => e.sceneTitle) })
+  }
+  return { record: rec, gone: [] }
+}
+
+/** The record was left running or undoing by an app that was closed (nothing of it is under way here). */
+export function isInterrupted(s: Pick<SearchStore, 'record' | 'run'>): boolean {
+  if (!s.record || s.run) return false
+  const last = undoOffer(s.record)?.record ?? s.record
+  for (let r: ReplaceRecord | undefined = s.record; r; r = r === last ? undefined : r.previous) if (r.status !== 'done') return true
+  return false
 }
 
 /** Undo has something to put back of the very run the outcomes are of (not of the replace before it). */
 export function canUndoOutcomes(s: Pick<SearchStore, 'record' | 'outcomes'>): boolean {
-  return !!s.outcomes && s.outcomes.recordId !== null && s.record?.id === s.outcomes.recordId && canUndoReplace(s.record)
+  return !!s.outcomes && s.outcomes.recordId !== null && undoOffer(s.record)?.record.id === s.outcomes.recordId
 }
 
 export function sceneRefs(outline: NovelOutline): SceneRef[] {
@@ -314,10 +350,49 @@ let writing: Promise<unknown> = Promise.resolve()
 function loadHeads(): Promise<Record<string, ReplaceRecord>> {
   if (heads) return Promise.resolve(heads)
   headsLoading ??= loadPref<Record<string, ReplaceRecord>>(HEADS_KEY, {}).then((h) => {
-    heads ??= h && typeof h === 'object' ? h : {}
+    if (heads) return heads
+    heads = h && typeof h === 'object' ? h : {}
+    // A record stranded behind one with nothing left to undo (a kill between two writes of an older version).
+    let moved = false
+    for (const [key, rec] of Object.entries(heads)) {
+      heads[key] = prune(rec)
+      if (heads[key] !== rec) moved = true
+    }
+    if (moved) void writeHeads()
     return heads
   })
   return headsLoading
+}
+
+/** Kept texts that no head names any more: cleared after the next write of the heads that is kept. */
+let stale: string[] = []
+const textKeys = (rec: ReplaceRecord): string[] => [...rec.entries.map((e) => textsKey(rec.id, e.n)), ...(rec.previous ? textKeys(rec.previous) : [])]
+
+/** Takes replaces with nothing left to undo out of a project's chain, and gives its first one (kept if it is alone). */
+function prune(rec: ReplaceRecord): ReplaceRecord {
+  if (rec.previous) {
+    const before = prune(rec.previous)
+    if (canUndoReplace(before)) rec.previous = before
+    else {
+      stale.push(...textKeys(before))
+      delete rec.previous
+    }
+  }
+  if (!rec.previous || canUndoReplace(rec)) return rec
+  const before = rec.previous
+  delete rec.previous
+  stale.push(...textKeys(rec))
+  return before
+}
+
+/** Writes the heads; only once they are kept are the texts cleared that they no longer name (a kill keeps both). */
+async function writeHeads(): Promise<boolean> {
+  const keys = stale
+  stale = []
+  const ok = await queueWrite(HEADS_KEY, heads)
+  if (ok) for (const key of keys) void queueWrite(key, null)
+  else stale.push(...keys)
+  return ok
 }
 
 /** Queues a Preferences write; resolves false when it was not kept (only an explicit false is a failure). */
@@ -330,6 +405,8 @@ function queueWrite(key: string, value: unknown): Promise<boolean> {
   return run
 }
 
+const copy = (rec: ReplaceRecord): ReplaceRecord => ({ ...rec, entries: rec.entries.map((e) => ({ ...e })), ...(rec.previous ? { previous: copy(rec.previous) } : {}) })
+
 export const useSearch = create<SearchStore>((set, get) => {
   let searchSeq = 0
   let previewSeq = 0
@@ -341,15 +418,24 @@ export const useSearch = create<SearchStore>((set, get) => {
     const id = currentComputer()?.id
     // Only the record of the open project on this computer is shown.
     if (rec && (!s || s.folder !== rec.folder || id !== rec.computerId)) return
-    set({ record: rec ? { ...rec, entries: rec.entries.map((e) => ({ ...e })) } : null })
+    set({ record: rec ? copy(rec) : null })
   }
-  /** Writes the heads, and shows the record the project has now. */
-  const commit = (rec: ReplaceRecord): Promise<boolean> => {
+  /** Shows the record the project of `rec` has now (when that project is open). */
+  const show = (rec: ReplaceRecord): void => {
     const s = useProject.getState().state
     if (s?.folder === rec.folder && currentComputer()?.id === rec.computerId) publish(heads![recordKey(rec.computerId, rec.folder)] ?? null)
-    return queueWrite(HEADS_KEY, heads)
   }
-  /** Makes `rec` the project's record; the one before it is carried along (see keepOnly and dropIfEmpty). */
+  /**
+   * Writes the heads, and shows the record the project has now. A record whose last scene has just been settled gives
+   * way to the one before it in this same write.
+   */
+  const commit = (rec: ReplaceRecord): Promise<boolean> => {
+    const key = recordKey(rec.computerId, rec.folder)
+    if (heads![key]) heads![key] = prune(heads![key])
+    show(rec)
+    return writeHeads()
+  }
+  /** Makes `rec` the project's record; the one before it is carried along (see markWritten and dropIfEmpty). */
   const attach = (rec: ReplaceRecord): void => {
     const key = recordKey(rec.computerId, rec.folder)
     if (heads![key] === rec) return
@@ -364,11 +450,6 @@ export const useSearch = create<SearchStore>((set, get) => {
     else delete heads![key]
     delete rec.previous
   }
-  /** Clears kept texts, once the heads that no longer name them are written (a kill between keeps both). */
-  const forget = async (committed: Promise<boolean>, keys: string[]): Promise<void> => {
-    if (await committed) for (const key of keys) void queueWrite(key, null)
-  }
-  const textKeys = (rec: ReplaceRecord): string[] => [...rec.entries.map((e) => textsKey(rec.id, e.n)), ...(rec.previous ? textKeys(rec.previous) : [])]
   const patchEntry = (rec: ReplaceRecord, head: EntryHead, patch: Partial<EntryHead>): void => {
     Object.assign(head, patch)
     void commit(rec)
@@ -376,9 +457,9 @@ export const useSearch = create<SearchStore>((set, get) => {
   /** The replace changed this scene: from now on Undo is of this replace, and the one before it is forgotten. */
   const markWritten = (rec: ReplaceRecord, head: EntryHead, hashAfter: string): void => {
     Object.assign(head, { state: 'written', hashAfter })
-    const old = rec.previous ? textKeys(rec.previous) : []
+    if (rec.previous) stale.push(...textKeys(rec.previous))
     delete rec.previous
-    void forget(commit(rec), old)
+    void commit(rec)
   }
   /** Keeps a scene's texts, then its head (state sending). True only when both writes were kept. */
   const addEntry = async (rec: ReplaceRecord, head: EntryHead, texts: EntryTexts): Promise<boolean> => {
@@ -392,7 +473,8 @@ export const useSearch = create<SearchStore>((set, get) => {
   const removeEntry = (rec: ReplaceRecord, head: EntryHead): void => {
     rec.entries = rec.entries.filter((e) => e !== head)
     dropIfEmpty(rec)
-    void forget(commit(rec), [textsKey(rec.id, head.n)])
+    stale.push(textsKey(rec.id, head.n))
+    void commit(rec)
   }
 
   const skipped = (ref: SceneRef, reason: string): Outcome => ({ ref: refOf(ref), status: 'skipped', reason })
@@ -404,7 +486,7 @@ export const useSearch = create<SearchStore>((set, get) => {
    * file reads as an empty text, which a replace that empties the scene would leave too). The entry stays.
    */
   const lost = (rec: ReplaceRecord, head: EntryHead, ref: SceneRef, halt: string | undefined): Turn => {
-    patchEntry(rec, head, { state: 'unknown' })
+    patchEntry(rec, head, { state: 'unknown', gone: true })
     return { outcome: { ref: refOf(ref), status: 'unconfirmed', reason: MESSAGES.missing }, halt }
   }
 
@@ -605,8 +687,9 @@ export const useSearch = create<SearchStore>((set, get) => {
       return { outcome: undone(head), halt: stop() }
     }
     if (computerText(file.text) === texts.textAfter) return { outcome: unconfirmedUndo(head), halt: stop() }
+    // Another text: whether the undo came before that edit can't be told, and nothing more can be put back here.
     patchEntry(rec, head, { state: 'kept' })
-    return { outcome: notUndone(head, MESSAGES.changedSince), halt: stop() }
+    return { outcome: { ...unconfirmedUndo(head), reason: MESSAGES.undoChanged }, halt: stop() }
   }
 
   /**
@@ -746,6 +829,37 @@ export const useSearch = create<SearchStore>((set, get) => {
     if (result.reason === 'error') return settleUndo(lease, rec, head, texts)
     const reason = result.reason === 'journal' ? MESSAGES.journal : result.reason === 'readOnly' ? MESSAGES.readOnly : MESSAGES.blocked
     return { outcome: notUndone(head, reason), halt: stop }
+  }
+
+  /** Whether the computer has the file; null when that could not be found out. */
+  const onComputer = async (lease: Lease, path: string): Promise<boolean | null> => {
+    if (!live(lease)) return null
+    try {
+      return (await link.invoke('novel:readFile', lease.folder, path)).hash !== ''
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Everything left to undo was gone when last looked for: looks again for the scenes of the replaces before the last
+   * one (an undo of the last one only looks for its own). The first replace with a restored scene is then offered.
+   */
+  const lookBefore = async (lease: Lease, top: ReplaceRecord | undefined, stopped: () => boolean): Promise<void> => {
+    if (!top || leftToUndo(undoOffer(top)?.record ?? top).some((e) => !e.gone)) return
+    const waiting = new Set(leftToUndo(top).map((e) => e.path))
+    for (let r = top.previous; r; r = r.previous) {
+      let back = false
+      for (const head of leftToUndo(r)) {
+        if (waiting.has(head.path)) continue
+        waiting.add(head.path)
+        if (stopped() || !live(lease)) return
+        if ((await onComputer(lease, head.path)) !== true) continue
+        delete head.gone
+        back = true
+      }
+      if (back) return
+    }
   }
 
   const undoOne = async (lease: Lease, rec: ReplaceRecord, head: EntryHead, texts: EntryTexts): Promise<{ outcome: Outcome; halt?: string }> => {
@@ -1008,28 +1122,59 @@ export const useSearch = create<SearchStore>((set, get) => {
       const shown = get().record
       const why = cannotStart()
       if (!shown || why) return void (why && set({ error: why }))
-      if (!canUndoReplace(shown)) return
+      const offer = undoOffer(shown)
+      if (!offer) return
       const lease = leaseNow(shown.folder)
       if (!lease || lease.computerId !== shown.computerId) return set({ error: 'Your computer isn’t connected, so nothing can be undone now.' })
       const me = { kind: 'undo' as const, stop: false }
       active = me
       const all = await loadHeads().catch(() => ({}) as Record<string, ReplaceRecord>)
-      const rec = all[recordKey(shown.computerId, shown.folder)]
+      const top = all[recordKey(shown.computerId, shown.folder)]
+      const rec = undoOffer(top ?? null)?.record
       const list: Outcome[] = []
       let note: string | null = null
-      if (!rec || rec.id !== shown.id) {
+      if (!rec || rec.id !== offer.record.id) {
         if (active === me) active = null
         return
       }
-      const todo = rec.entries.filter((e) => e.state === 'sending' || e.state === 'written' || e.state === 'unknown')
+      let recordId = rec.id
+      const todo = leftToUndo(rec)
       set({ run: { kind: 'undo', done: 0, total: todo.length, current: null, stopping: false }, outcomes: null, error: '' })
       const before = rec.status
       try {
         rec.status = 'undoing'
         if (!(await commit(rec))) {
           rec.status = before
-          publish(rec)
+          show(rec)
           note = 'The phone could not update its undo record, so nothing was undone.'
+          return
+        }
+        // Later replaces are passed by only while their scenes are gone: one that was restored is undone first, on the
+        // text it came back with.
+        const waiting = new Set<string>()
+        const back: string[] = []
+        for (let r: ReplaceRecord | undefined = top; r && r !== rec && !note; r = r.previous) {
+          for (const head of leftToUndo(r)) {
+            waiting.add(head.path)
+            let found = false
+            try {
+              found = live(lease) && (await link.invoke('novel:readFile', lease.folder, head.path)).hash !== ''
+            } catch (e) {
+              note = `Nothing was undone: ${head.sceneTitle} couldn’t be looked for (${errorMessage(e)}).`
+            }
+            if (!live(lease)) note = MESSAGES.connection
+            if (note) break
+            if (!found) continue
+            delete head.gone
+            if (!back.length) recordId = r.id
+            back.push(`“${head.sceneTitle}”`)
+          }
+          if (back.length) break
+        }
+        if (!note && back.length) note = `${back.join(', ')} ${back.length === 1 ? 'is' : 'are'} on the computer again, so the later replace is undone first. Nothing was undone yet: undo again.`
+        if (note) {
+          rec.status = before
+          await commit(rec)
           return
         }
         for (let i = 0; i < todo.length; i++) {
@@ -1045,6 +1190,11 @@ export const useSearch = create<SearchStore>((set, get) => {
             break
           }
           set((st) => ({ run: st.run && { ...st.run, done: i, current: head.sceneTitle } }))
+          if (waiting.has(head.path)) {
+            // Its text would be the later replace's: left for after that one.
+            list.push(notUndone(head, MESSAGES.missing))
+            continue
+          }
           const texts = await loadPref<EntryTexts | null>(textsKey(rec.id, head.n), null)
           if (!texts || typeof texts.textBefore !== 'string' || typeof texts.textAfter !== 'string') {
             patchEntry(rec, head, { state: 'kept' })
@@ -1052,27 +1202,23 @@ export const useSearch = create<SearchStore>((set, get) => {
             continue
           }
           const r = await undoOne(lease, rec, head, texts)
+          // A draft or the editor can hold back a scene whose file is gone: that it is gone counts (see undoOffer).
+          if (r.outcome.status === 'notUndone' && !r.halt && leftToUndo(rec).includes(head) && (await onComputer(lease, head.path)) === false) r.outcome = notUndone(head, MESSAGES.missing)
           list.push(r.outcome)
+          if (r.outcome.reason === MESSAGES.missing) patchEntry(rec, head, { gone: true })
           if (r.halt) {
             note = r.halt
             for (const rest of todo.slice(i + 1)) list.push(notUndone(rest, MESSAGES.connection))
             break
           }
         }
+        if (!note) await lookBefore(lease, all[recordKey(rec.computerId, rec.folder)], () => me.stop)
         rec.status = 'done'
-        const previous = rec.previous
-        if (previous && !canUndoReplace(rec)) {
-          // Nothing is left of this replace, and the one before it was never replaced: that one can be undone again.
-          delete rec.previous
-          all[recordKey(rec.computerId, rec.folder)] = previous
-          const kept = commit(previous)
-          void forget(kept, textKeys(rec))
-          await kept
-        } else await commit(rec)
+        await commit(rec)
       } finally {
         if (active === me) active = null
         const here = sameProject(lease)
-        set({ run: null, outcomes: here ? { kind: 'undo', list, note, recordId: rec.id } : null, result: null, ...(here ? {} : { error: MESSAGES.undoLeft }) })
+        set({ run: null, outcomes: here ? { kind: 'undo', list, note, recordId } : null, result: null, ...(here ? {} : { error: MESSAGES.undoLeft }) })
       }
     },
 

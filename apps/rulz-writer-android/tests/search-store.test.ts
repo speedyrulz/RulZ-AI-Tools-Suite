@@ -728,6 +728,24 @@ describe('undo and interrupted runs', () => {
     expect(disk('a.md')).toBe('The cat sat.\n')
   })
 
+  it('an undo that got no answer, in a scene edited on the desktop right after, could not be confirmed', async () => {
+    const m = await boot()
+    await replaceAll(m, 'cat', 'dog')
+    await m.search.useSearch.getState().replace()
+    const t = 'A cat and a CAT. Desktop.\n'
+    h.s.after['novel:saveFile'] = (args) => {
+      if ((args[0] as NovelSaveRequest).path !== P('c.md')) return undefined
+      expect(disk('c.md')).toBe('A cat and a CAT.\n')
+      h.s.computers.pc1.set(P('c.md'), { text: t, hash: hashOf(t) })
+      throw new Error('Your computer took too long to answer.')
+    }
+    await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBe(t)
+    expect(outcome(m, 'c.md')).toMatchObject({ status: 'unconfirmed', reason: m.search.MESSAGES.undoChanged })
+    // Nothing is left to try in it.
+    expect(m.search.canUndoReplace(m.search.useSearch.getState().record)).toBe(false)
+  })
+
   it('an undo of a scene that was put back before, and is open now, counts as undone (not as changed since)', async () => {
     const m = await boot()
     await replaceAll(m, 'cat', 'dog')
@@ -981,5 +999,260 @@ describe('the undo of the replace before', () => {
     expect(m.search.canUndoOutcomes(st)).toBe(true)
     expect(h.s.prefs.searchReplace).not.toContain(first)
     expect(Object.keys(h.s.prefs).filter((k) => k.startsWith(`searchReplace.${first}.`) && h.s.prefs[k] !== 'null')).toEqual([])
+  })
+})
+
+describe('a replace on top of one that can still be undone', () => {
+  const DOGS = { 'a.md': 'The dog sat.\n', 'b.md': 'No match here.\n', 'c.md': 'A dog and a dog.\n', 'd.md': 'dogs, dog.\n' }
+  type Heads = Record<string, { id: string; previous?: { id: string }; entries: { state: string }[] }>
+  const top = () => (JSON.parse(h.s.prefs.searchReplace) as Heads)[`pc1\n${FOLDER}`]
+
+  /** cat -> dog in three scenes, then dog -> fox whose first save is never answered and the app is closed. */
+  const killedSecond = async (): Promise<{ m: Mods; first: string }> => {
+    let m = await boot()
+    await replaceAll(m, 'cat', 'dog')
+    await m.search.useSearch.getState().replace()
+    const first = m.search.useSearch.getState().record!.id
+    await replaceAll(m, 'dog', 'fox')
+    h.s.before['novel:saveFile'] = () => new Promise(() => undefined)
+    void m.search.useSearch.getState().replace()
+    await settle()
+    h.s.before = {}
+    m = await boot()
+    await m.search.useSearch.getState().loadRecord()
+    expect(top().previous!.id).toBe(first)
+    return { m, first }
+  }
+
+  it('a kill before any write of the undo never strands the replace before it', async () => {
+    const { m } = await killedSecond()
+    // What the phone holds before each Preferences write of the undo, and at its end.
+    const moments: Record<string, string>[] = []
+    h.s.prefFail = () => {
+      moments.push({ ...h.s.prefs })
+      return false
+    }
+    await m.search.useSearch.getState().undo()
+    await settle()
+    h.s.prefFail = () => false
+    moments.push({ ...h.s.prefs })
+    expect(moments.length).toBeGreaterThan(2)
+    for (const prefs of moments) {
+      h.s.prefs = { ...prefs }
+      h.s.computers.pc1 = world(DOGS)
+      const again = await boot()
+      await again.search.useSearch.getState().loadRecord()
+      for (let i = 0; i < 3; i++) await again.search.useSearch.getState().undo()
+      expect(disk('a.md')).toBe('The cat sat.\n')
+      expect(disk('c.md')).toBe('A cat and a CAT.\n')
+      expect(disk('d.md')).toBe('Cats, cat.\n')
+    }
+  })
+
+  it('a record stranded by an earlier version is brought back at the start, its texts cleared only after the head is kept', async () => {
+    const { first } = await killedSecond()
+    const heads = JSON.parse(h.s.prefs.searchReplace) as Heads
+    const stuck = heads[`pc1\n${FOLDER}`]
+    for (const e of stuck.entries) e.state = 'undone'
+    h.s.prefs.searchReplace = JSON.stringify(heads)
+    const texts = `searchReplace.${stuck.id}.1`
+    expect(h.s.prefs[texts]).toBeDefined()
+    // The phone can't keep the new head: nothing is cleared, and Undo is offered all the same.
+    h.s.prefFail = (key) => key === 'searchReplace'
+    let m = await boot()
+    await m.search.useSearch.getState().loadRecord()
+    await settle()
+    expect(m.search.useSearch.getState().record!.id).toBe(first)
+    expect(h.s.prefs[texts]).not.toBe('null')
+    const order: string[] = []
+    h.s.prefFail = (key) => {
+      order.push(key)
+      return false
+    }
+    m = await boot()
+    await m.search.useSearch.getState().loadRecord()
+    await settle()
+    expect(order).toEqual(['searchReplace', texts])
+    expect(top().id).toBe(first)
+    expect(m.search.canUndoReplace(m.search.useSearch.getState().record)).toBe(true)
+    await m.search.useSearch.getState().undo()
+    expect(disk('a.md')).toBe('The cat sat.\n')
+  })
+
+  /** cat -> dog in three scenes, then dog -> fox in c.md only, which got no answer (but landed) and was then deleted. */
+  const goneSecond = async (): Promise<{ m: Mods; first: string; file: FakeFile }> => {
+    const m = await boot()
+    await replaceAll(m, 'cat', 'dog')
+    await m.search.useSearch.getState().replace()
+    const first = m.search.useSearch.getState().record!.id
+    await replaceAll(m, 'dog', 'fox')
+    for (const f of ['a.md', 'd.md']) m.search.useSearch.getState().tick(P(f), false)
+    let file!: FakeFile
+    h.s.after['novel:saveFile'] = () => {
+      file = h.s.computers.pc1.get(P('c.md'))!
+      h.s.computers.pc1.delete(P('c.md'))
+      throw new Error('Your computer took too long to answer.')
+    }
+    await m.search.useSearch.getState().replace()
+    h.s.after = {}
+    expect(file.text).toBe('A fox and a fox.\n')
+    expect(m.search.useSearch.getState().record!.id).not.toBe(first)
+    return { m, first, file }
+  }
+
+  it('when only deleted scenes are left to undo, the replace before it can be undone', async () => {
+    const { m } = await goneSecond()
+    await m.search.useSearch.getState().undo()
+    await m.search.useSearch.getState().undo()
+    expect(disk('a.md')).toBe('The cat sat.\n')
+    expect(disk('d.md')).toBe('Cats, cat.\n')
+    // Never made again.
+    expect(disk('c.md')).toBeUndefined()
+    expect(outcome(m, 'c.md')).toMatchObject({ status: 'notUndone', reason: GONE })
+  })
+
+  it('the sheet is told which replace Undo is of, and which scenes are gone; also after a restart', async () => {
+    let { m, first } = await goneSecond()
+    for (let i = 0; i < 2; i++) {
+      const offer = m.search.undoOffer(m.search.useSearch.getState().record)!
+      expect(offer.record.id).toBe(first)
+      expect(offer.record).toMatchObject({ query: 'cat', replacement: 'dog' })
+      expect(offer.gone.map((g) => ({ query: g.query, scenes: g.scenes }))).toEqual([{ query: 'dog', scenes: ['Gull'] }])
+      m = await boot()
+      await m.search.useSearch.getState().loadRecord()
+    }
+  })
+
+  it('a deleted scene that is back is undone first, then the replace before it, each on its own text', async () => {
+    const { m, file } = await goneSecond()
+    h.s.computers.pc1.set(P('c.md'), file)
+    await m.search.useSearch.getState().undo()
+    // The later replace comes first again: nothing is put back by this tap, and nothing of either undo is used up.
+    expect(m.search.useSearch.getState().outcomes!.note).toContain('Gull')
+    expect(disk('a.md')).toBe('The dog sat.\n')
+    await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBe('A dog and a dog.\n')
+    await m.search.useSearch.getState().undo()
+    for (const [f, t] of Object.entries({ 'a.md': 'The cat sat.\n', 'c.md': 'A cat and a CAT.\n', 'd.md': 'Cats, cat.\n' })) expect(disk(f)).toBe(t)
+  })
+
+  it('a scene of the replace before that was found gone once, and is back, is reached behind a later replace with only deleted scenes', async () => {
+    const m = await boot()
+    await replaceAll(m, 'cat', 'dog')
+    await m.search.useSearch.getState().replace()
+    // d.md is deleted between the read and the save of the undo: the save is a conflict with no file.
+    const night = h.s.computers.pc1.get(P('d.md'))!
+    h.s.computers.pc1.delete(P('d.md'))
+    await m.search.useSearch.getState().undo()
+    expect(outcome(m, 'd.md')).toMatchObject({ status: 'notUndone', reason: GONE })
+    const first = m.search.useSearch.getState().record!.id
+    // A later replace that got no answer, and whose only scene was deleted.
+    await replaceAll(m, 'sat', 'stood')
+    h.s.after['novel:saveFile'] = () => {
+      h.s.computers.pc1.delete(P('a.md'))
+      throw new Error('Your computer took too long to answer.')
+    }
+    await m.search.useSearch.getState().replace()
+    h.s.after = {}
+    expect(m.search.useSearch.getState().record!.id).not.toBe(first)
+    h.s.computers.pc1.set(P('d.md'), night)
+    // This tap finds the later one's scene still gone, and the earlier one's back: that one is offered now.
+    await m.search.useSearch.getState().undo()
+    expect(outcome(m, 'a.md')).toMatchObject({ status: 'notUndone', reason: GONE })
+    expect(m.search.undoOffer(m.search.useSearch.getState().record)!.record.id).toBe(first)
+    await m.search.useSearch.getState().undo()
+    expect(disk('d.md')).toBe('Cats, cat.\n')
+    expect(disk('a.md')).toBeUndefined()
+  })
+
+  for (const held of ['a draft on the phone', 'an editor that could not load it'] as const) {
+    it(`a deleted scene behind ${held} is named as gone, and does not block the replace before`, async () => {
+      const m = await boot()
+      await replaceAll(m, 'cat', 'dog')
+      await m.search.useSearch.getState().replace()
+      await replaceAll(m, 'dog', 'fox')
+      for (const f of ['a.md', 'd.md']) m.search.useSearch.getState().tick(P(f), false)
+      const lose = (): never => {
+        throw new Error('Your computer took too long to answer.')
+      }
+      h.s.after['novel:saveFile'] = () => {
+        h.s.after['novel:readFile'] = lose
+        return lose()
+      }
+      await m.search.useSearch.getState().replace()
+      h.s.after = {}
+      if (held === 'a draft on the phone') {
+        await openScene(m, 's3')
+        h.s.before['novel:saveFile'] = lose
+        m.editor.useScene.getState().edit('A fox and a fox. Phone.\n')
+        await m.editor.useScene.getState().saveNow()
+        await openScene(m, 's2')
+        h.s.before = {}
+        expect(await m.editor.hasDraftFor(FOLDER, P('c.md'))).toBe(true)
+      } else m.ui.useUi.getState().setScene('s3')
+      h.s.computers.pc1.delete(P('c.md'))
+      await m.search.useSearch.getState().undo()
+      expect(outcome(m, 'c.md')).toMatchObject({ status: 'notUndone', reason: GONE })
+      await m.search.useSearch.getState().undo()
+      expect(disk('a.md')).toBe('The cat sat.\n')
+      expect(disk('c.md')).toBeUndefined()
+    })
+  }
+
+  it('an undo of the replace before that landed as the phone switched computers is kept in its record, and recognised later', async () => {
+    const { m, first } = await goneSecond()
+    const to = (pc: string): void => {
+      h.s.linked = h.s.current = pc
+      for (const kind of ['connecting', 'connected']) for (const l of h.s.stateListeners) if (l.proc === h.s.proc) l.fn({ kind })
+      m.project.useProject.setState({ state: null })
+      m.project.useProject.setState({ state: projectState() })
+    }
+    // The save of a.md lands, its answer never comes: the phone is on pc2 by then.
+    h.s.after['novel:saveFile'] = () => {
+      to('pc2')
+      throw new Error('Lost the connection to pc1.')
+    }
+    await m.search.useSearch.getState().undo()
+    h.s.after = {}
+    expect(disk('a.md')).toBe('The cat sat.\n')
+    expect(disk('d.md')).toBe('dogs, dog.\n')
+    expect(m.search.useSearch.getState().error).toBe(m.search.MESSAGES.undoLeft)
+    expect(m.search.useSearch.getState().record).toBeNull()
+    const before = (top() as unknown as { previous: { id: string; entries: { path: string; state: string }[] } }).previous
+    expect(before.id).toBe(first)
+    expect(before.entries.find((e) => e.path === P('a.md'))!.state).toBe('written')
+    // Back on pc1: what landed is recognised, the rest is put back, pc2 was never written.
+    to('pc1')
+    await settle()
+    await m.search.useSearch.getState().undo()
+    expect(outcome(m, 'a.md')).toMatchObject({ status: 'undone', reason: m.search.MESSAGES.alreadyUndone })
+    expect(disk('d.md')).toBe('Cats, cat.\n')
+    expect(disk('a.md', 'pc2')).toBe('The cat sat.\n')
+  })
+
+  it('a scene restored while the replace before is being undone keeps both its undos', async () => {
+    const { m, file } = await goneSecond()
+    h.s.before['novel:saveFile'] = () => {
+      h.s.computers.pc1.set(P('c.md'), file)
+      return undefined
+    }
+    await m.search.useSearch.getState().undo()
+    expect(disk('a.md')).toBe('The cat sat.\n')
+    expect(disk('c.md')).toBe('A fox and a fox.\n')
+    h.s.before = {}
+    for (let i = 0; i < 3; i++) await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBe('A cat and a CAT.\n')
+  })
+
+  it('a scene back after the replace before it was undone can still be undone through both', async () => {
+    const { m, file } = await goneSecond()
+    await m.search.useSearch.getState().undo()
+    expect(disk('a.md')).toBe('The cat sat.\n')
+    h.s.computers.pc1.set(P('c.md'), file)
+    await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBe('A dog and a dog.\n')
+    await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBe('A cat and a CAT.\n')
+    expect(m.search.canUndoReplace(m.search.useSearch.getState().record)).toBe(false)
   })
 })
