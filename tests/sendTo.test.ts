@@ -997,7 +997,7 @@ describe('a quit', () => {
       expect((await inbox('rulz-trainer')).length, `after ${turns} turns`).toBe(started)
       expect(timers).toEqual([])
       expect(problems).toEqual([])
-      // (force: Windows lists a file for a moment after it was deleted)
+      // (force: a quit right after a request was read does not wait for the launcher's own delete of it)
       for (const n of await waiting()) await rm(join(folder, 'requests', n), { force: true })
       if (started) return
     }

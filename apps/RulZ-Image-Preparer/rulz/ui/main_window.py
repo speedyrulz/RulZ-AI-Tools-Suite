@@ -49,9 +49,8 @@ THUMB_KEYS = ("color",)  # thumbnails are too small to show JPEG blocks or fine 
 
 
 def _is_junction(entry: os.DirEntry) -> bool:
-    """True when the folder `entry` is a Windows junction. Python does not call a junction a symlink, so a walk would
-    follow it: into unrelated pictures, or round a junction to a parent folder until the path is too long. Only folders
-    are asked. Other reparse points (OneDrive placeholders) are not junctions."""
+    """True when the folder `entry` is a Windows junction. Python does not call a junction a symlink, so a walk
+    follows it, and has to look out for one that leads back to a parent folder (_leads_back). Only folders are asked. Other reparse points (OneDrive placeholders) are not junctions."""
     try:
         return entry.is_junction()  # Python 3.12 and later
     except AttributeError:
@@ -59,25 +58,39 @@ def _is_junction(entry: os.DirEntry) -> bool:
         return getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
 
 
+def _leads_back(entry: os.DirEntry, folder: str, followed: set[str]) -> bool:
+    """True when the junction `entry` in `folder` must not be walked: it leads to a folder around it or to one that was
+    walked already (`followed`, real paths), so the walk would go round until the path is too long. Else its target is
+    noted in `followed`."""
+    target = os.path.normcase(os.path.realpath(entry.path))
+    here = os.path.normcase(os.path.realpath(folder))
+    if target in followed or here == target or here.startswith(os.path.join(target, "")):
+        return True
+    followed.add(target)
+    return False
+
+
 def _images_in(folder: Path, stop=None) -> list[Path]:
-    """Every picture file in the folder and its subfolders (not following folder links or junctions; the folder given
-    may be one). The folder listing
+    """Every picture file in the folder and its subfolders (not following folder symlinks; junctions are followed
+    unless they lead back). The folder listing
     already says what is a file (rglob plus a look at each file took seconds for a few thousand pictures);
     a link counts when it leads to a file, as before. `stop`, an Event, ends the listing early (with what was
     found so far) when it is set: it is looked at between folders and between files."""
     found, todo = [], [folder]
+    followed = {os.path.normcase(os.path.realpath(folder))}
     while todo:
         if stop is not None and stop.is_set():
             break
+        folder_now = todo.pop()
         try:
-            entries = list(os.scandir(todo.pop()))
+            entries = list(os.scandir(folder_now))
         except OSError:  # unreadable subfolder: skipped, like rglob did
             continue
         for e in entries:
             if stop is not None and stop.is_set():
                 return found
             try:
-                if e.is_dir() and not e.is_symlink() and not _is_junction(e):
+                if e.is_dir() and not e.is_symlink() and not (_is_junction(e) and _leads_back(e, folder_now, followed)):
                     todo.append(e.path)
                 elif imageio.is_image(e.name) and e.is_file():
                     found.append(Path(e.path))

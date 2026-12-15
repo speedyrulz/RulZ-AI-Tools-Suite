@@ -453,9 +453,9 @@ def test_collect_images(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows thing")
-def test_collect_images_does_not_follow_junctions(tmp_path):
-    """Python does not call a junction a symlink, so a walk used to go into it: unrelated pictures, or round a junction
-    to a parent folder until the path got too long."""
+def test_collect_images_follows_junctions_but_never_round(tmp_path):
+    """Pictures behind a junction belong to the folder, as always. One that leads to a parent folder, or to a folder
+    that was followed already, is left out: the walk went round it until the path got too long."""
     import _winapi
     top = tmp_path / "top"
     mine = _touch(top / "a.png")
@@ -464,15 +464,20 @@ def test_collect_images_does_not_follow_junctions(tmp_path):
     link, loop = top / "link", top / "real" / "loop"
     _winapi.CreateJunction(str(tmp_path / "other"), str(link))  # to unrelated pictures
     _winapi.CreateJunction(str(top), str(loop))  # to a parent folder
+    back = tmp_path / "other" / "back"
+    _winapi.CreateJunction(str(top), str(back))  # out and back in again
+    again = top / "real" / "again"
+    _winapi.CreateJunction(str(tmp_path / "other"), str(again))  # the same target a second time
     try:
-        assert sorted(collect_images([str(top)], recursive=True)) == sorted([mine, deeper])
-        assert collect_images([str(link)], recursive=True) == [str(link / "c.png")]  # given as the top folder: fine
-        listing = {}
-        collect_images([str(top)], recursive=True, listing=listing)
-        assert os.path.normcase(str(link)) not in listing and os.path.normcase(str(other)) not in listing
+        got = collect_images([str(top)], recursive=True)
+        assert len(got) == 3 and {mine, deeper} < set(got)
+        assert [p for p in got if os.path.samefile(p, other)]  # through one of the two junctions
+        assert str(link / "c.png") in collect_images([str(link)], recursive=True)  # given as the top folder: fine
     finally:
         os.rmdir(link)  # the junction itself, before the temp folder is cleaned
         os.rmdir(loop)
+        os.rmdir(back)
+        os.rmdir(again)
 
 
 def test_a_folder_is_a_junction_by_its_reparse_tag_before_python_3_12():
