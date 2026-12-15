@@ -22,7 +22,6 @@ vi.mock('../src/main/merge/inspect', async () => {
   return {
     ...actual,
     describeModelFile: (name: string, header: { fileBytes: number } | null) => ({ name, readable: !!header, error: null, sizeBytes: header?.fileBytes ?? null }),
-    normalizeKeys: (h: { tensors: Record<string, unknown> }) => ({ prefix: '', keys: new Map(Object.entries(h.tensors)) }),
     blockNodeOptions: () => [],
     checkMerge: () => ({ problems: [] })
   }
@@ -214,6 +213,13 @@ describe('O1: only .weight and .bias keys are real', () => {
   it('a key such as "xweight" is a buffer, not a missing weight', async () => {
     const v = await verifyWith(['diffusion_model.l.weight', 'diffusion_model.xweight'], ['diffusion_model.l.weight'])
     expect(v).toMatchObject({ ok: true, missingKeys: 0 })
+  })
+  it('accepts the Flux norm names ComfyUI saves differently (_norm.scale as _norm.weight)', async () => {
+    const block = 'single_blocks.0.'
+    const a = ['qkv.weight', 'norm.key_norm.scale', 'norm.query_norm.scale'].map((k) => block + k)
+    const out = ['qkv.weight', 'norm.key_norm.weight', 'norm.query_norm.weight'].map((k) => `model.diffusion_model.${block}${k}`)
+    expect(await verifyWith(a, out)).toMatchObject({ ok: true, missingKeys: 0, extraKeys: 0 })
+    expect(await verifyWith(a, out.slice(0, 2))).toMatchObject({ ok: false, missingKeys: 1, extraKeys: 0 })
   })
   it('"a.weight" still counts as missing', async () => {
     const v = await verifyWith(['diffusion_model.l.weight', 'diffusion_model.a.weight'], ['diffusion_model.l.weight'])
