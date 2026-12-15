@@ -159,12 +159,15 @@ export class LoraMergeService extends EventEmitter {
       rank: number
       dtype: LoraMergeRecipe['dtype']
       weights?: number[]
-    }
+    },
+    shouldStop?: () => boolean
   ): Promise<{ check: LoraMergeCheck; headers: Array<SafetensorsHeader | null> }> {
     const read = this.d.readHeader ?? readSafetensorsHeader
     const headers: Array<SafetensorsHeader | null> = []
     const infos = []
     for (const name of names) {
+      // A cancelled caller throws its own error afterwards; the headers still to read are not read.
+      if (shouldStop?.()) break
       try {
         const header = await read(this.unc(distro, sourcePath(modelsAbs, 'lora', name)))
         headers.push(header)
@@ -216,9 +219,16 @@ export class LoraMergeService extends EventEmitter {
       const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
       if (run.cancelled || this.disposed) throw cancelled()
       const names = req.names.map((x) => x.trim())
-      const { check } = await this.readInputs(modelsAbs, s.distro, names, { mode: 'shrink', rank: req.rank, dtype: 'source', weights: req.weights })
-      if (check.problems.length) throw new Error(check.problems.join(' '))
+      const { check } = await this.readInputs(
+        modelsAbs,
+        s.distro,
+        names,
+        { mode: 'shrink', rank: req.rank, dtype: 'source', weights: req.weights },
+        () => run.cancelled || this.disposed
+      )
+      // A cancelled run always ends cancelled, whatever the headers it did read say.
       if (run.cancelled || this.disposed) throw cancelled()
+      if (check.problems.length) throw new Error(check.problems.join(' '))
       const workerReq: RankTableWorkerRequest = {
         kind: 'rankTable',
         inputs: names.map((name, i) => ({ name, uncPath: this.unc(s.distro, sourcePath(modelsAbs, 'lora', name)), weight: req.weights[i] })),

@@ -2,7 +2,7 @@
 // shrink, stopping a table before a merge starts, cancelling at once, request ids, and weights in the check.
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { layerEnergyAtRanks, shrinkLayer } from '../src/main/loras/linalg'
+import { layerEnergyAtRanks, shrinkLayer, svdSmall } from '../src/main/loras/linalg'
 import { checkLoraMerge, computeRankTable, describeMergeInput } from '../src/main/loras/merge'
 import { LoraMergeService, type WorkerHandle } from '../src/main/loras/service'
 import type { LoraWorkerMessage, RankTableWorkerMessage } from '../src/main/loras/workerTypes'
@@ -15,6 +15,17 @@ import { DEFAULT_SETTINGS } from '../src/shared/types'
 vi.setConfig({ testTimeout: 30000 })
 const toast = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn(), success: vi.fn() }))
 vi.mock('sonner', () => ({ toast }))
+
+function rng(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
 async function settle(): Promise<void> {
@@ -217,7 +228,7 @@ function loraHeader(): SafetensorsHeader {
 }
 const table: LoraRankTable = { rows: [{ rank: 8, mean: 1, min: 1 }], layers: 1, maxRank: 8 }
 
-function setupService(opts: { gateHeaders?: Promise<void> } = {}) {
+function setupService(opts: { gateHeaders?: Promise<void>; failHeaders?: boolean } = {}) {
   const f = {
     tableWorkers: 0,
     mergeWorkerStarted: false,
@@ -244,6 +255,7 @@ function setupService(opts: { gateHeaders?: Promise<void> } = {}) {
     newId: () => 'job1',
     readHeader: async () => {
       if (opts.gateHeaders) await opts.gateHeaders
+      if (opts.failHeaders) throw new Error('cannot read it')
       return loraHeader()
     },
     writeText: async () => undefined,
@@ -332,6 +344,18 @@ describe('service', () => {
     expect(f.progress).toEqual([{ id: 'new', done: 1, total: 2 }])
   })
 
+  it('a cancelled table ends cancelled even when the headers it read have problems', async () => {
+    let open!: () => void
+    const gate = new Promise<void>((r) => (open = r))
+    const { f, svc } = setupService({ gateHeaders: gate, failHeaders: true })
+    const first = svc.rankTable(req('old')).catch((e: Error) => e)
+    await settle()
+    svc.cancelRankTable()
+    open()
+    expect(((await first) as Error).name).toBe('AbortError')
+    expect(f.tableWorkers).toBe(0)
+  })
+
   it('6. every progress event carries the id of its request', async () => {
     const { f, svc } = setupService()
     const t = svc.rankTable(req('abc'))
@@ -341,5 +365,112 @@ describe('service', () => {
     await t
     expect(f.progress).toEqual([{ id: 'abc', done: 3, total: 4 }])
     await expect(svc.rankTable({ ...req(''), id: '' })).rejects.toThrow(/id/)
+  })
+})
+
+// ---- the QR route: ill-conditioned layers ----
+
+function mat(rows: number, cols: number, f: (i: number, j: number) => number): Float64Array {
+  const m = new Float64Array(rows * cols)
+  for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) m[i * cols + j] = f(i, j)
+  return m
+}
+function product(up: Float64Array, down: Float64Array, out: number, k: number, inn: number): Float64Array {
+  const p = new Float64Array(out * inn)
+  for (let i = 0; i < out; i++) for (let t = 0; t < k; t++) for (let j = 0; j < inn; j++) p[i * inn + j] += up[i * k + t] * down[t * inn + j]
+  return p
+}
+/** Squared Frobenius distance of the shrunk layer from the dense delta, and the least it can be (the dropped values). */
+function shrinkError(up: Float64Array, down: Float64Array, out: number, inn: number, r: number, k: number): { err: number; best: number; kept: number } {
+  const delta = product(up, down, out, r, inn)
+  const ref = svdSmall(delta, out, inn)
+  let best = 0
+  let all = 0
+  let top = 0
+  ref.s.forEach((x, i) => {
+    all += x * x
+    if (i >= k) best += x * x
+    else top += x * x
+  })
+  const s = shrinkLayer(up, down, out, inn, r, k)
+  const got = product(s.up, s.down, out, s.k, inn)
+  let err = 0
+  for (let i = 0; i < got.length; i++) err += (got[i] - delta[i]) ** 2
+  return { err, best, kept: all === 0 ? 1 : top / all }
+}
+
+describe('ill-conditioned layers', () => {
+  it('A: a component with a zero side does not hide the others', () => {
+    const up = mat(4, 4, (i, j) => (i === j ? [1e7, 1, 1, 0][i] : 0))
+    const down = mat(4, 4, (i, j) => (i === j ? [0, 1, 1, 1e7][i] : 0))
+    expect(layerEnergyAtRanks(up, down, 4, 4, 4, [1, 2])).toEqual([expect.closeTo(0.5, 9), 1])
+    const e = shrinkError(up, down, 4, 4, 4, 1)
+    expect(e.kept).toBeCloseTo(0.5, 9)
+    expect(shrinkLayer(up, down, 4, 4, 4, 1).energyKept).toBeCloseTo(0.5, 9)
+    expect(e.err).toBeCloseTo(e.best, 9)
+    expect(e.err).toBeCloseTo(1, 9)
+  })
+
+  it('B: balanced factors with a product of two equal directions', () => {
+    const a = 2048
+    const b = 1 / 2048
+    const up = Float64Array.of(a, a, b, -b)
+    const down = Float64Array.of(b, a, b, -a)
+    // product = 2 I
+    expect(Array.from(product(up, down, 2, 2, 2))).toEqual([expect.closeTo(2, 6), expect.closeTo(0, 6), expect.closeTo(0, 6), expect.closeTo(2, 6)])
+    expect(layerEnergyAtRanks(up, down, 2, 2, 2, [1, 2])).toEqual([expect.closeTo(0.5, 9), 1])
+    const e = shrinkError(up, down, 2, 2, 2, 1)
+    expect(shrinkLayer(up, down, 2, 2, 2, 1).energyKept).toBeCloseTo(0.5, 9)
+    expect(e.err).toBeCloseTo(e.best, 6)
+    expect(e.err).toBeCloseTo(4, 6)
+  })
+
+  it('the scale-2048 diagonal still keeps half at rank 8', () => {
+    const n = 16
+    const up = mat(n, n, (i, j) => (i === j ? (i < 8 ? 2048 : 1 / 2048) : 0))
+    const down = mat(n, n, (i, j) => (i === j ? (i < 8 ? 1 / 2048 : 2048) : 0))
+    expect(layerEnergyAtRanks(up, down, n, n, n, [8])[0]).toBeCloseTo(0.5, 9)
+    expect(shrinkError(up, down, n, n, n, 8).err).toBeCloseTo(8, 6)
+  })
+
+  it('a rank above 64 (Jacobi core) and a layer wider than tall agree with the dense decomposition', () => {
+    const out = 20
+    const inn = 150
+    const r = 90
+    const rnd = rng(7)
+    const up = mat(out, r, () => rnd() * 2 - 1)
+    const down = mat(r, inn, () => rnd() * 2 - 1)
+    for (const k of [1, 5, 12, 20]) {
+      const e = shrinkError(up, down, out, inn, r, k)
+      expect(layerEnergyAtRanks(up, down, out, inn, r, [k])[0]).toBeCloseTo(e.kept, 9)
+      expect(e.err).toBeCloseTo(e.best, 7)
+    }
+  })
+
+  it('an ordinary LoRA gives the dense result to 1e-9', () => {
+    const out = 40
+    const inn = 50
+    const r = 12
+    const rnd = rng(3)
+    const up = mat(out, r, (_i, j) => (rnd() * 2 - 1) * Math.exp(-0.3 * j))
+    const down = mat(r, inn, () => rnd() * 2 - 1)
+    for (const k of [1, 4, 8, 12]) {
+      const e = shrinkError(up, down, out, inn, r, k)
+      expect(Math.abs(layerEnergyAtRanks(up, down, out, inn, r, [k])[0] - e.kept)).toBeLessThan(1e-9)
+      expect(Math.abs(e.err - e.best)).toBeLessThan(1e-9 * (1 + e.best))
+    }
+  })
+
+  it('timing: up 3072 x 64, down 64 x 3072', () => {
+    const rnd = rng(11)
+    const up = mat(3072, 64, () => rnd() * 2 - 1)
+    const down = mat(64, 3072, () => rnd() * 2 - 1)
+    const t0 = performance.now()
+    shrinkLayer(up, down, 3072, 3072, 64, 32)
+    const t1 = performance.now()
+    layerEnergyAtRanks(up, down, 3072, 3072, 64, [8, 16, 32])
+    const t2 = performance.now()
+    console.log(`timing 3072x64: shrinkLayer ${(t1 - t0).toFixed(0)} ms, layerEnergyAtRanks ${(t2 - t1).toFixed(0)} ms`)
+    expect(t1 - t0).toBeLessThan(10000)
   })
 })
