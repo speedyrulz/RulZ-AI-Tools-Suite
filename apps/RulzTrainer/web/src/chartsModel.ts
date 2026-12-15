@@ -510,13 +510,26 @@ export function sweepGapSpecs(history: SweepRow[]): Spec[] {
   return specs
 }
 
+/** Each racer's subject gap: training minus held-out, in points. */
 export function raceGapSpecs(configs: SweepSource[]): Spec[] {
+  return raceSweepSpecs(configs, (h) => (finite(h.train?.subject) && finite(h.held?.subject) ? (h.train!.subject as number) - (h.held!.subject as number) : null))
+}
+
+/** Each racer's held-out subject score: the share of its starting error gone on the held-out photos, in percent. A dropped
+ *  racer keeps its own look here, so every racer can be told apart. */
+export function raceHeldSpecs(configs: SweepSource[]): Spec[] {
+  return raceSweepSpecs(configs, (h) => (finite(h.held?.subject) ? (h.held!.subject as number) : null), false)
+}
+
+function raceSweepSpecs(configs: SweepSource[], value: (row: SweepRow) => number | null, greyDropped = true): Spec[] {
   const specs: Spec[] = []
   configs.forEach((c, i) => {
-    const data: Pt[] = (c.history ?? [])
-      .filter((h) => finite(h.train?.subject) && finite(h.held?.subject))
-      .map((h) => [h.step, Math.round(100 * ((h.train!.subject as number) - (h.held!.subject as number)) * 10) / 10] as Pt)
-    if (data.length) specs.push({ name: configLabel(c), data, tone: c.dropped ? 'faint' : RACER_TONES[i % 4], dash: RACER_DASH[Math.floor(i / 4) % 3], width: 2, dots: true, group: c.config ?? null, label: configLabel(c) })
+    const data: Pt[] = []
+    for (const h of c.history ?? []) {
+      const v = value(h)
+      if (v != null) data.push([h.step, Math.round(100 * v * 10) / 10])
+    }
+    if (data.length) specs.push({ name: configLabel(c), data, tone: greyDropped && c.dropped ? 'faint' : RACER_TONES[i % 4], dash: RACER_DASH[Math.floor(i / 4) % 3], width: 2, dots: true, group: c.config ?? null, label: configLabel(c) })
   })
   return specs
 }

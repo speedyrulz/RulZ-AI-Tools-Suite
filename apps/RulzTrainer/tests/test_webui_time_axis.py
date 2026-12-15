@@ -212,6 +212,10 @@ def test_race_sweep_gap_series_by_each_configurations_clock():
                                                        "b": [[6.0, 25.0, 2], [18.0, 25.0, 6]]}
     assert legend == ["a", "b"] and left == {"no_clock": ["c"]}
     assert webui.race_sweep_gap_series(configs)[0][0]["data"] == [[2, 25.0], [6, 25.0]]  # Steps mode
+    left = {}
+    series, legend = webui.race_sweep_held_series(configs, src=st, left=left)
+    assert legend == ["a", "b"] and left == {"no_clock": ["c"]}
+    assert [[p[0] for p in s["data"]] for s in series] == [[2.0, 6.0], [6.0, 18.0]]
 
 
 def test_time_notes():
