@@ -234,7 +234,7 @@ class LibraryPage(QWidget):
             self.status.setText(self.ctx.scanner.last_message or "Up to date.")
 
     def _style_folder(self, it: QListWidgetItem, exists: bool) -> None:
-        it.setIcon(theme.icon("folder", theme.C["accent"] if exists else theme.C["muted"], 22))
+        it.setIcon(theme.icon("folder", theme.C["text"] if exists else theme.C["muted"], 22))
         it.setText(f"{it.data(Qt.UserRole + 1)}\n{it.data(Qt.UserRole + 2)}" + ("" if exists else " · folder not found"))
 
     def _check_folders(self, paths: list[str]) -> None:
