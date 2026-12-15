@@ -15,8 +15,11 @@ from conftest import _QuietHandler, _shape
 from playwright.async_api import async_playwright
 
 from crawler_app.config import AppSettings
-from crawler_app.crawler import ImageCandidate, RiskyAddress, Robots, RobotsBlocked, guarded_get
+from crawler_app.crawler import (
+    ImageCandidate, RiskyAddress, Robots, RobotsBlocked, RobotsRules, guarded_get, redirect_target,
+)
 from crawler_app.runs import Run, RunOptions
+from crawler_app.urls import remove_dot_segments, resolve_url, url_origin
 
 
 @pytest.fixture(scope="module")
@@ -269,3 +272,81 @@ def test_robots_txt_is_fetched_once_when_several_ask_together():
 
     assert asyncio.run(go()) == [False] * 5
     assert calls == ["https://a.example/robots.txt"] and len(notes) == 1
+
+
+# ---- the address that is checked is the address that is asked for ------------------------------------
+
+
+@pytest.mark.parametrize("path, want", [
+    ("", "/"), ("/", "/"), ("/a/b.jpg", "/a/b.jpg"), ("/open/../private/a.jpg", "/private/a.jpg"),
+    ("/open/%2e%2E/private/a.jpg", "/private/a.jpg"), ("/a/.%2e/%2e/b", "/b"), ("/../../a", "/a"),
+    ("/a//b.jpg", "/a//b.jpg"), ("/a/b/..", "/a/"), ("/a/.", "/a/"), ("/a/...", "/a/..."),
+])
+def test_dot_segments_as_a_browser_reads_them(path, want):
+    assert remove_dot_segments(path) == want
+
+
+def test_redirect_resolution_matches_chromium():
+    """resolve_url against Chromium's own URL parser."""
+    base = "https://cdn.example/go/x/y.jpg?q=1"
+    refs = ["img//big.jpg", "../a.jpg", "/a/../b//c.jpg", "//other.example/a/../b", "https://o.example/x/%2e%2e/y?z=../1",
+            "?only=query", "./", "..", "/", "a;b=1/c.jpg", "https://o.example", "\\a\\..\\b.jpg"]
+
+    async def chromium() -> list[str]:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            try:
+                page = await browser.new_page()
+                return await page.evaluate("([b, refs]) => refs.map(r => new URL(r, b).href)", [base, refs])
+            finally:
+                await browser.close()
+
+    assert [resolve_url(base, r) for r in refs] == asyncio.run(chromium())
+
+
+def test_a_rule_cannot_be_walked_around_with_dots():
+    rules = RobotsRules("User-agent: *\nDisallow: /private/\n")
+    assert not rules.can_fetch("https://a.example/open/../private/a.jpg")
+    assert not rules.can_fetch("https://a.example/open/%2e%2e/private/a.jpg")
+    assert rules.can_fetch("https://a.example/private/../open/a.jpg")
+
+
+def test_redirect_location_bytes_are_utf8():
+    raw = "/café.jpg".encode("utf-8").decode("latin-1")  # how the header arrives
+    assert redirect_target("https://a.example/x", 302, {"location": raw}) == "https://a.example/café.jpg"
+
+
+def test_one_timeout_for_the_whole_redirect_chain():
+    given: list[float] = []
+
+    class Api:
+        async def get(self, url, timeout, **kw):
+            given.append(timeout)
+            await asyncio.sleep(0.05)
+            return _Resp(302, "/b") if url.endswith("/a") else _Resp(200)
+
+    async def allowed(url: str) -> bool:
+        await asyncio.sleep(0.2)  # a slow robots.txt doesn't count against the picture
+        return True
+
+    asyncio.run(guarded_get(Api(), "https://a.example/a", None, allowed, timeout=1000))
+    assert given[0] == 1000 and 800 < given[1] < 960
+
+
+def test_one_site_however_its_address_is_written():
+    assert url_origin("https://CDN.example:443/a") == url_origin("https://cdn.example/b") == "https://cdn.example"
+    assert url_origin("http://cdn.example:8080/a") == "http://cdn.example:8080"
+
+
+def test_a_blocked_redirect_keeps_what_an_earlier_search_saw(tmp_path, redirect_site, fake_service, monkeypatch):
+    url, _, _ = redirect_site
+    old = f"{url}go/secret.jpg"
+
+    async def keep_prior(self, robots, cand, blocked_origins):
+        self._prior_urls.add(old)  # as if it got here as a promoted backup, which the seen check leaves out
+        return cand
+
+    monkeypatch.setattr(Run, "_robots_filter", keep_prior)
+    run = asyncio.run(_run(tmp_path, fake_service, url, respect=True))
+    assert run.stats["images_blocked"] == 2
+    assert old in run.seen.urls and not any(u.endswith("/go/twice.jpg") for u in run.seen.urls)

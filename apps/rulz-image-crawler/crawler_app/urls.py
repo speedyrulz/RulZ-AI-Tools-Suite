@@ -200,6 +200,53 @@ def whatwg_clean(url: str) -> str:
     return url[:cut].replace("\\", "/") + url[cut:]
 
 
+_DOT = re.compile(r"(?:\.|%2e)", re.IGNORECASE)
+
+
+def remove_dot_segments(path: str) -> str:
+    """A path as a browser asks for it: `.` and `..` segments (also written %2e) are worked out, empty ones (`//`) are
+    kept. So `/open/../private/a.jpg` is /private/a.jpg, whatever address it was written as."""
+    out: list[str] = []
+    segments = path.split("/")[1:] if path.startswith("/") else path.split("/")
+    for i, seg in enumerate(segments):
+        dots = _DOT.sub(".", seg)
+        if dots == "..":
+            if out:
+                out.pop()
+        elif dots != ".":
+            out.append(seg)
+            continue
+        if i == len(segments) - 1:
+            out.append("")  # `/a/..` and `/a/.` are folders
+    return "/" + "/".join(out)
+
+
+def resolve_url(base: str, ref: str) -> str:
+    """`ref` (a redirect's Location) against `base`, as a browser does it. urljoin drops the empty segments of a
+    relative path (`img//a.jpg`) and leaves `..` in an absolute one. ValueError when it cannot be read."""
+    base, ref = whatwg_clean(base), whatwg_clean(ref)
+    p, r, b = urlsplit(urljoin(base, ref)), urlsplit(ref), urlsplit(base)
+    if p.scheme not in ("http", "https"):
+        return p.geturl()
+    if r.netloc or r.path.startswith("/"):
+        path = r.path
+    elif r.path:
+        path = b.path.rpartition("/")[0] + "/" + r.path
+    else:
+        path = b.path
+    return urlunsplit((p.scheme, p.netloc, remove_dot_segments(path), p.query, p.fragment))
+
+
+def url_origin(url: str) -> str:
+    """scheme://host[:port] with the host in lower case and no default port: one site, one robots.txt."""
+    p = urlsplit(url)
+    scheme, netloc = p.scheme.lower(), p.netloc.lower()
+    default = {"http": ":80", "https": ":443"}.get(scheme)
+    if default and netloc.endswith(default):
+        netloc = netloc[: -len(default)]
+    return f"{scheme}://{netloc}"
+
+
 # A file of these kinds is a page's script, style, font, picture or video, not an action: its name may say "logout"
 # (logout-modal.chunk.js, remove-bg.png) and blocking it can break the page. Only its query can make it risky.
 _STATIC_FILE = re.compile(r"\.(?:js|mjs|css|map|woff2?|ttf|otf|png|jpe?g|gif|webp|avif|svg|ico|mp4|webm)$")

@@ -18,7 +18,6 @@ from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlsplit
 
 from image_detection import DetectionService, ImageInput, ModelServerDown, Tag
 from image_detection.preprocess import BROWSER_UA
@@ -35,7 +34,7 @@ from .storage import MATCHES_FORMAT, RUN_FOLDER_RE, RunStorage, make_run_dir, ru
 from .signin import CONTEXT_VIEWPORT, load_session_state
 from .urls import (
     in_path_scope, link_allowed, looks_like_login, looks_like_page, normalize_page_url, page_key, path_scope, risky_link,
-    signin_key, site_key,
+    signin_key, site_key, url_origin,
 )
 
 log = logging.getLogger("crawler_app.runs")
@@ -1106,8 +1105,7 @@ class Run:
 
     def _note_blocked(self, url: str, blocked_origins: set[str]) -> None:
         """Under Problems, once per site: its robots.txt rules out a picture."""
-        p = urlsplit(url)
-        origin = f"{p.scheme}://{p.netloc}"
+        origin = url_origin(url)
         if origin not in blocked_origins:
             blocked_origins.add(origin)
             self._error(f"pictures on {origin} blocked by robots.txt (first: {url[:200]})")
@@ -1149,7 +1147,8 @@ class Run:
                 )
             except FetchBlocked:  # through a redirect; already under Problems (_note_blocked)
                 self._bump("images_blocked")
-                self.seen.discard_urls(cand.ids)  # as a picture blocked before its download: not looked at
+                # As a picture blocked before its download: not looked at (but what an earlier search saw stays).
+                self.seen.discard_urls(u for u in cand.ids if u not in self._prior_urls)
                 continue
             except FetchError as e:
                 self._bump("fetch_errors")
