@@ -260,6 +260,7 @@ download and load time from the offer's speed, plus a seconds-per-image figure p
   can't be opened at all (another program has it locked) is left alone: the app doesn't save over it while it
   runs, and says so when you press OK in Settings or save a prompt.
 - The log (View ▸ Log) shows llama-server output, useful if a model fails to load.
+- When a captioning job that ran a minute or more ends (not one you stopped), the RulZ AI Tools Suite launcher shows a notification.
 
 ## Settings folder
 
