@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -295,12 +297,14 @@ def save_crop(crop: Image.Image, dest: Path) -> None:
     crop.save(dest, "JPEG", quality=88)
 
 
-def fingerprint(path: str, size: int) -> str:
-    """Cheap content fingerprint used to recognise moved/renamed files."""
+def fingerprint(file: str | BinaryIO, size: int) -> str:
+    """Cheap content fingerprint used to recognise moved/renamed files; "" when it can't be read. ``file`` is a path,
+    or a file open for reading, which stays open."""
     h = hashlib.blake2b(digest_size=12)
     h.update(str(size).encode())
     try:
-        with open(path, "rb") as f:
+        with nullcontext(file) if hasattr(file, "read") else open(file, "rb") as f:
+            f.seek(0)
             h.update(f.read(65536))
             if size > 131072:
                 f.seek(-65536, os.SEEK_END)

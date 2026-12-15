@@ -312,7 +312,7 @@ def test_mouse_and_keys_in_the_tick_grid(qapp, window, lib, monkeypatch):  # noq
     assert view.ticked == {order[1], order[2]}
 
 
-@pytest.mark.parametrize("between", ["moved", "gone", "not allowed", "unticked meanwhile"])
+@pytest.mark.parametrize("between", ["moved", "gone", "not allowed", "unticked meanwhile", "another version"])
 def test_tiles_that_change_between_the_two_clicks(qapp, window, lib, monkeypatch, between):  # noqa: F811
     """A search can end between the clicks of a double click: the tick that is undone is the clicked photo's."""
     a, b, c = (lib.add(f"{n}.jpg", mtime=m) for n, m in (("a", 1), ("bb", 2), ("ccc", 3)))
@@ -321,7 +321,7 @@ def test_tiles_that_change_between_the_two_clicks(qapp, window, lib, monkeypatch
     order = [t.key for t in grid.flat]
     monkeypatch.setattr(window, "open_viewer", lambda *x: None)
     first, pos = order[1], QPointF(grid._rect_of(1).center())
-    if between == "not allowed":       # it was ticked, the first click unticks it
+    if between in ("not allowed", "another version"):  # it was ticked, the first click unticks it
         _click(grid, first)
     glob = QPointF(grid.viewport().mapToGlobal(pos.toPoint()))
 
@@ -343,6 +343,11 @@ def test_tiles_that_change_between_the_two_clicks(qapp, window, lib, monkeypatch
     elif between == "not allowed":     # the others were ticked: this one has to stay
         grid.selected = set(order) - {first}
         want = set(order) - {first}
+    elif between == "another version":  # the user hasn't seen this one: it doesn't get the tick of the old one
+        next(m for m in group.members if m.id == first).mtime = 99
+        view.show([group])
+        assert grid.flat[1].key == first
+        want = set()
     else:
         grid.selected = set()
         want = set()

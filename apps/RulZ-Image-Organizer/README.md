@@ -241,7 +241,9 @@ next scan adds them again as new photos.
 - Read-only files, links, files that have a second name (hard links), files that are only in the cloud, and
   paths of 260 characters or more.
 - A photo that is open in another program, is missing, or has changed since the last scan, or whose group's kept
-  photo is. Identical files are compared byte by byte right before one goes, while no other program can change it.
+  photo is. Identical files are compared byte by byte right before one goes. If another program puts a different file
+  under the photo's name in that moment, RulZ keeps the photo (as `name (2)` if need be). Should Windows have taken
+  the other file instead, the report says so, and you can restore it from the Recycle Bin.
 - Photos you marked as **Not duplicates** in the meantime.
 
 `.xmp` sidecars are never moved or removed, so a removed photo's sidecar stays in its folder.

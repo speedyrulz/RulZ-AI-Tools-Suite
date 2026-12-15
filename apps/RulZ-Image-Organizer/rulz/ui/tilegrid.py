@@ -25,6 +25,7 @@ class Tile:
     fav: bool = False   # marked as a favourite: a small heart in the corner
     tip: str | None = None  # shown while the mouse rests on the tile
     locked: bool = False    # in a grid with ticks: can't be ticked (no tick circle)
+    version: Any = None     # of what the tile shows: a tile with the same key and another version is something new
 
 
 @dataclass
@@ -58,7 +59,7 @@ class TileGrid(QAbstractScrollArea):
         self.zoomable = zoomable
         self.ticks = ticks
         self.may_toggle = lambda tile: not tile.locked
-        self._ticked_by_click = None  # (key of the tile whose tick the last click changed, is it ticked now)
+        self._ticked_by_click = None  # the last click's tick: (key and version of its tile, is it ticked now)
         self.empty_title = ""
         self.empty_text = ""
         self.sections: list[Section] = []
@@ -267,8 +268,10 @@ class TileGrid(QAbstractScrollArea):
         if e.button() != Qt.LeftButton or i is None:
             return
         if self.ticks:
-            key = self.flat[i].key
-            self._ticked_by_click = (key, key in self.selected) if self._toggle_tick(i) else None
+            tile = self.flat[i]
+            self._ticked_by_click = None
+            if self._toggle_tick(i):
+                self._ticked_by_click = tile.key, tile.version, tile.key in self.selected
             return
         handled = False
         if self.selectable:
@@ -297,11 +300,11 @@ class TileGrid(QAbstractScrollArea):
         if e.button() == Qt.LeftButton and i is not None:
             opened = self.flat[i]
             # The first click of the two was not meant as a tick. New tiles can have come since: that tile may be at
-            # another place now, or gone, and a tick it lost may not be allowed any more.
-            key, ticked = self._ticked_by_click or (None, None)
+            # another place now, gone, or another version, and a tick it lost may not be allowed any more.
+            key, version, ticked = self._ticked_by_click or (None, None, None)
             self._ticked_by_click = None
             first = self.index_of.get(key)
-            if first is not None and (key in self.selected) == ticked:
+            if first is not None and self.flat[first].version == version and (key in self.selected) == ticked:
                 self._toggle_tick(first)
             self.activated.emit(opened)
 

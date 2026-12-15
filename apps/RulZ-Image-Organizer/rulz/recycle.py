@@ -7,9 +7,12 @@ or turned off). So RulZ never trusts the answer:
 * before Windows is asked, a second name for the file (a hard link, the "guard") is made beside it. Whatever Windows
   does with the photo, the guard keeps its content. The guard starts with a dot, so the scan never sees it;
 * the guard is then held open so that nobody can write to the file, and what must be true of the photo is checked
-  through it (``verify``). So the file that was checked is the file that goes, with the content it had then;
+  through it (``verify``). That fixes the content, not the name: an editor that saves a new file and renames it can
+  still put that one under the photo's name. So the name is checked against the guard after ``verify``, and once more
+  when Windows is about to act;
 * Windows is asked through IFileOperation, which says before each delete whether the file will be recycled; if it
-  won't, the delete is stopped (``_perform``);
+  won't, or the name isn't the photo's any more, the delete is stopped (``_perform``). Only in the moment after that
+  another file can still go instead; it is then in the Recycle Bin and the user is told;
 * it counts as done only when the item in the Recycle Bin is the very same file as the guard and the photo is gone
   from its folder. Only then the library is changed, and only after that is saved the guard is removed. In every other
   case the photo gets its name back, or the next free "name (2)" when another file has it by now.
@@ -239,10 +242,11 @@ def _reg_dword(hive, key: str, name: str) -> int | None:
 
 
 # ---- the call into Windows -------------------------------------------------------------------------------------------
-def _shell_recycle(path: str) -> tuple[str | None, str]:
-    """Ask Windows to move the file at ``path`` to the Recycle Bin. Returns (where it says the file is in the bin or
-    None, what went wrong). Never raises; what really happened is read from the disk afterwards (``recycle``). Tests
-    replace this function."""
+def _shell_recycle(path: str, guard: str) -> tuple[str | None, str]:
+    """Ask Windows to move the file at ``path`` to the Recycle Bin, as long as it is the file ``guard`` names too.
+    Returns (where it says the file is in the bin or None, what went wrong: ``MOVED`` when it was another file and
+    nothing was done). Never raises; what really happened is read from the disk afterwards (``recycle``). Tests replace
+    this function."""
     try:
         import pythoncom
 
@@ -250,7 +254,7 @@ def _shell_recycle(path: str) -> tuple[str | None, str]:
     except Exception as e:  # noqa: BLE001
         return None, str(e)
     try:
-        return _perform(path)  # in a function of its own: every COM object is released before CoUninitialize
+        return _perform(path, guard)  # in a function of its own: every COM object is released before CoUninitialize
     finally:
         pythoncom.CoUninitialize()
 
@@ -263,7 +267,7 @@ TSF_DELETE_RECYCLE_IF_POSSIBLE = 0x80
 _FLAGS = 0x4 | 0x10 | 0x400 | 0x00080000 | 0x00100000 | 0x20000000
 
 
-def _perform(path: str) -> tuple[str | None, str]:
+def _perform(path: str, guard: str) -> tuple[str | None, str]:
     import pythoncom
     import winerror
     from win32com.server.exception import COMException
@@ -276,14 +280,17 @@ def _perform(path: str) -> tuple[str | None, str]:
 
         def __init__(self):
             self._wrap_(self)
-            self.refused = False
+            self.refused = ""
             self.new_path: str | None = None
 
         def PreDeleteItem(self, flags, item):
             if not flags & TSF_DELETE_RECYCLE_IF_POSSIBLE:
-                self.refused = True
+                self.refused = "Windows would have deleted it for good"
+            elif not _same(path, guard):
+                self.refused = MOVED
+            if self.refused:
                 # Raised, not returned: Windows ignores an error code returned here and deletes the file.
-                raise COMException("this file would not go to the Recycle Bin", scode=winerror.E_ABORT)
+                raise COMException(self.refused, scode=winerror.E_ABORT)
             return 0
 
         def PostDeleteItem(self, flags, item, hr, newly_created):
@@ -304,13 +311,13 @@ def _perform(path: str) -> tuple[str | None, str]:
         why = (getattr(e, "strerror", None) or str(e)).strip().rstrip(".")
     if sink is None:
         return None, why
-    if sink.refused:
-        why = "Windows would have deleted it for good"
-    return sink.new_path, why
+    return sink.new_path, sink.refused or why
 
 
 # ---- one photo -------------------------------------------------------------------------------------------------------
 THERE, GONE, UNKNOWN = "there", "gone", "unknown"
+MOVED = "another program moved it or put another file in its place while RulZ checked it"
+STRAY = "another file that had its name is in the Recycle Bin now, and you can restore it from there"
 
 
 def _probe(path: str) -> str:
@@ -384,7 +391,7 @@ def recycle(db: Database, photo_path: str, on_recycled: Callable[[], None], phot
     """Send the photo at ``photo_path`` to the Recycle Bin.
 
     ``verify(file)`` gets the photo's file, open for reading while nobody can write to it, and says why the photo must
-    stay, or None. It may raise (a cancelled job): then nothing happened, and the error goes on to the caller.
+    stay, or None. It may raise (a cancelled job): the photo stays, and the error goes on to the caller.
     ``on_recycled`` changes the library; it runs inside one transaction with the guard's "done" mark, and only once the
     photo is proven to be in the bin.
 
@@ -394,10 +401,13 @@ def recycle(db: Database, photo_path: str, on_recycled: Callable[[], None], phot
     the photo's own name          item in the bin result
     ============================  ==============  ==================================================================
     still this file               any             SKIPPED: the guard is removed, nothing else happened
+    not this file before Windows  nothing         the photo gets its name back (or the next free "name (2)"), also when
+    acted                                         ``verify`` refused: SKIPPED. ``verify`` raised: STOPPED
     gone                          is the guard    the library is updated, then the guard removed: DONE. If the library
                                                   can't be updated the photo gets its name back: STOPPED
     gone, or another file now     not proven      the photo gets its name back (or the next free "name (2)"): STOPPED
     can't be told                 any             nothing is touched; guard and row stay for recover_guards: STOPPED
+    any                           another file    as above, but always STOPPED, and the user is told what is in the bin
     ============================  ==============  ==================================================================
     """
     if db.conn.in_transaction:
@@ -426,36 +436,48 @@ def _guarded(db: Database, real: str, on_recycled, photo_id, keeper_id, verify) 
     try:
         held = _hold(guard)
     except OSError as e:
-        _drop(db, gid, guard)
-        return Recycled(SKIPPED, "another program has it open to change it" if getattr(e, "winerror", None) == 32
-                        else f"it can't be opened ({transfer._why(e)})")
+        return _leave(db, gid, guard, real, photo_id) or Recycled(
+            SKIPPED, "another program has it open to change it" if getattr(e, "winerror", None) == 32
+            else f"it can't be opened ({transfer._why(e)})")
     with held:
+        refused = error = None
         try:
             refused = verify(held) if verify is not None else None
-        except Exception:
-            held.close()
-            _drop(db, gid, guard)
-            raise
-        if refused is None:
-            new_path, why = _shell_recycle(real)
+        except Exception as e:  # noqa: BLE001 - raised again below, when the photo is in its place
+            error = e
+        ask = refused is None and error is None and bool(_same(real, guard))
+        if ask:
+            new_path, why = _shell_recycle(real, guard)
             # Read while the file is still held: what Windows says is in the bin is the file that was checked.
             name, kept = _probe(real), _probe(guard)
             same = _same(real, guard) if name == THERE else False
-            proven = name == GONE and bool(new_path) and bool(_same(new_path, guard))
-    if refused is not None:
-        _drop(db, gid, guard)
-        return Recycled(SKIPPED, refused)
-    if kept == GONE:  # another program took it away in that moment; the row stays, so that nothing is forgotten
-        return Recycled(STOPPED, "the safety copy RulZ made beside it disappeared. Look for the photo in its folder "
-                                 "and in the Recycle Bin")
+            in_bin = _same(new_path, guard) if new_path and _probe(new_path) == THERE else None
+            proven = name == GONE and bool(in_bin)
+    if not ask:
+        left = _leave(db, gid, guard, real, photo_id)
+        if left is not None:
+            if error is not None:
+                left.status = STOPPED
+            return left
+        if error is not None:
+            raise error
+        return Recycled(SKIPPED, refused or MOVED)
+    if not new_path and why == MOVED:
+        return _leave(db, gid, guard, real, photo_id) or Recycled(SKIPPED, MOVED)
+    if kept == GONE:
+        return Recycled(STOPPED, NO_GUARD)
+    stray = f" Also, {STRAY}." if in_bin is False else ""
     if name == UNKNOWN or kept != THERE or same is None:
-        return Recycled(STOPPED, f"its folder can't be read any more. The photo is kept as {os.path.basename(guard)} "
-                                 "in that folder; the next scan that can read the folder puts it right")
+        return Recycled(STOPPED, _unread(guard) + stray)
     if same:
         _drop(db, gid, guard)
+        if stray:
+            return Recycled(STOPPED, f"{MOVED}. The photo is in its folder, but {STRAY}")
         return Recycled(SKIPPED, f"Windows didn't move it to the Recycle Bin ({why or 'no reason given'})")
     if not proven:
         _, back = _put_back(db, gid, guard, real, photo_id)
+        if stray:
+            return Recycled(STOPPED, f"{MOVED}. {back}{stray}")
         return Recycled(STOPPED, "it left its folder, but Windows didn't put it in the Recycle Bin "
                                  f"({why or 'it was deleted for good'}). {back}")
     try:
@@ -512,6 +534,31 @@ def _drop(db: Database, gid: int, guard: str) -> bool:
     except sqlite3.Error:
         pass
     return False
+
+
+NO_GUARD = ("the safety copy RulZ made beside it disappeared. Look for the photo in its folder and in the Recycle "
+            "Bin")  # another program took it away in that moment; the row stays, so that nothing is forgotten
+
+
+def _unread(guard: str) -> str:
+    return (f"its folder can't be read any more. The photo is kept as {os.path.basename(guard)} in that folder; the "
+            "next scan that can read the folder puts it right.")
+
+
+def _leave(db: Database, gid: int, guard: str, real: str, photo_id) -> Recycled | None:
+    """The photo stays, and Windows did nothing. None: it is under its own name, so only the guard went. Else another
+    program moved or replaced it meanwhile: it gets a name back, and the result says so."""
+    name, kept = _probe(real), _probe(guard)
+    same = _same(real, guard) if name == THERE else False
+    if same:
+        _drop(db, gid, guard)
+        return None
+    if kept == GONE:
+        return Recycled(STOPPED, NO_GUARD)
+    if name == UNKNOWN or kept != THERE or same is None:
+        return Recycled(STOPPED, _unread(guard))
+    done, back = _put_back(db, gid, guard, real, photo_id)
+    return Recycled(SKIPPED if done else STOPPED, f"{MOVED}. {back}")
 
 
 def _put_back(db: Database, gid: int, guard: str, original: str, photo_id) -> tuple[bool, str]:

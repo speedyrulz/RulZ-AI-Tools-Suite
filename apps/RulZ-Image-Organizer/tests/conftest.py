@@ -20,7 +20,7 @@ REAL_RECYCLE = {name: getattr(recycle, name)
                 for name in ("_shell_recycle", "_load_com", "_volume_root", "_read_volume")}
 
 
-def _no_recycling(path):
+def _no_recycling(path, guard):
     raise AssertionError(f"a test tried to send {path} to the Recycle Bin")
 
 
@@ -36,13 +36,14 @@ def pytest_configure(config):
 
 class FakeBin:
     """Stands in for Windows: moves the file to a folder on the same drive, as the real bin does. ``mode`` is what
-    Windows does with the next files; ``before``/``after`` are called around it (to stop the test right there)."""
+    Windows does with the next files; ``before``/``after`` are called around it (to stop the test right there).
+    ``too_late`` is called between the last check of the name and what Windows does."""
 
     def __init__(self, make_folder):
         self._make_folder, self._folder = make_folder, None
         self.mode = "ok"
         self.asked: list[str] = []
-        self.before = self.after = None
+        self.before = self.too_late = self.after = None
 
     @property
     def folder(self):
@@ -53,11 +54,15 @@ class FakeBin:
     def files(self) -> list[str]:
         return sorted(p.name for p in self.folder.iterdir())
 
-    def __call__(self, path):
+    def __call__(self, path, guard):
         assert os.path.isabs(path)
         self.asked.append(path)
         if self.before:
             self.before(path)
+        if not os.path.exists(path) or not os.path.samefile(path, guard):
+            return None, recycle.MOVED
+        if self.too_late:
+            self.too_late(path)
         mode = self.mode(path) if callable(self.mode) else self.mode
         item, why = str(self.folder / f"$R{len(self.asked):04d}{os.path.splitext(path)[1]}"), ""
         if mode == "locked":                     # Windows couldn't: the file stays

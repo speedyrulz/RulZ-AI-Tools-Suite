@@ -218,6 +218,71 @@ def test_nobody_can_write_to_the_photo_from_the_check_until_it_is_in_the_bin(db,
     assert res.status == recycle.DONE and (os.name != "nt" or tried == ["refused", "refused"])
 
 
+def _take_the_name(path, how="replaced"):
+    """What an editor can do to a held photo: it renames it away, and may save a new file under its name."""
+    os.rename(path, str(path) + ".old")
+    if how == "replaced":
+        Path(path).write_bytes(b"the edited photo")
+    elif how == "deleted":
+        os.unlink(str(path) + ".old")
+
+
+@pytest.mark.parametrize("how", ["replaced", "renamed", "deleted"])
+@pytest.mark.parametrize("when, says", [("during the check", "yes"), ("during the check", "no"),
+                                        ("during the check", "cancelled"), ("before windows acts", "yes")])
+def test_the_name_is_taken_before_windows_acts(db, folder, fake_bin, how, says, when):
+    """The photo always keeps a name with its names and album; the other file stays, and Windows does nothing."""
+    _, extra = _lib(db, folder)
+    path = folder / "extra.jpg"
+    data = path.read_bytes()
+
+    def verify(photo):
+        if when == "during the check":
+            _take_the_name(path, how)
+        if says == "cancelled":
+            raise duplicates.Cancelled
+        return None if says == "yes" else "no"
+
+    if when == "before windows acts":
+        fake_bin.before = lambda p: _take_the_name(p, how)
+    res = recycle.recycle(db, str(path), crash, extra, verify=verify)
+    assert res.status == (recycle.STOPPED if says == "cancelled" else recycle.SKIPPED)
+    assert bool(fake_bin.asked) == (when == "before windows acts")
+    assert recycle.MOVED in res.reason and "RulZ put it back" in res.reason and not fake_bin.files()
+    back = folder / ("extra (2).jpg" if how == "replaced" else "extra.jpg")
+    assert back.read_bytes() == data and (how != "replaced" or "as extra (2).jpg" in res.reason)
+    assert how != "replaced" or path.read_bytes() == b"the edited photo"
+    assert not _guards(folder) and not _rows(db) and _work(db, extra) == ALL
+    assert db.one("SELECT path FROM photos WHERE id=?", (extra,))[0] == str(back)
+
+
+def test_the_name_cant_be_checked_after_the_check(db, folder, fake_bin, monkeypatch):
+    """Nothing is asked and nothing is dropped; the next scan puts it right."""
+    _, extra = _lib(db, folder)
+    with monkeypatch.context() as m:
+        res = recycle.recycle(db, str(folder / "extra.jpg"), crash, extra,
+                              verify=lambda f: m.setattr(recycle, "_same", lambda a, b: None))
+    assert res.status == recycle.STOPPED and recycle.GUARD_PREFIX in res.reason and not fake_bin.asked
+    assert len(_guards(folder)) == 1 and _rows(db) == [(extra, None, 0)]
+    _sync(db)
+    assert not _guards(folder) and not _rows(db) and _work(db, extra) == ALL
+
+
+@pytest.mark.parametrize("then", ["gone", "back"])
+def test_another_file_that_went_to_the_bin_is_told(db, folder, fake_bin, then):
+    """The name was taken after the last check: Windows recycled the other file."""
+    _, extra = _lib(db, folder)
+    path = folder / "extra.jpg"
+    data = path.read_bytes()
+    fake_bin.too_late = _take_the_name
+    if then == "back":
+        fake_bin.after = lambda p: os.rename(p + ".old", p)
+    res = recycle.recycle(db, str(path), crash, extra)
+    assert res.status == recycle.STOPPED and recycle.STRAY in res.reason
+    assert [(fake_bin.folder / n).read_bytes() for n in fake_bin.files()] == [b"the edited photo"]
+    assert path.read_bytes() == data and not _guards(folder) and not _rows(db) and _work(db, extra) == ALL
+
+
 def test_a_photo_that_is_being_written_is_skipped(db, folder, fake_bin):
     _, extra = _lib(db, folder)
     with open(folder / "extra.jpg", "r+b"):
@@ -252,7 +317,7 @@ def test_a_photo_that_changes_right_before_it_is_held_is_seen(db, folder, fake_b
     kind = duplicates.IDENTICAL if what == "other bytes" else duplicates.ALIKE
     res = duplicates.remove_duplicates(db, [_req(db, folder, keep, extra, kind)])
     assert (res.removed, res.skipped, res.stopped) == (0, 1, False) and not fake_bin.asked
-    assert ("isn't exactly the same" if what == "other bytes" else "changed since") in res.problems[0][1]
+    assert "changed since" in res.problems[0][1]
     assert path.exists() and not _guards(folder) and not _rows(db)
 
 
@@ -668,6 +733,8 @@ def test_the_real_recycle_bin(db, tmp_path, monkeypatch):
     _real(monkeypatch)
     f = tmp_path / f"{recycle.SELF_TEST_PREFIX}{os.getpid()}.jpg"
     f.write_bytes(b"RulZ self test, safe to delete")
+    other = tmp_path / f"{recycle.SELF_TEST_PREFIX}{os.getpid()}-other.jpg"
+    other.write_bytes(b"RulZ self test, safe to delete")
     why = recycle.available() or recycle.Bins().problem(str(f))
     if why:
         pytest.skip(f"no Recycle Bin here: {why}")
@@ -676,6 +743,8 @@ def test_the_real_recycle_bin(db, tmp_path, monkeypatch):
     def work():
         from rulz import config
 
+        # Another file has the photo's name when Windows is about to act: it does nothing.
+        out.append(recycle._shell_recycle(str(f), str(other)))
         own = Database(config.db_path())
         out.append(recycle.recycle(own, str(f), lambda: out.append("saved")))
         out.append(own.one("SELECT COUNT(*) FROM recycle_guards")[0])
@@ -684,8 +753,9 @@ def test_the_real_recycle_bin(db, tmp_path, monkeypatch):
     t = threading.Thread(target=work)
     t.start()
     t.join(60)
-    assert out and out[0] == "saved" and out[1].status == recycle.DONE and out[2] == 0, out
-    assert os.listdir(tmp_path) == ["data"]
+    assert out and out[0] == (None, recycle.MOVED), out
+    assert out[1] == "saved" and out[2].status == recycle.DONE and out[3] == 0, out
+    assert sorted(os.listdir(tmp_path)) == ["data", other.name]
 
 
 def test_the_self_test_switch_refuses_other_files(tmp_path):

@@ -192,6 +192,42 @@ def test_an_answer_given_while_the_photo_goes_gives_it_back(db, lib, fake_bin, w
     assert _f(db, o) == (b, mom, "user", 0)
 
 
+@pytest.mark.parametrize("kind", [IDENTICAL, ALIKE])
+@pytest.mark.parametrize("which", ["photo", "keeper"])
+def test_other_content_with_the_same_size_and_date_is_seen(db, lib, fake_bin, which, kind):
+    a, b = lib.add("a.jpg", SAME), lib.add("b.jpg", SAME if kind == IDENTICAL else b"o" * len(SAME))
+    path = lib.folder / ("b.jpg" if which == "photo" else "a.jpg")
+    st = os.stat(path)
+    path.write_bytes(b"n" * st.st_size)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    res = remove_duplicates(db, [lib.req(b, a, kind)])
+    assert (res.removed, res.skipped, res.stopped) == (0, 1, False) and not fake_bin.asked and lib.ids() == {a, b}
+    assert res.problems[0][1].endswith(duplicates.SCAN_FIRST) and ("photo to keep" in res.problems[0][1]) == \
+        (which == "keeper")
+
+
+def _held(db, lib, pid):
+    """RulZ couldn't give this photo its name back yet."""
+    db.x("INSERT INTO recycle_guards(guard_path, original_path, photo_id, keeper_id, state, at) VALUES(?,?,?,?,0,0)",
+         (str(lib.folder / f".rulz-guard-{pid}.jpg"), lib.path(pid), pid, None))
+
+
+@pytest.mark.parametrize("when", ["before the job", "during the job"])
+@pytest.mark.parametrize("which", ["photo", "keeper"])
+def test_a_held_photo_is_left_alone(db, lib, fake_bin, monkeypatch, which, when):
+    a, b = lib.add("a.jpg", SAME), lib.add("b.jpg", SAME)
+    c, d = lib.add("c.jpg", b"c" * 99), lib.add("d.jpg", b"c" * 99)
+    monkeypatch.setattr(recycle, "recover_guards", lambda db: set())  # it can't be sorted out now
+    if when == "before the job":
+        _held(db, lib, b if which == "photo" else a)
+    else:
+        fake_bin.after = lambda p: _held(db, lib, b if which == "photo" else a) if p.endswith("d.jpg") else None
+    res = remove_duplicates(db, [lib.req(d, c), lib.req(b, a)])
+    assert (res.removed, res.skipped, res.stopped) == (1, 1, False) and lib.ids() == {a, b, c}
+    assert len(fake_bin.asked) == 1 and res.problems[0][0] == lib.path(b) and duplicates.HELD in res.problems[0][1]
+    assert ("photo to keep" in res.problems[0][1]) == (which == "keeper")
+
+
 @pytest.mark.parametrize("what", ["before the job", "tidying up"])
 def test_a_busy_library_doesnt_hide_what_was_removed(db, lib, monkeypatch, fake_bin, what):
     a, b = lib.add("a.jpg", SAME), lib.add("b.jpg", SAME)

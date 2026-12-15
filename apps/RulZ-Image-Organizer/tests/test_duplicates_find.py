@@ -222,6 +222,19 @@ def test_groups_are_disjoint_and_never_chained(db, lib):
     assert sorted(_groups(find(db).alike)) == sorted([[a, b], [d, c]])
 
 
+def test_held_photos_are_in_neither_list(db, lib):
+    a, b = lib.add("a.jpg", SAME), lib.add("b.jpg", SAME)
+    c = lib.add("c.jpg", size=(800, 600))
+    assert _groups(find(db).identical) == [[a, b]] and _groups(find(db).alike) == [[c, a]]
+    for n, pid in enumerate((a, c)):
+        db.x("INSERT INTO recycle_guards(guard_path, original_path, photo_id, state, at) VALUES(?,?,?,0,0)",
+             (f"g{n}", lib.path(pid), pid))
+        found = find(db)
+        assert not found.identical and _groups(found.alike) == ([[c, b]] if pid == a else [])
+    db.x("UPDATE recycle_guards SET state=1")  # only the left-over guard: nothing is unsure
+    assert _groups(find(db).identical) == [[a, b]] and _groups(find(db).alike) == [[c, a]]
+
+
 def test_identical_files_are_one_photo_among_look_alikes(db, lib):
     a, b, c = (lib.add(f"{n}.jpg", SAME, mtime=m) for n, m in (("a", 3), ("b", 1), ("c", 2)))
     big = lib.add("big.jpg", size=(800, 600))

@@ -93,7 +93,7 @@ class _View:
                       f"{m.width:,} × {m.height:,} · {size_text(m.size)}",
                       tip=f"{m.path}\n{m.width:,} × {m.height:,} pixels, {size_text(m.size)}"
                           + (f"\nIt can't go to the Recycle Bin: {m.problem}." if m.problem else ""),
-                      data=m, locked=bool(m.problem)) for m in g.members]
+                      data=m, locked=bool(m.problem), version=m.version) for m in g.members]
         return Section(os.path.basename(g.members[0].path), tiles,
                        f"{len(tiles):,} {'identical files' if g.kind == IDENTICAL else 'photos that look alike'}")
 

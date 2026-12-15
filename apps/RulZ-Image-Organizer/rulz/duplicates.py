@@ -9,8 +9,8 @@ photo, the one suggested to keep; the rest of them are only in the list of ident
 
 Removing goes one file at a time through ``recycle.recycle``. Right before each one everything is checked again (the
 library and the files can have changed since the user looked), identical files byte for byte while nobody can write to
-them, and what the user did with the photo moves to the one that is kept, in the same transaction that takes the photo
-out of the library.
+the one that goes, and what the user did with the photo moves to the one that is kept, in the same transaction that
+takes the photo out of the library.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import checks, recycle
+from . import checks, imaging, recycle
 from .db import Database
 from .scanner import _box, _iou
 
@@ -124,7 +124,8 @@ class _Finder:
             LEFT JOIN (SELECT photo_id, COUNT(*) AS n FROM faces WHERE assigned_by='user' OR manual=1
                        GROUP BY photo_id) f ON f.photo_id=p.id
             LEFT JOIN (SELECT photo_id, COUNT(*) AS n FROM album_photos GROUP BY photo_id) a ON a.photo_id=p.id
-            WHERE p.faces_done=1 AND p.error IS NULL AND p.size > 0 AND p.width > 0 AND p.height > 0""")
+            WHERE p.faces_done=1 AND p.error IS NULL AND p.size > 0 AND p.width > 0 AND p.height > 0
+            AND p.id NOT IN (""" + recycle.HELD + ")")
         self.check_stop()
         self.rows = sorted((r for r in rows if r["folder_id"] not in self.away), key=_rank)
         identical = self.identical()  # first: it says which photo stands for identical ones
@@ -390,9 +391,12 @@ def _skip(reason: str) -> recycle.Recycled:
     return recycle.Recycled(recycle.SKIPPED, reason)
 
 
+SCAN_FIRST = "it changed since the last scan: scan first"
 CHANGED = "it changed in your library since you looked"
 KEEPER_CHANGED = "the photo to keep changed in your library since you looked"
 DISMISSED = "you said these photos are not duplicates"
+HELD = ("RulZ couldn't finish an earlier try to remove it or put it back yet. Scan again when its folder can be "
+        "reached")
 CONFLICT = "you made different choices about a face in it and in the photo to keep"
 
 
@@ -405,12 +409,18 @@ def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: l
         return _skip(KEEPER_CHANGED)
     if _dismissed(db, row["id"], keep["id"]):
         return _skip(DISMISSED)
+    unreliable = f"the photo to keep ({os.path.basename(keep['path'])}) can't be relied on: "
+    held = {r[0] for r in db.q(recycle.HELD)}  # each time: an earlier photo of this job can have become one
+    if row["id"] in held:
+        return _skip(HELD)
+    if keep["id"] in held:
+        return _skip(unreliable + HELD)
     why = checks.row_reason(row)
     if why is not None:
         return _skip(why[1])
     why = checks.row_reason(keep)
     if why is not None:
-        return _skip(f"the photo to keep ({os.path.basename(keep['path'])}) can't be relied on: {why[1]}")
+        return _skip(unreliable + why[1])
     for _, other in twins.get(row["id"], ()):
         if recycle._same(row["path"], other):
             return _skip("it is the same file as another photo in your library, seen through a linked folder")
@@ -430,11 +440,17 @@ def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: l
         kind = req.kind
 
         def verify(photo) -> str | None:
-            """``photo`` is the file that will go; nobody can write to it now."""
+            """``photo`` is the photo's file, and nobody can write to it now; ``recycle`` checks that its name still
+            means this file when it goes."""
             nonlocal kind
             st = os.fstat(photo.fileno())
             if st.st_size != row["size"] or abs(st.st_mtime - (row["mtime"] or 0)) > 1:
-                return "it changed since the last scan: scan first"
+                return SCAN_FIRST
+            # Size and date can be the old ones while the content isn't.
+            if imaging.fingerprint(photo, row["size"]) != row["fp"]:
+                return SCAN_FIRST
+            if imaging.fingerprint(kept, keep["size"]) != keep["fp"]:
+                return unreliable + SCAN_FIRST
             if kind != IDENTICAL and (row["size"], row["fp"]) != (keep["size"], keep["fp"]):
                 return None
             try:
