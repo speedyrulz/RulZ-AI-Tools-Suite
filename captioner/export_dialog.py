@@ -409,6 +409,7 @@ class ExportDialog(QDialog):
         self._send_note = f"The dataset may be incomplete: {' and '.join(why)}." if why else ""
         self.send_label.setText(self._send_note)
         self.send_label.setVisible(bool(why))
+        self.send_btn.setEnabled(True)
         self.send_btn.setVisible(True)
 
     def _live_state(self):
@@ -426,6 +427,7 @@ class ExportDialog(QDialog):
         if told:
             self.send_label.setText("\n".join(t for t in (self._send_note, told) if t))
             self.send_label.setVisible(True)
+            self.send_btn.setEnabled(False)  # the launcher is asking already; after a failure the button stays usable
 
     @staticmethod
     def _primary(btn, on):

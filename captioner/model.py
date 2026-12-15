@@ -3,6 +3,7 @@ import copy
 import functools
 import os
 import re
+import stat
 import threading
 import time
 from collections import OrderedDict
@@ -231,8 +232,20 @@ def _is_media(name):
 _is_image = _is_media  # the old name
 
 
+def _is_junction(entry):
+    """True when the folder `entry` (an os.DirEntry) is a Windows junction. Python treats a junction as a plain folder
+    (it is not a symlink), so a walk would follow it: into unrelated pictures, or round a junction to a parent folder
+    until the path is too long. Only folders are asked. Other reparse points (OneDrive placeholders) are not junctions."""
+    try:
+        return entry.is_junction()  # Python 3.12 and later
+    except AttributeError:
+        # Before 3.12: the reparse tag comes with the listing on Windows, so no extra look at the disk
+        return getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
 def collect_images(paths, recursive=False, unreadable=None, listing=None):
-    """Image and video clip files in `paths` (files, or folders and optionally their subfolders). Folders that can't
+    """Image and video clip files in `paths` (files, or folders and optionally their subfolders; junctions and symlinks
+    inside a folder are not followed, a folder given as such may be one). Folders that can't
     be listed are skipped and appended to `unreadable` when given. When `listing` is a dict, it gets
     {normcase(folder): normcase'd names of everything in it} for every folder listed, which
     load_entries() uses to skip opening caption files that don't exist."""
@@ -255,7 +268,7 @@ def collect_images(paths, recursive=False, unreadable=None, listing=None):
                         if e.is_file():
                             if _is_media(e.name):
                                 out.append(e.path)
-                        elif recursive and e.is_dir(follow_symlinks=False):
+                        elif recursive and e.is_dir(follow_symlinks=False) and not _is_junction(e):
                             folders.append(e.path)
                     except OSError:
                         pass
