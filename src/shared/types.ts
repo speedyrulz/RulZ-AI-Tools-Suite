@@ -98,6 +98,16 @@ export interface CatalogApp {
   highlights: string[]
   /** Extra words the search finds the app by (short names, other words for what it does), in lower case. Not shown anywhere. */
   keywords?: string[]
+  /**
+   * A browser app: it runs a small web server on this PC and opens its page in the browser. `port` is the default;
+   * `settingsDir` is the folder under %APPDATA% whose settings.json may hold another one (`port`). `trayName` is the
+   * --name its start file gives rulz_tray.py: the tray's mutex and quit event are named after it (see running.ts).
+   */
+  webui?: { port: number; settingsDir?: string; trayName: string }
+  /** Loads models on this PC's graphics card: the GPU panel lists it while it runs, and its page warns when the card is busy. */
+  gpuHeavy?: boolean
+  /** Works for a long time on one job (training, a render, a transfer): a forced stop can lose the current step. */
+  longJob?: boolean
 }
 
 // ---------- Runtime state ----------
@@ -196,7 +206,10 @@ export interface AppView {
   held?: boolean
   /** The latest version is newer than the installed one, held or not: the page shows "<latest> available" for a held app. */
   newerAvailable?: boolean
+  /** Started by the launcher, or running from the install folder whoever started it (see AppManager.pollRunning). */
   running: boolean
+  /** A browser app that is running and answers on its port: the page to open (always on 127.0.0.1). Absent reads as null. */
+  browserUrl?: string | null
   job: JobState | null
   /** New to the catalog: not installed, and not yet opened or installed by the user (see seen.ts). */
   isNew: boolean
@@ -247,6 +260,78 @@ export interface InstallOptions {
   launchAfter: boolean
   /** Install missing required prerequisites (Python, FFmpeg…) with winget first. */
   installPrerequisites: boolean
+}
+
+/** What the Stop question needs to know before it is asked. */
+export interface StopInfo {
+  /** A browser app's tray is asked to quit; a window app is asked to close. */
+  kind: 'browser' | 'window'
+  /**
+   * Window apps: the programs the stop works on (their names); empty: nothing to stop. Browser apps: the programs
+   * running from its folder, only shown.
+   */
+  programs: string[]
+  /** Window apps: other programs of the app that a stop leaves alone (named when they still run). */
+  others: string[]
+  /** A browser app that says work is going on ("Training"); null when it is idle or does not say. */
+  busy: string | null
+  /** The status of a browser app could not be read: it may be busy without saying so. */
+  statusUnknown: boolean
+  /** Window apps: a program of the stop has a window to ask to close. */
+  canClose: boolean
+  /** Window apps: a Force stop is possible (a launcher-installed app that is its own .exe). */
+  canForce: boolean
+  /** Browser apps: its tray can be asked to quit (`ready`), is too old for that (`old`), or was not found (`none`). */
+  tray?: 'ready' | 'old' | 'none'
+  /**
+   * The id of this question, to pass back with the Stop it leads to (null: there is nothing to stop from here). A Stop
+   * goes ahead only on this question's own record: another question asked meanwhile does not change it.
+   */
+  confirmId: string | null
+}
+
+/**
+ * How a Stop ended. `remaining` names the programs of the stop still running. `unknown`: the check afterwards could not
+ * be made, so it is not known whether they closed (the app stays shown as running).
+ */
+export interface StopResult {
+  stopped: boolean
+  remaining: string[]
+  /** Window apps: a forced stop may help (the clean close did not end it in time). */
+  canForce: boolean
+  /** Programs of the app that a stop does not end and that are still running (not part of the stop). */
+  leftRunning: string[]
+  /** Browser apps: the tray has no quit event (an older version of the app, or it couldn't set it up). */
+  oldTray?: boolean
+  /**
+   * Browser apps: the tray was asked to quit and its mutex is still there after the wait: it is still stopping, or
+   * waiting for an answer on its own question. Not a failure: Check again.
+   */
+  stillStopping?: boolean
+  /** The check afterwards could not be made: whether the programs closed is not known. Check again. */
+  unknown?: boolean
+  /** The app started again while it was stopped: it runs, and the new programs need a fresh question. */
+  restarted?: boolean
+  /** Programs that were left alone because their identity could not be checked (or they were another program by then). */
+  skipped?: string[]
+  /** The stop did not go ahead: the question has to be asked again, with these facts. */
+  needsConfirm?: StopInfo
+}
+
+/** One graphics card, from nvidia-smi. A number is null where nvidia-smi says [N/A]. */
+export interface GpuInfo {
+  index: number
+  name: string
+  usedMb: number | null
+  totalMb: number | null
+  /** Load in percent. */
+  load: number | null
+}
+
+/** The GPU panel's data: the cards, or why there are none. */
+export interface GpuStatus {
+  gpus: GpuInfo[]
+  error: string | null
 }
 
 export interface ShortcutOptions {

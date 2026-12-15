@@ -10,6 +10,7 @@ import { InstallDialog } from './components/InstallDialog'
 import { RequirementGuide } from './components/RequirementGuide'
 import { SelfUpdateDialog } from './components/SelfUpdateDialog'
 import { ThemeChooser } from './components/ThemeChooser'
+import { GpuPanel } from './components/GpuPanel'
 import { SettingsDialog } from './components/SettingsDialog'
 import { TopBar } from './components/TopBar'
 import { AppPage } from './pages/AppPage'
@@ -38,6 +39,7 @@ export function App() {
   const [query, setQuery] = useState('')
   const [installId, setInstallId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [gpuOpen, setGpuOpen] = useState(false)
   /** Whether the search box has the keyboard focus, and which result Up / Down last moved to (by app id). */
   const [searchFocused, setSearchFocused] = useState(false)
   const [picked, setPicked] = useState<{ id: string; query: string } | null>(null)
@@ -295,6 +297,7 @@ export function App() {
         onQuery={onQuery}
         onHome={back}
         onSettings={() => setSettingsOpen(true)}
+        onGpu={() => setGpuOpen(true)}
         searchRef={search}
         onSearchKeyDown={onSearchKey}
         onSearchFocus={() => setSearchFocused(true)}
@@ -344,6 +347,7 @@ export function App() {
         }}
       />
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {gpuOpen && <GpuPanel onClose={() => setGpuOpen(false)} />}
       <RequirementGuide />
       <SelfUpdateDialog />
       {needsTheme && <ThemeChooser />}

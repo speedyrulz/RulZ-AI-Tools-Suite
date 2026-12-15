@@ -10,15 +10,26 @@ area (Open in browser, Open log, Quit), and ends the server when you choose Quit
 shown, so every console program it starts later (git, nvidia-smi, ffmpeg, training runs) inherits it and shows no
 window either; that is why the server is started with python.exe and not pythonw.exe.
 
-Quit asks http://127.0.0.1:<port>/_rulz/status first. An app that answers {"busy": true, "what": "..."} gets a Yes/No
-question before its work is stopped; any error or a 404 means "not busy". The answer may also carry "urls": more
-addresses of the app (Tailscale), each of which gets a menu item.
+Quit asks http://127.0.0.1:<port>/_rulz/status first. Only an HTTP 200 answer with a JSON object whose "busy" is false
+counts as idle and quits at once. {"busy": true, "what": "..."} gets a Yes/No question before its work is stopped, and
+so does any other answer (an error, a timeout, a 404, no JSON, no true/false "busy"): the box then says the tray could
+not tell whether a job is running. While a Quit is under way (its question open, or the server stopping) another Quit
+is dropped, not queued. The status answer may also carry "urls": more addresses of the app (Tailscale), each of which
+gets a menu item.
 
 Then Quit stops the app gracefully: POST http://127.0.0.1:<port>/_rulz/quit with the header X-RulZ-Tray-Token, whose
 value is a random token this program puts in the server's environment (RULZ_TRAY_TOKEN) when it starts it, so only the
 tray that started a server can quit it. When the app accepts (2xx) and its server process ends within --quit-timeout
 seconds (default 10), whatever the server had started that still runs is ended too (as taskkill /T would have). An app
 without the route, a refusal, or a server that is still running then: the old way, taskkill /PID <pid> /T /F.
+
+Another program (the RulZ launcher) can ask this tray to quit: right after it takes its mutex
+(Local\\RulZTray-<name>-<port>) the tray creates one auto-reset named event, Local\\RulZTrayQuitAsk-<name>-<port>, and
+keeps it for its whole life. <name> is --name with every run of other characters than letters, digits, "_", "." and "-"
+turned into "_". Setting the event is the same as choosing Quit on the icon, busy question included (the tray always
+decides about a running job); it is acted on once the icon is up, and a Set that comes earlier waits for that. A quit
+that fails or is answered No keeps the icon (and the mutex), and setting the event again tries again. The other program
+only opens the event, never creates it.
 
 Generic and self-contained: standard library plus pystray and Pillow, no imports from the app. The same file is
 copied into each RulZ browser app. Windows only at run time, but importable (and its pure parts testable) anywhere:
@@ -127,9 +138,40 @@ def parse_status(text) -> dict:
     return {"busy": data.get("busy") is True, "what": what.strip() if isinstance(what, str) else "", "urls": urls}
 
 
+def _sanitized(name: str) -> str:
+    """The app name as it appears in the names of the tray's mutex and events."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)
+
+
 def mutex_name(name: str, port: int) -> str:
     """The named mutex of one app on one port (one tray icon per app and port)."""
-    return "Local\\RulZTray-" + re.sub(r"[^A-Za-z0-9_.-]+", "_", name) + f"-{int(port)}"
+    return "Local\\RulZTray-" + _sanitized(name) + f"-{int(port)}"
+
+
+def quit_event_name(name: str, port: int) -> str:
+    """The tray's named event another program sets to quit it (as the menu's Quit does: ask first unless idle)."""
+    return "Local\\RulZTrayQuitAsk-" + _sanitized(name) + f"-{int(port)}"
+
+
+def busy_state(code, text) -> dict:
+    """The status endpoint's answer (HTTP status `code`, body `text`) as {"state": "idle" | "busy" | "unknown",
+    "what": str}. Idle ONLY for a 200 with a JSON object whose "busy" is false; busy for a 200 object with "busy" true;
+    anything else (another status, no answer, not JSON, not an object, "busy" missing or not true/false) is unknown."""
+    unknown = {"state": "unknown", "what": ""}
+    if code != 200:
+        return unknown
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return unknown
+    if not isinstance(data, dict):
+        return unknown
+    if data.get("busy") is False:
+        return {"state": "idle", "what": ""}
+    if data.get("busy") is True:
+        what = data.get("what")
+        return {"state": "busy", "what": what.strip() if isinstance(what, str) else ""}
+    return unknown
 
 
 def tooltip(name: str, port: int, ready: bool, note: str = "") -> str:
@@ -140,6 +182,11 @@ def tooltip(name: str, port: int, ready: bool, note: str = "") -> str:
 
 def quit_question(name: str, what: str) -> str:
     return f"{what} is still running. Quit {name} and stop it?"
+
+
+def unknown_question(name: str) -> str:
+    return (f"The tray couldn't tell whether {name} is running a job (it did not answer as expected). "
+            f"Quit {name} anyway and stop anything it is doing?")
 
 
 def local_url(port: int, path: str = "/") -> str:
@@ -171,12 +218,24 @@ def is_our_app(port: int, timeout: float = 1.5) -> bool:
 
 
 def fetch_status(port: int, timeout: float = 2.0) -> dict:
-    """GET /_rulz/status; any error or a 404 is "not busy"."""
+    """GET /_rulz/status for its "urls" (any error or a 404 reads as "not busy", no urls). Never used to decide that
+    the app is idle: Quit asks check_busy."""
     try:
         with urllib.request.urlopen(local_url(port, STATUS_PATH), timeout=timeout) as r:
             return parse_status(r.read(65536).decode("utf-8", errors="replace"))
     except Exception:  # noqa: BLE001  (HTTP error, refused, timeout: not busy)
         return parse_status(None)
+
+
+def check_busy(port: int, timeout: float = 3.0) -> dict:
+    """GET /_rulz/status for Quit: busy_state() of the answer. No proxy and no redirect (either is "unknown"); an
+    error, a timeout or a non-200 status is "unknown", never "idle"."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    try:
+        with opener.open(local_url(port, STATUS_PATH), timeout=timeout) as r:
+            return busy_state(r.status, r.read(65536).decode("utf-8", errors="replace"))
+    except Exception:  # noqa: BLE001  (HTTP error, redirect, refused, timeout)
+        return busy_state(None, None)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -384,6 +443,38 @@ def take_mutex(name: str):
     return handle, ctypes.get_last_error() == ERROR_ALREADY_EXISTS
 
 
+def create_quit_event(name: str):
+    """Create the named event (auto-reset, not signalled) another program sets to make this tray quit. The handle, or
+    None when it could not be created or there is no Windows. Never raises. The handle must stay open while we run."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateEventW.restype = ctypes.c_void_p
+        kernel32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
+        return kernel32.CreateEventW(None, False, False, name) or None
+    except Exception:  # noqa: BLE001  (not Windows)
+        return None
+
+
+_wait_single = None  # WaitForSingleObject with its prototype, made once (the watcher calls it every 500 ms)
+
+
+def wait_for_quit_event(handle, timeout_ms: int) -> bool:
+    """Wait up to `timeout_ms` for the event: True when it was set (an auto-reset event is cleared by this wait), False
+    on a timeout. Raises OSError when the wait itself fails."""
+    global _wait_single
+    if _wait_single is None:
+        fn = ctypes.WinDLL("kernel32", use_last_error=True).WaitForSingleObject
+        fn.restype = ctypes.c_ulong
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        _wait_single = fn
+    r = _wait_single(handle, int(timeout_ms))
+    if r == WAIT_TIMEOUT:
+        return False
+    if r == 0:  # WAIT_OBJECT_0
+        return True
+    raise OSError(f"WaitForSingleObject returned {r:#x} (error {ctypes.get_last_error()})")
+
+
 def load_icon_image(icon_path: str):
     """The tray image from an .ico (its 32 px frame, else the largest up to 64 px, else the first); a plain square when
     the file cannot be read."""
@@ -423,6 +514,12 @@ class Tray:
         self.decide = threading.Lock()  # held only to test-and-set `quitting`, never across a message box
         self.logf = None  # the log, open for the server's stdout and stderr and for our own lines
         self.token = ""  # the server's RULZ_TRAY_TOKEN, set by start_server: what its /_rulz/quit asks for
+        self.quit_event = None  # the handle of the QuitAsk event (main() creates it); None: missing
+        self.ended = threading.Event()  # set when the icon is gone for good: the event watcher ends then
+        # Taken (without waiting) when a Quit request is accepted, released when that Quit is over (a No, a failed stop,
+        # an error): a request that comes while one is under way is dropped, never queued behind it.
+        self.quit_guard = threading.Lock()
+        self.icon_stop_wanted = False  # stop_icon() was called: an icon not running yet stops as soon as it is up
 
     # -- logging (pythonw has no stdout/stderr: everything goes to the log file)
     def log(self, text: str) -> None:
@@ -560,18 +657,81 @@ class Tray:
         return items
 
     def on_quit(self, *_):
-        threading.Thread(target=self.quit, kwargs={"ask": True}, name="rulz-tray-quit", daemon=True).start()
+        self.start_quit("Quit on the icon")
+
+    def start_quit(self, source: str) -> bool:
+        """Start a Quit (ask unless idle) on a thread of its own. While another is under way (its question open, or the
+        server stopping) this request is dropped and logged, not queued: a queued one could stop a job after the user
+        had answered No. True when it started."""
+        if not self.quit_guard.acquire(blocking=False):
+            self.log(f"{source}: a quit is under way already, this request is dropped")
+            return False
+
+        def run():
+            try:
+                self.quit(ask=True)
+            except Exception:  # noqa: BLE001  (logged; the guard is released so a later request can retry)
+                self.log("quit failed:\n" + traceback.format_exc())
+            finally:
+                self.quit_guard.release()
+
+        try:
+            threading.Thread(target=run, name="rulz-tray-quit", daemon=True).start()
+        except Exception:
+            self.quit_guard.release()
+            raise
+        return True
+
+    def stop_icon(self) -> None:
+        """End the icon's loop. pystray ignores stop() on an icon that is not running yet, so on_icon_ready stops it
+        then."""
+        self.icon_stop_wanted = True
+        if self.icon is not None:
+            self.icon.stop()
+
+    def on_icon_ready(self, icon) -> None:
+        """pystray's setup callback (its own thread, once the icon's loop runs): show the icon, then start watching the
+        quit event. Only now: a request acted on earlier could not stop an icon that is not running yet. A Set that
+        came before waits in the event (auto-reset events stay set until a wait takes them)."""
+        icon.visible = True
+        if self.icon_stop_wanted:  # stopped before the loop ran (the server ended at once)
+            icon.stop()
+            return
+        if self.quit_event:
+            threading.Thread(target=self.watch_quit_event, name="rulz-tray-events", daemon=True).start()
+
+    # -- quit requests from another program (the launcher): the named event
+    def watch_quit_event(self, wait=None, timeout_ms: int = 500) -> None:
+        """Wait on the QuitAsk event until the tray ends (`ended`, looked at between waits of `timeout_ms`), and on
+        each Set start a Quit as the menu's does. It keeps watching after a Quit that failed or that the user answered
+        No: setting the event again retries. `wait(handle, timeout_ms)` is True when the event was set."""
+        wait = wait or wait_for_quit_event
+        handle = self.quit_event
+        if not handle:
+            return
+        while not self.ended.is_set():
+            try:
+                fired = wait(handle, timeout_ms)
+            except Exception as e:  # noqa: BLE001  (WAIT_FAILED: never spin on it)
+                self.log(f"waiting for the quit event failed: {e!r}; Quit from another program no longer works")
+                return
+            if fired and not self.ended.is_set():
+                self.log("quit requested by another program")
+                self.start_quit("quit requested by another program")
 
     def quit(self, ask: bool = True) -> None:
-        """Quit: ask first when the app says it is busy, then end the server and the icon."""
+        """Quit: ask first unless the app says it is idle (busy, or it could not tell), then end the server and the
+        icon."""
         with self.lock:
             if self.quitting.is_set():
                 return
             if ask:
-                st = fetch_status(self.port)
-                if st["busy"]:
-                    what = st["what"] or "Work"
-                    if message_box(quit_question(self.name, what), self.name, MB_YESNO | MB_ICONWARNING) != IDYES:
+                st = check_busy(self.port)
+                if st["state"] != "idle":
+                    text = (quit_question(self.name, st["what"] or "Work") if st["state"] == "busy"
+                            else unknown_question(self.name))
+                    if message_box(text, self.name, MB_YESNO | MB_ICONWARNING) != IDYES:
+                        self.log("quit answered No")
                         return
             with self.decide:
                 if self.quitting.is_set():  # the server ended while the box was up: the monitor owns the shutdown
@@ -589,8 +749,7 @@ class Tray:
             self.stop_failed = False
             self.restart_monitor()
             return
-        if self.icon is not None:
-            self.icon.stop()
+        self.stop_icon()
 
     def restart_monitor(self) -> None:
         t = self.monitor_thread
@@ -618,8 +777,7 @@ class Tray:
                     self.log(f"server ended with exit code {code}")
                     message_box(f"{self.name} stopped with an error. The log is at {self.log_path.resolve()}.\n\n{tail}",
                                 self.name, MB_ICONERROR)
-                if self.icon is not None:
-                    self.icon.stop()
+                self.stop_icon()
                 return
             if not self.ready:
                 if http_answers(local_url(self.port, STATUS_PATH), 1.0):
@@ -666,7 +824,8 @@ class Tray:
                 while not self.quitting.wait(self.a.selftest_quit_ask):
                     self.quit(ask=True)
             threading.Thread(target=again, name="rulz-tray-selftest", daemon=True).start()
-        self.icon.run()
+        self.icon.run(setup=self.on_icon_ready)  # (the quit event is watched from on_icon_ready on)
+        self.ended.set()
         if not self.stop_failed:
             self.stop_server()  # (a no-op unless the icon ended some other way)
         return 0
@@ -681,6 +840,11 @@ def main(argv: list[str] | None = None) -> int:
         if already:
             webbrowser.open(local_url(args.port))
             return 0
+        # Right after the mutex (never in a second copy: the event belongs to the tray that runs), so another program
+        # that sees the mutex finds the event too.
+        tray.quit_event = create_quit_event(quit_event_name(args.name, args.port))
+        if not tray.quit_event:
+            tray.log("the quit event could not be created: only the icon's Quit can end this tray")
         if is_our_app(args.port):  # a copy runs already (console mode, an old tray)
             webbrowser.open(local_url(args.port))
             return 0

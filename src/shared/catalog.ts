@@ -67,6 +67,9 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulzTrainer',
+    webui: { port: 7870, trayName: 'RulZ AI Trainer' },
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Setup downloads CUDA PyTorch and the training libraries (about 4 GB).',
       'Base models (about 10 to 35 GB each, up to 50 GB for the biggest) are downloaded later from the WebUI, into this folder.',
@@ -125,6 +128,9 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulzMusicTrainer',
+    webui: { port: 7880, trayName: 'RulZ Music Trainer' },
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Setup downloads CUDA PyTorch and libraries (about 4 GB).',
       'The first run of a model downloads it into the Hugging Face cache: about 11 GB for ACE-Step 1.5, 3.5 GB for Stable Audio 3 Small, 10.5 GB for Medium.',
@@ -165,6 +171,9 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: "Fetches llama.cpp's converter for GGUF export and lets the launcher update it" }
     ],
     folderName: 'RulzLlmTrainer',
+    webui: { port: 7890, trayName: 'RulZ LLM Trainer' },
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Setup downloads CUDA PyTorch and libraries (about 4 GB).',
       'Base models come from Hugging Face, for example Qwen3-8B (about 16 GB).',
@@ -220,6 +229,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ AI Trainer Optimizer',
+    webui: { port: 8775, settingsDir: 'RulZ-AI-Trainer-Optimizer', trayName: 'RulZ AI Trainer Optimizer' },
     notes: [
       'Setup installs NiceGUI, PyYAML and Pillow. The app does not train anything and needs no GPU.',
       'Launch puts an icon in the system tray and opens the app in your browser at http://localhost:8775. Right-click the icon to open the app again, open its log, or quit it.',
@@ -283,6 +293,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Model Library',
+    webui: { port: 8785, settingsDir: 'RulZ-Model-Library', trayName: 'RulZ Model Library' },
     notes: [
       'Setup installs NiceGUI. The app needs no GPU.',
       'Launch puts an icon in the system tray and opens the app in your browser at http://localhost:8785. Right-click the icon to open the app again, open its log, or quit it.',
@@ -370,6 +381,8 @@ export const CATALOG: CatalogApp[] = [
       { id: 'python', optional: true, note: 'For the calc tool of Reverse Engineering mode' }
     ],
     folderName: 'RulZ LLM Suite',
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Needs a llama.cpp build with llama-server.exe; set its folder in the app under Settings ▸ Engine.',
       'Models are read from C:\\LLM unless you pick another folder under Settings ▸ Models.',
@@ -465,6 +478,8 @@ export const CATALOG: CatalogApp[] = [
       }
     ],
     folderName: 'Rulz Training Captioner',
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'You also need a vision-capable GGUF model and its mmproj file (Qwen-VL, Gemma 3, MiniCPM-V…).',
       'Settings and saved prompts are kept in %APPDATA%\\RulzCaptioner, separate from the program.'
@@ -566,6 +581,9 @@ export const CATALOG: CatalogApp[] = [
       }
     ],
     folderName: 'RulZ Image Crawler',
+    webui: { port: 8000, trayName: 'RulZ Image Crawler' },
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Setup downloads the Qwen3-VL vision model (about 9.7 GB) and a Chromium browser for crawling (about 150 MB).',
       'Launch puts an icon in the system tray and opens the app in your browser. Right-click the icon to open the app again, open its log, or quit it.',
@@ -736,6 +754,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Huggingface Manager',
+    webui: { port: 8765, settingsDir: 'RulZ-HF-Manager', trayName: 'RulZ Huggingface Manager' },
     notes: [
       'Setup installs the app’s Python packages (about 110 MB).',
       'Launch puts an icon in the system tray and opens the app in your browser. Right-click the icon to open the app again, open its log, or quit it.',
@@ -768,6 +787,8 @@ export const CATALOG: CatalogApp[] = [
     launch: { target: 'RulZ ComfyUI Launcher.exe' },
     requirements: [{ id: 'nvidia', optional: true, note: 'Only to pick a GPU for a server and to show its memory' }],
     folderName: 'RulZ ComfyUI Launcher',
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Needs Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI installed. The launcher does not install either.',
       'Configurations and settings are kept in %APPDATA%\\RulZ ComfyUI Launcher, separate from the program.',
@@ -808,6 +829,8 @@ export const CATALOG: CatalogApp[] = [
     launch: { target: 'RulZ Model Merger.exe' },
     requirements: [{ id: 'nvidia', optional: true, note: 'To run the own ComfyUI server on a GPU and show GPU memory' }],
     folderName: 'RulZ Model Merger',
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Needs Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI installed (by default ~/ComfyUI in Ubuntu-24.04). The app does not install either.',
       'The own server keeps its output, input and user folders in ~/.rulz-model-merger/comfy inside WSL and reads the models of your ComfyUI folder.',

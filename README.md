@@ -70,6 +70,46 @@ Three settings, all off at first, keep the launcher close at hand:
   search box. Type, then press Enter to start the app; Esc closes the box. If another program already uses the
   combination, Settings says so.
 
+An app that runs from its install folder shows a green **Running** dot on its card, row, tile and page, whoever started
+it. The launcher looks again every 10 seconds while its window is showing (not while it is hidden, minimized or in the
+tray); one look covers every app, because listing a PC's programs takes a few seconds on a busy machine. An app the
+launcher installed is recognised by its folder (which must lie at least two levels below a drive, such as `D:\Apps\X`);
+one you added by hand only by its own program file (an .exe) and what that started inside its folder. The launcher's
+own programs never count.
+
+A running app has a **Stop** button, also in a tile's "..." menu, and it always asks first. A browser app (RulZ AI
+Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Hugging Face Manager, Image Crawler) is stopped
+through its own tray icon: the launcher asks the tray to quit, as **Quit** on the icon does, and ends no program of it
+itself. This needs a version of the app whose tray takes that request; with an older one the launcher says to update the
+app or use Quit on its tray icon, and an app started without its tray (with its console) cannot be stopped from here.
+The question says whether a job is running, as the app's status page tells; either way the tray decides: when a job
+is running, or it can't tell, it asks you on its own Yes/No box before it ends the job, and No keeps the app running.
+The launcher waits up to a minute for the tray to quit; if it is still there, it says the app is still stopping or
+waiting for your answer on its tray icon, and offers **Check again**. Any other app is asked to
+close like its window's close button does (its own "are you sure" questions may appear). An app that is its own .exe
+is asked through that program; if the launcher installed it and it is still open after 10 seconds in all, or has no
+window to ask, **Force stop** is offered, with a stronger warning for apps that run long jobs, and ends only the
+programs of that same .exe, never what they started. An app started through Python or a batch file (Training
+Captioner, Image Preparer and others) is asked only through its programs that own a window, and has no Force stop: if
+it does not close, close it yourself. Every program is asked or ended by its identity (id, program file and start
+time, checked on the process itself, never `taskkill`), and only if its real file lies inside the app's real folder
+(links followed). A folder that another install shares, or that holds another install, is not guessed at: two apps in
+one folder cannot be stopped, and what runs under a nested install is never given to the outer app. A Stop goes ahead
+only on a question answered in the last two minutes; if what runs changed, the launcher asks again. If the launcher
+cannot check afterwards whether the app closed, it says so, keeps the app shown as Running and offers **Check again**.
+A program that cannot be checked or that resolves outside the folder is left alone and keeps the app from counting as
+stopped; if the app starts again while it is being stopped, the launcher says "started again" and asks anew before
+touching the new programs. Other programs of the folder are not ended, and the answer names them as "left running".
+
+A browser app also gets **Open in browser** when its tray is running and its status page answers. The launcher looks
+for the tray on the port of its `--port` argument, then on the app's saved port setting, then on the default, and opens
+only `http://127.0.0.1:<port>/`. Both checks are made again at the moment of opening.
+
+The **GPU** button in the top bar shows each NVIDIA card's memory in use and load (from `nvidia-smi`, every 5 seconds
+while the panel is open) and which of the suite's GPU apps are running. Windows does not give a memory figure per app.
+On the page of a GPU app (trainers, LLM Suite, Training Captioner, Image Crawler, ComfyUI Launcher, Model Merger), a
+line under the buttons says when a card is more than half full and which apps are running; it never stops a start.
+
 The launcher asks GitHub for updates, READMEs and its own new versions. Without a token GitHub allows 60 of those
 requests an hour from your internet connection; paste a **GitHub token** in Settings to raise that to 5,000. A
 fine-grained token with read-only access to public repositories is enough. The launcher keeps it encrypted on this PC
