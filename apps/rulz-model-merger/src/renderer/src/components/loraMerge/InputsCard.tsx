@@ -76,7 +76,7 @@ export function InputsCard() {
   return (
     <Card
       title="LoRAs to merge"
-      description="Each LoRA's change is multiplied by its weight and the results are added up."
+      description="Each LoRA's change is multiplied by its weight and the results are added up. To shrink a single LoRA, choose Shrink to a smaller rank below and pick just that one."
       actions={
         <div className="flex items-center gap-2">
           <IconButton label="Reload the LoRA list" disabled={listLoading} onClick={() => void loadList()}>

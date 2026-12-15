@@ -216,7 +216,8 @@ export const useHistory = create<HistoryStore>((set, get) => ({
         checkError: l.checkError,
         jobs: l.jobs,
         starting: l.starting,
-        outputName: l.outputName
+        outputName: l.outputName,
+        mode: l.mode
       })
       if (reason) {
         toast.error(`Re-run did not start: ${reason}`)

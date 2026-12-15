@@ -188,7 +188,7 @@ export function svdSmall(a: Float64Array, m: number, n: number): { u: Float64Arr
     const r = svdSmall(at, n, m)
     return { u: transpose(r.vt, m, m), s: r.s, vt: transpose(r.u, n, m) }
   }
-  return n <= 64 ? svdJacobi(a, m, n) : svdViaGram(a, m, n)
+  return n <= 128 ? svdJacobi(a, m, n) : svdViaGram(a, m, n)
 }
 
 function transpose(a: Float64Array, rows: number, cols: number): Float64Array {
@@ -305,9 +305,181 @@ function svdViaGram(a: Float64Array, m: number, n: number): { u: Float64Array; s
 const DROP = 1e-12
 
 /**
+ * Scales column i of up and row i of down so both have the same Frobenius norm (the product up @ down is unchanged).
+ * Keeps the numbers of components of very different scale in one range. A component with an exactly zero side adds
+ * nothing to the product, so both its sides are zeroed. Returns copies.
+ */
+function balanceComponents(up: Float64Array, down: Float64Array, out: number, inFlat: number, rank: number): { up: Float64Array; down: Float64Array } {
+  const nu = new Float64Array(rank)
+  const nd = new Float64Array(rank)
+  for (let o = 0; o < out; o++) {
+    const row = o * rank
+    for (let i = 0; i < rank; i++) nu[i] += up[row + i] * up[row + i]
+  }
+  for (let i = 0; i < rank; i++) {
+    const row = i * inFlat
+    let s = 0
+    for (let c = 0; c < inFlat; c++) s += down[row + c] * down[row + c]
+    nd[i] = s
+  }
+  const cu = new Float64Array(rank).fill(1)
+  for (let i = 0; i < rank; i++) {
+    const a = Math.sqrt(nu[i])
+    const b = Math.sqrt(nd[i])
+    if (a > 0 && b > 0 && Number.isFinite(a) && Number.isFinite(b)) cu[i] = Math.sqrt(b / a)
+    else if (a === 0 || b === 0) cu[i] = 0 // a component with a zero side adds nothing: zero both sides
+  }
+  const keep = (i: number): boolean => cu[i] !== 0
+  const bu = new Float64Array(up.length)
+  for (let o = 0; o < out; o++) {
+    const row = o * rank
+    for (let i = 0; i < rank; i++) bu[row + i] = keep(i) ? up[row + i] * cu[i] : 0
+  }
+  const bd = new Float64Array(down.length)
+  for (let i = 0; i < rank; i++) {
+    const row = i * inFlat
+    const f = keep(i) ? 1 / cu[i] : 0
+    for (let c = 0; c < inFlat; c++) bd[row + c] = down[row + c] * f
+  }
+  return { up: bu, down: bd }
+}
+
+interface Decomposition {
+  /** Orthonormal basis of up's columns: ku vectors of length out (qu[t * out + o]), ku = min(out, rank). */
+  qu: Float64Array
+  ku: number
+  /** Orthonormal basis of down's rows: kd vectors of length inFlat (qd[t * inFlat + j]), kd = min(inFlat, rank). */
+  qd: Float64Array
+  kd: number
+  /** SVD of the core K = Ru Rd^t (ku x kd): u is ku x q, vt is q x kd, s has q = min(ku, kd) values, descending. */
+  svd: { u: Float64Array; s: Float64Array; vt: Float64Array }
+  /** Singular values of the layer's change above the numeric floor. */
+  numRank: number
+}
+
+/**
+ * Thin Householder QR of an m x n matrix given by its columns (cols[c * m + i] = A[i][c], so every step walks contiguous
+ * memory): A = Q R with Q m x k (orthonormal), R k x n upper triangular, k = min(m, n). Q comes back as k columns
+ * (q[c * m + i]), R row-major (r[i * n + c]). Exact to rounding, with no squaring of the condition number.
+ */
+function thinQR(cols: Float64Array, m: number, n: number): { q: Float64Array; r: Float64Array; k: number } {
+  const k = Math.min(m, n)
+  const w = Float64Array.from(cols)
+  const vs: Float64Array[] = []
+  const betas = new Float64Array(k)
+  for (let j = 0; j < k; j++) {
+    const v = w.slice(j * m + j, j * m + m)
+    let norm = 0
+    for (let i = 0; i < v.length; i++) norm += v[i] * v[i]
+    norm = Math.sqrt(norm)
+    vs.push(v)
+    if (norm === 0) continue
+    const alpha = v[0] > 0 ? -norm : norm
+    v[0] -= alpha
+    let vv = 0
+    for (let i = 0; i < v.length; i++) vv += v[i] * v[i]
+    if (vv === 0) continue
+    betas[j] = 2 / vv
+    for (let c = j; c < n; c++) {
+      const base = c * m + j
+      let dot = 0
+      for (let i = 0; i < v.length; i++) dot += v[i] * w[base + i]
+      const f = betas[j] * dot
+      if (f !== 0) for (let i = 0; i < v.length; i++) w[base + i] -= f * v[i]
+    }
+  }
+  const r = new Float64Array(k * n)
+  for (let c = 0; c < n; c++) for (let i = 0; i <= Math.min(c, k - 1); i++) r[i * n + c] = w[c * m + i]
+  // Q = H0 H1 ... H(k-1) applied to the first k columns of the identity, last reflector first (reflector j only
+  // changes columns c >= j: the others are still zero in the rows it touches).
+  const q = new Float64Array(k * m)
+  for (let c = 0; c < k; c++) q[c * m + c] = 1
+  for (let j = k - 1; j >= 0; j--) {
+    if (betas[j] === 0) continue
+    const v = vs[j]
+    for (let c = j; c < k; c++) {
+      const base = c * m + j
+      let dot = 0
+      for (let i = 0; i < v.length; i++) dot += v[i] * q[base + i]
+      const f = betas[j] * dot
+      if (f !== 0) for (let i = 0; i < v.length; i++) q[base + i] -= f * v[i]
+    }
+  }
+  return { q, r, k }
+}
+
+/**
+ * The singular values and vectors of delta = up @ down (up out x rank, down rank x inFlat) without forming the
+ * out x inFlat matrix and without squaring the condition number: thin QR of up and of down^t, then the SVD of the small
+ * core K = Ru Rd^t. delta = (Qu Uk) S (Qd Vk)^t. Null for a layer whose change is zero.
+ */
+function decomposeLayer(up: Float64Array, down: Float64Array, out: number, inFlat: number, rank: number): Decomposition | null {
+  // up's columns and down's rows (the columns of down^t) are what the QR walks.
+  const qru = thinQR(transpose(up, out, rank), out, rank)
+  const qrd = thinQR(down, inFlat, rank)
+  const { k: ku } = qru
+  const { k: kd } = qrd
+  const core = new Float64Array(ku * kd)
+  for (let i = 0; i < ku; i++) {
+    for (let j = 0; j < kd; j++) {
+      let sum = 0
+      for (let c = 0; c < rank; c++) sum += qru.r[i * rank + c] * qrd.r[j * rank + c]
+      core[i * kd + j] = sum
+    }
+  }
+  const svd = svdSmall(core, ku, kd)
+  const q = svd.s.length
+  if (q === 0 || !(svd.s[0] > 0)) return null
+  // Two floors: relative to the largest value, and relative to the size of the inputs (||up|| ||down|| bounds the
+  // product's norm before any cancellation). Exact cancellation leaves only rounding noise, which the second floor drops
+  // even though the noise itself is the largest value left.
+  let nu = 0
+  let nd = 0
+  for (let i = 0; i < up.length; i++) nu += up[i] * up[i]
+  for (let i = 0; i < down.length; i++) nd += down[i] * down[i]
+  const floor = Math.max(DROP * svd.s[0], DROP * Math.sqrt(nu) * Math.sqrt(nd))
+  let numRank = q
+  while (numRank > 0 && svd.s[numRank - 1] <= floor) numRank--
+  if (numRank === 0) return null
+  return { qu: qru.q, ku, qd: qrd.q, kd, svd, numRank }
+}
+
+/** Share of the energy (sum of squared singular values) kept by the first k of the numRank values; 1 when all are kept. */
+function energyShare(s: Float64Array, numRank: number, k: number): number {
+  const kk = Math.min(k, numRank)
+  let total = 0
+  let kept = 0
+  for (let i = 0; i < numRank; i++) {
+    const e = s[i] * s[i]
+    total += e
+    if (i < kk) kept += e
+  }
+  return kk >= numRank || total === 0 ? 1 : kept / total
+}
+
+/**
+ * The share of the layer's energy kept at each of the given ranks, from one decomposition (same measure as the
+ * energyKept of shrinkLayer). A rank at or above the layer's own rank keeps everything; a zero layer keeps 1 at every rank.
+ */
+export function layerEnergyAtRanks(
+  up: Float64Array,
+  down: Float64Array,
+  out: number,
+  inFlat: number,
+  rank: number,
+  ranks: number[]
+): number[] {
+  if (up.length !== out * rank || down.length !== rank * inFlat) throw new Error('layerEnergyAtRanks: the factor sizes do not match.')
+  const bal = balanceComponents(up, down, out, inFlat, rank)
+  const dec = decomposeLayer(bal.up, bal.down, out, inFlat, rank)
+  if (!dec) return ranks.map(() => 1)
+  return ranks.map((k) => energyShare(dec.svd.s, dec.numRank, k))
+}
+
+/**
  * Reduces the layer delta = up @ down (up out x rank, down rank x inFlat) to at most k terms with the best
  * approximation in the Frobenius norm, without forming out x inFlat. The new factors share the singular values
- * evenly (up' = U sqrt(S), down' = sqrt(S) Vt).
+ * evenly (up' = Qu Uk sqrt(S), down' = sqrt(S) (Qd Vk)^t).
  */
 export function shrinkLayer(
   up: Float64Array,
@@ -319,126 +491,34 @@ export function shrinkLayer(
 ): { up: Float64Array; down: Float64Array; k: number; energyKept: number } {
   if (up.length !== out * rank || down.length !== rank * inFlat) throw new Error('shrinkLayer: the factor sizes do not match.')
   if (k < 1) throw new Error('shrinkLayer: k must be at least 1.')
-
-  // Gram matrices: Gb = up^t up (rank x rank), Ga = down down^t.
-  const gb = new Float64Array(rank * rank)
-  for (let o = 0; o < out; o++) {
-    const row = o * rank
-    for (let i = 0; i < rank; i++) {
-      const x = up[row + i]
-      if (x === 0) continue
-      const gi = i * rank
-      for (let j = i; j < rank; j++) gb[gi + j] += x * up[row + j]
-    }
-  }
-  const ga = new Float64Array(rank * rank)
-  for (let i = 0; i < rank; i++) {
-    const ri = i * inFlat
-    for (let j = i; j < rank; j++) {
-      const rj = j * inFlat
-      let sum = 0
-      for (let c = 0; c < inFlat; c++) sum += down[ri + c] * down[rj + c]
-      ga[i * rank + j] = sum
-    }
-  }
-  for (let i = 0; i < rank; i++) {
-    for (let j = 0; j < i; j++) {
-      gb[i * rank + j] = gb[j * rank + i]
-      ga[i * rank + j] = ga[j * rank + i]
-    }
-  }
-  const eb = symmetricEigen(gb, rank)
-  const ea = symmetricEigen(ga, rank)
-  const rb = countAbove(eb.values, DROP)
-  const ra = countAbove(ea.values, DROP)
-  if (rb === 0 || ra === 0) {
-    // A zero layer: keep a single zero term so the file still has a valid rank.
-    return { up: new Float64Array(out), down: new Float64Array(inFlat), k: 1, energyKept: 1 }
-  }
-
-  // C = Lb^1/2 Vb^t Va La^1/2  (rb x ra); Vb, Va are the first rb / ra eigenvector columns.
-  const vbtva = new Float64Array(rb * ra)
-  for (let r = 0; r < rank; r++) {
-    for (let i = 0; i < rb; i++) {
-      const x = eb.vectors[r * rank + i]
-      if (x === 0) continue
-      const ci = i * ra
-      const ar = r * rank
-      for (let j = 0; j < ra; j++) vbtva[ci + j] += x * ea.vectors[ar + j]
-    }
-  }
-  const sb = new Float64Array(rb)
-  const sa = new Float64Array(ra)
-  for (let i = 0; i < rb; i++) sb[i] = Math.sqrt(eb.values[i])
-  for (let j = 0; j < ra; j++) sa[j] = Math.sqrt(ea.values[j])
-  const core = new Float64Array(rb * ra)
-  for (let i = 0; i < rb; i++) for (let j = 0; j < ra; j++) core[i * ra + j] = sb[i] * vbtva[i * ra + j] * sa[j]
-
-  const svd = svdSmall(core, rb, ra)
-  const r = svd.s.length
-  let numRank = r
-  while (numRank > 0 && svd.s[numRank - 1] <= DROP * svd.s[0]) numRank--
-  if (numRank === 0) return { up: new Float64Array(out), down: new Float64Array(inFlat), k: 1, energyKept: 1 }
+  // Components with a zero side are zeroed, the others balanced: the product is the same, the work is less noisy.
+  const bal = balanceComponents(up, down, out, inFlat, rank)
+  const dec = decomposeLayer(bal.up, bal.down, out, inFlat, rank)
+  // A zero layer: keep a single zero term so the file still has a valid rank.
+  if (!dec) return { up: new Float64Array(out), down: new Float64Array(inFlat), k: 1, energyKept: 1 }
+  const { qu, ku, qd, kd, svd, numRank } = dec
+  const q = svd.s.length
   const kk = Math.min(k, numRank)
-  let total = 0
-  let kept = 0
-  for (let i = 0; i < numRank; i++) {
-    const e = svd.s[i] * svd.s[i]
-    total += e
-    if (i < kk) kept += e
-  }
-  const energyKept = kk >= numRank || total === 0 ? 1 : kept / total
-
-  // M1 = Vb Lb^-1/2 U_k S_k^1/2  (rank x kk), then up' = up M1.
-  const ubs = new Float64Array(rb * kk) // Lb^-1/2 U_k S_k^1/2
-  for (let i = 0; i < rb; i++) {
-    for (let c = 0; c < kk; c++) ubs[i * kk + c] = (svd.u[i * r + c] * Math.sqrt(svd.s[c])) / sb[i]
-  }
-  const m1 = new Float64Array(rank * kk)
-  for (let row = 0; row < rank; row++) {
-    for (let i = 0; i < rb; i++) {
-      const x = eb.vectors[row * rank + i]
-      if (x === 0) continue
-      for (let c = 0; c < kk; c++) m1[row * kk + c] += x * ubs[i * kk + c]
-    }
-  }
+  const energyKept = energyShare(svd.s, numRank, k)
+  const root = new Float64Array(kk)
+  for (let c = 0; c < kk; c++) root[c] = Math.sqrt(svd.s[c])
+  // up' = Qu Uk[:, :kk] diag(sqrt S)  (out x kk)
   const newUp = new Float64Array(out * kk)
   for (let o = 0; o < out; o++) {
-    const row = o * rank
-    for (let i = 0; i < rank; i++) {
-      const x = up[row + i]
+    for (let t = 0; t < ku; t++) {
+      const x = qu[t * out + o]
       if (x === 0) continue
-      for (let c = 0; c < kk; c++) newUp[o * kk + c] += x * m1[i * kk + c]
+      for (let c = 0; c < kk; c++) newUp[o * kk + c] += x * svd.u[t * q + c] * root[c]
     }
   }
-
-  // M2 = S_k^1/2 Wk^t La^-1/2 Va^t  (kk x rank), then down' = M2 down.
-  const m2 = new Float64Array(kk * rank)
-  for (let c = 0; c < kk; c++) {
-    const sq = Math.sqrt(svd.s[c])
-    for (let j = 0; j < ra; j++) {
-      const w = (svd.vt[c * ra + j] * sq) / sa[j]
-      if (w === 0) continue
-      for (let row = 0; row < rank; row++) m2[c * rank + row] += w * ea.vectors[row * rank + j]
-    }
-  }
+  // down' = diag(sqrt S) (Qd Vk[:, :kk])^t  (kk x inFlat); vt row c is column c of Vk
   const newDown = new Float64Array(kk * inFlat)
-  for (let c = 0; c < kk; c++) {
-    const dst = c * inFlat
-    for (let row = 0; row < rank; row++) {
-      const x = m2[c * rank + row]
+  for (let j = 0; j < inFlat; j++) {
+    for (let t = 0; t < kd; t++) {
+      const x = qd[t * inFlat + j]
       if (x === 0) continue
-      const src = row * inFlat
-      for (let col = 0; col < inFlat; col++) newDown[dst + col] += x * down[src + col]
+      for (let c = 0; c < kk; c++) newDown[c * inFlat + j] += x * svd.vt[c * kd + t] * root[c]
     }
   }
   return { up: newUp, down: newDown, k: kk, energyKept }
-}
-
-function countAbove(values: Float64Array, rel: number): number {
-  const max = values.length > 0 ? values[0] : 0
-  if (!(max > 0)) return 0
-  let n = 0
-  while (n < values.length && values[n] > rel * max) n++
-  return n
 }

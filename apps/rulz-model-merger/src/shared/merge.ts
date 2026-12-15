@@ -106,10 +106,17 @@ export interface LoraFileInfo {
   error: string | null
   sizeBytes: number | null
   tensorCount: number
-  /** "LoRA", "LoKr", "LoHa", "DoRA", "mixed" or "unknown", from the key suffixes (lora_up/down, lora_A/B, lokr_w1, hada_w1, dora_scale). */
+  /** "LoRA", "LoKr", "LoHa", "DoRA", "OFT", "BOFT", "Combined (OFT + LoRA + LoKr)" (the parts present), "mixed" or
+   *  "unknown", from the key suffixes (lora_up/down, lora_A/B, lokr_w1, hada_w1, dora_scale, oft_blocks) and, for the
+   *  RulZ AI Trainer's combined files, the rz_/rz2_ key prefixes. */
   format: string
-  /** Rank of the first low-rank pair, null for LoKr/unknown. */
+  /** Rank of the first low-rank pair, null for LoKr, OFT, BOFT, combined files and unknown. */
   rank: number | null
+  /** Block size (last dimension of oft_blocks) of an OFT or BOFT file; null otherwise. Shown instead of the rank. */
+  blockSize: number | null
+  /** Why the bake cannot use this file whatever model A is (a combined file ComfyUI's LoRA loader cannot read); null
+   *  when it can be used. */
+  blockedReason: string | null
   /** comfy: "diffusion_model.<layer>"; kohya: "lora_unet_<layer_with_underscores>"; diffusers: "transformer.<diffusers name>"
    *  (ComfyUI maps these per model, so the app cannot match them itself); unknown otherwise. */
   keyStyle: 'comfy' | 'kohya' | 'diffusers' | 'unknown'

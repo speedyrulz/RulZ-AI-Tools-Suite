@@ -186,9 +186,12 @@ export function isTextEncoderLoraKey(key: string): boolean {
   return TE_PREFIXES.some((p) => k.startsWith(p)) || TE_PATTERN.test(k)
 }
 
-type LoraFormat = 'LoRA' | 'LoKr' | 'LoHa'
-// Longest suffixes first. rank: the suffix names a down / A matrix (its smaller dimension is the rank).
+type LoraFormat = 'LoRA' | 'LoKr' | 'LoHa' | 'OFT' | 'BOFT'
+// Longest suffixes first. rank: the suffix names a down / A matrix (its smaller dimension is the rank). oft_blocks is
+// OFT (3-D, [blocks, b, b]) or BOFT (4-D, [m, blocks, b, b]); the loop below tells them apart by the shape.
 const LORA_SUFFIXES: Array<{ suffix: string; fmt: LoraFormat | 'DoRA' | null; rank?: boolean }> = [
+  { suffix: '.oft_blocks', fmt: 'OFT' },
+  { suffix: '.rescale', fmt: null },
   { suffix: '.lora_down.weight', fmt: 'LoRA', rank: true },
   { suffix: '.lora_up.weight', fmt: 'LoRA' },
   { suffix: '.lora_A.default.weight', fmt: 'LoRA', rank: true },
@@ -266,6 +269,38 @@ function bare(name: string): string {
   return name.replace(/^to_/, '').replace(/_proj$/, '')
 }
 
+/** Key prefix of the RulZ AI Trainer's combined files: layout 1 "rz_oft." / "rz_lora.", layout 2 "rz2_oft." / "rz2_lora." /
+ *  "rz2_lokr.". Decided by the prefix, never by the file's metadata. */
+const COMBINED_PREFIX = /^rz2?_(oft|lora|lokr|loha)\./
+const COMBINED_PARTS: Array<{ part: string; label: string }> = [
+  { part: 'oft', label: 'OFT' },
+  { part: 'lora', label: 'LoRA' },
+  { part: 'lokr', label: 'LoKr' },
+  { part: 'loha', label: 'LoHa' }
+]
+
+/** Why a bake cannot use a combined file: ComfyUI's own LoRA loader does not read the rz_ / rz2_ keys. */
+export const COMBINED_BAKE_BLOCK =
+  "This file holds several adapters in one (RulZ AI Trainer combined format). ComfyUI's own LoRA loader cannot read it; " +
+  'load it with the RulZ OFT + LoRA + LoKr Loader node from ComfyUI-RulZnodes instead.'
+
+/** The parts ("OFT", "LoRA", "LoKr", "LoHa") of a combined file by key prefix, in a fixed order; null when the header
+ *  has no combined keys. */
+export function combinedParts(keys: Iterable<string>): string[] | null {
+  const found = new Set<string>()
+  for (const key of keys) {
+    const m = COMBINED_PREFIX.exec(key)
+    if (m) found.add(m[1])
+  }
+  if (found.size === 0) return null
+  return COMBINED_PARTS.filter((p) => found.has(p.part)).map((p) => p.label)
+}
+
+/** "Combined (OFT + LoRA + LoKr)". */
+export function combinedFormatName(parts: string[]): string {
+  return `Combined (${parts.join(' + ')})`
+}
+
 export function describeLoraFile(
   name: string,
   header: SafetensorsHeader | null,
@@ -281,6 +316,8 @@ export function describeLoraFile(
       tensorCount: 0,
       format: 'unknown',
       rank: null,
+      blockSize: null,
+      blockedReason: null,
       keyStyle: 'unknown',
       modules: 0,
       match: null,
@@ -291,15 +328,24 @@ export function describeLoraFile(
   const formats = new Set<LoraFormat>()
   let dora = false
   let rank: number | null = null
+  let blockSize: number | null = null
   const diffusionModules = new Set<string>()
   const teModules = new Set<string>()
-  for (const [key, t] of Object.entries(header.tensors)) {
+  const parts = combinedParts(Object.keys(header.tensors))
+  for (const [rawKey, t] of Object.entries(header.tensors)) {
+    // A combined file names its layers "rz2_oft.<layer>.oft_blocks": the layer is what comes after the prefix.
+    const key = parts ? rawKey.replace(COMBINED_PREFIX, '') : rawKey
     const hit = LORA_SUFFIXES.find((x) => key.endsWith(x.suffix))
     if (!hit) continue
     const module = key.slice(0, key.length - hit.suffix.length)
     if (module === '') continue
-    if (hit.fmt === 'DoRA') dora = true
-    else if (hit.fmt) formats.add(hit.fmt)
+    let fmt = hit.fmt
+    if (hit.suffix === '.oft_blocks') {
+      fmt = t.shape.length >= 4 ? 'BOFT' : 'OFT'
+      if (blockSize === null && t.shape.length >= 3) blockSize = t.shape[t.shape.length - 1]
+    }
+    if (fmt === 'DoRA') dora = true
+    else if (fmt) formats.add(fmt)
     if (hit.rank && rank === null && t.shape.length >= 2) rank = Math.min(t.shape[0], t.shape[1])
     if (isTextEncoderLoraKey(module)) teModules.add(module)
     else diffusionModules.add(module)
@@ -309,6 +355,14 @@ export function describeLoraFile(
   else if (formats.size > 1) format = 'mixed'
   else format = [...formats][0]
   if (dora && formats.size === 1 && formats.has('LoRA')) format = 'DoRA'
+  let blockedReason: string | null = null
+  if (parts) {
+    // Several adapters in one file: no single rank or block size describes it, and ComfyUI's LoRA loader cannot read it.
+    format = combinedFormatName(parts)
+    rank = null
+    blockSize = null
+    blockedReason = COMBINED_BAKE_BLOCK
+  }
 
   const styleCount = new Map<LoraFileInfo['keyStyle'], number>()
   for (const m of diffusionModules) {
@@ -374,6 +428,8 @@ export function describeLoraFile(
     tensorCount: Object.keys(header.tensors).length,
     format,
     rank,
+    blockSize,
+    blockedReason,
     keyStyle,
     modules: diffusionModules.size,
     match,
@@ -516,6 +572,10 @@ export function checkMerge(input: {
       anyUnreadable = true
       const why = l.error ? ` (${l.error})` : ''
       warnings.push(`${l.name} could not be read${why}, so it was not checked.`)
+      continue
+    }
+    if (l.blockedReason) {
+      problems.push(`${l.name}: ${l.blockedReason}`)
       continue
     }
     if (l.modules === 0) {
