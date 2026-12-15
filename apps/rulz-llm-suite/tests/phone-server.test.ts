@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { DEFAULT_SETTINGS } from '../src/shared/defaults'
 import { PHONE_EVENTS, PHONE_INVOKE, PHONE_PATH, PHONE_PROTOCOL } from '../src/shared/phone'
@@ -588,7 +588,9 @@ describe('the phone service (allowlist and restrictions)', () => {
       expect(r.ok).toBe(true)
       if (r.ok && rel === path) hash = r.hash
     }
-    // No phone has it open: nothing more than the save itself is told.
+    // No phone has it open (a running AI job is none): nothing more than the save itself is told.
+    await t.store.openProject(folder, 'job:1')
+    told.splice(0)
     await save('One.\n')
     await new Promise((r) => setTimeout(r, 50))
     expect(told.map((x) => x.kind)).toEqual(['text'])
@@ -600,13 +602,39 @@ describe('the phone service (allowlist and restrictions)', () => {
     await save('One two three.\n')
     const words = (m: Msg): number | undefined => (m.payload as { state?: { words: Record<string, number> } } | undefined)?.state?.words[path]
     expect(words(await p.next((m) => m.t === 'event' && words(m) !== undefined))).toBe(3)
-    // Saves that follow each other quickly are told together, and the last text counts.
+    // Saves that come while the state can't be built yet are told together, and the last text counts.
+    const inner = t.store as unknown as { get: (f: string) => object; exclusive: (p: object, fn: () => Promise<void>) => Promise<void>; state: (p: object) => Promise<unknown> }
+    const open = inner.get(folder)
+    let go = (): void => undefined
+    const held = inner.exclusive(open, () => new Promise<void>((r) => (go = r)))
+    told.splice(0)
     for (const n of [4, 5, 6, 7, 8]) await save(`${'word '.repeat(n)}\n`)
+    go()
+    await held
     await p.next((m) => words(m) === 8)
     // As the window's own change: the window has these already (index.ts sends it everything but its own).
-    const states = told.filter((x) => x.kind === 'state')
-    expect(states.length).toBeLessThanOrEqual(6)
-    expect(new Set(states.map((x) => x.origin))).toEqual(new Set([WINDOW_OWNER]))
+    expect(told.filter((x) => x.kind === 'state')).toEqual([{ kind: 'state', origin: WINDOW_OWNER }])
+
+    // A state that took longer than one begun after it is old by then, and not sent any more.
+    const build = inner.state.bind(t.store)
+    let slow = true
+    let finish = (): void => undefined
+    inner.state = async (x) => {
+      const s = await build(x)
+      if (slow) {
+        slow = false
+        await new Promise<void>((r) => (finish = r))
+      }
+      return s
+    }
+    await save('One.\n')
+    await vi.waitFor(() => expect(slow).toBe(false))
+    expect(await p.invoke('novel:saveFile', { folder, path, text: 'One two.\n', baseHash: hash })).toMatchObject({ value: { ok: true } })
+    hash = (await t.store.readFile(folder, path)).hash
+    await p.next((m) => words(m) === 2)
+    finish()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(p.messages.filter((m) => words(m) !== undefined)).toEqual([])
     // What else follows from a text: the name of a Bible entry.
     const { id: entryId } = await t.store.createEntry(folder, 'Mara', 'character')
     const entry = await t.store.readFile(folder, `bible/${entryId}.md`)

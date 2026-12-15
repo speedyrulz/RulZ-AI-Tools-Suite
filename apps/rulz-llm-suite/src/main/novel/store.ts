@@ -221,6 +221,9 @@ interface OpenProject {
   wordCache: Map<string, { key: string; words: number }>
   /** A state for the others who have the project open is waiting to be built (tellOthers). */
   tellOthers?: boolean
+  /** How many states were begun for an announcement, and the newest of those that was sent. */
+  stateBegun?: number
+  stateSent?: number
   /** state.json as last read or written (stage 3). */
   stateDoc: StateDoc
   stateProblem: string | null
@@ -493,9 +496,15 @@ export class NovelStore {
     }
   }
 
-  /** The new outline/project/bible state, announced and returned. */
-  private async publish(p: OpenProject): Promise<NovelProjectState> {
+  /**
+   * The new outline/project/bible state, announced and returned. `unlessOlder`: not announced when one begun after it
+   * was sent meanwhile (that one has everything this one has).
+   */
+  private async publish(p: OpenProject, unlessOlder = false): Promise<NovelProjectState> {
+    const n = (p.stateBegun = (p.stateBegun ?? 0) + 1)
     const state = await this.state(p)
+    if (unlessOlder && (p.stateSent ?? 0) > n) return state
+    p.stateSent = Math.max(p.stateSent ?? 0, n)
     this.announce({ kind: 'state', folder: p.folder, state })
     return state
   }
@@ -1383,12 +1392,12 @@ export class NovelStore {
    * to be built share it. It is built on the project's chain, so no outline or entry change lands halfway through.
    */
   private tellOthers(p: OpenProject): void {
-    if (p.tellOthers || ![...p.owners].some((o) => o !== WINDOW_OWNER)) return
+    if (p.tellOthers || ![...p.owners].some((o) => o.startsWith('phone:'))) return
     p.tellOthers = true
     void runAs(WINDOW_OWNER, () =>
       this.exclusive(p, async () => {
         p.tellOthers = false
-        if (this.projects.get(projectKey(p.folder)) === p) await this.publish(p)
+        if (this.projects.get(projectKey(p.folder)) === p) await this.publish(p, true)
       })
     ).catch((err) => {
       p.tellOthers = false
@@ -2082,7 +2091,7 @@ export class NovelStore {
       if (hash) this.announce({ kind: 'text', folder: p.folder, path: rel, hash })
       else if (known) this.announce({ kind: 'deleted', folder: p.folder, path: rel })
       // The outline tree (words, missing, orphans) and the bible list follow the files.
-      this.announce({ kind: 'state', folder: p.folder, state: await this.state(p) })
+      await this.publish(p)
     })
   }
 }
