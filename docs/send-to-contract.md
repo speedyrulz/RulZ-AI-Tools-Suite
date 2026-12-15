@@ -60,6 +60,7 @@ UTF-8 JSON without a BOM, at most 8 MB:
 | --- | --- |
 | `kind` | `folder` (exactly one folder), `pictures` (1 to 20000 files), `lora` (exactly one `.safetensors`) |
 | `paths` | Absolute paths on this PC, as the path rule below |
+| `version`, `at` | Whole numbers. `at` is when this file was written: a hand-over gets a time of its own, because a question can stay open for long |
 | `lora` | Only with kind `lora`: the name ComfyUI lists it by, relative to its `loras` folder, with `/`. `paths` then holds the trained file in the run's own folder, because the ComfyUI folder is often a `\\wsl.localhost` path |
 
 ### The path rule
@@ -99,11 +100,13 @@ character, no `:` and no empty, `.` or `..` part.
    file `rulz-receive.json`, `{ "version": 1, "kinds": ["folder", "pictures"] }`, at the place the catalog names
    (versions do not tell: a source install's version is a commit). If something is missing, the app's page opens with
    the reason, such as "Update RulZ Image Preparer first".
-3. It checks that the paths exist and are of the right sort (`lstat`, no network path), and asks.
+3. It checks that the paths exist and are of the right sort, and asks. A link or junction counts as what it leads to.
+   Every look at a drive has a time limit.
 4. After a yes it writes the hand-over file and makes sure the app is running:
    - **Trainer, Studio** (one copy each): start it as Launch does. A running copy comes forward.
    - **Preparer, Captioner** (a second start opens a second window): when one runs already, wait up to 8 seconds for it
-     to take the file; otherwise start the app.
+     to take the file; otherwise start the app. A copy the launcher itself started less than 60 seconds ago is still
+     coming up, and is not started again.
 5. It waits for the file to be taken (up to 3 minutes). If nobody takes it, the launcher deletes it and says so on the
    app's page. A launcher that was started only for this quits once the file is taken.
 
@@ -126,7 +129,7 @@ Development, demo and test runs never write into the real `send` folder, so they
 1. Look in `<send>\inbox\<own id>` after start and every 2 seconds. Take a file **at once**, also while busy, by renaming
    it to `<name>.json.taken`: only one process can succeed. Read it, delete it, and keep it in memory until it can be
    shown. (Taking late would make the launcher open a second window.)
-2. Delete files older than 10 minutes. Check everything again: `version`, `to`, `kind`, the path rule, and that the
+2. Delete files older than 10 minutes (the launcher deletes what nobody looked at after a day). Check everything again: `version`, `to`, `kind`, the path rule, and that the
    paths exist. The launcher counts a taken file as arrived, so a file that fails the check must show a message.
 3. Show what arrived; never throw away what is open:
    - **Preparer**: adds the pictures to the list, after a save or a dialog that is open.
@@ -136,3 +139,8 @@ Development, demo and test runs never write into the real `send` folder, so they
      tab.
    - **Studio**: opens Create, reads the server's LoRA list again and adds the LoRA by its name. When the server does
      not list it, or the recipe's model does not fit, it says so. It never starts a render.
+
+## Copies of the module
+
+`rulz_sendto.py` is the same file in every Python app (not `rulz_send.py`: the trainers have an unrelated script of that
+name). `tests/sendTo.test.ts` checks that the copies are identical.
