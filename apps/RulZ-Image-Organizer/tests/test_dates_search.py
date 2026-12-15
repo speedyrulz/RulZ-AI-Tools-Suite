@@ -64,7 +64,7 @@ def test_a_year_is_read_in_local_time(db, lib):
 
 
 def test_numbers_that_are_not_years_are_not_dates(db, lib):
-    for text in ("1899", "2100", "12019", "20190"):
+    for text in ("1799", "2100", "12019", "20190"):
         r = _find(db, text)
         assert r.photo_ids == set() and r.problem  # looked up as a name, like before
 

@@ -67,9 +67,11 @@ photos only to the AI server you choose, and asks before sending any to another 
   then `favourites` and `album:`, then AI tags and Look for searches, then part of a name. So someone named
   June is found by `june`, while `June 2019` means the year 2019 and keeps June as the name; a tag called
   `2019` is only reached with quotes (`“2019”`). Dates use your local time and need a date taken (or file
-  date) on the photo. Years from 1900 to 2099 count; months can be written in full or with three letters.
-  Dates before 1970 are read from the photo's date taken (an approximation for time zones back then); photos
-  analyzed before 1.9.0 keep their old dates until they are analyzed again.
+  date) on the photo. Years from 1800 to 2099 count; months can be written in full or with three letters.
+  Dates before 1970 are read from the photo's date taken (an approximation for time zones back then); a
+  date before 1901, as on a scan of an old print, counts as well. Photos added before 1.12.0 get such a date from
+  the one background read described under [Duplicates](#duplicates); other photos analyzed before 1.9.0 keep
+  their old dates until they are analyzed again.
 - **On this day**: while the search box is empty, the Photos page can show a card of photos taken on
   today's date in earlier years (a few thumbnails per year, latest year first). Click a photo to open them
   in the viewer, **See all** to search `on this day`, or the close button to hide it until tomorrow. It only
@@ -84,6 +86,9 @@ photos only to the AI server you choose, and asks before sending any to another 
   to see its photos by month; **Remove from album**, **Use as cover**, rename or delete it there. Deleting an
   album never deletes photos: they stay on your PC and in your library. An album's name is unique,
   ignoring capitals and extra spaces. Search one with `album:Name`.
+- **Duplicates** (Library ▸ **Find duplicates…**): finds photos you have more than once, identical files and
+  photos that look alike, and sends the ones you tick to the Recycle Bin. Names, favourites and albums move to
+  the photo that stays. See [Duplicates](#duplicates).
 - **Copy to folder…**: select photos (the selection bar, or a photo's right-click menu) to copy them to a
   folder on your PC. Pick the folder with **Browse…** (it can make a new one). **Keep the originals where
   they are** is ticked by default; untick it to move the photos instead. RulZ never overwrites anything: if a
@@ -180,8 +185,9 @@ photos only to the AI server you choose, and asks before sending any to another 
 - The last 50 changes are kept with your library, so they can still be undone after RulZ restarts. There is no
   redo.
 - Scans, **Apply and regroup**, adding or removing library folders, AI tagging and Look for, and
-  **Copy to folder**, exports and XMP sidecars are not undone. **Apply and regroup**, removing a folder and updating RulZ clear the list,
-  since older changes can no longer be undone safely after them; Undo waits while they run.
+  **Copy to folder**, **Duplicates**, exports and XMP sidecars are not undone. **Apply and regroup**, removing a
+  folder, removing duplicates and updating RulZ clear the list, since older changes can no longer be undone
+  safely after them; Undo waits while they run.
 - RulZ checks first that nothing changed since: if a scan re-analyzed those photos, a face was grouped into a
   person you made, or a photo was removed, it says so and undoes nothing. That change and the ones before it
   are then taken off the list. Nothing is ever partly undone.
@@ -191,6 +197,60 @@ photos only to the AI server you choose, and asks before sending any to another 
   `library-before-1.10.0-2.db`.
 - A library can be open in one RulZ at a time: starting a second one says "RulZ Image Organizer is already
   open."
+
+### Duplicates
+Open it with **Find duplicates…** on the Library page. It has two lists:
+
+- **Identical files**: files with the same content. All but one of each group are ticked. RulZ finds them by their size
+  and a fingerprint, and compares the files completely before it moves one.
+- **Look alike**: a smaller, recompressed or slightly brighter copy, or two shots in a row where little moved. Nothing
+  is ticked: look at them first. Photos with almost no detail (a plain sky, a blank page) are left out, and so
+  are turned or cropped copies. Of identical files only one is shown here, the one the other list suggests to keep.
+
+Ticked photos go to the Recycle Bin when you press **Move to Recycle Bin…** and confirm. One photo of each
+group always stays, the one marked **Keep**: RulZ suggests the one with the most pixels, then the one with the most of
+your work on it (names, a favourite, albums). Right-click another one for **Keep this one instead**, or for **Not
+duplicates**, after which those photos are never shown together again. A double click opens the group in the viewer.
+
+**What moves to the photo that stays:**
+
+| | Identical files | Look alike |
+| --- | --- | --- |
+| Favourite, albums (and being an album's cover) | yes | yes |
+| Names you gave to faces, boxes you drew, "not a face", "not this person", profile photos | yes | no |
+| AI tags and Look for answers, if the one that stays has none | yes | no |
+
+If you made different choices about the same face in two identical files (two names, or a name on one and "not a face"
+or "not this person" on the other), the photo is skipped and listed, so neither choice is lost. With look-alikes, a name
+that is only on a removed photo goes with it; if they turn out to be identical files, they are treated as such.
+
+**Nothing is deleted for good.** RulZ only uses the Recycle Bin, and checks for each photo that it really arrived
+there. Until then it keeps a second name for the file (`.rulz-guard-…`, next to it), so a crash or a power cut can't lose
+it: the next scan puts it right. If a photo left its folder and isn't proven to be in the Recycle Bin, it gets its
+name back and the whole job stops. If another file has that name by then, the photo becomes `name (2)` and keeps its
+names and albums. Undo in RulZ doesn't cover this; restore files from the Recycle Bin, and the
+next scan adds them again as new photos.
+
+**What is skipped, and listed when it finishes:**
+
+- Photos on a network drive, a USB stick or a memory card, which have no Recycle Bin that RulZ can rely on, and
+  photos on a drive formatted as exFAT or FAT32, where RulZ can't keep its second name for the file. They are
+  shown, but can't be ticked. (A USB hard disk formatted as NTFS that Windows treats as a fixed drive works.)
+- A photo that doesn't fit in the drive's Recycle Bin (Windows would delete older files in it to make room; RulZ
+  leaves 5% of it free), or whose drive or PC is set to delete files at once.
+- Read-only files, links, files that have a second name (hard links), files that are only in the cloud, and
+  paths of 260 characters or more.
+- A photo that is open in another program, is missing, or has changed since the last scan, or whose group's kept
+  photo is. Identical files are compared byte by byte right before one goes. If another program puts a different file
+  under the photo's name in that moment, RulZ keeps the photo (as `name (2)` if need be). Should Windows have taken
+  the other file instead, the report says so, and you can restore it from the Recycle Bin.
+- Photos you marked as **Not duplicates** in the meantime.
+
+`.xmp` sidecars are never moved or removed, so a removed photo's sidecar stays in its folder.
+
+To compare photos, and to read dates before 1901 and the place a photo was taken (kept in the library for a later
+version), RulZ reads every photo added before 1.12.0 once more in the background, after a scan ("Reading photo
+details…"). Until that is done, the Look alike list says how many are left.
 
 ### How corrections stick
 - Faces you assign by hand are never moved automatically.
@@ -308,6 +368,8 @@ Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to 
 | Grouping: match to existing people (centroid + nearest face), then link remaining faces into new groups | `rulz/clustering.py` |
 | Scanning, thumbnails, moved-file detection | `rulz/scanner.py`, `rulz/imaging.py` |
 | AI tagging and Look for: settings and prompts, OpenAI-compatible requests, background jobs, llama-server for the Training Captioner's llama.cpp setup | `rulz/ai/` |
+| Finding duplicates (content, perceptual hashes) and moving your work to the photo that stays | `rulz/duplicates.py` |
+| The Recycle Bin (Windows' own file operation, checked for each file) | `rulz/recycle.py` |
 | SQLite storage (WAL) | `rulz/db.py` |
 | Qt (PySide6) UI | `rulz/ui/` |
 

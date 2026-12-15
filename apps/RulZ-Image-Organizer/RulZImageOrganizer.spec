@@ -7,7 +7,11 @@ a = Analysis(
     binaries=[],
     datas=[("models/*.onnx", "models"), ("assets/icon.ico", "assets"), ("assets/icon.png", "assets"),
            ("assets/logo_full_white.png", "assets"), ("assets/logo_full.png", "assets")],
-    hiddenimports=["pillow_heif"],
+    hiddenimports=["pillow_heif",
+                   # recycle.py (the Recycle Bin): without these "Remove duplicates" is off in the built app
+                   "pythoncom", "pywintypes", "winerror", "win32api", "win32com", "win32com.shell",
+                   "win32com.shell.shell", "win32com.shell.shellcon", "win32com.server", "win32com.server.policy",
+                   "win32com.server.exception", "win32com.server.util"],
     excludes=[
         "tkinter", "matplotlib", "scipy", "pandas", "IPython", "pytest",
         "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",

@@ -272,8 +272,10 @@ QPushButton[flat="true"]:focus { border: 2px solid %(accent)s; padding: 5px 12px
 QPushButton[danger="true"] { background: %(danger_bg)s; border: 1px solid %(danger_border)s; color: %(danger_text)s; }
 QPushButton[danger="true"]:hover { background: %(danger_hover)s; border-color: %(danger_border)s; }
 QPushButton[danger="true"]:focus { border: 2px solid %(accent)s; padding: 6px 13px; }
+QPushButton[danger="true"]:disabled { background: %(placeholder)s; border-color: %(border)s; color: %(muted)s; }
 QPushButton[flat="true"][danger="true"] { background: transparent; border: none; color: %(danger_text)s; }
 QPushButton[flat="true"][danger="true"]:hover { background: %(danger_hover)s; }
+QPushButton[flat="true"][danger="true"]:disabled { background: transparent; color: %(muted)s; }
 QPushButton[flat="true"][danger="true"]:focus { border: 2px solid %(accent)s; padding: 5px 12px; }
 QToolButton { border: 2px solid transparent; border-radius: 18px; padding: 4px; background: transparent; }
 QToolButton:hover { background: %(hover)s; }

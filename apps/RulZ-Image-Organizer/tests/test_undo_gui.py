@@ -193,8 +193,9 @@ def test_the_viewer_shows_an_undone_favourite(qapp, window, tmp_path):
 
 
 # ---- review fixes (1.10.0) ---------------------------------------------------------------------------------
-@pytest.mark.parametrize("job, words", [("regroup", "regrouped"), ("remove", "folder is removed")])
-def test_undo_is_paused_while_a_regroup_or_folder_removal_runs(qapp, window, tmp_path, job, words):
+@pytest.mark.parametrize("job, words", [("regroup", "regrouped"), ("remove", "folder is removed"),
+                                        ("duplicates", "duplicates are removed")])
+def test_undo_is_paused_while_a_job_that_clears_it_runs(qapp, window, tmp_path, job, words):
     from types import SimpleNamespace
 
     _library(window, tmp_path)

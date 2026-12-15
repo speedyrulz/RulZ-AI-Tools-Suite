@@ -5,14 +5,14 @@ import traceback
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .. import clustering, export, scanner, transfer, xmp
+from .. import clustering, duplicates, export, scanner, transfer, xmp
 from ..db import Database
 from ..faces import FaceEngine
 
-# Jobs that only read the library and the photos and write files elsewhere (or sidecars next to the photos, when the
-# user asks): the user can cancel them, and they report with a title and a summary.
+# Jobs the user can cancel, and that report with a title and a summary. The exports and sidecars only read the library
+# and the photos and write files elsewhere (or next to the photos); "duplicates" sends photos to the Recycle Bin.
 FILE_JOBS = {"export_training": "Export training set", "export_family": "Export for family tree",
-             "sidecars": "Write XMP sidecars"}
+             "sidecars": "Write XMP sidecars", "duplicates": "Remove duplicates"}
 EXPORT_JOBS = ("export_training", "export_family")
 
 
@@ -29,7 +29,8 @@ class _Thread(QThread):
         super().__init__()
         self.job = job
         # regroup: match threshold (or None); remove: folder id; transfer: (ids, dest, keep, paths);
-        # exports: (person id, dest[, options]); sidecars: None (all), ("photos", ids) or ("person", id)
+        # exports: (person id, dest[, options]); sidecars: None (all), ("photos", ids) or ("person", id);
+        # duplicates: a tuple of duplicates.Request
         self.arg = arg
         self.stop_requested = False
 
@@ -72,6 +73,9 @@ class _Thread(QThread):
                 self.done.emit(msg)
                 self.transferred.emit(msg, res.problems)
                 return
+            if self.job == "duplicates":
+                self._run_duplicates(db)
+                return
             if self.job in FILE_JOBS:
                 self._run_file_job(db)
                 return
@@ -98,6 +102,23 @@ class _Thread(QThread):
 
     def _report_failure(self, msg: str) -> None:
         self.reported.emit(FILE_JOBS[self.job], msg, [], "")
+
+    def _run_duplicates(self, db: Database) -> None:
+        """Send duplicates to the Recycle Bin. A cancelled job finishes the photo it is on. As with a regroup, the
+        undo history is cleared before and after: its steps may be about photos and faces that are gone now."""
+        _clear_undo(db)
+        try:
+            res = duplicates.remove_duplicates(db, list(self.arg), self.progress.emit, lambda: self.stop_requested)
+        finally:
+            _clear_undo(db)
+            self.changed.emit()
+        if res.deleted_photos or res.deleted_faces:
+            self.rewritten.emit(res.deleted_photos, res.deleted_faces)
+        msg = res.summary()
+        self.done.emit(msg)
+        text = msg + (f"\n{duplicates.size_text(res.freed)} can be freed by emptying the Recycle Bin."
+                      if res.removed else "")
+        self.reported.emit(FILE_JOBS[self.job], text, res.problems, "")
 
     def _run_file_job(self, db: Database) -> None:
         """An export or a sidecar job: runs with progress, stops at the next photo when cancelled, and ends with a
@@ -200,11 +221,11 @@ class ScanController(QObject):
 
     @property
     def cancelable(self) -> bool:
-        """An export or sidecar job is running: the sidebar's Cancel button stops it."""
+        """An export, a sidecar job or a removal of duplicates is running: the sidebar's Cancel button stops it."""
         return self.thread is not None and self.thread.job in FILE_JOBS
 
     def cancel_job(self):
-        """Stop the running export or sidecar job at its next photo (what is written stays)."""
+        """Stop the running job at its next photo (what is done stays)."""
         if self.cancelable:
             self.thread.stop_requested = True
 
@@ -214,8 +235,8 @@ class ScanController(QObject):
         return [arg[1] for job, arg in jobs if job in EXPORT_JOBS]
 
     def _file_job(self, job: str, arg):
-        """Queue an export or sidecar job. It takes over from a running scan, which carries on afterwards. An
-        export never lands in a library folder (it is refused), so nothing is scanned because of it."""
+        """Queue an export, sidecar or duplicates job. It takes over from a running scan, which carries on
+        afterwards. An export never lands in a library folder (it is refused), so nothing is scanned because of it."""
         scan_after = any(q[0] == "scan" for q in self.queued) or (
             self.thread is not None and self.thread.job == "scan")
         self.queued = [q for q in self.queued if q[0] != "scan"]
@@ -234,6 +255,16 @@ class ScanController(QObject):
     def write_sidecars(self, scope=None):
         """Write XMP sidecars: ``scope`` None for the whole library, ("photos", ids) or ("person", person id)."""
         self._file_job("sidecars", scope)
+
+    def remove_duplicates(self, requests: "list[duplicates.Request]"):
+        """Send these photos to the Recycle Bin (see duplicates.remove_duplicates)."""
+        self._file_job("duplicates", tuple(requests))
+
+    @property
+    def removing_duplicates(self) -> bool:
+        """A removal of duplicates is running or waiting."""
+        return any(q[0] == "duplicates" for q in self.queued) or (
+            self.thread is not None and self.thread.job == "duplicates")
 
     def stop(self):
         # Pause / close drop queued scans, but a removal or a copy the user confirmed still happens (a running

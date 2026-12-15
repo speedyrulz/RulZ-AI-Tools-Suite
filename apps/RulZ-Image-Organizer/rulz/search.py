@@ -70,7 +70,7 @@ _MONTHS = {name: i for i, names in enumerate((
     ("july", "jul"), ("august", "aug"), ("september", "sep", "sept"), ("october", "oct"),
     ("november", "nov"), ("december", "dec")), 1) for name in names}
 _MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
-_YEAR = r"(?:19|20)\d\d"
+_YEAR = r"(?:18|19|20)\d\d"
 # One date term: a range, "on this day", a month with a year, a year, or a month (tried in this order).
 _DATE_RE = re.compile(
     rf"(?P<range>\b(?P<y1>{_YEAR})(?:\s*[-\u2013\u2014]\s*|\s+to\s+)(?P<y2>{_YEAR})\b)"

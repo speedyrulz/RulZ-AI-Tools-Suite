@@ -9,11 +9,12 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import Callable
 
 import numpy as np
 
-from . import clustering, config, imaging
+from . import clustering, config, imaging, recycle
 from .db import Database, from_blob
 from .faces import FaceEngine
 
@@ -81,6 +82,9 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
 
     ``rewritten`` hears the ids of deleted photos and faces: new rows may get those ids, and their cached
     thumbnails must not show up for them."""
+    # First, photos a stopped RulZ left on their way to the Recycle Bin get their names back. The rows of the ones that
+    # can't be sorted out now are left alone, whatever is under their names.
+    held = recycle.recover_guards(db)
     changed = 0
     for folder in db.folders():
         fid, root = folder["id"], folder["path"]
@@ -95,7 +99,7 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
             if len(found) % 500 == 0:
                 progress(0, 0, f"Looking for photos… {len(found):,} found")
 
-        missing = {p: r for p, r in known.items() if p not in found}
+        missing = {p: r for p, r in known.items() if p not in found and r["id"] not in held}
         if unreadable:
             # A folder we couldn't list this time is not a deleted folder: keep its photos and their tags.
             missing = {p: r for p, r in missing.items() if not _under(p, unreadable)}
@@ -122,7 +126,9 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
             with db.transaction():
                 # A changed file is analyzed again; its faces stay until then, and the user's work on them
                 # moves over to the new detection (_replace_faces).
-                db.conn.executemany("UPDATE photos SET size=?, mtime=?, fp=?, faces_done=0, error=NULL WHERE id=?",
+                # Its hashes and position are of the old picture: they are read again with the faces.
+                db.conn.executemany("UPDATE photos SET size=?, mtime=?, fp=?, faces_done=0, error=NULL, phash=NULL, "
+                                    "dhash=NULL, lat=NULL, lon=NULL, meta_done=0 WHERE id=?",
                                     [(size, mtime, fp, photo_id) for photo_id, size, mtime, fp in updated])
                 db.conn.executemany("UPDATE photos SET mtime=? WHERE id=?", touched)
                 db.conn.executemany("UPDATE photos SET path=?, mtime=? WHERE id=?", moved)
@@ -144,6 +150,8 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                 progress(n, total, f"Checking photos… {n:,} of {total:,}")
             row = known.get(path)
             if row is not None:
+                if row["id"] in held:
+                    continue
                 if row["size"] != size or abs((row["mtime"] or 0) - mtime) > 1:
                     fp = imaging.fingerprint(path, size)
                     if not fp:
@@ -347,8 +355,8 @@ def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
     except Exception as e:  # unreadable / corrupt / unsupported
         # Only away for now (the open itself failed, or still fails): stays pending, so the next scan tries again.
         if isinstance(e, (FileNotFoundError, PermissionError)) or _unreachable(row["path"]):
-            return row, None, None, [], [], _UNREACHABLE
-        return row, None, None, [], [], f"{type(e).__name__}: {e}"
+            return row, None, None, None, [], [], _UNREACHABLE
+        return row, None, None, None, [], [], f"{type(e).__name__}: {e}"
     engine = getattr(_local, "engine", None)
     if engine is None:  # model loading errors are real failures: let them end the scan
         engine = _local.engine = engine_factory()
@@ -358,7 +366,12 @@ def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
     except Exception as e:  # pragma: no cover - defensive
         found, err = [], f"Face detection failed: {e}"
     crops = [imaging.face_crop(li.image, f.box) for f in found]
-    return row, li.full_size, li.taken_at, found, crops, err
+    return row, li.full_size, li.taken_at, _meta(li), found, crops, err
+
+
+def _meta(li: imaging.LoadedImage) -> tuple:
+    """(phash, dhash, lat, lon) of a photo decoded at DETECT_MAX_SIDE, the size every hash is made from."""
+    return (*imaging.look_hashes(li.image), *(li.position or (None, None)))
 
 
 Rewritten = Callable[[list[int], list[int]], None]
@@ -370,7 +383,8 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
     """Analyze photos that need it. ``rewritten(photo_ids, face_ids)`` hears which thumbnails and face
     crops were (re)written, so the UI can drop stale cached copies: an edited photo keeps its id, and
     SQLite hands a deleted face's id to the next new face."""
-    pending = db.q("SELECT id, path, mtime, width, height FROM photos WHERE faces_done=0 ORDER BY id")
+    pending = db.q("SELECT id, path, mtime, width, height FROM photos WHERE faces_done=0 "
+                   f"AND id NOT IN ({recycle.HELD}) ORDER BY id")
     total = len(pending)
     if not total:
         return 0
@@ -407,7 +421,7 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
         while window:
             if should_stop():
                 raise Cancelled
-            row, full_size, taken_at, found, crops, err = window.popleft().result()
+            row, full_size, taken_at, meta, found, crops, err = window.popleft().result()
             fill()
             if err == _UNREACHABLE:
                 skipped += 1  # nothing is written: the photo stays pending for the next scan
@@ -420,8 +434,9 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
                 w, h = full_size
                 with db.transaction():
                     new_faces += _replace_faces(db, row, full_size, found, crops)
-                    db.x("UPDATE photos SET width=?, height=?, taken_at=?, faces_done=1, error=? WHERE id=?",
-                         (w, h, taken_at or row["mtime"], err, row["id"]))
+                    db.x("UPDATE photos SET width=?, height=?, taken_at=?, faces_done=1, error=?, phash=?, dhash=?, "
+                         "lat=?, lon=?, meta_done=1 WHERE id=?",
+                         (w, h, taken_at or row["mtime"], err, *meta, row["id"]))
                 new_photos.append(row["id"])
             if err != _UNREACHABLE:
                 done += 1
@@ -459,7 +474,7 @@ def backfill_attributes(db: Database, engine: FaceEngine | Callable[[], FaceEngi
     want_body = engine.body is not None
     pending = "f.attrs_done=0" + (" OR f.body_done=0" if want_body else "")
     rows = db.q(f"SELECT DISTINCT p.id, p.path FROM photos p JOIN faces f ON f.photo_id=p.id "
-                f"WHERE {pending} ORDER BY p.id")
+                f"WHERE ({pending}) AND p.id NOT IN ({recycle.HELD}) ORDER BY p.id")
     total = len(rows)
     last_notify = time.monotonic()
     for n, row in enumerate(rows, 1):
@@ -504,6 +519,102 @@ def backfill_attributes(db: Database, engine: FaceEngine | Callable[[], FaceEngi
     return total
 
 
+# An EXIF date before this is stored by backfill_meta: releases before 1.12.0 took those dates for "no date".
+_OLD_DATES = imaging.local_timestamp(datetime(1901, 1, 1))
+META_BATCH = 100
+
+
+def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
+                  should_stop: Callable[[], bool]) -> int:
+    """Read what photos analyzed before 1.12.0 don't have yet: the hashes look-alike photos are found with, where the
+    photo was taken, and a date before 1901. Each file is decoded once, on a few threads; the results are saved in
+    small batches, so a stopped scan goes on from there. Nothing is saved for a file that isn't the one the row is
+    about (the next scan sees the change), or that can't be read now (it is tried again)."""
+    away = {f["id"] for f in db.folders() if not os.path.isdir(f["path"])}
+    rows = [r for r in db.q("SELECT id, folder_id, path, size, mtime FROM photos WHERE faces_done=1 AND meta_done=0 "
+                            f"AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY id")
+            if r["folder_id"] not in away]
+    total = len(rows)
+    if not total:
+        return 0
+    ready: list[tuple] = []
+    last_save = last_notify = time.monotonic()
+    new_dates = False
+
+    def save():
+        nonlocal new_dates
+        with db.transaction():
+            for row, meta, taken_at in ready:
+                cur = db.x("UPDATE photos SET phash=?, dhash=?, lat=?, lon=?, meta_done=1 WHERE id=? AND size IS ? AND "
+                           "mtime IS ? AND faces_done=1 AND meta_done=0", (*meta, row["id"], row["size"], row["mtime"]))
+                if cur.rowcount and taken_at is not None and taken_at < _OLD_DATES:
+                    db.x("UPDATE photos SET taken_at=? WHERE id=?", (taken_at, row["id"]))
+                    new_dates = True
+        ready.clear()
+
+    workers = max(2, min(4, (os.cpu_count() or 4) // 2))
+    pool = ThreadPoolExecutor(workers)
+    todo = iter(rows)
+    window: deque = deque()
+
+    def fill():
+        while len(window) < workers * 2:
+            row = next(todo, None)
+            if row is None:
+                break
+            window.append((row, pool.submit(_read_meta, row["path"], row["size"], row["mtime"])))
+
+    try:
+        fill()
+        seen = 0
+        while window:
+            if should_stop():
+                raise Cancelled
+            row, job = window.popleft()
+            result = job.result()
+            fill()
+            if result is not None:
+                ready.append((row, *result))
+            seen += 1
+            progress(seen, total, f"Reading photo details… {seen:,} of {total:,}")
+            now = time.monotonic()
+            if len(ready) >= META_BATCH or (ready and now - last_save > 2):
+                save()
+                last_save = now
+            if new_dates and now - last_notify > 3:
+                changed()
+                new_dates, last_notify = False, now
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+        if ready:
+            save()
+    return total
+
+
+def _read_meta(path: str, size, mtime) -> tuple | None:
+    """Runs on a pool thread: ``((phash, dhash, lat, lon), EXIF date or None)`` of the file the row is about. None: it
+    is another file now (also when it changed while it was read), or it can't be read at the moment: the drive or the
+    memory failed, not the picture."""
+    def seen() -> tuple | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (st.st_size, st.st_mtime_ns) if st.st_size == size and abs(st.st_mtime - mtime) <= 1 else None
+
+    before = seen() if mtime is not None else None
+    if before is None:
+        return None
+    try:
+        li = imaging.load(path, config.DETECT_MAX_SIDE)
+        result = _meta(li), li.taken_at
+    except Exception as e:  # noqa: BLE001 - a damaged picture (Pillow's OSError has no errno): nothing to read later
+        if isinstance(e, MemoryError) or getattr(e, "errno", None) is not None or _unreachable(path):
+            return None
+        result = (None, None, None, None), None
+    return result if seen() == before else None
+
+
 def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progress: Progress,
               changed: Callable[[], None], should_stop: Callable[[], bool],
               rewritten: Rewritten | None = None) -> str:
@@ -516,6 +627,9 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     progress(0, 0, "Grouping faces…")
     clustering.cluster(db)
     changed()
+    # Last, so that People never waits for it (an older library has every photo to read once).
+    if backfill_meta(db, progress, changed, should_stop):
+        changed()
     s = db.stats()
     msg = f"{s['photos']:,} photos · {s['people']:,} people"
     if n:

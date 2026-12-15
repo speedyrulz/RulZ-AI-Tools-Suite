@@ -102,21 +102,23 @@ class Segmented(QFrame):
         self.group = QButtonGroup(self)
         self.buttons: list[QPushButton] = []
         for i, text in enumerate(labels):
-            b = QPushButton(text)
+            b = QPushButton()
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
-            # The checked segment is bold: size for that, or a longer label is clipped when picked.
-            bold = b.font()
-            bold.setWeight(QFont.DemiBold)
-            b.setMinimumWidth(QFontMetrics(bold).horizontalAdvance(text) + 40)
             self.group.addButton(b, i)
             lay.addWidget(b)
             self.buttons.append(b)
+            self.set_text(i, text)
         self.buttons[0].setChecked(True)
         self.group.idClicked.connect(self.changed.emit)
 
     def set_text(self, i: int, text: str) -> None:
-        self.buttons[i].setText(text)
+        b = self.buttons[i]
+        b.setText(text)
+        # The checked segment is bold: size for that, or a longer label is clipped when picked.
+        bold = b.font()
+        bold.setWeight(QFont.DemiBold)
+        b.setMinimumWidth(QFontMetrics(bold).horizontalAdvance(text) + 40)
 
     def current(self) -> int:
         return self.group.checkedId()
