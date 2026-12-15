@@ -263,8 +263,8 @@ function checkKind(kind: FieldKind, value: unknown): Checked {
         out.push(url.text)
         outside ||= !url.loopback
       }
-      if (!out.length) return no('address')
       const text = out.join('\n')
+      if (!out.length || text.length > (kind.max ?? URL_LIST_MAX)) return no('address')
       return looksLikeKey(text) ? no('key') : yes(text, outside)
     }
   }
@@ -327,7 +327,10 @@ export function isSecretPath(store: Pick<StoreSpec, 'secrets'>, path: readonly s
 
 // ---------- Showing ----------
 
-const SHOWN_MAX = 4000
+// More than any text or address list of the table: what the owner ticks is never shown in part.
+const SHOWN_MAX = 25_000
+/** All lines of an address list together. */
+const URL_LIST_MAX = 8000
 
 /** A name from a file, for one line of text: no line breaks, nothing that turns the writing direction, cut when long. */
 export function shownName(text: string, max = 60): string {
@@ -335,6 +338,7 @@ export function shownName(text: string, max = 60): string {
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|\p{Surrogate}/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+  if (t.split(' ').some((word) => looksLikeKey(word))) return '(hidden: it looks like a key)'
   return t.length > max ? `${t.slice(0, max - 3)}...` : t
 }
 

@@ -1,9 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, open, readFile, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { FieldKind, StoreSpec } from '@shared/settingsBackup'
 import { hasControl, joinPath, sameValue, splitPath, type Plain } from '@shared/settingsCheck'
-import { renameRetrying } from './archive'
 import { within } from './cleanup'
 
 // Back up and restore settings: reading and writing the four formats the apps keep their settings in.
@@ -822,7 +821,9 @@ export function encodeValue(format: Format, kind: FieldKind, value: Plain, live:
 function encode(format: Format, kind: FieldKind, value: Plain, live: unknown, saved: unknown): unknown {
   if (format === 'json') {
     const there = numbersIn(live)
-    return jsonValue(value, (there.length ? there : numbersIn(saved)).some(isFloatText))
+    // Only for a field that may have a fraction: an app can refuse "4.0" where it counts.
+    const whole = kind.t === 'int' || (kind.t === 'list' && kind.of.t === 'int')
+    return jsonValue(value, !whole && (there.length ? there : numbersIn(saved)).some(isFloatText))
   }
   if (value === null || Array.isArray(value)) return undefined
   // A switch keeps the form it has: 1/0, True/False or true/false. A new one gets the form the app writes: .NET "True", Qt "true".
@@ -929,10 +930,19 @@ export async function replaceFile(file: string, bytes: Uint8Array, ready: () => 
       await handle.close()
     }
     if (!(await readFile(tmp)).equals(bytes)) throw new Error('The new file was not written correctly')
-    const problem = await ready()
-    if (problem !== null) return problem
-    await renameRetrying(tmp, file)
-    return null
+    // Windows refuses the rename while another program has the file open. That program may be the app saving, so `ready`
+    // looks again before each try.
+    for (let attempt = 1; ; attempt++) {
+      const problem = await ready()
+      if (problem !== null) return problem
+      try {
+        await rename(tmp, file)
+        return null
+      } catch (e) {
+        if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(codeOf(e))) throw e
+        await new Promise((r) => setTimeout(r, 50 * attempt))
+      }
+    }
   } finally {
     await rm(tmp, { force: true }).catch(() => undefined)
   }

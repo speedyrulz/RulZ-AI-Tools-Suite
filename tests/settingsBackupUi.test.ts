@@ -284,6 +284,13 @@ describe('Check again keeps the ticks', () => {
     expect(picks.b.on).toBe(false)
     expect(picks.c.on).toBe(false)
   })
+  it('a row that says something else now needs a new tick', () => {
+    const before = preview([view('a', 'ready', { rows: [row('r1'), row('r2')] })])
+    let picks = initialPicks(before)
+    for (const id of ['r1', 'r2']) picks = { a: toggleRow(picks.a, id, true) }
+    const after = preview([view('a', 'ready', { rows: [{ ...row('r1'), current: 'changed meanwhile' }, row('r2')] })])
+    expect(keepPicks(before, picks, after).a.rows).toEqual(['r2'])
+  })
   it('an app that was running and is closed now starts ticked', () => {
     const before = preview([view('c', 'running')])
     const after = preview([view('c', 'ready')])

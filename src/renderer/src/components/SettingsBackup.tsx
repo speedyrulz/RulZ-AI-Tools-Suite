@@ -127,7 +127,7 @@ function AppBlock({
                       <>
                         <span className="block break-words">Now: {valueText(row.current)}</span>
                         <span className="block break-words">Would be: {valueText(row.next)}</span>
-                        {row.warn && <span className="mt-0.5 block break-words text-warn-text">{shortText(row.warn, 2500)}</span>}
+                        {row.warn && <span className="mt-0.5 block break-words text-warn-text">{shortText(row.warn, 10_000)}</span>}
                       </>
                     }
                   />
@@ -221,7 +221,7 @@ function RestoreDialog({ initial, onClose }: { initial: RestorePreview; onClose:
   }
 
   const go = (): void => {
-    if (sent.current || stale || choices.length === 0) return
+    if (sent.current || stale || checking || choices.length === 0) return
     sent.current = true
     setPhase('working')
     invoke('settingsBackup:restore', preview.confirmId, choices)
@@ -258,7 +258,7 @@ function RestoreDialog({ initial, onClose }: { initial: RestorePreview; onClose:
             Check again
           </Button>
         )}
-        <Button variant="primary" disabled={locked || stale || choices.length === 0} onClick={go}>
+        <Button variant="primary" disabled={locked || stale || checking || choices.length === 0} onClick={go}>
           {locked ? <Loader2 className="size-4 animate-spin" /> : <ArchiveRestore className="size-4" />}
           {restoreButtonText(choices.length)}
         </Button>

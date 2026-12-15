@@ -6,12 +6,14 @@
 // Nothing here touches real settings: every folder is under one temp folder, the child gets a fresh environment built from
 // nothing (no tokens, no keys) and every home and data folder it knows points into the temp folder.
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { CollectionSpec, FieldKind, StoreSpec } from '@shared/settingsBackup'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
+import type { AppView } from '@shared/types'
+import { SettingsBackup } from '../src/main/settingsBackup'
 import { normalizeSettings } from '../apps/rulz-model-merger/src/main/settings'
 
 const ROOT = join(__dirname, '..')
@@ -348,11 +350,69 @@ interface Child {
   result: Record<string, unknown> | null
 }
 
-function runChild(appId: string, variant: number): { input: Input; child: Child; after: string[] } {
-  const base = join(TMP, `${appId}-${variant}`)
+/** Makes the folders and files that a value names: a restore uses only those that are there. */
+function makePaths(kind: FieldKind, value: unknown): void {
+  if (kind.t === 'list' && Array.isArray(value)) value.forEach((v) => makePaths(kind.of, v))
+  else if (kind.t === 'path' && typeof value === 'string') {
+    if (kind.of === 'folder') mkdirSync(value, { recursive: true })
+    else writeFileSync(value, '')
+  }
+}
+
+/** The files as the launcher writes them: `files` are saved on one made-up PC and restored, all rows ticked, on an empty one. */
+async function throughBackup(appId: string, files: Record<string, Json>, base: string): Promise<Record<string, Json>> {
+  const stores = storesOf(appId)
+  const pc = (name: string): string => join(base, name)
+  const fileOf = (name: string, s: StoreSpec): string => join(pc(name), s.place!.base, s.place!.rel)
+  for (const s of stores) {
+    for (const f of s.fields) makePaths(f.kind, getAt(files[s.id], f.path))
+    for (const c of s.collections ?? []) {
+      const list = (c.path.length ? getAt(files[s.id], c.path) : files[s.id]) as unknown[]
+      for (const entry of list) for (const f of c.fields) makePaths(f.kind, getAt(entry, f.path))
+    }
+    for (const name of ['from', 'to']) mkdirSync(dirname(fileOf(name, s)), { recursive: true })
+    writeFileSync(fileOf('from', s), JSON.stringify(files[s.id]))
+    writeFileSync(fileOf('to', s), Array.isArray(files[s.id]) ? '[]' : '{}')
+  }
+  const backup = join(base, 'backup.json')
+  const engine = (name: string): SettingsBackup =>
+    new SettingsBackup({
+      spec: [{ appId, stores, notIncluded: '' }],
+      env: {},
+      home: join(pc(name), 'home'),
+      appData: join(pc(name), 'appData'),
+      localAppData: join(pc(name), 'localAppData'),
+      registry: null,
+      userData: join(pc(name), 'launcher'),
+      launcherVersion: '1.0.0',
+      now: () => Date.now(),
+      views: () => [{ app: { id: appId, name: appId }, missing: false, installed: { dir: join(pc(name), 'install'), version: 'v1.0.0' } } as unknown as AppView],
+      runsNow: async (ids) => new Map(ids.map((id) => [id, false])),
+      anyBusy: () => false,
+      setLock: () => undefined,
+      holdLaunch: () => undefined,
+      saveDialog: async () => backup,
+      openDialog: async () => backup
+    })
+  const saved = await engine('from').backup()
+  expect(saved).toMatchObject({ ok: true })
+  expect(readFileSync(backup, 'utf8')).not.toContain(MARKER)
+  const to = engine('to')
+  const opened = await to.preview()
+  if (!opened.ok) throw new Error(opened.message)
+  const [view] = opened.preview.apps
+  expect(view.skipped).toEqual([])
+  const done = await to.restore(opened.preview.confirmId, [{ appId, rows: view.rows.map((r) => r.id), newerOk: false, closedByOwner: false }])
+  expect(done.apps).toMatchObject([{ ok: true, message: null }])
+  return Object.fromEntries(stores.map((s) => [s.id, JSON.parse(readFileSync(fileOf('to', s), 'utf8')) as Json]))
+}
+
+async function runChild(appId: string, variant: number, restored: boolean): Promise<{ input: Input; child: Child; after: string[] }> {
+  const base = join(TMP, `${appId}-${variant}${restored ? '-restored' : ''}`)
   const home = join(base, 'home')
   mkdirSync(home, { recursive: true })
   const input = buildInput(storesOf(appId), variant, base)
+  if (restored) input.files = await throughBackup(appId, input.files, base)
   const specFile = join(base, 'spec.json')
   const harness = join(base, 'harness.py')
   writeFileSync(specFile, JSON.stringify(input), 'utf8')
@@ -387,9 +447,10 @@ const sameNumber = (a: unknown, b: unknown): boolean =>
 
 describe.skipIf(PYTHON === null)('the field table against the apps own loaders (Python)', () => {
   for (const appId of PYTHON_APPS) {
-    for (const variant of [0, 1]) {
-      it(`${appId} (values ${variant === 0 ? 'one' : 'two'}): every value arrives unchanged and no file is moved aside`, () => {
-        const { input, child, after } = runChild(appId, variant)
+    // Files the test wrote with two sets of values, and files that a backup and a restore made of the second set.
+    for (const [variant, restored] of [[0, false], [1, false], [1, true]] as const) {
+      it(`${appId} (values ${variant === 0 ? 'one' : 'two'}${restored ? ', restored' : ''}): every value arrives unchanged and no file is moved aside`, async () => {
+        const { input, child, after } = await runChild(appId, variant, restored)
         expect(child.status, `${appId} stderr: ${child.stderr.slice(-1500)}`).toBe(0)
         const result = child.result!
         expect(result, child.stderr).not.toBeNull()

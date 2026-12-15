@@ -22,7 +22,7 @@ export type FieldKind =
    * An http(s) address without user name, password, query or fragment. One of this PC (127.0.0.1, localhost, [::1]) is
    * restored like any field; any other is a 'confirm' row whatever the field's own class says. `lines`: one per line.
    */
-  | { t: 'url'; lines?: boolean }
+  | { t: 'url'; lines?: boolean; max?: number }
   | { t: 'list'; of: FieldKind; max: number }
 
 /** auto: restored with the app. confirm: shown with its current and new value, and only restored when ticked. */

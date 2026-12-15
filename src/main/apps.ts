@@ -1955,12 +1955,24 @@ export class AppManager {
    * whose programs are not known to be the app's.
    */
   async runsNow(appId: string): Promise<boolean | null> {
-    if (this.running.has(appId)) return true
-    const target = this.targetOf(appId)
-    if (!target) return false
-    if (!targetUsable(target) || (!target.managed && !target.exe)) return null
-    const procs = await this.tools.list(targetDirs(target))
-    return procs ? (this.ownPrograms(procs, [target]).get(appId)?.length ?? 0) > 0 : null
+    return (await this.runsNowAll([appId])).get(appId) ?? null
+  }
+
+  /** The same for several apps with one look at the PC's programs, which takes a second or more. */
+  async runsNowAll(appIds: readonly string[]): Promise<Map<string, boolean | null>> {
+    const out = new Map<string, boolean | null>()
+    const targets: RunTarget[] = []
+    for (const id of appIds) {
+      const target = this.running.has(id) ? null : this.targetOf(id)
+      if (!target) out.set(id, this.running.has(id))
+      else if (!targetUsable(target) || (!target.managed && !target.exe)) out.set(id, null)
+      else targets.push(target)
+    }
+    if (!targets.length) return out
+    const procs = await this.tools.list(targets.flatMap(targetDirs))
+    const owned = procs && this.ownPrograms(procs, targets)
+    for (const t of targets) out.set(t.id, owned ? (owned.get(t.id)?.length ?? 0) > 0 : null)
+    return out
   }
 
   /** Forgets when each app was last started and sends the views again, also when the file could not be written. */

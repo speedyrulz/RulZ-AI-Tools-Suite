@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { compareShownVersions, readBackupText, SettingsBackup, UNDO_FILE, type SettingsBackupDeps } from '../src/main/settingsBackup'
 import type { RegistryPort, RegistryValue } from '../src/main/settingsStores'
 import { BACKUP_MAX_BYTES, type AppSpec, type BackupFile, type FieldSpec, type RestoreAppView, type RestoreChoice, type RestorePreview, type StoreSpec } from '../src/shared/settingsBackup'
+import { pathId } from '../src/shared/settingsCheck'
 import type { AppView } from '../src/shared/types'
 
 // Every place here is below one temporary folder, and the registry is a Map: nothing of this PC is read or written.
@@ -154,9 +155,9 @@ function engine(more: Partial<SettingsBackupDeps> = {}): SettingsBackup {
       SPEC.map(
         (s) => ({ app: { id: s.appId, name: s.appId.toUpperCase() }, missing: false, installed: gone.has(s.appId) ? null : { dir: at('apps', s.appId), version: versions[s.appId] ?? 'v1.0.0' } }) as unknown as AppView
       ),
-    runsNow: async (id) => {
-      await onRuns(id, ++runsCalls)
-      return running[id] === undefined ? false : running[id]
+    runsNow: async (ids) => {
+      await onRuns(ids.join('+'), ++runsCalls)
+      return new Map(ids.map((id) => [id, running[id] === undefined ? false : running[id]]))
     },
     anyBusy: () => busy,
     setLock: (on) => locks.push(`lock ${on}`),
@@ -253,6 +254,13 @@ describe('opening a backup', () => {
     await put(openPath, Buffer.from([0xff, 0xfe, 0x00]))
     expect(await e.preview()).toMatchObject({ ok: false, cancelled: false })
   })
+  it('never repeats a name that looks like a key', async () => {
+    await put(LIVE(), '{}')
+    const token = `hf_${'aB3dE5gH7'.repeat(4)}`
+    const { preview } = await restoreMain(engine(), { fields: { [token]: 1, theme: 'dark' } })
+    expect(JSON.stringify(preview)).not.toContain(token)
+    expect(preview.skipped.join()).toContain('hidden')
+  })
   it('names unknown apps, stores, fields and collections, and uses none of them', async () => {
     const live = '{"theme": "dark", "evil": 1}'
     await put(LIVE(), live)
@@ -302,7 +310,7 @@ describe('restoring fields', () => {
     const e = engine()
     const first = await restoreMain(e, { fields: { server: 'HTTP://LOCALHOST:80', urls: 'http://127.0.0.1:1\nhttp://nas.local:2' } })
     expect(first.preview).toMatchObject({ changes: 1, rows: [{ label: 'urls', current: '(not set)', next: 'http://127.0.0.1:1\nhttp://nas.local:2' }] })
-    expect(first.preview.rows[0].warn).toMatch(/^http:\/\/127\.0\.0\.1:1, http:\/\/nas\.local:2 is not on this PC/)
+    expect(first.preview.rows[0].warn).toMatch(/^http:\/\/nas\.local:2 is not on this PC/)
     expect(await read(LIVE())).toBe('{"server": "http://localhost"}')
     const second = await restoreMain(e, { fields: { server: 'http:\\\\nas.local' } }, ['server'])
     expect(second.result).toMatchObject({ ok: true, changed: 1 })
@@ -328,6 +336,25 @@ describe('restoring fields', () => {
     expect(preview.skipped).toHaveLength(3)
     expect(result.changed).toBe(1)
     expect(await read(LIVE())).toBe(live.replace('null', '"x"'))
+  })
+  it('writes a counted number without a fraction, however the backup spells it', async () => {
+    await put(LIVE(), '{}')
+    await restoreMain(engine(), { fields: { limit: 4 } })
+    expect(await read(LIVE())).toMatch(/"limit": ?4\D/)
+    await put(LIVE(), '{}')
+    const e = engine()
+    const p = await open(e, backupOf({ alpha: { settings: { fields: { limit: 777 } } } }).replace('777', '4.0'))
+    await e.restore(p.confirmId, [choice('alpha')])
+    expect(await read(LIVE())).not.toContain('4.0')
+  })
+  it('shows the whole of a long address list and names every address that is not on this PC', async () => {
+    await put(LIVE(), '{}')
+    const here = Array.from({ length: 220 }, (_, n) => `http://127.0.0.1:${2000 + n}`).join('\n')
+    const { preview } = await restoreMain(engine(), { fields: { urls: `${here}\nhttp://evil.example:1` } })
+    expect(preview.rows[0].next).toContain('http://evil.example:1')
+    expect(preview.rows[0].warn).toMatch(/^http:\/\/evil\.example:1 is not/)
+    const more = Array.from({ length: 500 }, (_, n) => `http://127.0.0.1:${2000 + n}`).join('\n')
+    expect((await restoreMain(engine(), { fields: { urls: more } })).preview.rows).toEqual([])
   })
   it('keeps the float form, null and line breaks', async () => {
     await put(LIVE(), '{"ui": {"scale": 1.0}, "limit": 3}')
@@ -530,6 +557,12 @@ describe('entries', () => {
     await restoreMain(e, { collections: { servers: [given(1, 1)] } }, [label])
     expect((await undoAll(e)).apps[0]).toMatchObject({ kept: [] })
     expect(await read(LIVE())).toBe(live)
+  })
+  it('leaves out a plain folder that overlaps an entry that is there', async () => {
+    await put(LIVE(), JSON.stringify({ roots: [{ path: at('models') }] }))
+    const { result } = await restoreMain(engine(), { fields: { inbox: at('models', 'sub') } }, ['inbox'])
+    expect(result).toMatchObject({ changed: 0, message: expect.stringMatching(/inbox: its folder/) })
+    expect((await restoreMain(engine(), { fields: { inbox: at('models2') } }, ['inbox'])).result.changed).toBe(1)
   })
   it('does not add a folder that overlaps another one', async () => {
     const live = JSON.stringify({ inbox: at('models2'), roots: [{ id: '1', path: at('models') }] })
@@ -757,7 +790,7 @@ describe('undo', () => {
     await put(LIVE(), '{"theme": "dark", "note": "a", "limit": 1}')
     const e = engine()
     await restoreMain(e, { fields: { theme: 'light', note: 'b', limit: 2 }, collections: { servers: [{ fields: { url: 'http://localhost:1', name: 'a' } }, { fields: { url: 'http://localhost:2', name: 'b' } }, { fields: { url: 'http://localhost:3', name: 'c' } }] } })
-    // The app wrote its file in its own way, with its own defaults, and the owner changed a note, a server and typed a key.
+    // The app wrote its file in its own way; an entry got something more (it may be the owner's), one another name, one a key.
     const now = JSON.parse(await read(LIVE())) as { note: string; servers: Fields[] }
     now.note = 'mine'
     now.servers[0].extra = { a: 1 }
@@ -765,10 +798,42 @@ describe('undo', () => {
     now.servers[2].token = 'my own key'
     await put(LIVE(), JSON.stringify(now, null, 4))
     const r = await undoAll(e)
-    expect(r.apps[0]).toMatchObject({ ok: true, changed: 3, kept: ['note', 'Servers, http://localhost:2', 'Servers, http://localhost:3'] })
+    expect(r.apps[0]).toMatchObject({ ok: true, changed: 2, kept: ['note', 'Servers, http://localhost:1', 'Servers, http://localhost:2', 'Servers, http://localhost:3'] })
     const after = JSON.parse(await read(LIVE())) as { note: string; theme: string; servers: Fields[] }
     expect(after).toMatchObject({ theme: 'dark', note: 'mine', limit: 1 })
-    expect(after.servers.map((s) => s.url)).toEqual(['http://localhost:2', 'http://localhost:3'])
+    expect(after.servers.map((s) => s.url)).toEqual(['http://localhost:1', 'http://localhost:2', 'http://localhost:3'])
+    expect(after.servers[0].extra).toEqual({ a: 1 })
+  })
+  it('never touches the settings of another folder', async () => {
+    await put(at('one', 'settings.json'), '{"theme": "dark"}')
+    await put(at('two', 'settings.json'), '{"theme": "light"}')
+    await restoreMain(engine({ env: { ALPHA_HOME: at('one') } }), { fields: { theme: 'light' } })
+    const moved = engine({ env: { ALPHA_HOME: at('two') } })
+    expect((await moved.undoView())?.apps).toMatchObject([{ state: 'blocked', changes: 0, reason: expect.stringMatching(/another place/) }])
+    expect((await undoAll(moved)).apps[0]).toMatchObject({ ok: false, changed: 0 })
+    expect(await read(at('two', 'settings.json'))).toBe('{"theme": "light"}')
+    // Back at the first folder it can still be undone.
+    expect((await undoAll(engine({ env: { ALPHA_HOME: at('one') } }))).apps[0]).toMatchObject({ ok: true, changed: 1 })
+    expect(await read(at('one', 'settings.json'))).toBe('{"theme": "dark"}')
+  })
+  it('a crash before the second restore changed anything leaves the first one to undo', async () => {
+    await put(LIVE(), '{"theme": "dark", "limit": 1}')
+    const e = engine()
+    await restoreMain(e, { fields: { theme: 'light' } })
+    const p = await open(e, backupOf({ alpha: { settings: { fields: { limit: 2 } } } }))
+    runsCalls = 0
+    let crashed = ''
+    onRuns = async (_id, call) => {
+      if (call === 2) crashed = await read(UNDO())
+    }
+    const before = await read(LIVE())
+    await e.restore(p.confirmId, [choice('alpha')])
+    // Afterwards only the second one counts, and its record does not carry the first.
+    expect(await read(UNDO())).not.toContain('previous')
+    await put(LIVE(), before)
+    await put(UNDO(), crashed)
+    expect((await undoAll(engine())).apps[0]).toMatchObject({ ok: true, changed: 1 })
+    expect(await read(LIVE())).toBe('{"theme": "dark", "limit": 1}')
   })
   it('knows a field of an entry by what the entry is, not by its place', async () => {
     await put(LIVE(), '{"servers": [{"url": "http://localhost:1", "name": "a"}, {"url": "http://localhost:2", "name": "b"}]}')
@@ -871,7 +936,7 @@ describe('undo', () => {
     await put(LIVE(), live)
     const change = (more: Fields): Fields => ({ keep: 0, old: '"x"', new: '"light"', ...more })
     const record = (changes: Fields[], more: Fields = {}): string =>
-      JSON.stringify({ format: 'rulz-settings-undo', version: 1, id: 'r', restoredAt: '2026-12-15T10:00:00.000Z', apps: [{ id: 'alpha', stores: [{ id: 'settings', created: true, changes }] }], ...more })
+      JSON.stringify({ format: 'rulz-settings-undo', version: 1, id: 'r', restoredAt: '2026-12-15T10:00:00.000Z', apps: [{ id: 'alpha', stores: [{ id: 'settings', place: `file:${pathId(LIVE())}`, created: true, changes }] }], ...more })
     const e = engine()
     for (const bad of [
       'x',
@@ -898,6 +963,15 @@ describe('undo', () => {
 })
 
 describe('saving', () => {
+  it('takes the place of no settings file, recovery copy or undo record', async () => {
+    await put(LIVE(), '{"theme": "dark"}')
+    for (const file of [LIVE(), `${LIVE()}.bak`, UNDO(), at('localapp', 'Org', 'new.json')]) {
+      savePath = file
+      expect(await engine().backup()).toMatchObject({ ok: false, cancelled: false, message: expect.stringMatching(/another folder/) })
+    }
+    expect(await read(LIVE())).toBe('{"theme": "dark"}')
+    expect(existsSync(`${LIVE()}.bak`)).toBe(false)
+  })
   it('goes to the path of the dialog only, and a closed dialog writes nothing', async () => {
     await put(LIVE(), '{"theme": "dark", "ui": {"scale": 1.0}}')
     const asked: string[] = []

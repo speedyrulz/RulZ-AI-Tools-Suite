@@ -30,6 +30,7 @@ import {
 import {
   checkField,
   checkKey,
+  checkUrl,
   isSecretPath,
   isUnsafeName,
   joinPath,
@@ -96,8 +97,8 @@ export interface SettingsBackupDeps {
   launcherVersion: string
   now: () => number
   views: () => AppView[]
-  /** Whether the app runs now; null when that can't be told. */
-  runsNow: (appId: string) => Promise<boolean | null>
+  /** Whether each of these apps runs now; null when that can't be told. One call is one look at the PC's programs. */
+  runsNow: (appIds: string[]) => Promise<ReadonlyMap<string, boolean | null>>
   /** An install, update, repair or removal runs. */
   anyBusy: () => boolean
   /** Refuses installs, updates and removals meanwhile. */
@@ -131,6 +132,7 @@ const T = {
   noUndo: "The launcher couldn't save what it needs for Undo, so nothing was changed.",
   writeFailed: "Its settings file couldn't be written, so it is as it was.",
   registryFailed: "Its settings in the Windows registry couldn't be written completely. Undo puts the earlier ones back.",
+  moved: 'Its settings are in another place now than when they were restored, so they were left alone.',
   proof: "The launcher couldn't change only these settings in its file, so it was left alone."
 } as const
 
@@ -199,7 +201,7 @@ function fillIn(o: Record<string, unknown>, extra: Record<string, unknown>): voi
   }
 }
 
-/** Everything in `part` is in `whole` with the same value; `whole` may have more (an app adds its own defaults). */
+/** Everything in `part` is in `whole` with the same value; `whole` may have more. */
 function holdsAll(whole: unknown, part: unknown): boolean {
   if (isTreeObject(part)) return isTreeObject(whole) && Object.keys(part).every((k) => holdsAll(member(whole, k), part[k]))
   if (Array.isArray(part)) return Array.isArray(whole) && whole.length === part.length && part.every((v, n) => holdsAll(whole[n], v))
@@ -317,12 +319,16 @@ interface UndoChange {
 
 interface UndoStore {
   id: string
+  /** The file or registry key it was: an app whose folder was moved since has other settings under the same name. */
+  place: string
   /** The restore made the file. */
   created: boolean
   changes: UndoChange[]
 }
 
 interface UndoRecord {
+  /** The record of the restore before, as text, until this one is known to have changed something. */
+  previous?: string
   id: string
   restoredAt: string
   apps: { id: string; stores: UndoStore[] }[]
@@ -348,7 +354,8 @@ function readUndoText(text: string): UndoRecord | null {
     const stores: UndoStore[] = []
     for (const s of list(member(a, 'stores'))) {
       const storeId = member(s, 'id')
-      if (typeof storeId !== 'string' || stores.some((x) => x.id === storeId)) continue
+      const place = member(s, 'place')
+      if (typeof storeId !== 'string' || typeof place !== 'string' || stores.some((x) => x.id === storeId)) continue
       const changes: UndoChange[] = []
       for (const c of list(member(s, 'changes'))) {
         const part = (name: string): string | undefined => {
@@ -361,16 +368,19 @@ function readUndoText(text: string): UndoRecord | null {
         if ((old !== null && typeof old !== 'string') || next === undefined || !Number.isInteger(keep) || (keep as number) < -1) continue
         changes.push({ coll: part('coll'), key: part('key'), match: part('match'), field: part('field'), keep: keep as number, old, new: next })
       }
-      if (changes.length) stores.push({ id: storeId, created: member(s, 'created') === true, changes })
+      if (changes.length) stores.push({ id: storeId, place, created: member(s, 'created') === true, changes })
     }
     if (stores.length) apps.push({ id: appId, stores })
   }
-  return apps.length ? { id, restoredAt, apps } : null
+  const previous = member(data, 'previous')
+  return apps.length ? { id, restoredAt, apps, ...(typeof previous === 'string' ? { previous } : {}) } : null
 }
 
 // ---------- Plans ----------
 
 type Where = { file: string } | { key: string }
+
+const placeId = (where: Where): string => ('file' in where ? `file:${pathId(where.file)}` : `key:${where.key.toLowerCase()}`)
 
 interface OpenStore {
   store: StoreSpec
@@ -428,6 +438,14 @@ interface AppPlan {
   closed: string[]
   /** Why nothing of the app can be restored. */
   blocked: string | null
+}
+
+type RunState = 'stopped' | 'running' | 'cantTell'
+
+/** An app of a list whose state is "does it run". */
+interface RunAsk {
+  view: AppView
+  row: { state: RestoreState; reason: string | null }
 }
 
 interface Opened {
@@ -491,7 +509,10 @@ class Skipped {
 }
 
 /** The address comes first, so that it is seen also where a long text is cut. */
-const outsideWarn = (value: Plain): string => `${shownValue(value).replace(/\n/g, ', ')} is not on this PC: what the app sends there leaves the PC.`
+const outsideWarn = (value: Plain): string => {
+  const out = textsIn(value).flatMap((t) => t.split('\n')).filter((line) => !checkUrl(line)?.loopback).map((line) => shownValue(line))
+  return `${out.join(', ')} ${out.length === 1 ? 'is' : 'are'} not on this PC: what the app sends there leaves the PC.`
+}
 
 const fieldOf = (fields: readonly FieldSpec[], path: readonly string[]): FieldSpec | undefined => fields.find((f) => samePath(f.path, path))
 const collectionsOf = (store: StoreSpec): readonly CollectionSpec[] => (store.format === 'json' ? (store.collections ?? []) : [])
@@ -583,6 +604,11 @@ export class SettingsBackup {
     }
     const base = { appData: this.d.appData, localAppData: this.d.localAppData, home: this.d.home, install: dir ?? '' }[p.base]
     return base && isAbsolute(base) ? { file: join(base, p.rel) } : "The launcher can't tell where its settings are."
+  }
+
+  private samePlace(store: StoreSpec, dir: string | null, place: string): boolean {
+    const where = this.place(store, dir)
+    return typeof where === 'object' && placeId(where) === place
   }
 
   /** Reads a store as it is now. Never throws. */
@@ -695,10 +721,16 @@ export class SettingsBackup {
         const target = await this.d.saveDialog(`RulZ settings ${localDate(this.d.now())}.json`)
         if (!target) return no('', true)
         if (!isAbsolute(target)) return no('Choose a full file path.')
-        const places = this.d.spec.flatMap((app) =>
-          app.stores.map((store) => this.place(store, views.find((v) => v.app.id === app.appId)?.installed?.dir ?? null))
-        )
-        if (places.some((p) => typeof p === 'object' && 'file' in p && pathId(p.file) === pathId(target))) return no('That file is the settings file of an app. Choose another name.')
+        // The folders of the apps' settings (with their recovery copies) and the launcher's own (with the undo record) are no
+        // place for it: it could take the place of one of those files.
+        const folders = [this.d.userData]
+        for (const app of this.d.spec) {
+          for (const store of app.stores) {
+            const p = this.place(store, views.find((v) => v.app.id === app.appId)?.installed?.dir ?? null)
+            if (typeof p === 'object' && 'file' in p) folders.push(dirname(p.file))
+          }
+        }
+        if (folders.some((f) => pathId(f) === pathId(dirname(target)))) return no('That folder holds the settings of an app. Choose another folder.')
         try {
           await replaceFile(target, bytes)
         } catch (e) {
@@ -833,6 +865,7 @@ export class SettingsBackup {
     const disk = new Disk(this.ms())
     const offered: Opened['offered'] = new Map()
     const apps: RestoreAppView[] = []
+    const ask: RunAsk[] = []
     for (const a of opened.file.apps) {
       const spec = this.d.spec.find((s) => s.appId === a.id)
       const view = views.find((v) => v.app.id === a.id)
@@ -882,21 +915,31 @@ export class SettingsBackup {
         out.state = 'same'
         continue
       }
-      const run = await this.runState(view)
-      out.state = run === 'stopped' ? 'ready' : run
-      out.reason = run === 'running' ? T.running : run === 'cantTell' ? T.cantTell : null
+      ask.push({ view, row: out })
     }
+    await this.setRunStates(ask)
     opened.offered = offered
     return { confirmId: opened.confirmId, fileName: opened.fileName, createdAt: opened.file.createdAt, launcher: opened.file.launcher, apps }
   }
 
-  private async runState(view: AppView): Promise<'stopped' | 'running' | 'cantTell'> {
-    try {
-      const runs = await within(this.d.runsNow(view.app.id), this.ms() * 3)
-      return runs === false ? 'stopped' : runs === true ? 'running' : 'cantTell'
-    } catch {
-      return 'cantTell'
+  /** Fills in which of these apps run. */
+  private async setRunStates(ask: readonly RunAsk[]): Promise<void> {
+    const runs = await this.runStates(ask.map((a) => a.view.app.id))
+    for (const { view, row } of ask) {
+      const run = runs.get(view.app.id)!
+      row.state = run === 'stopped' ? 'ready' : run
+      row.reason = run === 'running' ? T.running : run === 'cantTell' ? T.cantTell : null
     }
+  }
+
+  private async runStates(appIds: string[]): Promise<Map<string, RunState>> {
+    let runs: ReadonlyMap<string, boolean | null> = new Map()
+    try {
+      if (appIds.length) runs = await within(this.d.runsNow(appIds), this.ms() * 3)
+    } catch {
+      // Not known for any of them.
+    }
+    return new Map(appIds.map((id) => [id, runs.get(id) === false ? 'stopped' : runs.get(id) === true ? 'running' : 'cantTell']))
   }
 
   // ---------- Working out what a restore changes ----------
@@ -1199,7 +1242,8 @@ export class SettingsBackup {
             if (!(await record.begin())) return no(T.noUndo)
             const apps: RestoredApp[] = []
             try {
-              for (const choice of wanted) apps.push(await this.restoreApp(opened, choice, record))
+              const runs = await this.runStates(wanted.map((c) => c.appId))
+              for (const choice of wanted) apps.push(await this.restoreApp(opened, choice, record, runs.get(choice.appId)))
             } finally {
               if (!(await record.finish())) this.log('Settings backup: the undo record could not be tidied up')
             }
@@ -1227,7 +1271,7 @@ export class SettingsBackup {
     }
   }
 
-  private async restoreApp(opened: Opened, choice: RestoreChoice, record: RecordWriter): Promise<RestoredApp> {
+  private async restoreApp(opened: Opened, choice: RestoreChoice, record: RecordWriter, seen?: RunState): Promise<RestoredApp> {
     const result: RestoredApp = { appId: choice.appId, name: shownName(choice.appId), ok: false, changed: 0, message: null }
     const no = (message: string): RestoredApp => ({ ...result, message })
     try {
@@ -1239,7 +1283,7 @@ export class SettingsBackup {
       if (!view.installed || view.missing) return no(T.notInstalled)
       const order = compareShownVersions(backup.version, versionOf(view.installed))
       if (order !== null && order > 0 && !choice.newerOk) return no(T.newer)
-      const run = await this.mayWrite(view, choice.closedByOwner)
+      const run = await this.mayWrite(view, choice.closedByOwner, seen)
       if (run !== null) return no(run === T.startedMeanwhile ? T.running : run)
 
       const plan = await this.plan(spec, view, backup, new Disk(this.ms()))
@@ -1260,7 +1304,7 @@ export class SettingsBackup {
         const changes = withoutOverlap(open, planned, (label) => notes.push(`${label}: ${OVERLAP}`))
         if (!changes.length) continue
         const problem = await this.writeStore(open, changes.map((c) => c.edit), view, choice.closedByOwner, {
-          before: () => record.add(choice.appId, { id: open.store.id, created: open.fresh, changes: changes.map((c) => c.undo) }),
+          before: () => record.add(choice.appId, { id: open.store.id, place: placeId(open.where), created: open.fresh, changes: changes.map((c) => c.undo) }),
           undone: () => record.drop(choice.appId, open.store.id)
         })
         if (problem === null) {
@@ -1281,9 +1325,9 @@ export class SettingsBackup {
     }
   }
 
-  /** null when the app may be written to now, else why not. */
-  private async mayWrite(view: AppView, closedByOwner: boolean): Promise<string | null> {
-    const run = await this.runState(view)
+  /** null when the app may be written to now, else why not. `seen`: a look made a moment ago for all apps together. */
+  private async mayWrite(view: AppView, closedByOwner: boolean, seen?: RunState): Promise<string | null> {
+    const run = seen ?? (await this.runStates([view.app.id])).get(view.app.id)!
     return run === 'running' ? T.startedMeanwhile : run === 'cantTell' && !closedByOwner ? T.cantTell : null
   }
 
@@ -1380,50 +1424,58 @@ export class SettingsBackup {
 
   undoView(): Promise<UndoView | null> {
     return this.queue(
-      async () => {
-        const record = await this.readRecord()
-        if (!record) return null
-        const views = this.d.views()
-        const apps: UndoView['apps'] = []
-        for (const a of record.apps) {
-          const spec = this.d.spec.find((s) => s.appId === a.id)
-          const view = views.find((v) => v.app.id === a.id)
-          if (!spec || !view) continue
-          const row = { appId: a.id, name: view.app.name, state: 'ready' as RestoreState, reason: null as string | null, changes: 0 }
-          apps.push(row)
-          if (!view.installed || view.missing) {
-            Object.assign(row, { state: 'notInstalled', reason: T.notInstalled })
-            continue
-          }
-          let usable = false
-          for (const s of a.stores) {
-            const store = spec.stores.find((x) => x.id === s.id)
-            if (!store) continue
-            const look = await this.look({ ...store, missing: 'startOnce', recoverySibling: store.recoverySibling }, view.app.name, view.installed.dir)
-            // A file that is gone has nothing to take back.
-            if (!look.ok && look.missing) usable = true
-            else if (!look.ok) row.reason ??= look.reason
-            else {
-              usable = true
-              row.changes += this.planUndo(look.open, s.changes).edits.length
-            }
-          }
-          if (!row.changes) row.state = usable || !row.reason ? 'same' : 'blocked'
-          else {
-            const run = await this.runState(view)
-            row.state = run === 'stopped' ? 'ready' : run
-            row.reason = run === 'running' ? T.running : run === 'cantTell' ? T.cantTell : null
-          }
-        }
-        // Everything is back already (or its app is gone): there is nothing to offer.
-        if (!apps.some((a) => a.state !== 'same' && a.state !== 'notInstalled')) return null
-        const confirmId = randomUUID()
-        for (const [id, u] of this.undoIds) if (this.d.now() > u.expires || this.undoIds.size > 20) this.undoIds.delete(id)
-        this.undoIds.set(confirmId, { expires: this.d.now() + CONFIRM_TTL_MS, record: record.id })
-        return { confirmId, restoredAt: new Date(record.restoredAt).toISOString(), apps }
-      },
+      () => this.makeUndoView(),
       () => null
     )
+  }
+
+  private async makeUndoView(): Promise<UndoView | null> {
+    const record = await this.readRecord()
+    if (!record) return null
+    const views = this.d.views()
+    const apps: UndoView['apps'] = []
+    const ask: RunAsk[] = []
+    for (const a of record.apps) {
+      const spec = this.d.spec.find((s) => s.appId === a.id)
+      const view = views.find((v) => v.app.id === a.id)
+      if (!spec || !view) continue
+      const row = { appId: a.id, name: view.app.name, state: 'ready' as RestoreState, reason: null as string | null, changes: 0 }
+      apps.push(row)
+      if (!view.installed || view.missing) {
+        Object.assign(row, { state: 'notInstalled', reason: T.notInstalled })
+        continue
+      }
+      let usable = false
+      for (const s of a.stores) {
+        const store = spec.stores.find((x) => x.id === s.id)
+        if (!store) continue
+        const look = await this.look({ ...store, missing: 'startOnce', recoverySibling: store.recoverySibling }, view.app.name, view.installed.dir)
+        // A file that is gone has nothing to take back.
+        if (!this.samePlace(store, view.installed.dir, s.place)) row.reason ??= T.moved
+        else if (!look.ok && look.missing) usable = true
+        else if (!look.ok) row.reason ??= look.reason
+        else {
+          usable = true
+          row.changes += this.planUndo(look.open, s.changes).edits.length
+        }
+      }
+      if (!row.changes) row.state = usable || !row.reason ? 'same' : 'blocked'
+      else ask.push({ view, row })
+    }
+    await this.setRunStates(ask)
+    // Everything is back already (or its app is gone): there is nothing to offer.
+    if (!apps.some((a) => a.state !== 'same' && a.state !== 'notInstalled')) {
+      // The launcher stopped before that restore changed anything: the one before it can still be undone.
+      const before = record.previous === undefined ? null : readUndoText(record.previous)
+      if (!before || apps.some((a) => a.state === 'notInstalled')) return null
+      delete before.previous
+      await replaceFile(this.undoFile(), recordBytes(before))
+      return this.makeUndoView()
+    }
+    const confirmId = randomUUID()
+    for (const [id, u] of this.undoIds) if (this.d.now() > u.expires || this.undoIds.size > 20) this.undoIds.delete(id)
+    this.undoIds.set(confirmId, { expires: this.d.now() + CONFIRM_TTL_MS, record: record.id })
+    return { confirmId, restoredAt: new Date(record.restoredAt).toISOString(), apps }
   }
 
   undo(confirmId: string, closedByOwner: string[]): Promise<UndoResult> {
@@ -1443,7 +1495,8 @@ export class SettingsBackup {
           record.apps.map((a) => a.id),
           async () => {
             const apps: UndoResult['apps'] = []
-            for (const a of record.apps) apps.push(await this.undoApp(a, closed.includes(a.id)))
+            const runs = await this.runStates(record.apps.map((a) => a.id))
+            for (const a of record.apps) apps.push(await this.undoApp(a, closed.includes(a.id), runs.get(a.id)))
             // What is done is done; an app that was running or could not be read can be undone later.
             record.apps = record.apps.filter((a) => a.stores.length)
             try {
@@ -1462,7 +1515,7 @@ export class SettingsBackup {
   }
 
   /** Undoes one app's stores and takes the ones that are settled out of `a`. */
-  private async undoApp(a: UndoRecord['apps'][number], closedByOwner: boolean): Promise<UndoResult['apps'][number]> {
+  private async undoApp(a: UndoRecord['apps'][number], closedByOwner: boolean, seen?: RunState): Promise<UndoResult['apps'][number]> {
     const result: UndoResult['apps'][number] = { appId: a.id, name: shownName(a.id), ok: false, changed: 0, message: null, kept: [] }
     try {
       const spec = this.d.spec.find((s) => s.appId === a.id)
@@ -1473,7 +1526,7 @@ export class SettingsBackup {
       }
       result.name = view.app.name
       if (!view.installed || view.missing) return { ...result, message: T.notInstalled }
-      const run = await this.mayWrite(view, closedByOwner)
+      const run = await this.mayWrite(view, closedByOwner, seen)
       if (run !== null) return { ...result, message: run === T.startedMeanwhile ? T.running : run }
       const notes: string[] = []
       const left: UndoStore[] = []
@@ -1482,9 +1535,11 @@ export class SettingsBackup {
         const store = spec.stores.find((x) => x.id === s.id)
         if (!store) continue
         const look = await this.look({ ...store, missing: 'startOnce' }, view.app.name, view.installed.dir)
-        if (!look.ok && look.missing) continue
+        const here = this.samePlace(store, view.installed.dir, s.place)
+        if (here && !look.ok && look.missing) continue
         let problem: string | null = null
-        if (!look.ok) problem = look.reason
+        if (!here) problem = T.moved
+        else if (!look.ok) problem = look.reason
         else {
           const plan = this.planUndo(look.open, s.changes)
           if (plan.edits.length) {
@@ -1560,8 +1615,8 @@ export class SettingsBackup {
           } catch {
             continue
           }
-          // A key typed into the entry since is the owner's, also when the launcher wrote everything else in it.
-          if (isTreeObject(added) && holdsAll(entry, added) && !this.entrySecrets(store, base, entry)) removals.push({ path: base, keep: c.keep })
+          // Anything more in the entry since may be the owner's own (a prompt, a key), so only an untouched one goes.
+          if (isTreeObject(added) && holdsAll(entry, added) && holdsAll(added, entry)) removals.push({ path: base, keep: c.keep })
           else kept.push(label)
           continue
         }
@@ -1605,19 +1660,11 @@ export class SettingsBackup {
     removals.sort((a, b) => index(b) - index(a))
     return { edits: [...sets.filter((e) => !stays(e)), ...removals.filter((e) => !stays(e)).map((r): Edit => ({ op: 'remove', path: r.path, keep: r.keep }))], kept }
   }
-
-  /** Whether one of the store's secret fields inside this entry has a value. */
-  private entrySecrets(store: StoreSpec, base: readonly string[], entry: unknown): boolean {
-    return store.secrets.some((s) => {
-      if (s.length <= base.length || !base.every((p, n) => s[n] === '*' || s[n] === p)) return false
-      return secretsAt(entry, s.slice(base.length)).some((v) => v.trim() !== '')
-    })
-  }
 }
 
 // ---------- Parts of the engine without state ----------
 
-const OVERLAP = 'its folder is, lies in or holds a folder that is already used, so it is not added.'
+const OVERLAP = 'its folder is, lies in or holds a folder that is already used, so it is left out.'
 
 /** One folder is the other, lies in it or holds it: whole folder names, so "D:\\models2" is not in "D:\\models". */
 function overlaps(a: string, b: string): boolean {
@@ -1643,7 +1690,16 @@ function withoutOverlap(open: OpenStore, changes: readonly Change[], dropped: (l
   let out = [...changes]
   for (const coll of collectionsOf(open.store)) {
     if (!coll.noOverlap) continue
-    const taken = takenFolders(open, coll, changes)
+    // First the plain fields against the entries that are there, then the new entries against both.
+    const there = takenFolders(open, { ...coll, noOverlapWith: [] })
+    out = out.filter((c) => {
+      if (c.edit.op !== 'set' || !(coll.noOverlapWith ?? []).some((p) => samePath(p, c.edit.path))) return true
+      const folder = c.edit.value
+      if (typeof folder !== 'string' || !folder.trim() || !there.some((t) => overlaps(t, folder))) return true
+      dropped(c.label)
+      return false
+    })
+    const taken = takenFolders(open, coll, out)
     out = out.filter((c) => {
       if (c.undo.coll !== joinPath(coll.path) || c.undo.field !== undefined || c.edit.op === 'remove') return true
       const folder = readDeep(c.edit.value, coll.noOverlap!)
@@ -1759,7 +1815,14 @@ class RecordWriter {
   /** False when the old record can't be read: it could not be put back then. */
   async begin(): Promise<boolean> {
     const live = await readLive(this.file, this.ms)
-    if (live.state === 'ok') this.before = live.bytes
+    if (live.state === 'ok') {
+      this.before = live.bytes
+      const old = readUndoText(decodeText(live.bytes) ?? '')
+      if (old) {
+        delete old.previous
+        this.record.previous = recordBytes(old).toString('utf8')
+      }
+    }
     return live.state === 'ok' || live.state === 'missing'
   }
 
@@ -1795,7 +1858,9 @@ class RecordWriter {
     if (!this.written) return true
     try {
       if (this.changed) {
-        if (this.stale) await replaceFile(this.file, recordBytes(this.record))
+        const keep = this.record.previous !== undefined
+        delete this.record.previous
+        if (this.stale || keep) await replaceFile(this.file, recordBytes(this.record))
       } else if (this.before) await replaceFile(this.file, this.before)
       else await rm(this.file, { force: true })
       return true

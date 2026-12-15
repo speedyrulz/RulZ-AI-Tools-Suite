@@ -509,9 +509,8 @@ const rulzStudio: AppSpec = {
         auto('theme', THEME_LD, 'Look'),
         auto('libraryDir', FOLDER, 'Picture library folder'),
         auto('ramMarginGiB', num(0, 512), 'Memory to keep free, in gigabytes'),
-        auto('promptHelper.url', URL1, 'Prompt helper address'),
+        auto('promptHelper.url', { t: 'url', max: 300 }, 'Prompt helper address'),
         auto('promptHelper.model', text(300), 'Prompt helper model', { emptyOk: true }),
-        ask('defaultGpu', text(400), 'Server used for new pictures'),
         ask('phoneEnabled', BOOL, 'Phone access',
           'Opens Studio to your phone, and to any device that has the pairing code, on your private network.'),
         ask('phonePort', int(1024, 65535), 'Port for phone access', WARN_PORT)
@@ -520,7 +519,7 @@ const rulzStudio: AppSpec = {
       secrets: secret('phoneToken')
     }
   ],
-  notIncluded: 'The phone pairing code, the client id, the last used recipe and settings, the list of turned-off servers, jobs, tests and the picture library are not in a backup.'
+  notIncluded: 'The phone pairing code, the client id, the server used for new pictures, the last used recipe and settings, the list of turned-off servers, jobs, tests and the picture library are not in a backup.'
 }
 
 // ---------- RulZ Model Merger ----------
@@ -964,7 +963,8 @@ const comfyProfiles: CollectionSpec = {
     ask('distro', text(100), 'Linux (WSL) distribution'),
     ask('user', text(100), 'Linux (WSL) user'),
     ask('port', int(1, 65535), 'Port of the server', WARN_PORT),
-    ask('gpu_mode', pick('auto', 'select', 'cpu', 'least'), 'Which graphics cards the server uses'),
+    // 'select' needs the list of cards, which stays on its PC: without it the app refuses to start the server.
+    ask('gpu_mode', pick('auto', 'cpu', 'least'), 'Which graphics cards the server uses'),
     ask('restart_on_crash', BOOL, 'Start again by itself after a crash', 'The server is started again by itself when it crashes.'),
     ask('auto_open', BOOL, 'Open the browser when the server is ready', 'A browser tab opens by itself each time the server is ready.'),
     ask('open_rulzflow', BOOL, 'Open RulZ Flow when the server is ready', 'A page opens by itself each time the server is ready.')

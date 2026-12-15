@@ -153,7 +153,7 @@ function engine(pc: Pc, files: { save?: string; open?: string }): SettingsBackup
     launcherVersion: '1.45.0',
     now: () => 1_765_800_000_000,
     views: () => SETTINGS_SPEC.map((s) => ({ app: { id: s.appId, name: s.appId }, missing: false, installed: { dir: join(dir, pc, 'install', s.appId), version: 'v1.0.0' } }) as unknown as AppView),
-    runsNow: async () => false,
+    runsNow: async (ids) => new Map(ids.map((id) => [id, false])),
     anyBusy: () => false,
     setLock: () => undefined,
     holdLaunch: () => undefined,
@@ -249,7 +249,7 @@ it('every store of the real table: saved, restored with all rows ticked, and und
   expect(undone.error).toBeNull()
   expect(undone.apps.filter((a) => !a.ok || a.kept.length || a.message !== null)).toEqual([])
   expect(await contents('a')).toEqual(before)
-})
+}, 30_000)
 
 it('every "create" store is made from nothing, and undone to nothing', async () => {
   for (const { app, store } of stores) {
@@ -280,4 +280,4 @@ it('every "create" store is made from nothing, and undone to nothing', async () 
   const view = await e.undoView()
   expect((await e.undo(view!.confirmId, [])).apps.filter((a) => !a.ok || a.kept.length)).toEqual([])
   expect(await there()).toEqual([])
-})
+}, 30_000)

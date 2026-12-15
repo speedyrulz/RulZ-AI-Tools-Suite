@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -350,6 +350,20 @@ describe('files', () => {
     // A junction: every Windows account may make one (a link to a file needs a right most accounts lack).
     await symlink(dir, join(dir, 'link.json'), 'junction')
     expect((await readLive(join(dir, 'link.json'), 2000)).state).toBe('link')
+  })
+  it('asks again before each try of the rename', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'rulz-retry-'))
+    try {
+      // A folder in the file's place refuses the rename on every try, like a file that another program has open.
+      const file = join(dir, 'a.json')
+      await mkdir(file)
+      let asked = 0
+      const r = await replaceFile(file, Buffer.from('x'), async () => (++asked === 3 ? 'changed' : null)).catch(() => 'refused')
+      expect([r, asked]).toEqual(['changed', 3])
+      expect(await readdir(dir)).toEqual(['a.json'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
   it('replaces a file whole or not at all, and leaves no temporary file', async () => {
     const f = join(dir, 'a.json')

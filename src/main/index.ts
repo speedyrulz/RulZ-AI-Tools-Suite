@@ -716,7 +716,7 @@ async function main(): Promise<void> {
     launcherVersion: app.getVersion(),
     now: () => Date.now(),
     views: () => places.views(apps.views()),
-    runsNow: (id) => apps.runsNow(id),
+    runsNow: (ids) => apps.runsNowAll(ids),
     anyBusy: () => apps.busyFor('settings'),
     setLock: (on) => apps.setLock('settings', on),
     holdLaunch: (ids) => apps.holdLaunch(ids),

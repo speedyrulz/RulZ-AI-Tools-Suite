@@ -8,8 +8,8 @@ fields in `src/shared/settingsSpec.ts`, the work in `src/main/settingsBackup.ts`
 1. **Only fields named in the table.** A value travels when the table names its field and the value passes the field's
    check. The same check runs when saving and when restoring. Anything else in an app's file is neither saved nor changed.
 2. **Never a key.** Keys, tokens, passwords, webhook addresses, SSH paths and remote connections are not in the table.
-   Besides that, a text or map key that looks like a key is left out, and so is any text that contains the current value of one
-   of the store's secret fields.
+   Besides that, a text or map key that looks like a key is left out, and so is any text that contains the current value of a
+   secret field of any app in the table (of 8 characters or more: a shorter one would match ordinary words).
 3. **Never a command**: no commands, extra arguments or environment values, and no list of programs an app runs.
 4. **Never state**: no models, outputs, chats, libraries, histories, drafts, queues, jobs or rentals.
 5. Two values never travel though their field does or could: the Image Tournament's "Delete permanently", and the Model Library's holding time.
@@ -25,9 +25,12 @@ fields in `src/shared/settingsSpec.ts`, the work in `src/main/settingsBackup.ts`
    it was written. Before the new text is used it is read back and compared: it must differ from the old one in exactly the planned fields.
 5. A live file that is damaged, unreadable, a link, or in recovery is left alone. A file that does not exist yet is only created where the table says that is safe.
 6. Entries are matched by what they are (an address, a folder), not by random ids. Nothing is ever deleted. An entry that would be incomplete is left out whole.
-7. No text with control characters is written. Addresses are written in the form the launcher parsed, not as the backup spelled them.
+7. What the owner ticks is shown whole, and a tick counts only while both values are the ones that were shown.
+8. No text with control characters is written. Addresses are written in the form the launcher parsed, not as the backup spelled them.
 
 ## Undo
 
 The last restore can be undone, also after the launcher was restarted. Each field that still has the restored value gets
-its earlier value back; one that was changed since is kept and named. The record stays in the launcher's data folder.
+its earlier value back; one that was changed since is kept and named. An entry the restore added is taken out only while nothing
+in it was changed or added. An app whose settings folder was moved since is left alone. The record stays in the launcher's data folder.
+A backup can't be saved in a folder that holds an app's settings or the launcher's own.

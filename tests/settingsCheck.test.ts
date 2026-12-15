@@ -262,7 +262,7 @@ describe('showing a value', () => {
   })
   it('has a word for each kind', () => {
     expect([true, false, 1.5, '', null, undefined, []].map((v) => shownValue(v))).toEqual(['On', 'Off', '1.5', '(empty)', '(none)', '(not set)', '(empty)'])
-    expect(shownValue('x'.repeat(5000))).toMatch(/1000 more characters/)
+    expect(shownValue('x'.repeat(26000))).toMatch(/1000 more characters/)
   })
   it('cleans a name from a file', () => {
     expect(shownName(`a\n\u202eb${'c'.repeat(100)}`, 10)).toBe('a bcccc...')

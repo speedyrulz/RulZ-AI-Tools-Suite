@@ -326,7 +326,7 @@ export function restoreButtonText(n: number): string {
 }
 
 /**
- * The ticks after "Check again". The owner's own choices stay: rows that are still offered, "I closed it" and "Restore anyway"
+ * The ticks after "Check again". The owner's own choices stay: rows that still say the same, "I closed it" and "Restore anyway"
  * while they still apply, and the app's tick when it was ready before and still is. An app that has just become ready
  * (it was running and is closed now) starts ticked like any other.
  */
@@ -340,7 +340,9 @@ export function keepPicks(before: Pick<RestorePreview, 'apps'>, picks: Picks, af
       out[view.appId] = defaultPick(view)
       continue
     }
-    const ids = new Set(view.rows.map((r) => r.id))
+    // A tick was given for the two values that were shown: a row that says something else now needs a new one.
+    const was = new Map(prevView.rows.map((r) => [r.id, r]))
+    const ids = new Set(view.rows.filter((r) => was.get(r.id)?.current === r.current && was.get(r.id)?.next === r.next).map((r) => r.id))
     const kept = {
       rows: prev.rows.filter((id) => ids.has(id)),
       closed: view.state === 'cantTell' && prev.closed,
