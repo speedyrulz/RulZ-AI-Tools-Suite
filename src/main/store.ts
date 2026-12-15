@@ -265,13 +265,14 @@ export class Store {
    * seenApps must be a usable list of ids (see cleanSeenApps); anything else is replaced by every app in the catalog.
    * trayMode and startWithWindows, when present, must be booleans (anything else is off); startWithWindows is off
    * whenever trayMode is not on. quickLaunchKey, when present, must be a usable key combination (anything else is
-   * none: null). Absent ones stay absent.
+   * none: null). Absent ones stay absent. warnIdleRentals must be a boolean; anything else leaves it unset (on).
    * Returns true when seenApps was seeded.
    */
   private cleanSettings(): boolean {
     const s = this.settings
     if ('trayMode' in s && typeof s.trayMode !== 'boolean') s.trayMode = false
     if ('startWithWindows' in s && (typeof s.startWithWindows !== 'boolean' || s.trayMode !== true)) s.startWithWindows = false
+    if ('warnIdleRentals' in s && typeof s.warnIdleRentals !== 'boolean') delete s.warnIdleRentals
     if ('quickLaunchKey' in s) s.quickLaunchKey = cleanAccelerator(s.quickLaunchKey)
     const order = cleanOrder(this.settings.installedOrder)
     if (order) this.settings.installedOrder = order

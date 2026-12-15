@@ -210,6 +210,26 @@ describe('tray and quick-launch settings', () => {
     expect(store.getSettings().startWithWindows).toBe(false)
   })
 
+  it('keeps warnIdleRentals when it is true or false, and drops anything else', async () => {
+    for (const [saved, want] of [
+      [true, true],
+      [false, false],
+      ['no', undefined],
+      [0, undefined],
+      [null, undefined]
+    ]) {
+      await writeFile(join(dir, 'settings.json'), JSON.stringify({ warnIdleRentals: saved }))
+      const store = new Store(dir)
+      await store.init()
+      expect(store.getSettings().warnIdleRentals, String(saved)).toBe(want)
+      expect('warnIdleRentals' in store.getSettings()).toBe(want !== undefined)
+    }
+    const store = new Store(dir)
+    await store.init()
+    await store.updateSettings({ warnIdleRentals: false })
+    expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).warnIdleRentals).toBe(false)
+  })
+
   it('keeps null for no shortcut, and an unusable one becomes null', async () => {
     const store = new Store(dir)
     await store.init()

@@ -1,7 +1,8 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, protocol, safeStorage, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, Notification, protocol, safeStorage, screen, shell } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { cleanAccelerator } from '@shared/accelerator'
 import { findApp } from '@shared/catalog'
@@ -27,12 +28,15 @@ import { latestPhoneApp } from './phoneApp'
 import { nvidiaStatus } from './process'
 import { QuickBox } from './quickBox'
 import { HOTKEY_TAKEN, QuickKey } from './quickKey'
+import { Rentals } from './rentals'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { Store } from './store'
 import { closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
+import { demoRentals, VastApi, type Timers } from './vastApi'
+import { machineListPath, readMachines, setIgnored } from './vastMachines'
 import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
@@ -340,6 +344,49 @@ async function main(): Promise<void> {
     log
   })
 
+  // ---- Rentals: the vast.ai account's instances (see rentals.ts) ----
+  const timers: Timers = {
+    set: (fn, ms) => setTimeout(fn, ms),
+    clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
+  }
+  // vast.ai, the key and the shared machine list are reached only by the installed launcher on its normal profile. Any
+  // other run never makes the real client: it shows <userData>/rentals-demo.json, or a PC without a key. Its machine
+  // list has a name of its own, because a dev run's userData can be the folder of the real list.
+  const vast =
+    sysMode === 'real'
+      ? {
+          api: new VastApi({ fetch: (url, init) => net.fetch(url, init), timers }),
+          readKey: () => keys.readVast(),
+          machines: machineListPath(process.env, app.getPath('appData'))
+        }
+      : {
+          ...demoRentals(async () => JSON.parse(await readFile(join(userData, 'rentals-demo.json'), 'utf8')) as unknown),
+          machines: join(userData, 'rentals-demo-machines.json')
+        }
+  /** Kept while it shows: a collected one would lose its click. */
+  let idleNotification: Notification | null = null
+  const rentals = new Rentals({
+    api: vast.api,
+    readKey: vast.readKey,
+    readMachines: () => readMachines(vast.machines),
+    setIgnored: (change) => setIgnored(vast.machines, change),
+    now: () => Date.now(),
+    timers,
+    emit: (state) => broadcast('rentals:changed', state),
+    notify: ({ title, body }) => {
+      if (!Notification.isSupported()) return
+      const note = new Notification({ title, body })
+      note.on('click', () => requests.openFromOutside())
+      idleNotification = note
+      idleNotification.show()
+    },
+    background: sysMode === 'real',
+    trayOn: trayActive,
+    warnIdle: () => store.getSettings().warnIdleRentals !== false
+  })
+  const mainVisible = (): boolean =>
+    !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
+
   /** Once, for a window start and a tray start alike (not for a headless start from the jump list until it opens the window). */
   const interactive = (): void => {
     // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
@@ -348,6 +395,7 @@ async function main(): Promise<void> {
       else void apps.syncCatalog(false)
     })
     ensureTray()
+    rentals.settingsChanged()
     quickKey.start(store.getSettings().quickLaunchKey ?? null)
   }
 
@@ -366,6 +414,7 @@ async function main(): Promise<void> {
       else removeTray()
     }
     if ('trayMode' in patch || 'startWithWindows' in patch) applyLoginItem()
+    if ('trayMode' in patch || 'warnIdleRentals' in patch) rentals.settingsChanged()
     return next
   }
   handle('settings:update', async (patch) => {
@@ -429,6 +478,8 @@ async function main(): Promise<void> {
       return await keys.save(name, value)
     } catch {
       return { ok: false, message: 'The key could not be saved on this PC.' }
+    } finally {
+      if (name === 'vast') rentals.keyChanged()
     }
   })
   handle('keys:clear', async (name) => {
@@ -436,6 +487,8 @@ async function main(): Promise<void> {
       return await keys.clear(name)
     } catch {
       return { ok: false, message: 'The saved key could not be removed.' }
+    } finally {
+      if (name === 'vast') rentals.keyChanged()
     }
   })
 
@@ -521,6 +574,17 @@ async function main(): Promise<void> {
   handle('maintenance:cleanup', (confirmId, ids) => maintenance.cleanup(confirmId, ids))
   handle('maintenance:openFolder', (path) => maintenance.openKept(path))
   handle('apps:log', (id) => apps.getLog(id))
+
+  // The Rentals page. What comes from the window is checked in rentals.ts (ids, the confirm id); none of these throws.
+  handle('rentals:state', () => rentals.state())
+  handle('rentals:refresh', () => rentals.refresh())
+  handle('rentals:watch', (open) => {
+    rentals.setVisible(mainVisible())
+    return rentals.watch(open === true)
+  })
+  handle('rentals:prepareDestroy', (id) => rentals.prepareDestroy(id))
+  handle('rentals:destroy', (confirmId) => rentals.destroy(confirmId))
+  handle('rentals:setIgnored', (id, ignored) => rentals.setIgnored(id, ignored))
 
   handle('phone:latest', (id) => latestPhoneApp(id))
 
@@ -619,12 +683,24 @@ async function main(): Promise<void> {
       windowShown = true
     })
     // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized or closed).
-    const watch = (): void => apps.setWatching(!win.isDestroyed() && win.isVisible() && !win.isMinimized())
+    // The Rentals page's reads likewise.
+    const watch = (): void => {
+      apps.setWatching(!win.isDestroyed() && win.isVisible() && !win.isMinimized())
+      rentals.setVisible(mainVisible())
+    }
     win.on('show', watch)
     win.on('hide', watch)
     win.on('minimize', watch)
     win.on('restore', watch)
-    win.on('closed', () => apps.setWatching(false))
+    win.on('closed', () => {
+      apps.setWatching(false)
+      rentals.setVisible(false)
+      rentals.watch(false)
+    })
+    // A page that was reloaded or crashed never says that it was left. (did-navigate, not did-start-navigation: that
+    // one also comes for a link that is then opened in the browser instead.)
+    win.webContents.on('did-navigate', () => rentals.watch(false))
+    win.webContents.on('render-process-gone', () => rentals.watch(false))
     // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
       // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.
@@ -655,6 +731,7 @@ async function main(): Promise<void> {
   app.on('will-quit', () => jumpList?.flush())
   // The shortcut, the tray icon and its timer go with the launcher.
   app.on('will-quit', () => {
+    rentals.dispose()
     quickKey.stop()
     try {
       globalShortcut.unregisterAll()
