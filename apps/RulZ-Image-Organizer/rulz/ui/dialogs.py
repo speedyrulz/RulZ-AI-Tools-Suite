@@ -81,18 +81,39 @@ def undo_hint(parent, otherwise: str = "") -> str:
     return " You can undo this with Ctrl+Z." if ok else otherwise
 
 
-def info(parent, title: str, text: str) -> None:
+def info(parent, title: str, text: str, *, send: tuple[str, object] | None = None) -> None:
+    info_dialog(parent, title, text, send=send).exec()
+
+
+def info_dialog(parent, title: str, text: str, *, send: tuple[str, object] | None = None) -> QDialog:
+    """The dialog `info` shows (tests drive it without exec): a message with an OK button. ``send`` is (button text,
+    function) for a Send to button beside OK (a secondary one: OK stays the only primary button); the function returns
+    the sentence to show once it has asked, or None."""
     dlg = _Base(parent, title)
     lb = QLabel(text)
     lb.setWordWrap(True)
     dlg.lay.addWidget(lb)
     row = QHBoxLayout()
     row.addStretch(1)
+    if send is not None:
+        sent = label("", "Muted", wrap=True)
+        dlg.lay.addWidget(sent)
+        send_btn = button(send[0])
+        dlg.send_btn = send_btn
+
+        def clicked():
+            told = send[1]()
+            if told:
+                sent.setText(told)
+                send_btn.setEnabled(False)  # asked once; the launcher is already showing its question
+
+        send_btn.clicked.connect(clicked)
+        row.addWidget(send_btn)
     ok = button("OK", primary=True)
     ok.clicked.connect(dlg.accept)
     row.addWidget(ok)
     dlg.lay.addLayout(row)
-    dlg.exec()
+    return dlg
 
 
 class TransferDialog(_Base):

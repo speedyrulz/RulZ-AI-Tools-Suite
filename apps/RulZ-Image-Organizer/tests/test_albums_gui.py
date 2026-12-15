@@ -881,3 +881,17 @@ def test_on_this_day_follows_midnight(qapp, window, tmp_path, monkeypatch):
     _otd_shown(qapp, window)
     assert window.photos.otd.ids == [ids[1]]  # yesterday's dismissal and photos are gone
     assert window.photos._midnight.isActive()  # re-armed for the next night
+
+
+# ---- Send to Image Preparer ---------------------------------------------------------------------------------
+def test_send_to_image_preparer_button_sits_after_copy_to_folder_and_needs_the_launcher(qapp, window, tmp_path):
+    ids = _library(window, tmp_path)
+    window.navigate(window.PHOTOS)
+    _select(window, ids[:2])
+    bar = window.photos.sel_bar
+    texts = [b.text() for b in bar.findChildren(QPushButton)]
+    assert texts.index("Send to Image Preparer") == texts.index("Copy to folder\u2026") + 1
+    assert "Add to album\u2026" in texts and "Favourite" in texts  # the others are all still there
+    send = _button(bar, "Send to Image Preparer")
+    assert send.isHidden()  # RULZ_SEND_DIR is blank in the tests: no launcher, no button
+    assert not send.property("primary")  # a secondary button, never the primary one

@@ -202,6 +202,16 @@ photos only to the AI server you choose, and asks before sending any to another 
   again and your corrections move over to the same faces found again in the same places. Boxes you drew
   stay unless the picture was rotated, mirrored or cropped.
 
+## Send to the Image Preparer
+
+With the RulZ AI Tools Suite launcher installed, the selection bar on **Photos** has a **Send to Image Preparer** button
+beside **Copy to folder...**. It asks the launcher to open the selected photos in RulZ Image Preparer (they can be in
+different folders). The launcher asks you first; nothing is moved or copied. Photos whose file is gone, and files the
+launcher would refuse (a network path, a type Send to does not list), are left out, and the message says how many. After
+**Export training set** finishes and something was written, its result box also has a **Send to Image Preparer**
+button that sends the folder it was saved in. The button only shows while the launcher's
+`%APPDATA%\RulZ AI Tools Suite\send` folder exists (`RULZ_SEND_DIR` names another one, or blank for none).
+
 ## AI tagging and search (optional)
 
 A vision AI model can describe your photos in more detail than the face models, and check them for things

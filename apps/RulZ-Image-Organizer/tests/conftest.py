@@ -10,7 +10,26 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # Also outside the data_dir fixture (a test without it, or a scan thread still writing after its test ended and
 # its RULZ_DATA_DIR was restored): never the real library in AppData.
 os.environ["RULZ_DATA_DIR"] = tempfile.mkdtemp(prefix="rulz-tests-")
+# Send to looks nowhere (never the real %APPDATA%\RulZ AI Tools Suite folder), job notes go nowhere, and no test can
+# start explorer.exe, the launcher or an app: both Explorer starters are replaced for the whole run.
+os.environ["RULZ_SEND_DIR"] = ""
+os.environ["RULZ_EVENTS_DIR"] = ""
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+class StartedExplorer(BaseException):  # not an Exception: send() would turn that into "could not open"
+    pass
+
+
+def _refuse(link, *args, **kwargs):
+    raise StartedExplorer(f"a test tried to start explorer.exe with {link}")
+
+
+from rulz import rulz_sendto  # noqa: E402
+from rulz.ui import common  # noqa: E402
+
+rulz_sendto._start_explorer = _refuse
+common.start_explorer = _refuse
 
 
 @pytest.fixture
