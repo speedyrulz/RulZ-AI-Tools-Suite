@@ -1396,6 +1396,10 @@ class MainWindow(QMainWindow):
         self.info.set_keyframes(kfs, dts)
         if self.info.hidden_end is not None:   # (the video ends before that frame: it got shorter)
             self.timeline.set_range(self.info.start_time, self.info.end_time)
+            if self.mark_out is not None:      # (set while the scan was still running)
+                self.mark_out = min(self.mark_out, self.info.end_time)
+            if self.fixed:
+                self._set_sel_start(self.sel_start, seek=False)
             self._show_current()
         if self.dec:
             self.dec.keyframes = kfs

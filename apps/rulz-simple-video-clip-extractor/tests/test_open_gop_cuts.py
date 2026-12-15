@@ -334,6 +334,16 @@ def test_the_app_opens_an_exported_mp4_at_its_visible_length(source, tmp_path):
         w.go_end()
         w.set_out()                                # Out on the last frame: through the end
         assert w.mark_out == w.info.end_time and w._cuts_losslessly((w.info.start_time, w.mark_out))
+        # marked, or a box put there, while the scan was still running: they end with it as well
+        visible = w.info.end_time
+        w.info.duration += w.info.frame_duration
+        w.mark_out = w.info.end_time
+        w.b_fixed.click()
+        w.sel_to_end()
+        assert w.sel_end > visible + 0.5 * w.info.frame_duration
+        w._keyframes_found(*probemod.scan_keyframes(out), w._video_token)
+        assert w.mark_out == w.info.end_time == pytest.approx(visible)
+        assert w.sel_end <= visible + 0.5 * w.info.frame_duration
     finally:
         w.close()
         w.deleteLater()
@@ -426,6 +436,20 @@ def test_hiding_changes_a_few_header_bytes_and_every_duration(raw_cut, tmp_path)
     assert tk0[0] == sum(d for d, _ in el0) and tk1[0] == sum(d for d, _ in el1) and tk1[1:] == tk0[1:]
     assert mv0 == max(tk0) and mv1 == max(tk1)
     assert _hide(path) and _read(path) == new           # hidden already: nothing to do
+
+
+def test_the_edit_never_reaches_the_hidden_frame_on_a_coarse_movie_clock(source, tmp_path):
+    """Milliseconds can't hold every frame time: the end is rounded down, or the frame would show."""
+    src = source("hevc-many")
+    info, out = src.info, str(tmp_path / "ms.mp4")
+    start, uneven = info.keyframes[1], 0
+    for out_kf in info.keyframes[2:5]:
+        cmd = build_command(info, start, out_kf, out, LOSSLESS)
+        _ffmpeg(*cmd[2:-1], "-movie_timescale", "1000", out)
+        assert _hide(out)
+        assert hashes(out) == src.wanted(start, out_kf)
+        uneven += abs((out_kf - start) * 1000 - round((out_kf - start) * 1000)) > 0.1
+    assert uneven
 
 
 def _to_v1(moov):
