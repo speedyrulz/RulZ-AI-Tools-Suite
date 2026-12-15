@@ -70,6 +70,14 @@ Three settings, all off at first, keep the launcher close at hand:
   search box. Type, then press Enter to start the app; Esc closes the box. If another program already uses the
   combination, Settings says so.
 
+**Finished jobs.** When a long job ends in RulZ AI Trainer, Music Trainer, LLM Trainer, Training Captioner, RulZ Studio
+or Model Merger, the app leaves a small note and the launcher shows a Windows notification (several jobs that end
+together make one). The bell in the top bar lists the jobs of the last 7 days with their result, counts, where they
+ran and how long they took; click one to open its app, and **Clear** empties the list. A note holds only the job's name,
+its result and counts, never an error, a path or a prompt. In Settings, **Notify me when a job ends** turns it off,
+each app has its own switch, and **Send a test notification** checks that Windows shows it. Notifications need the
+launcher to be running: keep it in the tray to get them with its window closed.
+
 An app that runs from its install folder shows a green **Running** dot on its card, row, tile and page, whoever started
 it. The launcher looks again every 10 seconds while its window is showing (not while it is hidden, minimized or in the
 tray); one look covers every app, because listing a PC's programs takes a few seconds on a busy machine. An app the

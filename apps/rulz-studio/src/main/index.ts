@@ -9,6 +9,8 @@ import { createLibrary } from './library'
 import { isVideoPath, videoResponse } from './media'
 import { createRecipes } from './recipes'
 import { createScheduler } from './scheduler'
+import { queueNote } from './queueNote'
+import { postJobNote } from './rulzEvents'
 import { createTestService, type TestServiceImpl } from './tests'
 import { createFileSize } from './integrations/wslFiles'
 import { createHandoff } from './integrations/handoff'
@@ -334,6 +336,13 @@ async function main(): Promise<void> {
       tests?.refresh()
     },
     onPreview: (frame) => send('preview', frame),
+    // a note for the launcher when the queue runs empty; none in the no-servers (screenshot) mode
+    onQueueDone: noServers
+      ? undefined
+      : (r) => {
+          const note = queueNote(r)
+          if (note) postJobNote(note)
+        },
     onServers: (status) => {
       send('servers', status)
       phoneHost?.serversChanged(status)

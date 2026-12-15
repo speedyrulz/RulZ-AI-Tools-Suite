@@ -22,6 +22,7 @@ import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
 import { createKeyStores } from './keys'
 import { broadcast, handle } from './ipc'
 import { hasUserDataDir, JumpList, jumpListArgsPrefix, jumpListItem, jumpListMode } from './jumpList'
+import { JobNews, jobNewsFile, jobNotesFolder } from './jobNews'
 import { LaunchRequests } from './launchRequests'
 import { Maintenance } from './maintenance'
 import { latestPhoneApp } from './phoneApp'
@@ -363,8 +364,23 @@ async function main(): Promise<void> {
           ...demoRentals(async () => JSON.parse(await readFile(join(userData, 'rentals-demo.json'), 'utf8')) as unknown),
           machines: join(userData, 'rentals-demo-machines.json')
         }
-  /** Kept while it shows: a collected one would lose its click. */
-  let idleNotification: Notification | null = null
+  /** Every notification is kept until it closes or is clicked: a collected one would lose its click. */
+  const liveNotes = new Set<Notification>()
+  const showNotification = (title: string, body: string, onClick: () => void): void => {
+    if (!Notification.isSupported()) return
+    const note = new Notification({ title, body })
+    const drop = (): void => void liveNotes.delete(note)
+    note.on('click', () => {
+      drop()
+      onClick()
+    })
+    note.on('close', drop)
+    note.on('failed', drop)
+    // Windows does not always say that a toast went to the action center: the oldest are let go.
+    while (liveNotes.size >= 20) liveNotes.delete(liveNotes.values().next().value as Notification)
+    liveNotes.add(note)
+    note.show()
+  }
   const rentals = new Rentals({
     api: vast.api,
     readKey: vast.readKey,
@@ -374,16 +390,37 @@ async function main(): Promise<void> {
     now: () => Date.now(),
     timers,
     emit: (state) => broadcast('rentals:changed', state),
-    notify: ({ title, body }) => {
-      if (!Notification.isSupported()) return
-      const note = new Notification({ title, body })
-      note.on('click', () => requests.openFromOutside())
-      idleNotification = note
-      idleNotification.show()
-    },
+    notify: ({ title, body }) => showNotification(title, body, () => requests.openFromOutside()),
     background: sysMode === 'real',
     trayOn: trayActive,
     warnIdle: () => store.getSettings().warnIdleRentals !== false
+  })
+
+  // ---- Job notes: the apps leave a note when a long job ends; a notification and the news list follow (jobNews.ts) ----
+  // The installed launcher on its normal profile reads the contract's folder. Any other run has a folder of its own
+  // (a dev run's userData can be the real profile), and a run that must write nothing ('off') has none.
+  // The notification's AppUserModelID is jumpMode.aumid: com.rulz.aitoolssuite, the appId in electron-builder.yml.
+  /** A notification about several jobs was clicked and the window has not shown the list yet (see jobnews:takeOpenPanel). */
+  let newsPanelWanted = false
+  const jobNews = new JobNews({
+    folder: jobNotesFolder({ mode: sysMode, env: process.env, appData: app.getPath('appData'), userData }),
+    newsFile: jobNewsFile(sysMode, userData),
+    now: () => Date.now(),
+    timers,
+    emit: (state) => broadcast('jobnews:changed', state),
+    notify: (notice) =>
+      showNotification(notice.title, notice.body, () => {
+        // One app: its page. Several: the window with the news list.
+        if (notice.appIds.length === 1) {
+          requests.showApp(notice.appIds[0])
+          return
+        }
+        newsPanelWanted = true
+        requests.openFromOutside()
+        broadcast('jobnews:openPanel', true)
+      }),
+    settings: () => store.getSettings(),
+    log
   })
   const mainVisible = (): boolean =>
     !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
@@ -397,6 +434,7 @@ async function main(): Promise<void> {
     })
     ensureTray()
     rentals.settingsChanged()
+    void jobNews.start()
     quickKey.start(store.getSettings().quickLaunchKey ?? null)
   }
 
@@ -589,6 +627,21 @@ async function main(): Promise<void> {
   handle('rentals:destroy', (confirmId) => rentals.destroy(confirmId))
   handle('rentals:setIgnored', (id, ignored) => rentals.setIgnored(id, ignored))
 
+  handle('jobnews:state', () => jobNews.state())
+  handle('jobnews:markRead', () => jobNews.markAllRead())
+  handle('jobnews:clear', () => jobNews.clear())
+  handle('jobnews:takeOpenPanel', () => {
+    const wanted = newsPanelWanted
+    newsPanelWanted = false
+    return wanted
+  })
+  handle('jobnews:test', () => {
+    if (sysMode === 'off') return { ok: false, message: 'Notifications are off in this run of the launcher.' }
+    if (!Notification.isSupported()) return { ok: false, message: 'Windows does not support notifications here.' }
+    showNotification('RulZ AI Tools Suite', 'This is a test notification. Job notifications look like this.', () => requests.openFromOutside())
+    return { ok: true, message: 'Test notification sent. If you do not see it, check the Windows notification settings and Focus assist.' }
+  })
+
   handle('phone:latest', (id) => latestPhoneApp(id))
 
   handle('self:check', (force) => checkSelfUpdate(store, !!force).catch(() => null))
@@ -751,6 +804,7 @@ async function main(): Promise<void> {
   // The shortcut, the tray icon and its timer go with the launcher.
   app.on('will-quit', () => {
     rentals.dispose()
+    jobNews.dispose()
     quickKey.stop()
     try {
       globalShortcut.unregisterAll()

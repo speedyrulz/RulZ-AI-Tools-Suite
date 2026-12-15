@@ -37,7 +37,26 @@ import { isRtx50 } from '@shared/video'
 import { blocker, pickServer, type PickCandidate } from './pick'
 import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB } from './util'
 
+/** What a render queue that has run empty did: for the job note (one per queue, not one per picture). */
+export interface QueueDone {
+  /** Jobs that ended done / failed since the queue was last empty (cancelled ones are not counted). */
+  done: number
+  failed: number
+  /** The earliest start (startedAt, else createdAt; ms) of those jobs, and when the queue ran empty (ms). */
+  startedAt: number
+  endedAt: number
+  /** Ids of the first and the last of those jobs to end. */
+  firstId: string
+  lastId: string
+}
+
 export interface SchedulerExtras {
+  /** Called once each time the queue runs empty: after a job ends and no job is left unfinished. Not called when the
+   *  last job to end was cancelled (you emptied the queue yourself). A job still waiting (for a server that is off, say)
+   *  keeps the queue from being empty. The tally lives in memory only: when the app quits with work
+   *  unfinished (nothing is reported then), jobs that ended before the quit are not counted after the restart, so the
+   *  next call counts only what ends after it (low, never twice, as each job ends once). Errors thrown are ignored. */
+  onQueueDone?: (r: QueueDone) => void
   /** Tries to read a finished job's history before falling back to the file name (default 6). */
   collectAttempts?: number
   /** Wait between those tries, ms (default 2000, so about 10 s in all). */
@@ -183,6 +202,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   let pollsStarted = 0
   let started = false
   let stopped = false
+  /** What has ended since the queue was last empty (for onQueueDone). */
+  let episode: { done: number; failed: number; startedAt: number; firstId: string; lastId: string } | undefined
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let requestTimer: ReturnType<typeof setTimeout> | undefined
   let saveTimer: ReturnType<typeof setTimeout> | undefined
@@ -642,7 +663,29 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     builts.delete(job.id)
     uploadRetryAt.delete(job.id)
     saveNow()
+    noteEnded(job, state)
     kick()
+  }
+
+  /** Tallies a job's end and, when no unfinished job is left, tells deps.onQueueDone once. */
+  function noteEnded(job: Job, state: 'done' | 'failed' | 'cancelled'): void {
+    if (!deps.onQueueDone) return
+    try {
+      if (state !== 'cancelled') {
+        const begun = job.startedAt ?? job.createdAt
+        episode ??= { done: 0, failed: 0, startedAt: begun, firstId: job.id, lastId: job.id }
+        episode[state] += 1
+        episode.startedAt = Math.min(episode.startedAt, begun)
+        episode.lastId = job.id
+      }
+      if (jobs.some((j) => !TERMINAL.has(j.state))) return
+      const ep = episode
+      episode = undefined
+      // the last job was cancelled: you ended this queue yourself, so there is nothing to tell you
+      if (ep && state !== 'cancelled') deps.onQueueDone({ ...ep, endedAt: job.finishedAt ?? now() })
+    } catch {
+      // a note never touches the queue
+    }
   }
 
   function toCollecting(job: Job): void {
