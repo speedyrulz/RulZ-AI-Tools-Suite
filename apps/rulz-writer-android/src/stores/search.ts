@@ -33,6 +33,10 @@ import { useUi } from './ui'
 //   anything else could not be confirmed.
 // - Undo the replace puts back the text before in each scene that still holds exactly the text after (the save is
 //   made on that hash, so a scene changed since is never overwritten), through the editor for the open scene.
+// - A file that is not there reads as an empty text with no hash. That is never taken for a scene the replace
+//   emptied: neither a replace nor Undo makes a deleted file again. Undo stays possible for when it is restored.
+// - A new replace takes the place of the last one's undo record only once it changed a scene; until then it carries
+//   that record along (`previous`), and a run that changed nothing leaves it as it was.
 // - A run killed half way (the app closed) leaves its record marked as running: the next start shows it as
 //   interrupted and offers Undo. A replace is never resumed by itself.
 
@@ -51,7 +55,7 @@ export const MESSAGES = {
   blocked: 'The project is read-only on the computer until a damaged file is fixed, so it was left as it is.',
   draft: 'It has unsaved text on this phone, so it was left as it is.',
   opening: 'It is being opened in the editor, so it was left as it is. Try again in a moment.',
-  missing: 'Its file is missing on the computer.',
+  missing: 'It is no longer on the computer, so it was left alone.',
   moved: 'The scene was opened or closed in the editor while it was being changed, so it was left as it is.',
   conflict: 'It changed on the computer meanwhile, so it was left as it is.',
   unconfirmed: 'The computer did not confirm the change. Undo the replace checks it again.',
@@ -152,6 +156,8 @@ export interface ReplaceRecord {
   /** The number of the last entry made (entries keep their number, so a removed one never shares a key). */
   seq: number
   entries: EntryHead[]
+  /** The replace before this one, while none of this one's writes is confirmed: it comes back if there is none. */
+  previous?: ReplaceRecord
 }
 
 export interface RunState {
@@ -183,7 +189,8 @@ export interface SearchStore {
   closePreview: () => void
   /** The replace or undo under way in this app (null when none is). */
   run: RunState | null
-  outcomes: { kind: 'replace' | 'undo'; list: Outcome[]; note: string | null } | null
+  /** What the last replace or undo did. `recordId`: the undo record it belongs to (null: it changed nothing). */
+  outcomes: { kind: 'replace' | 'undo'; list: Outcome[]; note: string | null; recordId: string | null } | null
   clearOutcomes: () => void
   /** The last replace of the open project on this computer. */
   record: ReplaceRecord | null
@@ -204,6 +211,11 @@ export function isInterrupted(s: Pick<SearchStore, 'record' | 'run'>): boolean {
 /** Undo has something to put back (or to check). */
 export function canUndoReplace(rec: ReplaceRecord | null): boolean {
   return !!rec && rec.entries.some((e) => e.state === 'sending' || e.state === 'written' || e.state === 'unknown')
+}
+
+/** Undo has something to put back of the very run the outcomes are of (not of the replace before it). */
+export function canUndoOutcomes(s: Pick<SearchStore, 'record' | 'outcomes'>): boolean {
+  return !!s.outcomes && s.outcomes.recordId !== null && s.record?.id === s.outcomes.recordId && canUndoReplace(s.record)
 }
 
 export function sceneRefs(outline: NovelOutline): SceneRef[] {
@@ -331,34 +343,70 @@ export const useSearch = create<SearchStore>((set, get) => {
     if (rec && (!s || s.folder !== rec.folder || id !== rec.computerId)) return
     set({ record: rec ? { ...rec, entries: rec.entries.map((e) => ({ ...e })) } : null })
   }
-  /** Writes the record's head (and shows it). */
+  /** Writes the heads, and shows the record the project has now. */
   const commit = (rec: ReplaceRecord): Promise<boolean> => {
-    publish(rec)
+    const s = useProject.getState().state
+    if (s?.folder === rec.folder && currentComputer()?.id === rec.computerId) publish(heads![recordKey(rec.computerId, rec.folder)] ?? null)
     return queueWrite(HEADS_KEY, heads)
   }
+  /** Makes `rec` the project's record; the one before it is carried along (see keepOnly and dropIfEmpty). */
+  const attach = (rec: ReplaceRecord): void => {
+    const key = recordKey(rec.computerId, rec.folder)
+    if (heads![key] === rec) return
+    if (heads![key]) rec.previous = heads![key]
+    heads![key] = rec
+  }
+  /** A new record without entries changed nothing: the one before it is the project's record again. */
+  const dropIfEmpty = (rec: ReplaceRecord): void => {
+    const key = recordKey(rec.computerId, rec.folder)
+    if (rec.entries.length || heads![key] !== rec) return
+    if (rec.previous) heads![key] = rec.previous
+    else delete heads![key]
+    delete rec.previous
+  }
+  /** Clears kept texts, once the heads that no longer name them are written (a kill between keeps both). */
+  const forget = async (committed: Promise<boolean>, keys: string[]): Promise<void> => {
+    if (await committed) for (const key of keys) void queueWrite(key, null)
+  }
+  const textKeys = (rec: ReplaceRecord): string[] => [...rec.entries.map((e) => textsKey(rec.id, e.n)), ...(rec.previous ? textKeys(rec.previous) : [])]
   const patchEntry = (rec: ReplaceRecord, head: EntryHead, patch: Partial<EntryHead>): void => {
     Object.assign(head, patch)
     void commit(rec)
   }
+  /** The replace changed this scene: from now on Undo is of this replace, and the one before it is forgotten. */
+  const markWritten = (rec: ReplaceRecord, head: EntryHead, hashAfter: string): void => {
+    Object.assign(head, { state: 'written', hashAfter })
+    const old = rec.previous ? textKeys(rec.previous) : []
+    delete rec.previous
+    void forget(commit(rec), old)
+  }
   /** Keeps a scene's texts, then its head (state sending). True only when both writes were kept. */
   const addEntry = async (rec: ReplaceRecord, head: EntryHead, texts: EntryTexts): Promise<boolean> => {
     if (!(await queueWrite(textsKey(rec.id, head.n), texts))) return false
+    attach(rec)
     rec.entries.push(head)
     if (await commit(rec)) return true
-    rec.entries = rec.entries.filter((e) => e !== head)
-    publish(rec)
-    void queueWrite(textsKey(rec.id, head.n), null)
+    removeEntry(rec, head)
     return false
   }
   const removeEntry = (rec: ReplaceRecord, head: EntryHead): void => {
     rec.entries = rec.entries.filter((e) => e !== head)
-    void commit(rec)
-    void queueWrite(textsKey(rec.id, head.n), null)
+    dropIfEmpty(rec)
+    void forget(commit(rec), [textsKey(rec.id, head.n)])
   }
 
   const skipped = (ref: SceneRef, reason: string): Outcome => ({ ref: refOf(ref), status: 'skipped', reason })
   const RETRY = 'retry' as const
   type Turn = { outcome: Outcome; halt?: string } | typeof RETRY
+
+  /**
+   * The file is gone after a save that got no clear answer: whether the save came before that can't be told (a missing
+   * file reads as an empty text, which a replace that empties the scene would leave too). The entry stays.
+   */
+  const lost = (rec: ReplaceRecord, head: EntryHead, ref: SceneRef, halt: string | undefined): Turn => {
+    patchEntry(rec, head, { state: 'unknown' })
+    return { outcome: { ref: refOf(ref), status: 'unconfirmed', reason: MESSAGES.missing }, halt }
+  }
 
   /**
    * A save of `head` whose outcome is not known (no answer, or an error answer): the file is read again. The text
@@ -375,8 +423,9 @@ export const useSearch = create<SearchStore>((set, get) => {
       }
     }
     const stop = halt ?? (live(lease) ? undefined : MESSAGES.connection)
+    if (file && file.hash === '') return lost(rec, head, ref, stop)
     if (file && computerText(file.text) === texts.textAfter) {
-      patchEntry(rec, head, { state: 'written', hashAfter: file.hash })
+      markWritten(rec, head, file.hash)
       return { outcome: { ref: refOf(ref), status: 'written' }, halt: stop }
     }
     if (file && (file.hash === head.hashBefore || file.text === texts.textBefore)) {
@@ -414,6 +463,7 @@ export const useSearch = create<SearchStore>((set, get) => {
     }
     if (!live(lease)) return { outcome: skipped(s, MESSAGES.connection), halt: MESSAGES.connection }
     if (!here()) return RETRY
+    if (file.hash === '') return { outcome: skipped(s, MESSAGES.missing) }
     if (file.readOnly) return { outcome: skipped(s, MESSAGES.readOnly) }
     if (file.journal) return { outcome: skipped(s, MESSAGES.journal) }
     /** Whether the editor can take the replacement now (checked right before applyText, with no wait after). */
@@ -448,14 +498,17 @@ export const useSearch = create<SearchStore>((set, get) => {
     const applied = await useScene.getState().applyText(s.textAfter)
     const b = useScene.getState().buffer
     const same = !!b && b.folder === folder && b.path === s.path
+    // The editor takes a conflict with the very text it sent as saved; an empty text "found" without a hash is a
+    // file that was deleted meanwhile.
+    if (applied && same && b.baseHash === '') return lost(rec, head, s, live(lease) ? undefined : MESSAGES.connection)
     if (applied && same) {
-      patchEntry(rec, head, { state: 'written', hashAfter: b.baseHash })
+      markWritten(rec, head, b.baseHash)
       return { outcome: { ref: refOf(s), status: 'written' }, halt: live(lease) ? undefined : MESSAGES.connection }
     }
     if (same && b.conflict && !b.unconfirmed) {
       // A definite answer: the computer holds another text; the editor shows both.
       removeEntry(rec, head)
-      return { outcome: skipped(s, MESSAGES.conflict), halt: live(lease) ? undefined : MESSAGES.connection }
+      return { outcome: skipped(s, b.conflict.diskHash === '' ? MESSAGES.missing : MESSAGES.conflict), halt: live(lease) ? undefined : MESSAGES.connection }
     }
     // No answer, an error answer, or the editor let go of the scene meanwhile: the file tells.
     return settle(lease, rec, head, texts, s, same && b.error ? b.error : null)
@@ -508,12 +561,12 @@ export const useSearch = create<SearchStore>((set, get) => {
       return settle(lease, rec, head, texts, s, null)
     }
     if (result.ok) {
-      patchEntry(rec, head, { state: 'written', hashAfter: result.hash })
+      markWritten(rec, head, result.hash)
       return { outcome: { ref: refOf(s), status: 'written' }, halt: live(lease) ? undefined : MESSAGES.connection }
     }
     if (result.reason === 'error') return settle(lease, rec, head, texts, s, result.error)
     removeEntry(rec, head)
-    const reason = result.reason === 'conflict' ? MESSAGES.changed : result.reason === 'journal' ? MESSAGES.journal : result.reason === 'readOnly' ? MESSAGES.readOnly : MESSAGES.blocked
+    const reason = result.reason === 'conflict' ? (result.diskHash === '' ? MESSAGES.missing : MESSAGES.changed) : result.reason === 'journal' ? MESSAGES.journal : result.reason === 'readOnly' ? MESSAGES.readOnly : MESSAGES.blocked
     return { outcome: skipped(s, reason), halt: live(lease) ? undefined : MESSAGES.connection }
   }
 
@@ -545,6 +598,8 @@ export const useSearch = create<SearchStore>((set, get) => {
     } catch {
       return { outcome: unconfirmedUndo(head), halt: stop() }
     }
+    // Deleted since: whether the undo came before that can't be told.
+    if (file.hash === '') return { outcome: { ...unconfirmedUndo(head), reason: MESSAGES.missing }, halt: stop() }
     if (computerText(file.text) === computerText(texts.textBefore)) {
       patchEntry(rec, head, { state: 'undone' })
       return { outcome: undone(head), halt: stop() }
@@ -556,9 +611,10 @@ export const useSearch = create<SearchStore>((set, get) => {
 
   /**
    * The hash of the text after, for an entry whose save had no clear answer: found from what the computer holds now.
-   * Null (with the outcome) when there is nothing to undo.
+   * Gives the outcome instead when there is nothing to undo. A missing file is neither text (it stays to undo).
    */
   const resolveAfter = (rec: ReplaceRecord, head: EntryHead, texts: EntryTexts, text: string, hash: string): { hash: string } | { outcome: Outcome } => {
+    if (hash === '') return { outcome: notUndone(head, MESSAGES.missing) }
     if (computerText(text) === texts.textAfter) {
       patchEntry(rec, head, { state: 'written', hashAfter: hash })
       return { hash }
@@ -594,8 +650,9 @@ export const useSearch = create<SearchStore>((set, get) => {
     }
     if (!live(lease)) return gone()
     if (!here()) return RETRY
+    if (file.hash === '') return { outcome: notUndone(head, MESSAGES.missing) }
     let hashAfter = head.hashAfter
-    if (hashAfter === undefined) {
+    if (!hashAfter) {
       const found = resolveAfter(rec, head, texts, file.text, file.hash)
       if ('outcome' in found) return { outcome: found.outcome }
       hashAfter = found.hash
@@ -631,6 +688,7 @@ export const useSearch = create<SearchStore>((set, get) => {
       return { outcome: undone(head), halt: live(lease) ? undefined : MESSAGES.connection }
     }
     if (same && b.conflict && !b.unconfirmed) {
+      if (b.conflict.diskHash === '') return { outcome: notUndone(head, MESSAGES.missing), halt: live(lease) ? undefined : MESSAGES.connection }
       patchEntry(rec, head, { state: 'kept' })
       return { outcome: notUndone(head, MESSAGES.changedSince), halt: live(lease) ? undefined : MESSAGES.connection }
     }
@@ -645,7 +703,7 @@ export const useSearch = create<SearchStore>((set, get) => {
     if (!live(lease)) return gone()
     if (!here()) return RETRY
     let hashAfter = head.hashAfter
-    if (hashAfter === undefined) {
+    if (!hashAfter) {
       let file: NovelTextFile
       try {
         file = await link.invoke('novel:readFile', folder, head.path)
@@ -675,6 +733,8 @@ export const useSearch = create<SearchStore>((set, get) => {
       return { outcome: undone(head), halt: stop }
     }
     if (result.reason === 'conflict') {
+      // Deleted since: left as it is, and still to undo if it is restored.
+      if (result.diskHash === '') return { outcome: notUndone(head, MESSAGES.missing), halt: stop }
       // An earlier undo whose answer was lost may have put it back already.
       if (computerText(result.diskText) === computerText(texts.textBefore)) {
         patchEntry(rec, head, { state: 'undone' })
@@ -889,10 +949,10 @@ export const useSearch = create<SearchStore>((set, get) => {
       set({ run: { kind: 'replace', done: 0, total: ticked.length, current: null, stopping: false }, outcomes: null, error: '' })
       const list: Outcome[] = []
       let note: string | null = null
+      let recordId: string | null = null
       try {
         const all = await loadHeads()
-        const key = recordKey(p.computerId, p.folder)
-        const old = all[key]
+        // The project's record stays the last replace's until this one has a scene to send (addEntry attaches it).
         const rec: ReplaceRecord = {
           id: crypto.randomUUID(),
           computerId: p.computerId,
@@ -904,21 +964,10 @@ export const useSearch = create<SearchStore>((set, get) => {
           seq: 0,
           entries: []
         }
-        all[key] = rec
-        if (!(await commit(rec))) {
-          if (old) all[key] = old
-          else delete all[key]
-          publish(old ?? null)
-          note = 'The phone could not keep the undo record, so nothing was changed.'
-          for (const s of ticked) list.push(skipped(s, MESSAGES.notKept))
-          return
-        }
-        // The last replace's undo is gone now: its texts go too.
-        if (old) for (const e of old.entries) void queueWrite(textsKey(old.id, e.n), null)
         for (let i = 0; i < ticked.length; i++) {
           const s = ticked[i]
           if (me.stop) {
-            note = 'Stopped. The scenes before were changed; Undo the replace puts them back.'
+            note = rec.entries.length ? 'Stopped. The scenes before were changed; Undo the replace puts them back.' : 'Stopped before anything was changed.'
             for (const rest of ticked.slice(i)) list.push(skipped(rest, MESSAGES.stopped))
             break
           }
@@ -937,12 +986,15 @@ export const useSearch = create<SearchStore>((set, get) => {
           }
         }
         rec.status = 'done'
-        await commit(rec)
+        if (all[recordKey(p.computerId, p.folder)] === rec) {
+          recordId = rec.id
+          await commit(rec)
+        } else await writing
       } finally {
         if (active === me) active = null
         // Another project or computer is open by now: what happened belongs to the old one (its record stays there).
         const here = sameProject(lease)
-        set({ run: null, outcomes: here ? { kind: 'replace', list, note } : null, preview: null, result: null, ...(here ? {} : { error: MESSAGES.replaceLeft }) })
+        set({ run: null, outcomes: here ? { kind: 'replace', list, note, recordId } : null, preview: null, result: null, ...(here ? {} : { error: MESSAGES.replaceLeft }) })
       }
     },
 
@@ -1008,11 +1060,19 @@ export const useSearch = create<SearchStore>((set, get) => {
           }
         }
         rec.status = 'done'
-        await commit(rec)
+        const previous = rec.previous
+        if (previous && !canUndoReplace(rec)) {
+          // Nothing is left of this replace, and the one before it was never replaced: that one can be undone again.
+          delete rec.previous
+          all[recordKey(rec.computerId, rec.folder)] = previous
+          const kept = commit(previous)
+          void forget(kept, textKeys(rec))
+          await kept
+        } else await commit(rec)
       } finally {
         if (active === me) active = null
         const here = sameProject(lease)
-        set({ run: null, outcomes: here ? { kind: 'undo', list, note } : null, result: null, ...(here ? {} : { error: MESSAGES.undoLeft }) })
+        set({ run: null, outcomes: here ? { kind: 'undo', list, note, recordId: rec.id } : null, result: null, ...(here ? {} : { error: MESSAGES.undoLeft }) })
       }
     },
 

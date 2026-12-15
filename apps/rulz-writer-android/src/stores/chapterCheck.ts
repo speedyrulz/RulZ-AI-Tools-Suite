@@ -5,6 +5,7 @@ import { findChapter, findScene } from '@shared/novelOutline'
 import {
   advance,
   findAdoptable,
+  findingsKey,
   isActive,
   jobState,
   newRun,
@@ -18,7 +19,7 @@ import {
 } from '../lib/chapterCheck'
 import { isDirty } from '../lib/autosave'
 import { errorMessage } from '../lib/format'
-import { loadPref, savePref } from '../lib/native'
+import { loadPref, onResume, savePref } from '../lib/native'
 import { scenePath } from '../lib/outlineOps'
 import { link } from '../lib/remote'
 import { cardRequest } from '../lib/runs'
@@ -32,7 +33,12 @@ import { useProject } from './project'
 // phone per scene and text hash, because the computer drops old jobs. The pure rules are in lib/chapterCheck.ts.
 
 const RUN_KEY = 'chapterCheckRun'
-const FINDINGS_KEY = 'chapterCheckFindings'
+/** Version 2: keyed by computer and folder. Entries of the first version (folder only) are ignored. */
+const FINDINGS_KEY = 'chapterCheckFindings2'
+
+/** How long to wait before asking again after a failed listing, and how often to ask while waiting on a job. */
+export const chapterTiming = { retryMs: 2000, pollMs: 60_000 }
+const MAX_MISSES = 3
 
 interface ChapterCheckStore {
   run: ChapterRun | null
@@ -51,9 +57,16 @@ interface ChapterCheckStore {
   clearRun: () => void
 }
 
-/** Lets the app say the summary as a phone notification when it is in the background. Returns true when it did. */
-type SummarySink = (s: { title: string; body: string }) => boolean
+/**
+ * Lets the app say the summary as a phone notification when it is in the background. Resolves 'sent' when the
+ * notification was posted, 'foreground' when the app is open (a toast does it), 'failed' when posting it failed.
+ */
+type SummarySink = (s: { title: string; body: string }) => Promise<'sent' | 'foreground' | 'failed'>
 let sink: SummarySink | null = null
+/** A summary whose notification failed while the app was in the background: toasted when the app is back. */
+let pendingSummary: { title: string; body: string } | null = null
+/** Failed listings in a row (while connected). */
+let misses = 0
 export function setChapterSummarySink(fn: SummarySink | null): void {
   sink = fn
 }
@@ -63,32 +76,39 @@ let generation = 0
 let aliveGen: number | null = null
 let wired = false
 /** The scene whose job is being started (the answer to writing:run is not in yet). */
-let starting: { folder: string; sceneId: string } | null = null
+let starting: { folder: string; sceneId: string; gen: number } | null = null
 const waiters = new Set<() => void>()
 const wakeAll = (): void => {
   for (const w of [...waiters]) w()
 }
-/** Resolves on the next change of the jobs, or when woken (a reconnect, Stop). */
-function sleepUntilChange(): Promise<void> {
+/** Resolves on the next change of the jobs or when woken (a reconnect, Stop); 'timeout' after `ms` when given. */
+function sleepUntilChange(ms?: number): Promise<'change' | 'timeout'> {
   return new Promise((resolve) => {
     let unsub = (): void => undefined
-    const done = (): void => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const end = (why: 'change' | 'timeout'): void => {
       unsub()
       waiters.delete(done)
-      resolve()
+      if (timer) clearTimeout(timer)
+      resolve(why)
     }
+    const done = (): void => end('change')
     unsub = useJobs.subscribe(done)
     waiters.add(done)
+    if (ms !== undefined) timer = setTimeout(() => end('timeout'), ms)
   })
 }
 
-/** Jobs of the run that is going: alerts.ts leaves them out (one summary comes at the end of the run). */
+/**
+ * Jobs this run started itself: alerts.ts leaves them out (one summary comes at the end of the run). A job the run
+ * only found on the computer is somebody else's and notifies as usual.
+ */
 export function isChapterCheckJob(jobId: string): boolean {
   const run = useChapterCheck.getState().run
   if (!isActive(run)) return false
-  if (run.jobId === jobId) return true
+  if (run.jobId === jobId && run.ownsJob) return true
   const job = useJobs.getState().jobs[jobId]
-  if (starting && job && job.folder === starting.folder && job.request.action === 'checkScene' && job.request.sceneId === starting.sceneId) return true
+  if (starting && starting.gen === generation && job && job.folder === starting.folder && job.request.action === 'checkScene' && job.request.sceneId === starting.sceneId) return true
   return Object.values(run.outcomes).some((o) => o.kind === 'checked' && o.jobId === jobId)
 }
 
@@ -113,8 +133,39 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
   }
   const announce = (run: ChapterRun): void => {
     const s = summary(run, useProject.getState().state?.project.title)
-    if (sink?.(s)) return
-    toast.success(`${s.title}. ${s.body}`)
+    const say = (): void => void toast.success(`${s.title}. ${s.body}`)
+    if (!sink) return say()
+    void sink(s).then(
+      (how) => {
+        if (how === 'foreground') say()
+        else if (how === 'failed') pendingSummary = s
+      },
+      () => (pendingSummary = s)
+    )
+  }
+  /** The run, only while its loop is current and its project is open on its computer. */
+  const live = (gen: number): ChapterRun | null => {
+    const run = current(gen)
+    return run && ready(run) ? run : null
+  }
+  /** Asks the computer for its jobs of the run's project. Counts failures while connected. */
+  const list = async (run: ChapterRun): Promise<boolean> => {
+    const ok = await useJobs.getState().refresh(run.folder)
+    if (ok) misses = 0
+    else if (link.connected) misses++
+    return ok
+  }
+  /** After too many failed listings: pauses the run (Resume asks again). */
+  const giveUp = (gen: number): boolean => {
+    if (misses < MAX_MISSES) return false
+    const run = current(gen)
+    misses = 0
+    if (run) pause(run, 'Couldn’t get the list of jobs from the computer. Resume to try again.')
+    return true
+  }
+  const outlineIds = (folder: string): Set<string> | null => {
+    const open = useProject.getState().state
+    return open && open.folder === folder ? new Set(open.outline.chapters.flatMap((c) => c.scenes.map((s) => s.id))) : null
   }
 
   /** The scene's text for the check, or why it is skipped, or null when the connection was lost. */
@@ -123,6 +174,7 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
     sceneId: string,
     gen: number
   ): Promise<{ kind: 'skip'; reason: string } | { kind: 'ready'; text: string; hash: string } | { kind: 'lost' } | { kind: 'failed'; message: string } | null> => {
+    if (!ready(run)) return null
     const outline = useProject.getState().state?.outline
     const found = outline && findScene(outline, sceneId)
     if (!found) return { kind: 'skip', reason: 'is no longer in the outline' }
@@ -132,7 +184,7 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
     let b = useScene.getState().buffer
     if (b && b.folder === run.folder && b.path === path) {
       await useScene.getState().saveNow()
-      if (!current(gen)) return null
+      if (!live(gen)) return null
       b = useScene.getState().buffer
       if (b && b.folder === run.folder && b.path === path) {
         if (b.conflict) blocked = 'is waiting for your answer about a save conflict'
@@ -141,8 +193,8 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
       }
     }
     const hasDraft = await hasDraftFor(run.folder, path)
-    if (!current(gen)) return null
-    const stored = get().findings[run.folder]?.[sceneId]
+    if (!live(gen)) return null
+    const stored = get().findings[findingsKey(run.computerId, run.folder)]?.[sceneId]
     if (hasDraft || blocked) return sceneDecisionToRead(sceneDecision({ hasDraft, blocked, text: '', hash: '', storedHash: undefined }))
     let text: string
     let hash: string
@@ -153,10 +205,10 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
         text = file.text
         hash = file.hash
       } catch (e) {
-        if (!current(gen)) return null
+        if (!live(gen)) return null
         return link.connected ? { kind: 'failed', message: errorMessage(e) } : { kind: 'lost' }
       }
-      if (!current(gen)) return null
+      if (!live(gen)) return null
     }
     return sceneDecisionToRead(sceneDecision({ hasDraft: false, blocked: null, text, hash, storedHash: stored?.hash }), text, hash)
   }
@@ -164,15 +216,28 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
   /** Waits for the run's job, then records what became of it. */
   const settle = async (gen: number): Promise<'next' | 'stop'> => {
     for (;;) {
-      const run = current(gen)
+      const run = live(gen)
+      // Not its project or computer now: the job stays pending until they are back (maybeResume starts the loop again).
       if (!run || !run.jobId) return 'stop'
       const state = jobState(useJobs.getState().jobs, run.jobId)
       if (state.kind === 'waiting') {
-        await sleepUntilChange()
+        // Events can be missed, so ask now and then.
+        if ((await sleepUntilChange(chapterTiming.pollMs)) === 'timeout' && link.connected) {
+          await list(run)
+          if (giveUp(gen)) return 'stop'
+        }
         continue
       }
       if (state.kind === 'gone') {
-        // The computer let it go (or never had it): look for the scene again.
+        // Only a listing that worked can say the computer let it go.
+        const ok = await list(run)
+        if (!live(gen)) return 'stop'
+        if (!ok) {
+          if (!link.connected || giveUp(gen)) return 'stop'
+          await sleepUntilChange(chapterTiming.retryMs)
+          continue
+        }
+        if (jobState(useJobs.getState().jobs, run.jobId).kind !== 'gone') continue
         commit({ ...run, jobId: null, jobHash: null, ownsJob: false })
         return 'next'
       }
@@ -180,19 +245,20 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
       let outcome: SceneOutcome
       if (state.kind === 'done') {
         const hash = job.request.baseHash
-        const all = pruneStored(storeFindings(get().findings, run.folder, state.sceneId, { hash, findings: state.findings, at: Date.now() }), run.folder, outlineIds())
+        const key = findingsKey(run.computerId, run.folder)
+        let all = storeFindings(get().findings, key, state.sceneId, { hash, findings: state.findings, at: Date.now() })
+        const ids = outlineIds(run.folder)
+        if (ids) all = pruneStored(all, key, ids)
         set({ findings: all })
         await savePref(FINDINGS_KEY, all)
-        outcome = { kind: 'checked', jobId: job.id, hash, findings: state.findings.length }
+        outcome = { kind: 'checked', jobId: run.ownsJob ? job.id : null, hash, findings: state.findings.length }
       } else outcome = { kind: 'failed', message: state.message }
-      if (!current(gen)) return 'stop'
+      if (!live(gen)) return 'stop'
       commit(advance(run, outcome))
-      void useJobs.getState().dismiss(job.id)
+      if (run.ownsJob) void useJobs.getState().dismiss(job.id)
       return 'next'
     }
   }
-
-  const outlineIds = (): Set<string> => new Set((useProject.getState().state?.outline.chapters ?? []).flatMap((c) => c.scenes.map((s) => s.id)))
 
   /** One round of the loop: the scene at the run's index. */
   const step = async (gen: number): Promise<'next' | 'stop'> => {
@@ -217,51 +283,63 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
     }
 
     // A job for this scene and this text may already be there (a lost answer, a restart, the scene's own check).
-    await useJobs.getState().refresh(run.folder)
-    if (!current(gen)) return 'stop'
+    // Without a listing the computer can't be asked, and starting a job anyway could duplicate one.
+    const listed = await list(run)
+    if (!live(gen)) return 'stop'
+    if (!listed) {
+      if (!link.connected || giveUp(gen)) return 'stop'
+      await sleepUntilChange(chapterTiming.retryMs)
+      return 'next'
+    }
     const adopt = findAdoptable(useJobs.getState().jobs, run.folder, sceneId, read.hash)
     if (adopt) {
       commit({ ...run, jobId: adopt.id, jobHash: read.hash, ownsJob: false })
       return 'next'
     }
 
-    starting = { folder: run.folder, sceneId }
+    starting = { folder: run.folder, sceneId, gen }
     let job: WritingJob | null
     try {
       job = await useJobs.getState().run(cardRequest(run.folder, 'checkScene', { text: read.text, baseHash: read.hash }, { sceneId }))
     } finally {
-      starting = null
+      if (starting?.gen === gen) starting = null
     }
     if (gen !== generation) {
       // Stop came while the computer was answering: that job is ours and nobody tracks it any more.
       if (job) void useJobs.getState().abort(job.id)
       return 'stop'
     }
-    const live = current(gen)
-    if (!live) return 'stop'
+    const running = current(gen)
+    if (!running) return 'stop'
     if (job) {
-      commit({ ...live, jobId: job.id, jobHash: read.hash, ownsJob: true })
+      commit({ ...running, jobId: job.id, jobHash: read.hash, ownsJob: true })
       return 'next'
     }
-    // Refused, or the answer was lost: ask what the computer holds before deciding.
-    await useJobs.getState().refresh(live.folder)
+    // Refused, or the answer was lost: ask what the computer holds before deciding. A job found now may be ours
+    // (a lost answer) or another phone's; that can't be told, so it is never aborted by Stop.
+    const again = await list(running)
     if (!current(gen)) return 'stop'
-    const lost = findAdoptable(useJobs.getState().jobs, live.folder, sceneId, read.hash)
+    if (!again) {
+      if (link.connected) pause(running, 'Couldn’t check what the computer is doing. Resume to try again.')
+      return 'stop'
+    }
+    const lost = findAdoptable(useJobs.getState().jobs, running.folder, sceneId, read.hash)
     if (lost) {
-      commit({ ...live, jobId: lost.id, jobHash: read.hash, ownsJob: true })
+      commit({ ...running, jobId: lost.id, jobHash: read.hash, ownsJob: false })
       return 'next'
     }
     if (!link.connected) return 'stop'
-    pause(live, 'The computer didn’t start the check, probably because it is busy with another job. Resume when it is free.')
+    pause(running, 'The computer didn’t start the check, probably because it is busy with another job. Resume when it is free.')
     return 'stop'
   }
 
   const drive = async (): Promise<void> => {
     const gen = ++generation
     aliveGen = gen
+    misses = 0
     try {
       const first = get().run
-      if (first && first.status === 'running' && ready(first)) await useJobs.getState().refresh(first.folder)
+      if (first && first.status === 'running' && ready(first)) await list(first)
       for (;;) {
         const run = current(gen)
         if (!run || !ready(run)) return
@@ -306,6 +384,12 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
             wakeAll()
             maybeResume()
           })()
+        })
+        onResume(() => {
+          if (!pendingSummary) return
+          const p = pendingSummary
+          pendingSummary = null
+          toast.success(`${p.title}. ${p.body}`)
         })
         useProject.subscribe((s, prev) => {
           if (s.state?.folder !== prev.state?.folder || (!prev.state && s.state)) maybeResume()

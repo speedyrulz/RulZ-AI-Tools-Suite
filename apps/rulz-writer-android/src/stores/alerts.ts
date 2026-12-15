@@ -64,14 +64,17 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
 const anyRunning = (): boolean => Object.values(useJobs.getState().jobs).some(isRunning)
 
 export const useAlerts = create<AlertsState>((set, get) => {
-  const show = async (a: Alert): Promise<void> => {
+  /** Resolves true when the notification was posted. */
+  const show = async (a: Alert): Promise<boolean> => {
     try {
       finishedCount++
       if (isNative) await KeepAlive.notify({ id: a.id, channel: a.channel, title: a.title, body: a.body })
       else await LocalNotifications.schedule({ notifications: [{ id: a.id, title: a.title, body: a.body, isExactNotification: false }] })
       set({ last: { title: a.title, at: Date.now() } })
+      return true
     } catch (e) {
       set({ last: { title: a.title, at: Date.now(), error: message(e) } })
+      return false
     }
   }
 
@@ -148,10 +151,9 @@ export const useAlerts = create<AlertsState>((set, get) => {
       }
 
       // The chapter check's summary: a notification only while the app is in the background; else it shows a toast.
-      setChapterSummarySink((c) => {
-        if (active || !get().prefs.finished) return false
-        void show({ id: 100 + (finishedCount % 20), channel: 'finished', title: c.title, body: c.body })
-        return true
+      setChapterSummarySink(async (c) => {
+        if (active || !get().prefs.finished) return 'foreground'
+        return (await show({ id: 100 + (finishedCount % 20), channel: 'finished', title: c.title, body: c.body })) ? 'sent' : 'failed'
       })
 
       useJobs.subscribe((s, prev) => {

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { WritingJob } from '../src/shared/phone'
 import {
   advance,
+  findingsKey,
+  runScope,
   countOutcomes,
   findAdoptable,
   isActive,
@@ -145,5 +147,18 @@ describe('stored findings', () => {
     const pruned = pruneStored(all, 'F', new Set(['s1']))
     expect(Object.keys(pruned.F)).toEqual(['s1'])
     expect(pruneStored(pruned, 'F', new Set(['s1']))).toBe(pruned)
+  })
+})
+
+describe('where a run belongs', () => {
+  const run = newRun({ folder: 'F', computerId: 'pc1', chapterId: 'c1', chapterTitle: 'One', sceneIds: ['s1'], now: 1 })
+  it('is here only for the same project on the same computer', () => {
+    expect(runScope(run, 'F', 'pc1')).toBe('here')
+    expect(runScope(run, 'G', 'pc1')).toBe('elsewhere')
+    expect(runScope(run, 'F', 'pc2')).toBe('elsewhere')
+    expect(runScope(null, 'F', 'pc1')).toBe('none')
+  })
+  it('keys findings by computer and folder', () => {
+    expect(findingsKey('pc1', 'F')).not.toBe(findingsKey('pc2', 'F'))
   })
 })

@@ -10,11 +10,13 @@ const h = vi.hoisted(() => ({
   computer: 'pc1' as string | null,
   buffer: null as null | Record<string, unknown>,
   drafts: new Set<string>(),
-  stateListeners: [] as Array<(s: { kind: string }) => void>
+  stateListeners: [] as Array<(s: { kind: string }) => void>,
+  resumeListeners: [] as Array<() => void>
 }))
 
 vi.mock('../src/lib/native', () => ({
   loadPref: async (key: string, fallback: unknown) => (h.prefs.has(key) ? JSON.parse(JSON.stringify(h.prefs.get(key))) : fallback),
+  onResume: (fn: () => void) => void h.resumeListeners.push(fn),
   savePref: async (key: string, value: unknown) => {
     h.prefs.set(key, JSON.parse(JSON.stringify(value ?? null)))
     return true
@@ -27,10 +29,14 @@ interface Server {
   files: Record<string, string>
   busy: boolean
   loseAnswer: boolean
+  failList: boolean
+  sneak: boolean
+  hold: boolean
+  held: Array<() => void>
   next: number
   calls: Array<{ channel: string; args: unknown[] }>
 }
-const server: Server = { jobs: new Map(), files: {}, busy: false, loseAnswer: false, next: 1, calls: [] }
+const server: Server = { jobs: new Map(), files: {}, busy: false, loseAnswer: false, failList: false, sneak: false, hold: false, held: [], next: 1, calls: [] }
 const hashOf = (text: string): string => `h:${text}`
 
 vi.mock('../src/lib/remote', () => ({
@@ -50,13 +56,19 @@ vi.mock('../src/lib/remote', () => ({
           return { text, hash: hashOf(text) }
         }
         case 'writing:jobs':
+          if (server.failList) throw new Error('The list failed.')
           return [...server.jobs.values()].filter((j) => j.folder === args[0])
         case 'writing:run': {
-          if (server.busy) throw new Error('Another job is running.')
           const req = args[0] as WritingJob['request'] & { text?: string }
           const { text: _text, ...request } = req
+          if (server.busy) {
+            // Another phone's check for the same text appears while this request is refused.
+            if (server.sneak) server.jobs.set('theirs', makeJob('theirs', request))
+            throw new Error('Another job is running.')
+          }
           const job = makeJob(`j${server.next++}`, request)
           server.jobs.set(job.id, job)
+          if (server.hold) await new Promise<void>((r) => server.held.push(r))
           if (server.loseAnswer) {
             server.loseAnswer = false
             throw new Error('The computer did not answer.')
@@ -84,7 +96,10 @@ vi.mock('../src/stores/editor', () => ({
   discardDraftFor: async () => undefined
 }))
 
-const { useChapterCheck, isChapterCheckJob, setChapterSummarySink } = await import('../src/stores/chapterCheck')
+const mod = await import('../src/stores/chapterCheck')
+const { useChapterCheck, isChapterCheckJob, setChapterSummarySink } = mod
+const chapterTiming = (mod as unknown as { chapterTiming?: { retryMs: number; pollMs: number } }).chapterTiming
+const { toast } = await import('sonner')
 const { useJobs } = await import('../src/stores/jobs')
 const { useProject } = await import('../src/stores/project')
 
@@ -136,6 +151,7 @@ const runs = (): Array<WritingJob['request']> => server.calls.filter((c) => c.ch
 const run = (): ChapterRun => useChapterCheck.getState().run!
 const serverJob = (sceneId: string): WritingJob => [...server.jobs.values()].find((j) => j.request.sceneId === sceneId)!
 
+const K = 'pc1\nF' // computer and folder, as the store keys stored findings
 const FILES = { 'manuscript/a.md': 'Alpha text.', 'manuscript/b.md': 'Beta text.', 'manuscript/c.md': 'Gamma text.' }
 
 function openProject(): void {
@@ -176,13 +192,19 @@ beforeEach(async () => {
   server.files = { ...FILES }
   server.busy = false
   server.loseAnswer = false
+  server.failList = false
+  server.sneak = false
+  server.hold = false
+  server.held.length = 0
   server.next = 1
   server.calls.length = 0
   useChapterCheck.setState({ run: null, findings: {}, loaded: false })
   useJobs.setState({ jobs: {}, memos: {}, receivedAt: {}, removedAt: {} })
   openProject()
   notes = []
-  setChapterSummarySink((s) => (notes.push(s), true))
+  vi.mocked(toast.success).mockClear()
+  if (chapterTiming) Object.assign(chapterTiming, { retryMs: 5, pollMs: 15 })
+  setChapterSummarySink(async (s) => (notes.push(s), 'sent'))
   await useChapterCheck.getState().init()
 })
 
@@ -203,12 +225,12 @@ describe('a chapter run', () => {
     finishJob('j3', [finding('a'), finding('b')])
     await until(() => run().status === 'finished', 'finish')
 
-    const stored = useChapterCheck.getState().findings.F
+    const stored = useChapterCheck.getState().findings[K]
     expect(stored.s1).toMatchObject({ hash: hashOf('Alpha text.') })
     expect(stored.s1.findings).toHaveLength(1)
     expect(stored.s2.findings).toHaveLength(0)
     expect(stored.s3.findings).toHaveLength(2)
-    expect(h.prefs.get('chapterCheckFindings')).toBeTruthy()
+    expect(h.prefs.get('chapterCheckFindings2')).toBeTruthy()
     // The finished jobs were dismissed on the computer; the phone keeps its own copy.
     expect(server.jobs.size).toBe(0)
     expect(notes).toHaveLength(1)
@@ -218,7 +240,7 @@ describe('a chapter run', () => {
   it('skips empty scenes, scenes with a phone draft and scenes already checked for the same text', async () => {
     server.files['manuscript/a.md'] = '   '
     h.drafts.add('manuscript/b.md')
-    useChapterCheck.setState({ findings: { F: { s3: { hash: hashOf('Gamma text.'), findings: [], at: 1 } } } })
+    useChapterCheck.setState({ findings: { [K]: { s3: { hash: hashOf('Gamma text.'), findings: [], at: 1 } } } })
     await useChapterCheck.getState().start('c1')
     await until(() => run().status === 'finished')
     expect(runs()).toHaveLength(0)
@@ -245,8 +267,8 @@ describe('a chapter run', () => {
     finishJob('j4')
     await until(() => run().status === 'finished')
     expect(runs()).toHaveLength(1)
-    expect(useChapterCheck.getState().findings.F.s2.hash).toBe(hashOf('Beta text, rewritten.'))
-    expect(useChapterCheck.getState().findings.F.s1.findings).toHaveLength(1)
+    expect(useChapterCheck.getState().findings[K].s2.hash).toBe(hashOf('Beta text, rewritten.'))
+    expect(useChapterCheck.getState().findings[K].s1.findings).toHaveLength(1)
   })
 
   it('uses the open buffer for the open scene, and skips it while it has unsaved text', async () => {
@@ -289,7 +311,7 @@ describe('jobs the computer already holds', () => {
     finishJob('old1', [finding('x')])
     await until(() => runs().length === 1) // moved on to s2 with a new job
     expect(runs()[0].sceneId).toBe('s2')
-    expect(useChapterCheck.getState().findings.F.s1.findings).toHaveLength(1)
+    expect(useChapterCheck.getState().findings[K].s1.findings).toHaveLength(1)
   })
 
   it('adopts a finished job without starting one', async () => {
@@ -300,17 +322,17 @@ describe('jobs the computer already holds', () => {
     await useChapterCheck.getState().start('c1')
     await until(() => run().status === 'finished')
     expect(runs()).toHaveLength(0)
-    expect(useChapterCheck.getState().findings.F.s1.findings[0].quote).toBe('kept')
+    expect(useChapterCheck.getState().findings[K].s1.findings[0].quote).toBe('kept')
   })
 
-  it('adopts the job when the answer to writing:run was lost, and Stop then aborts it', async () => {
+  it('adopts the job when the answer to writing:run was lost, and Stop leaves it running (it is not proven ours)', async () => {
     server.loseAnswer = true
     await useChapterCheck.getState().start('c1')
     await until(() => run().jobId === 'j1')
     expect(runs()).toHaveLength(1) // not started a second time
-    expect(run().ownsJob).toBe(true)
+    expect(run().ownsJob).toBe(false)
     await useChapterCheck.getState().stop()
-    expect(server.calls.filter((c) => c.channel === 'writing:abort').map((c) => c.args[0])).toEqual(['j1'])
+    expect(server.calls.some((c) => c.channel === 'writing:abort')).toBe(false)
   })
 
   it('after a restart, a run saved before it learned the job id adopts the job the computer holds', async () => {
@@ -469,5 +491,146 @@ describe('isChapterCheckJob', () => {
     expect(isChapterCheckJob('other')).toBe(false)
     await useChapterCheck.getState().stop()
     expect(isChapterCheckJob('j1')).toBe(false)
+  })
+})
+
+const allStored = (): Record<string, { hash: string; findings: CheckFinding[] }> => Object.assign({}, ...Object.values(useChapterCheck.getState().findings))
+function openOtherProject(): void {
+  useProject.setState({ state: { folder: 'G', project: { title: 'Other' }, dismissed: {}, outline: { format: 1, chapters: [] } } as never })
+}
+
+describe('fix round', () => {
+  it('A: a result that arrives while another project is open is kept until its own project is open, and no findings are wiped', async () => {
+    await useChapterCheck.getState().start('c1')
+    await until(() => server.jobs.has('j1'))
+    finishJob('j1', [finding('first')])
+    await until(() => server.jobs.has('j2'))
+    openOtherProject()
+    finishJob('j2', [finding('second')])
+    await flush()
+    await flush()
+    expect(allStored().s1?.findings).toHaveLength(1)
+    expect(allStored().s2).toBeUndefined()
+    expect(run().index).toBe(1)
+    expect(run().jobId).toBe('j2')
+    openProject()
+    await until(() => run().index === 2)
+    expect(allStored().s1?.findings).toHaveLength(1)
+    expect(allStored().s2?.findings).toHaveLength(1)
+  })
+
+  it('B: a job found after a refused start is adopted but not owned, so Stop does not abort it', async () => {
+    server.busy = true
+    server.sneak = true
+    await useChapterCheck.getState().start('c1')
+    await until(() => run().jobId === 'theirs')
+    expect(run().ownsJob).toBe(false)
+    await useChapterCheck.getState().stop()
+    expect(server.calls.some((c) => c.channel === 'writing:abort')).toBe(false)
+  })
+
+  it('C: a failed listing after a restart does not make the run start a duplicate job', async () => {
+    const request = { folder: 'F', action: 'checkScene' as const, sceneId: 's1', baseHash: hashOf('Alpha text.'), cursor: 0, selection: null, note: '' }
+    server.jobs.set('j7', makeJob('j7', request))
+    server.failList = true
+    h.prefs.set('chapterCheckRun', { ...newRun({ folder: 'F', computerId: 'pc1', chapterId: 'c1', chapterTitle: 'One', sceneIds: ['s1', 's2', 's3'], now: 1 }), jobId: 'j7', jobHash: hashOf('Alpha text.'), ownsJob: true })
+    await useChapterCheck.getState().stop()
+    useChapterCheck.setState({ run: null })
+    await useChapterCheck.getState().init()
+    await new Promise((r) => setTimeout(r, 40))
+    expect(runs()).toHaveLength(0)
+    expect(run().jobId).toBe('j7')
+    expect(run().status).toBe('paused')
+    server.failList = false
+    useChapterCheck.getState().resume()
+    await until(() => !!useJobs.getState().jobs.j7, 'the job after a good listing')
+    expect(runs()).toHaveLength(0)
+    finishJob('j7')
+    await until(() => run().index === 1)
+  })
+
+  it('C: a job that finished while its events were missed is picked up by the periodic refresh', async () => {
+    await useChapterCheck.getState().start('c1')
+    await until(() => server.jobs.has('j1'))
+    const j = server.jobs.get('j1')!
+    server.jobs.set('j1', { ...j, status: 'done', result: { kind: 'check', sceneId: 's1', findings: [finding('late')] } })
+    await until(() => run().index === 1, 'the refresh to notice')
+    expect(allStored().s1?.findings[0].quote).toBe('late')
+  })
+
+  it('C: three failed refreshes while waiting pause the run with Resume', async () => {
+    await useChapterCheck.getState().start('c1')
+    await until(() => server.jobs.has('j1'))
+    server.failList = true
+    await until(() => run().status === 'paused', 'a pause')
+    expect(run().jobId).toBe('j1')
+    server.failList = false
+    useChapterCheck.getState().resume()
+    finishJob('j1')
+    await until(() => run().index === 1)
+  })
+
+  it('D: findings of another computer at the same path are neither used nor shown', async () => {
+    await useChapterCheck.getState().start('c1')
+    for (const n of [1, 2, 3]) {
+      await until(() => server.jobs.has(`j${n}`))
+      finishJob(`j${n}`)
+    }
+    await until(() => run().status === 'finished')
+    useChapterCheck.getState().clearRun()
+    server.calls.length = 0
+    h.computer = 'pc2'
+    await useChapterCheck.getState().start('c1')
+    await until(() => runs().length === 1)
+    expect(runs()[0].sceneId).toBe('s1')
+  })
+
+  it('F: an adopted job is not suppressed for alerts and is not dismissed on the computer, but its findings are taken', async () => {
+    const request = { folder: 'F', action: 'checkScene' as const, sceneId: 's1', baseHash: hashOf('Alpha text.'), cursor: 0, selection: null, note: '' }
+    server.jobs.set('theirs', makeJob('theirs', request))
+    await useChapterCheck.getState().start('c1')
+    await until(() => run().jobId === 'theirs')
+    expect(isChapterCheckJob('theirs')).toBe(false)
+    finishJob('theirs', [finding('x')])
+    await until(() => run().index === 1)
+    expect(allStored().s1?.findings).toHaveLength(1)
+    expect(server.calls.some((c) => c.channel === 'writing:dismiss' && c.args[0] === 'theirs')).toBe(false)
+  })
+
+  it('G: a loop that ends does not clear the marker of the job a newer loop is starting', async () => {
+    server.hold = true
+    await useChapterCheck.getState().start('c1')
+    await until(() => server.held.length === 1)
+    await useChapterCheck.getState().stop()
+    server.jobs.delete('j1')
+    useChapterCheck.getState().clearRun()
+    await useChapterCheck.getState().start('c1')
+    await until(() => server.held.length === 2)
+    server.held[0]() // the first loop's answer comes in and that loop ends
+    await flush()
+    await flush()
+    const second = server.jobs.get('j2')!
+    useJobs.setState((s) => ({ jobs: reduceJobs(s.jobs, { type: 'update', job: second }) }))
+    expect(isChapterCheckJob('j2')).toBe(true)
+    server.held[1]()
+  })
+
+  it('H: when the notification fails the summary is toasted when the app is next in the foreground', async () => {
+    setChapterSummarySink(async () => 'failed')
+    server.files = { 'manuscript/a.md': '', 'manuscript/b.md': '', 'manuscript/c.md': '' }
+    await useChapterCheck.getState().start('c1')
+    await until(() => run().status === 'finished')
+    await flush()
+    expect(toast.success).not.toHaveBeenCalled()
+    h.resumeListeners.forEach((fn) => fn())
+    expect(toast.success).toHaveBeenCalledTimes(1)
+  })
+
+  it('H: when the app is in the foreground the summary is toasted at once', async () => {
+    setChapterSummarySink(async () => 'foreground')
+    server.files = { 'manuscript/a.md': '', 'manuscript/b.md': '', 'manuscript/c.md': '' }
+    await useChapterCheck.getState().start('c1')
+    await until(() => run().status === 'finished')
+    await until(() => vi.mocked(toast.success).mock.calls.length === 1)
   })
 })

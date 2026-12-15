@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { cn, formatNumber } from '../lib/format'
 import type { Snippet } from '../lib/search'
-import { canUndoReplace, isInterrupted, useSearch, type Outcome, type OutcomeStatus, type PreviewScene, type SceneHits, type SceneRef } from '../stores/search'
+import { canUndoOutcomes, canUndoReplace, isInterrupted, useSearch, type Outcome, type OutcomeStatus, type PreviewScene, type SceneHits, type SceneRef } from '../stores/search'
 import { Badge, Button, Field, Input, Sheet, Spinner } from './ui'
 
 /** How many hits or changes of a scene show before "Show all". */
@@ -210,12 +210,12 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     )
     footer = (
       <>
-        {outcomes.kind === 'replace' && undoable && (
+        {outcomes.kind === 'replace' && canUndoOutcomes(s) && (
           <Button onClick={() => void s.undo()}>
             <Undo2 size={16} /> Undo the replace
           </Button>
         )}
-        {outcomes.kind === 'undo' && undoable && (
+        {outcomes.kind === 'undo' && canUndoOutcomes(s) && (
           <Button onClick={() => void s.undo()}>
             <Undo2 size={16} /> Undo again
           </Button>
@@ -238,7 +238,7 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             : `With ${preview.replacement ? `“${preview.replacement}”` : 'nothing (the matches are deleted)'}. Check each change; nothing is written until you confirm. Each scene keeps its earlier version on the computer.`}
         </p>
         {undoable && preview.scenes.length > 0 && (
-          <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">A new replace takes the place of the last one, which can then no longer be undone here.</p>
+          <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Once this replace has changed a scene, the last one can no longer be undone here.</p>
         )}
         {byChapter(preview.scenes).map((g) => (
           <ChapterGroup key={g.title} title={g.title}>

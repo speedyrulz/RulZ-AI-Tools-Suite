@@ -5,7 +5,7 @@ import type { CheckFinding } from '@shared/novel'
 import type { WritingJob } from '@shared/phone'
 import { findingKey, locateQuote } from '@shared/novelChecks'
 import { findScene } from '@shared/novelOutline'
-import { countOutcomes, isActive, progressLine, type ChapterRun, type StoredCheck } from '../lib/chapterCheck'
+import { countOutcomes, findingsKey, isActive, progressLine, runScope, type ChapterRun, type StoredCheck } from '../lib/chapterCheck'
 import { isRunning } from '../lib/jobs'
 import { startCheck } from '../stores/actions'
 import { isChapterCheckJob, useChapterCheck } from '../stores/chapterCheck'
@@ -35,17 +35,21 @@ export function CheckTab() {
   const sceneId = useUi((s) => s.sceneId)
   const run = useChapterCheck((s) => s.run)
   const stored = useChapterCheck((s) => s.findings)
+  const computerId = useLink((s) => s.currentId)
   const jobs = useProjectJobs(state?.folder).filter((j) => j.request.action === 'checkScene' && !isChapterCheckJob(j.id))
   const [busy, setBusy] = useState(false)
   if (!state) return null
   const found = sceneId ? findScene(state.outline, sceneId) : null
   if (!found) return <p className="px-6 py-10 text-center text-[14px] text-faint">Choose a scene on the Write page first.</p>
-  const chapterRunning = isActive(run)
-  const running = jobs.some(isRunning) || chapterRunning
-  const mine = run && run.folder === state.folder ? run : null
+  const scope = runScope(run, state.folder, computerId)
+  const mine = scope === 'here' ? run : null
+  const elsewhere = scope === 'elsewhere' && isActive(run) ? run : null
+  // Only a chapter check going in this project holds the single-scene check back; any active run holds back a new one.
+  const running = jobs.some(isRunning) || mine?.status === 'running'
+  const chapterBusy = running || isActive(run)
   const sceneCount = found.chapter.scenes.length
   const chapterFindings = found.chapter.scenes.flatMap((s) => {
-    const check = stored[state.folder]?.[s.id]
+    const check = stored[findingsKey(computerId, state.folder)]?.[s.id]
     return check ? [{ scene: s, check }] : []
   })
 
@@ -68,13 +72,23 @@ export function CheckTab() {
           >
             {running || busy ? <Spinner /> : <ScanSearch size={16} />} Check this scene
           </Button>
-          <Button disabled={running || busy || sceneCount === 0} onClick={() => void useChapterCheck.getState().start(found.chapter.id)}>
+          <Button disabled={chapterBusy || busy || sceneCount === 0} onClick={() => void useChapterCheck.getState().start(found.chapter.id)}>
             <ListChecks size={16} /> Check this chapter
           </Button>
         </div>
         <p className="text-[12.5px] text-faint">
           The chapter check goes through “{found.chapter.title}” ({sceneCount} {sceneCount === 1 ? 'scene' : 'scenes'}) one by one, skipping scenes it has already checked.
         </p>
+        {elsewhere && (
+          <div className="flex items-center gap-2 rounded-xl border border-border bg-panel-2 p-2.5 text-[12.5px] text-muted">
+            <span className="min-w-0 flex-1">
+              A chapter check of “{elsewhere.chapterTitle}” is {elsewhere.status === 'paused' ? 'paused' : 'running'} in another project or on another computer.
+            </span>
+            <Button size="sm" onClick={() => void useChapterCheck.getState().stop()}>
+              <Square size={13} /> Stop
+            </Button>
+          </div>
+        )}
         {mine && <RunCard run={mine} />}
         {jobs.map((job) => (job.status === 'done' && job.result?.kind === 'check' ? <Findings key={job.id} job={job} /> : <JobShell key={job.id} job={job} />))}
         {chapterFindings.length > 0 && (

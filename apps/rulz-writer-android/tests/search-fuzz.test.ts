@@ -12,7 +12,9 @@ import type { NovelProjectState, NovelSaveRequest } from '../src/shared/novel'
 // - A write of a replace run is on the run's computer, to a scene ticked in its preview, on the text that preview
 //   showed, and its new text is that text with the replace done by the oracle's own matcher. One per scene per run.
 // - A write of an undo puts back exactly the text from before a replace write whose text after is what the file holds.
+// - No write of a run makes a file that is not there (the desktop may delete a scene at any time, and restore it).
 // - No write ever drops a marker that was on the computer (typed on the phone, or written on the desktop).
+// A replace that changed nothing (every scene skipped) leaves the undo of the replace before it as it was.
 // After each run that ends (not killed): every scene reported written was written by it, and none reported skipped or
 // not undone was. When everything has settled, a last Undo runs and is checked the same way, and a record left
 // running by a killed app shows as interrupted after the restart.
@@ -185,10 +187,22 @@ class Sim {
   seen = new Map<string, Set<string>>()
   marker = 0
   step = 0
+  /** Scenes deleted while a replace had left them empty. */
+  deletedEmpty = 0
+  /** Files the desktop deleted, as they were (its trash). */
+  trash: { pc: string; path: string; file: FakeFile }[] = []
+
+  /**
+   * Every fourth sequence has scenes that hold only the query and mostly deletes the matches, so a replace empties
+   * them: an empty file must not be taken for a missing one, nor the other way round.
+   */
+  emptying: boolean
 
   constructor(seed: number) {
     this.rnd = mulberry32(seed)
-    for (const pc of PCS) this.computers[pc] = new Map(SCENES.map((s) => [P(s.file), { text: s.text, hash: hashOf(s.text) }]))
+    this.emptying = seed % 4 === 0
+    const text = (t: string): string => (this.emptying ? 'cat' : t)
+    for (const pc of PCS) this.computers[pc] = new Map(SCENES.map((s) => [P(s.file), { text: text(s.text), hash: hashOf(text(s.text)) }]))
   }
   pick<T>(list: readonly T[]): T {
     return list[Math.floor(this.rnd() * list.length)]
@@ -272,8 +286,19 @@ class Sim {
           : { path, text: '', hash: '', meta: { bom: false, eol: 'lf' }, readOnly: false, journal: null }
       } else if (r.channel === 'novel:saveFile') {
         const req = r.args[0] as NovelSaveRequest
-        const f = files.get(req.path)!
-        if (req.refuseIfJournal && f.journal !== undefined && f.journal !== f.text) value = { ok: false, reason: 'journal' }
+        const f = files.get(req.path)
+        if (!f) {
+          if (req.baseHash !== '') value = { ok: false, reason: 'conflict', diskHash: '', diskText: '' }
+          else {
+            // Typing in a scene whose file is gone makes it again (the owner's own doing); a run never may.
+            if (r.tag && (req.refuseIfJournal || req.snapshot)) this.problem(`${r.tag.kind} run ${r.tag.runId} made the deleted ${req.path} again: ${JSON.stringify(req.text)}`)
+            const text = computerText(req.text)
+            this.checkMarkers(r.pc, req.path, '', text, 'typing')
+            files.set(req.path, { text, hash: hashOf(text) })
+            this.emit(r.pc, { kind: 'text', folder: FOLDER, path: req.path, hash: hashOf(text) })
+            value = { ok: true, hash: hashOf(text) }
+          }
+        } else if (req.refuseIfJournal && f.journal !== undefined && f.journal !== f.text) value = { ok: false, reason: 'journal' }
         else if (f.hash !== req.baseHash) value = { ok: false, reason: 'conflict', diskHash: f.hash, diskText: f.text }
         else {
           const text = computerText(req.text)
@@ -344,12 +369,35 @@ class Sim {
   desktopEdit(): void {
     const pc = this.pick(PCS)
     const path = P(this.pick(SCENES).file)
-    const f = this.computers[pc].get(path)!
+    const f = this.computers[pc].get(path)
+    if (!f) return
     const text = `${f.text.replace(/\n$/, '')} D${++this.marker}${this.chance(0.4) ? ' cat' : ''}\n`
     this.checkMarkers(pc, path, f.text, text, 'desktop')
     this.computers[pc].set(path, { text, hash: hashOf(text) })
     this.note(`desktop on ${pc} edits ${path}`)
     this.emit(pc, { kind: 'text', folder: FOLDER, path, hash: hashOf(text) })
+  }
+  /** Deletes a file, more often one a replace wrote last. What was in it is meant to be gone. */
+  desktopDelete(): void {
+    const emptied = this.replaceWrites.find((w) => w.after === '' && this.computers[w.pc].get(w.path)?.text === '')
+    const last = emptied ?? this.replaceWrites[this.replaceWrites.length - 1]
+    const [pc, path] = last && this.chance(0.6) ? [last.pc, last.path] : [this.linked, P(this.pick(SCENES).file)]
+    const file = this.computers[pc].get(path)
+    if (!file) return
+    this.computers[pc].delete(path)
+    this.seen.delete(`${pc}\n${path}`)
+    this.trash.push({ pc, path, file })
+    if (file.text === '') this.deletedEmpty++
+    this.note(`desktop on ${pc} deletes ${path} (${JSON.stringify(file.text)})`)
+    this.emit(pc, { kind: 'deleted', folder: FOLDER, path })
+  }
+  desktopRestore(): void {
+    const t = this.trash.pop()
+    if (!t || this.computers[t.pc].has(t.path)) return
+    this.checkMarkers(t.pc, t.path, '', t.file.text, 'desktop')
+    this.computers[t.pc].set(t.path, t.file)
+    this.note(`desktop on ${t.pc} restores ${t.path}`)
+    this.emit(t.pc, { kind: 'text', folder: FOLDER, path: t.path, hash: t.file.hash })
   }
   quiet(): boolean {
     return this.requests.length === 0 && this.prefOps.length === 0
@@ -428,6 +476,12 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
     sim.activeRun = run
     sim.note(`${kind} run ${run.id} starts${kind === 'replace' ? ` (${JSON.stringify(run.query)} -> ${JSON.stringify(run.replacement)}, ${[...run.ticked.keys()].join(' ')})` : ''}`)
     const store = m.search.useSearch
+    /** What Undo could still put back, and of which replace. */
+    const canUndo = (): string => {
+      const r = store.getState().record
+      return r && m.search.canUndoReplace(r) ? `${r.id}: ${r.entries.map((e) => `${e.path} ${e.state}`).join(', ')}` : 'nothing'
+    }
+    const undoBefore = canUndo()
     const done = kind === 'replace' ? store.getState().replace() : store.getState().undo()
     void done.then(() => {
       if (run.status !== 'running') return
@@ -457,6 +511,7 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
         // A write can still land later only from a request the phone gave up on (that one is unconfirmed, not skipped).
         if ((x.status === 'skipped' || x.status === 'notUndone') && wrote) sim.problem(`${kind} run ${run.id} reported ${x.ref.path} ${x.status} (${x.reason}), but wrote it`)
       }
+      if (kind === 'replace' && o.list.every((x) => x.status === 'skipped') && canUndo() !== undoBefore) sim.problem(`replace run ${run.id} changed nothing, but Undo had ${undoBefore} and now has ${canUndo()}`)
       ;(run as Run & { outcomes?: typeof o.list }).outcomes = o.list
       if (process.env.FUZZ_STATS) for (const x of o.list) reasons.set(`${kind} ${x.status} ${x.reason ?? ''}`.slice(0, 90), (reasons.get(`${kind} ${x.status} ${x.reason ?? ''}`.slice(0, 90)) ?? 0) + 1)
       if (process.env.FUZZ_STATS && o.note) reasons.set(`note ${o.note}`.slice(0, 90), (reasons.get(`note ${o.note}`.slice(0, 90)) ?? 0) + 1)
@@ -468,13 +523,17 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
   const weights = (): [string, number][] => {
     const s = m.search.useSearch.getState()
     const idle = !s.run
+    // An emptied scene is the one a missing file can be taken for: its answers get lost and it gets deleted more.
+    const empty = sim.replaceWrites.some((w) => w.after === '' && sim.computers[w.pc].get(w.path)?.text === '')
     return [
-      ['type', 6],
+      ['type', sim.emptying ? 1 : 6],
       ['navigate', 4],
       ['use-disk', 1],
       ['restore-draft', 1],
       ['discard-draft', 0.5],
-      ['desktop-edit', 3],
+      ['desktop-edit', sim.emptying ? 0.5 : 3],
+      ['desktop-delete', empty ? 6 : 1],
+      ['desktop-restore', sim.trash.length ? 1 : 0],
       ['journal', 1.5],
       ['search', 1],
       ['preview', idle && !s.previewing ? (s.preview ? 1 : 6) : 0],
@@ -484,7 +543,7 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
       ['stop', s.run ? 0.8 : 0],
       ['process', 24],
       ['answer', 22],
-      ['lose-answer', 2],
+      ['lose-answer', empty ? 10 : 2],
       ['timeout', 0.6],
       ['pref', 16],
       ['pref-fail', 0.4],
@@ -559,9 +618,16 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
       case 'desktop-edit':
         sim.desktopEdit()
         break
+      case 'desktop-delete':
+        sim.desktopDelete()
+        break
+      case 'desktop-restore':
+        sim.desktopRestore()
+        break
       case 'journal': {
         const pc = sim.pick(PCS)
-        const f = sim.computers[pc].get(P(sim.pick(SCENES).file))!
+        const f = sim.computers[pc].get(P(sim.pick(SCENES).file))
+        if (!f) break
         f.journal = f.journal === undefined ? `${f.text}desktop typing\n` : undefined
         sim.note(`journal ${f.journal === undefined ? 'off' : 'on'} on ${pc}`)
         break
@@ -575,8 +641,9 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
       case 'preview': {
         const st = m.search.useSearch.getState()
         if (st.run) break
-        st.setQuery(sim.pick(QUERIES))
-        st.setReplacement(sim.pick(REPLACEMENTS))
+        const empties = sim.emptying && sim.chance(0.8)
+        st.setQuery(empties ? 'cat' : sim.pick(QUERIES))
+        st.setReplacement(empties ? '' : sim.pick(REPLACEMENTS))
         st.setMatchCase(sim.chance(0.5))
         st.setWholeWord(sim.chance(0.5))
         const now = m.search.useSearch.getState()
@@ -692,7 +759,7 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
   // Every marker that reached a computer is still there.
   for (const [key, set] of sim.seen) {
     const [pc, path] = key.split('\n')
-    const now = new Set(markers(sim.computers[pc].get(path)!.text))
+    const now = new Set(markers(sim.computers[pc].get(path)?.text ?? ''))
     for (const mk of set) if (!now.has(mk)) return fail(`${mk} is gone from ${pc} ${path}`)
   }
   // The last undo put back, in every scene it says it undid, exactly the text from before its replace write.
@@ -700,7 +767,7 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
   if (last && last.kind === 'undo' && last.status === 'finished' && last.outcomes) {
     for (const o of last.outcomes) {
       if (o.status !== 'undone' || o.reason) continue
-      const text = sim.computers[last.computerId].get(o.ref.path)!.text
+      const text = sim.computers[last.computerId].get(o.ref.path)?.text
       if (!sim.replaceWrites.some((w) => w.pc === last.computerId && w.path === o.ref.path && w.before === text)) return fail(`after the last undo ${o.ref.path} holds ${JSON.stringify(text)}, no text from before a replace`)
     }
   }
@@ -722,24 +789,28 @@ describe('replace and undo under a random sequence of events', () => {
     const failures: string[] = []
     let replaced = 0
     let undone = 0
+    let emptied = 0
+    let deletedEmpty = 0
     for (const seed of seeds) {
       const why = await runOnce(seed, STEPS)
       if (why) failures.push(why)
       const sim = h.w as unknown as Sim
       replaced += sim.replaceWrites.length
+      emptied += sim.replaceWrites.filter((w) => w.after === '').length
+      deletedEmpty += sim.deletedEmpty
       undone += sim.runs.filter((r) => r.kind === 'undo').reduce((s, r) => s + r.written.size, 0)
+    }
+    // FUZZ_STATS=<file>: what the runs reported, and how many writes they reached.
+    if (process.env.FUZZ_STATS) {
+      const lines = [...reasons].sort((x, y) => y[1] - x[1]).map(([k, v]) => `${v} ${k}`)
+      lines.push(`replace writes ${replaced}, undo writes ${undone}, scenes emptied ${emptied}, emptied scenes deleted ${deletedEmpty}, runs left behind by a switch ${hidden}, sequences ${seeds.length}`)
+      ;(await import('node:fs')).writeFileSync(process.env.FUZZ_STATS, lines.join('\n'))
     }
     if (failures.length) {
       const list = failures.map((f) => `  ${f.split('\n')[0].slice(0, 200)}`).join('\n')
       expect.fail(`${failures.length} of ${seeds.length} runs failed:\n${list}\n\n${failures[0]}`)
     }
     // The sequences must reach the writes they are meant to check.
-    // FUZZ_STATS=<file>: what the runs reported, and how many writes they reached.
-    if (process.env.FUZZ_STATS) {
-      const lines = [...reasons].sort((x, y) => y[1] - x[1]).map(([k, v]) => `${v} ${k}`)
-      lines.push(`replace writes ${replaced}, undo writes ${undone}, runs left behind by a switch ${hidden}, sequences ${seeds.length}`)
-      ;(await import('node:fs')).writeFileSync(process.env.FUZZ_STATS, lines.join('\n'))
-    }
     if (ONE === null) {
       expect(replaced).toBeGreaterThan(seeds.length / 4)
       expect(undone).toBeGreaterThan(seeds.length / 8)

@@ -30,7 +30,8 @@ interface JobsStore {
   abort: (id: string) => Promise<void>
   dismiss: (id: string) => Promise<void>
   /** Asks the computer for the jobs it holds for a project (after opening it and after a reconnect). */
-  refresh: (folder: string) => Promise<void>
+  /** Resolves true when the computer answered the listing, false when it could not be asked. */
+  refresh: (folder: string) => Promise<boolean>
   clear: () => void
   memoOf: (id: string) => RunMemo | null
 }
@@ -107,8 +108,10 @@ export const useJobs = create<JobsStore>((set, get) => {
           set((s) => ({ memos: Object.fromEntries(Object.entries(s.memos).filter(([id]) => !stale.some(([sid]) => sid === id))) }))
           saveMemos()
         }
+        return true
       } catch {
         // The next reconnect asks again.
+        return false
       }
     },
 

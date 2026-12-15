@@ -795,3 +795,191 @@ describe('undo and interrupted runs', () => {
     expect(Object.keys(h.s.prefs).filter((k) => k.startsWith(`searchReplace.${first}.`) && h.s.prefs[k] !== 'null')).toEqual([])
   })
 })
+
+const GONE = 'It is no longer on the computer, so it was left alone.'
+
+describe('a scene deleted on the computer', () => {
+  /** c.md holds only the query, so deleting the matches empties it; the others have no match. */
+  const emptied = async (): Promise<Mods> => {
+    h.s.computers.pc1 = world({ 'a.md': 'One.\n', 'b.md': 'Two.\n', 'c.md': 'cat', 'd.md': 'Three.\n' })
+    return boot()
+  }
+  const lose = (): never => {
+    throw new Error('Your computer took too long to answer.')
+  }
+
+  it('Undo never recreates it when the replace emptied it and got no answer', async () => {
+    const m = await emptied()
+    await replaceAll(m, 'cat', '')
+    h.s.after['novel:saveFile'] = () => {
+      h.s.after['novel:readFile'] = lose
+      return lose()
+    }
+    await m.search.useSearch.getState().replace()
+    expect(outcome(m, 'c.md')!.status).toBe('unconfirmed')
+    h.s.after = {}
+    h.s.computers.pc1.delete(P('c.md'))
+    await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBeUndefined()
+    expect(outcome(m, 'c.md')).toMatchObject({ status: 'notUndone', reason: GONE })
+  })
+
+  it('a missing file does not settle an unanswered save as written', async () => {
+    const m = await emptied()
+    await replaceAll(m, 'cat', '')
+    h.s.after['novel:saveFile'] = () => {
+      h.s.computers.pc1.delete(P('c.md'))
+      return lose()
+    }
+    await m.search.useSearch.getState().replace()
+    expect(outcome(m, 'c.md')).toMatchObject({ status: 'unconfirmed', reason: GONE })
+    h.s.after = {}
+    await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBeUndefined()
+    expect(outcome(m, 'c.md')).toMatchObject({ status: 'notUndone', reason: GONE })
+  })
+
+  it('Undo never recreates it through the editor either', async () => {
+    const m = await emptied()
+    await replaceAll(m, 'cat', '')
+    h.s.after['novel:saveFile'] = () => {
+      h.s.after['novel:readFile'] = lose
+      return lose()
+    }
+    await m.search.useSearch.getState().replace()
+    h.s.after = {}
+    h.s.computers.pc1.delete(P('c.md'))
+    await openScene(m, 's3')
+    await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBeUndefined()
+    expect(outcome(m, 'c.md')).toMatchObject({ status: 'notUndone', reason: GONE })
+  })
+
+  it('an open scene deleted just before the editor saves the empty text is not reported as replaced', async () => {
+    const m = await emptied()
+    await openScene(m, 's3')
+    await replaceAll(m, 'cat', '')
+    h.s.before['novel:saveFile'] = () => {
+      h.s.computers.pc1.delete(P('c.md'))
+      return undefined
+    }
+    await m.search.useSearch.getState().replace()
+    expect(outcome(m, 'c.md')).toMatchObject({ status: 'unconfirmed', reason: GONE })
+    h.s.before = {}
+    await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBeUndefined()
+  })
+
+  for (const where of ['closed', 'open'] as const) {
+    it(`a replaced scene (${where}) that was deleted is named as gone, and Undo works once it is back`, async () => {
+      const m = await boot()
+      if (where === 'open') await openScene(m, 's3')
+      await replaceAll(m, 'cat', 'dog')
+      await m.search.useSearch.getState().replace()
+      const file = h.s.computers.pc1.get(P('c.md'))!
+      h.s.computers.pc1.delete(P('c.md'))
+      await m.search.useSearch.getState().undo()
+      expect(disk('c.md')).toBeUndefined()
+      expect(outcome(m, 'c.md')).toMatchObject({ status: 'notUndone', reason: GONE })
+      expect(disk('a.md')).toBe('The cat sat.\n')
+      // Restored from the desktop's trash.
+      h.s.computers.pc1.set(P('c.md'), file)
+      await m.search.useSearch.getState().undo()
+      expect(disk('c.md')).toBe('A cat and a CAT.\n')
+    })
+  }
+
+  it('an emptied file that still exists is put back', async () => {
+    const m = await emptied()
+    await replaceAll(m, 'cat', '')
+    h.s.after['novel:saveFile'] = lose
+    await m.search.useSearch.getState().replace()
+    expect(disk('c.md')).toBe('')
+    expect(outcome(m, 'c.md')!.status).toBe('written')
+    h.s.after = {}
+    await m.search.useSearch.getState().undo()
+    expect(disk('c.md')).toBe('cat')
+  })
+})
+
+describe('the undo of the replace before', () => {
+  /** A finished replace cat -> dog, and a preview dog -> fox on top of it. */
+  const second = async (): Promise<{ m: Mods; first: string }> => {
+    const m = await boot()
+    await replaceAll(m, 'cat', 'dog')
+    await m.search.useSearch.getState().replace()
+    const first = m.search.useSearch.getState().record!.id
+    await replaceAll(m, 'dog', 'fox')
+    return { m, first }
+  }
+  const undoesTheFirst = async (m: Mods, first: string): Promise<void> => {
+    expect(m.search.useSearch.getState().record!.id).toBe(first)
+    await m.search.useSearch.getState().undo()
+    expect(disk('a.md')).toBe('The cat sat.\n')
+    expect(disk('c.md')).toBe('A cat and a CAT.\n')
+    expect(disk('d.md')).toBe('Cats, cat.\n')
+  }
+
+  it('stays when every scene of a new replace is skipped', async () => {
+    const { m, first } = await second()
+    for (const f of h.s.computers.pc1.values()) f.journal = 'desktop typing'
+    await m.search.useSearch.getState().replace()
+    const st = m.search.useSearch.getState()
+    expect(st.outcomes!.list.every((o) => o.status === 'skipped')).toBe(true)
+    expect(st.record!.id).toBe(first)
+    // The result of the new replace does not offer the undo of the one before as its own.
+    expect(m.search.canUndoOutcomes(st)).toBe(false)
+    for (const f of h.s.computers.pc1.values()) delete f.journal
+    await undoesTheFirst(m, first)
+  })
+
+  it('stays when every save of a new replace is refused, also after a restart', async () => {
+    const { m, first } = await second()
+    h.s.before['novel:saveFile'] = () => ({ ok: false, reason: 'journal' })
+    await m.search.useSearch.getState().replace()
+    expect(m.search.useSearch.getState().outcomes!.list.every((o) => o.status === 'skipped')).toBe(true)
+    h.s.before = {}
+    const again = await boot()
+    await again.search.useSearch.getState().loadRecord()
+    expect(again.search.isInterrupted(again.search.useSearch.getState())).toBe(false)
+    await undoesTheFirst(again, first)
+  })
+
+  it('stays when the phone cannot keep the new record', async () => {
+    const { m, first } = await second()
+    h.s.prefFail = (key) => key === 'searchReplace'
+    await m.search.useSearch.getState().replace()
+    h.s.prefFail = () => false
+    await undoesTheFirst(m, first)
+  })
+
+  it('comes back when a new replace was killed before it changed anything', async () => {
+    const { m, first } = await second()
+    h.s.before['novel:saveFile'] = () => new Promise(() => undefined)
+    void m.search.useSearch.getState().replace()
+    await settle()
+    h.s.before = {}
+    const again = await boot()
+    await again.search.useSearch.getState().loadRecord()
+    expect(again.search.isInterrupted(again.search.useSearch.getState())).toBe(true)
+    await again.search.useSearch.getState().undo()
+    expect(again.search.useSearch.getState().outcomes!.list.map((o) => o.reason)).toEqual([again.search.MESSAGES.notChanged])
+    const st = again.search.useSearch.getState()
+    expect(st.record!.id).toBe(first)
+    expect(again.search.canUndoOutcomes(st)).toBe(false)
+    await undoesTheFirst(again, first)
+  })
+
+  it('goes, with its texts, once the new replace changed a scene', async () => {
+    const { m, first } = await second()
+    h.s.before['novel:saveFile'] = (args) => ((args[0] as NovelSaveRequest).path === P('a.md') ? undefined : { ok: false, reason: 'journal' })
+    await m.search.useSearch.getState().replace()
+    await settle()
+    const st = m.search.useSearch.getState()
+    expect(st.record!.id).not.toBe(first)
+    expect(st.record!.entries.map((e) => e.path)).toEqual([P('a.md')])
+    expect(m.search.canUndoOutcomes(st)).toBe(true)
+    expect(h.s.prefs.searchReplace).not.toContain(first)
+    expect(Object.keys(h.s.prefs).filter((k) => k.startsWith(`searchReplace.${first}.`) && h.s.prefs[k] !== 'null')).toEqual([])
+  })
+})

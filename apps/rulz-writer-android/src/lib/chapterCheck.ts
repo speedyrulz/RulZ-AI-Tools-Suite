@@ -63,6 +63,15 @@ export function newRun(input: { folder: string; computerId: string | null; chapt
   }
 }
 
+/** Where a run belongs relative to the project and computer on screen: 'here', somewhere else, or there is none. */
+export function runScope(run: ChapterRun | null, folder: string, computerId: string | null): 'none' | 'here' | 'elsewhere' {
+  if (!run) return 'none'
+  return run.folder === folder && run.computerId === computerId ? 'here' : 'elsewhere'
+}
+
+/** The key of one project on one computer in StoredChecks (the same path on two computers is two projects). */
+export const findingsKey = (computerId: string | null, folder: string): string => `${computerId ?? ''}\n${folder}`
+
 export const isActive = (run: ChapterRun | null): run is ChapterRun => !!run && (run.status === 'running' || run.status === 'paused')
 
 /** Writes the outcome of the scene at the run's index and moves on to the next one. */
