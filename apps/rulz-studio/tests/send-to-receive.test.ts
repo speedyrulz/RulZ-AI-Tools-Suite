@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHandlers, type IpcDeps } from '../src/main/ipc'
 import {
+  FILE_CHECK_MS,
   OWN_ID,
   PENDING_MAX,
   POLL_MS,
@@ -383,6 +384,120 @@ describe.runIf(WIN)('receiving', () => {
       await vi.waitFor(() => expect(clock.timers).toHaveLength(1))
       r.stop()
     })
+  })
+})
+
+describe.runIf(WIN)('a drive that stops answering, and a quitting app', () => {
+  /** Real files, except that the check of one path never answers (or answers by the test's hand). */
+  function withHung(hungPath: string, clock = manual()) {
+    const gate: { resolve?: (v: boolean) => void; reject?: (e: unknown) => void } = {}
+    const files = {
+      ...nodeFiles,
+      isFile: (path: string) =>
+        path === hungPath
+          ? new Promise<boolean>((resolve, reject) => {
+              gate.resolve = resolve
+              gate.reject = reject
+            })
+          : nodeFiles.isFile(path)
+    }
+    const r = new SendReceiver({ folder: root, now: clock.now, timers: clock.api, files })
+    return { r, clock, gate }
+  }
+  const second = (): string => {
+    const f = join(root, 'y.safetensors')
+    writeFileSync(f, 'not a real LoRA either')
+    return f
+  }
+
+  it('the check has a limit; the arrival becomes a problem, and a later LoRA is still taken in the same look', async () => {
+    const hung = join(root, 'hung.safetensors')
+    writeFileSync(hung, 'x')
+    const { r, clock } = withHung(hung)
+    leave(request({ paths: [hung], lora: 'a/hung.safetensors' }), 1_765_780_000_001)
+    leave(request({ paths: [second()], lora: 'b/y.safetensors' }), 1_765_780_000_002)
+    const look = r.poll()
+    await vi.waitFor(() => expect(clock.timers).toHaveLength(1))
+    expect(clock.timers[0].ms).toBe(FILE_CHECK_MS)
+    expect(FILE_CHECK_MS).toBe(4000)
+    clock.timers.shift()!.fn() // the 4 seconds are over
+    expect(await look).toBe(2)
+    expect(r.pending().map((a) => [a.lora, a.problem])).toEqual([
+      [undefined, 'RulZ AI Trainer sent the LoRA a/hung.safetensors, but the drive it is on does not answer.'],
+      ['b/y.safetensors', undefined]
+    ])
+    expect(clock.timers).toHaveLength(0) // no timer is left running
+    expect(readdirSync(inbox)).toEqual([])
+  })
+
+  it('a check that answers in time leaves no timer, and one that fails after the limit rejects nothing', async () => {
+    const unhandled: unknown[] = []
+    const on = (e: unknown) => unhandled.push(e)
+    process.on('unhandledRejection', on)
+    try {
+      const hung = join(root, 'hung.safetensors')
+      writeFileSync(hung, 'x')
+      const { r, clock, gate } = withHung(hung)
+      leave(request(), 1_765_780_000_001)
+      expect(await r.poll()).toBe(1)
+      expect(clock.timers).toHaveLength(0)
+      leave(request({ paths: [hung], lora: 'a/hung.safetensors' }), 1_765_780_000_002)
+      const look = r.poll()
+      await vi.waitFor(() => expect(clock.timers).toHaveLength(1))
+      clock.timers.shift()!.fn()
+      await look
+      gate.reject!(new Error('the drive came back, and failed'))
+      gate.resolve!(true) // also a second, late answer does nothing
+      await new Promise((res) => setTimeout(res, 20))
+      expect(unhandled).toEqual([])
+      expect(r.pending()).toHaveLength(2)
+    } finally {
+      process.off('unhandledRejection', on)
+    }
+  })
+
+  it('stop() during a held-up check ends the wait, clears its timer and takes nothing more', async () => {
+    const hung = join(root, 'hung.safetensors')
+    writeFileSync(hung, 'x')
+    const { r, clock } = withHung(hung)
+    leave(request({ paths: [hung], lora: 'a/hung.safetensors' }), 1_765_780_000_001)
+    const later = leave(request({ paths: [second()], lora: 'b/y.safetensors' }), 1_765_780_000_002)
+    const look = r.poll()
+    await vi.waitFor(() => expect(clock.timers).toHaveLength(1))
+    r.stop()
+    await look // (it does not hang)
+    expect(clock.timers).toHaveLength(0)
+    expect(existsSync(join(inbox, later))).toBe(true) // never taken
+  })
+
+  it('after stop() no further file is taken, also not the second of one look', async () => {
+    const clock = manual()
+    const files = nodeFiles
+    const stopper = new SendReceiver({
+      folder: root,
+      now: clock.now,
+      timers: clock.api,
+      files: {
+        ...files,
+        claim: async (from, to) => {
+          await files.claim(from, to)
+          stopper.stop() // the app quits while the first file is being taken
+        }
+      }
+    })
+    const first = leave(request({ lora: 'a.safetensors' }), 1_765_780_000_001)
+    const next = leave(request({ lora: 'b.safetensors' }), 1_765_780_000_002)
+    await stopper.poll()
+    expect(existsSync(join(inbox, first))).toBe(false)
+    expect(existsSync(join(inbox, next))).toBe(true) // left for the next start
+    expect(await stopper.poll()).toBe(0) // and a stopped receiver takes nothing at all
+    expect(existsSync(join(inbox, next))).toBe(true)
+  })
+
+  it('a receiver that was never started still works through poll() (tests)', async () => {
+    const { r } = receiver()
+    leave(request())
+    expect(await r.poll()).toBe(1)
   })
 })
 

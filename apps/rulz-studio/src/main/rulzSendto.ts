@@ -28,6 +28,8 @@ export const STALE_MS = 10 * 60_000
 export const MAX_BYTES = 8 * 1024 * 1024
 /** At most this many arrivals wait for the window; a sender cannot fill the memory. */
 export const PENDING_MAX = 20
+/** How long one look at a LoRA file may take: a drive that stops answering must not hold up the look, the next one, or the news of earlier arrivals. */
+export const FILE_CHECK_MS = 4000
 
 type Kind = 'folder' | 'pictures' | 'lora'
 
@@ -227,6 +229,10 @@ export class SendReceiver {
   private timer: unknown = null
   private polling: Promise<number> | null = null
   private running = false
+  /** stop() was called (and start() has not run since): the app is quitting, so no further file is taken. A receiver that was never started is not stopped. */
+  private stopped = false
+  /** The file checks that wait for an answer; stop() ends them. */
+  private readonly waits = new Set<() => void>()
 
   constructor(private readonly deps: ReceiverDeps) {
     this.files = deps.files ?? nodeFiles
@@ -246,11 +252,14 @@ export class SendReceiver {
   start(): void {
     if (this.running || !this.deps.folder) return
     this.running = true
+    this.stopped = false
     void this.cycle()
   }
 
   stop(): void {
     this.running = false
+    this.stopped = true
+    for (const end of [...this.waits]) end() // a look held up by a drive goes on, and takes nothing more
     if (this.timer !== null) this.deps.timers.clear(this.timer)
     this.timer = null
   }
@@ -289,6 +298,7 @@ export class SendReceiver {
     const now = this.deps.now()
     let added = 0
     for (const name of names) {
+      if (this.stopped) break // the app is quitting: no further file is taken
       try {
         const left = name.endsWith('.json.taken')
         const m = NAME.exec(left ? name.slice(0, -'.taken'.length) : name)
@@ -351,10 +361,33 @@ export class SendReceiver {
     const from = appName(request.from)
     if (request.to !== OWN_ID) return { id, from, problem: `${from} sent something that cannot be used: it was meant for another app.` }
     if (request.kind !== 'lora' || !request.lora) return { id, from, problem: `${from} sent something that cannot be used: it is not a LoRA.` }
-    if (!(await this.files.isFile(request.paths[0]))) {
-      return { id, from, problem: `${from} sent the LoRA ${shownName(request.lora)}, but its file is not there any more.` }
-    }
+    const there = await this.fileThere(request.paths[0])
+    if (there === null) return { id, from, problem: `${from} sent the LoRA ${shownName(request.lora)}, but the drive it is on does not answer.` }
+    if (!there) return { id, from, problem: `${from} sent the LoRA ${shownName(request.lora)}, but its file is not there any more.` }
     return { id, from, lora: request.lora }
+  }
+
+  /**
+   * Whether the file is there; null when the drive gave no answer within FILE_CHECK_MS (or the receiver was stopped meanwhile).
+   * The timer is always cleared, and a late answer or failure of the check is swallowed here: nothing rejects afterwards.
+   */
+  private fileThere(path: string): Promise<boolean | null> {
+    return new Promise((resolve) => {
+      let over = false
+      let handle: unknown = null
+      const end = (value: boolean | null): void => {
+        if (over) return
+        over = true
+        this.waits.delete(giveUp)
+        if (handle !== null) this.deps.timers.clear(handle)
+        resolve(value)
+      }
+      const giveUp = (): void => end(null)
+      this.waits.add(giveUp)
+      handle = this.deps.timers.set(giveUp, FILE_CHECK_MS)
+      // (a check that throws at once, or rejects later, counts as no answer)
+      new Promise<boolean>((ok) => ok(this.files.isFile(path))).then(end, giveUp)
+    })
   }
 }
 

@@ -8,6 +8,8 @@
 // - It never starts, queues or checks a render, and never touches a server except to read its LoRA list again.
 // - A window that is open on another page is not thrown away: the message says so, and "Open in Create" waits for the user.
 // - What could not be added stays in the main process (and here, as a message with Try again) until the user dismisses it.
+// - A hand-over the user dismissed while it was being worked on changes nothing afterwards: no add, no message.
+// - A message with a button is never dropped to make room: its LoRA would be out of reach until a reload.
 import type { LoraInfo } from '@shared/types'
 import { findLoraByName, shownName, type SendArrival } from '@shared/sendTo'
 import { create } from 'zustand'
@@ -51,23 +53,37 @@ export function setDialogProbe(probe: (() => boolean) | null): void {
   dialogOpen = probe ?? (() => typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]') !== null)
 }
 
-/** The hand-overs this page session has seen (by id), and the ones being worked on. */
+/**
+ * The hand-overs this page session has seen (by id), the ones being worked on, and the ones the user dismissed. An id stays
+ * in `known` for the session, also after its message went away or was dismissed: the main process may still hold it for a
+ * moment (the "done" call can fail or be late), and the next look at what is pending must not show it a second time.
+ */
 const known = new Map<string, SendArrival>()
 const working = new Set<string>()
+const dismissed = new Set<string>()
 
 /** For tests: forget what this module remembers. */
 export function resetSendToModule(): void {
   known.clear()
   working.clear()
+  dismissed.clear()
 }
 
+/** Messages shown at once. Messages with a button are never dropped, so the list can be longer (it scrolls). */
 const MAX_NOTICES = 4
+/** The server chosen on the page may change while its list is read; after this many changes the user is asked to try again. */
+const MAX_SERVER_CHANGES = 3
 
 export const useSendTo = create<SendToState>()((set, get) => {
   const show = (notice: SendNotice): void =>
     set((s) => {
-      const rest = s.notices.filter((n) => n.id !== notice.id)
-      return { notices: [...rest, notice].slice(-MAX_NOTICES) }
+      const list = [...s.notices.filter((n) => n.id !== notice.id), notice]
+      // Too many: drop the oldest ones without a button first, never the new one and never one with a button.
+      for (let i = 0; list.length > MAX_NOTICES && i < list.length - 1; ) {
+        if (list[i].action) i++
+        else list.splice(i, 1)
+      }
+      return { notices: list }
     })
   const finish = async (id: string): Promise<void> => {
     try {
@@ -85,25 +101,50 @@ export const useSendTo = create<SendToState>()((set, get) => {
     working.add(a.id)
     try {
       useApp.getState().setPage('create')
-      const online = selectOnlineIds(useServers.getState())
-      const chosen = useCreate.getState().gpu
-      const serverId = chosen !== 'both' ? chosen : undefined
-      if (online.length === 0 || (serverId && !online.includes(serverId))) {
-        show({
-          id: a.id,
-          tone: 'warn',
-          text: online.length === 0 ? `No ComfyUI server is online, so ${shown} was not added.` : `The server chosen on this page is offline, so ${shown} was not added.`,
-          hint: 'Start ComfyUI or choose another server, then press Try again. Studio keeps it until then.',
-          action: 'retry'
-        })
-        return
-      }
-      let list: LoraInfo[]
-      try {
-        list = await api().sendTo.loras(serverId)
-      } catch (e) {
-        show({ id: a.id, tone: 'warn', text: `Could not read the LoRAs of the server, so ${shown} was not added: ${errorMessage(e)}`, action: 'retry' })
-        return
+      // The user may dismiss the hand-over, or choose another server, while the list is read.
+      const gone = (): boolean => dismissed.has(a.id)
+      let list: LoraInfo[] | null = null
+      for (let changes = 0; list === null; ) {
+        const online = selectOnlineIds(useServers.getState())
+        const chosen = useCreate.getState().gpu
+        const serverId = chosen !== 'both' ? chosen : undefined
+        if (online.length === 0 || (serverId && !online.includes(serverId))) {
+          show({
+            id: a.id,
+            tone: 'warn',
+            text: online.length === 0 ? `No ComfyUI server is online, so ${shown} was not added.` : `The server chosen on this page is offline, so ${shown} was not added.`,
+            hint: 'Start ComfyUI or choose another server, then press Try again. Studio keeps it until then.',
+            action: 'retry'
+          })
+          return
+        }
+        let read: LoraInfo[] | null = null
+        let failure: unknown = null
+        try {
+          read = await api().sendTo.loras(serverId)
+        } catch (e) {
+          failure = e
+        }
+        if (gone()) return
+        // The answer (or the failure) is that of the server chosen when the read started: not used when another is chosen now.
+        if (useCreate.getState().gpu !== chosen) {
+          if (++changes >= MAX_SERVER_CHANGES) {
+            show({
+              id: a.id,
+              tone: 'warn',
+              text: `The server chosen on this page kept changing, so ${shown} was not added.`,
+              hint: 'Press Try again when the server is chosen.',
+              action: 'retry'
+            })
+            return
+          }
+          continue
+        }
+        if (read === null) {
+          show({ id: a.id, tone: 'warn', text: `Could not read the LoRAs of the server, so ${shown} was not added: ${errorMessage(failure)}`, action: 'retry' })
+          return
+        }
+        list = read
       }
       const info = findLoraByName(list, name)
       if (!info) {
@@ -192,15 +233,15 @@ export const useSendTo = create<SendToState>()((set, get) => {
     },
     retry: async (id) => {
       const a = known.get(id)
-      if (a) await place(a)
+      if (a && !dismissed.has(id)) await place(a)
     },
     openInCreate: async (id) => {
       const a = known.get(id)
-      if (a) await handle(a, true)
+      if (a && !dismissed.has(id)) await handle(a, true)
     },
     dismiss: async (id) => {
+      dismissed.add(id) // (stays in `known`, so a look at what is still pending does not bring it back)
       set((s) => ({ notices: s.notices.filter((n) => n.id !== id) }))
-      known.delete(id)
       await finish(id)
     }
   }

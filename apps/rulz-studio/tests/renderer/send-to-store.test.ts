@@ -9,7 +9,7 @@ import { useCreate } from '@renderer/stores/create'
 import { useServers } from '@renderer/stores/servers'
 import { startEvents } from '@renderer/stores/events'
 import { resetSendToModule, setDialogProbe, useSendTo } from '@renderer/stores/sendTo'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { boot, teardown, type Harness } from './helpers'
 
 let h: Harness
@@ -328,5 +328,180 @@ describe('when it is taken', () => {
     await sendTo().start()
     await sendTo().pull()
     expect(create().loras.map((e) => e.file)).toEqual([NEW_KREA.file, other.file])
+  })
+})
+
+/** Gives the fake API a LoRA read the test answers by hand: one pending read per call, in order. */
+function heldReads() {
+  const calls: { serverId: string | undefined; resolve: (l: LoraInfo[]) => void; reject: (e: unknown) => void }[] = []
+  const api = h.fake.sendTo
+  h.fake.sendTo = {
+    ...api,
+    loras: (serverId?: string) =>
+      new Promise<LoraInfo[]>((resolve, reject) => {
+        calls.push({ serverId, resolve, reject })
+      })
+  }
+  return calls
+}
+
+describe('dismissed while the server is still answering', () => {
+  it('the list arrives after Dismiss: the LoRA is not added and no message comes back', async () => {
+    h.fake.fake.state.sendTo.pending = [arrival()]
+    const calls = heldReads()
+    const started = sendTo().start()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    await sendTo().dismiss(arrival().id)
+    calls[0].resolve([NEW_KREA])
+    await started
+    expect(create().loras).toEqual([])
+    expect(sendTo().notices).toEqual([])
+    expect(h.fake.fake.state.sendTo.done).toEqual([arrival().id]) // once: from Dismiss
+  })
+  it('the read fails after Dismiss: no message with a dead Try again comes back', async () => {
+    h.fake.fake.state.sendTo.pending = [arrival()]
+    const calls = heldReads()
+    const started = sendTo().start()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    await sendTo().dismiss(arrival().id)
+    calls[0].reject(new Error('The server did not answer.'))
+    await started
+    expect(sendTo().notices).toEqual([])
+    expect(create().loras).toEqual([])
+  })
+  it('Try again, then Dismiss, then the answer: nothing changes', async () => {
+    h.fake.fake.state.sendTo.pending = [arrival()]
+    await sendTo().start() // not listed: a message with Try again
+    expect(sendTo().notices[0].action).toBe('retry')
+    const calls = heldReads()
+    const again = sendTo().retry(arrival().id)
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    await sendTo().dismiss(arrival().id)
+    calls[0].resolve([NEW_KREA])
+    await again
+    expect(create().loras).toEqual([])
+    expect(sendTo().notices).toEqual([])
+    // and what the main process still lists (the done call was late) is not shown again
+    h.fake.fake.state.sendTo.pending = [arrival()]
+    await sendTo().pull()
+    expect(sendTo().notices).toEqual([])
+    expect(create().loras).toEqual([])
+  })
+})
+
+describe('the server chosen on the page changes while the list is read', () => {
+  it('the old server\'s answer is not used: the list is read again on the server chosen now', async () => {
+    h.fake.fake.state.sendTo.pending = [arrival()]
+    const second = h.fake.fake.state.servers[1].id
+    const calls = heldReads()
+    const started = sendTo().start()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].serverId).toBeUndefined() // both servers
+    create().setGpu(second)
+    calls[0].resolve([NEW_KREA]) // the old answer lists it, but that is not the server chosen now
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1].serverId).toBe(second)
+    expect(create().loras).toEqual([])
+    calls[1].resolve([]) // the server chosen now does not list it
+    await started
+    expect(create().loras).toEqual([])
+    expect(sendTo().notices[0]).toMatchObject({ tone: 'warn', text: `ComfyUI does not list ${NEW_KREA.file}.`, action: 'retry' })
+  })
+  it('the answer of the server chosen now is used', async () => {
+    h.fake.fake.state.sendTo.pending = [arrival()]
+    const second = h.fake.fake.state.servers[1].id
+    const calls = heldReads()
+    const started = sendTo().start()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    create().setGpu(second)
+    calls[0].resolve([])
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    calls[1].resolve([NEW_KREA])
+    await started
+    expect(create().loras.map((e) => e.file)).toEqual([NEW_KREA.file])
+    expect(sendTo().notices).toEqual([{ id: arrival().id, tone: 'ok', text: `Added ${NEW_KREA.file} to the LoRAs on this page.` }])
+    expect(h.fake.fake.state.sendTo.done).toEqual([arrival().id])
+  })
+  it('the failure of the old server is not shown either', async () => {
+    h.fake.fake.state.sendTo.pending = [arrival()]
+    const second = h.fake.fake.state.servers[1].id
+    const calls = heldReads()
+    const started = sendTo().start()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    create().setGpu(second)
+    calls[0].reject(new Error('The server did not answer.'))
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    calls[1].resolve([NEW_KREA])
+    await started
+    expect(sendTo().notices[0].tone).toBe('ok')
+  })
+  it('it keeps changing: after 3 changes the message with Try again comes', async () => {
+    h.fake.fake.state.sendTo.pending = [arrival()]
+    const [first, second] = h.fake.fake.state.servers.map((s) => s.id)
+    const calls = heldReads()
+    const started = sendTo().start()
+    const flip = [second, first, second]
+    for (let i = 0; i < 3; i++) {
+      await vi.waitFor(() => expect(calls).toHaveLength(i + 1))
+      create().setGpu(flip[i])
+      calls[i].resolve([NEW_KREA])
+    }
+    await started
+    expect(calls).toHaveLength(3)
+    expect(create().loras).toEqual([])
+    expect(sendTo().notices[0]).toMatchObject({ tone: 'warn', action: 'retry' })
+    expect(sendTo().notices[0].text).toContain('kept changing')
+    expect(h.fake.fake.state.sendTo.done).toEqual([]) // still held by the main process
+  })
+  it('a change of recipe needs nothing: the LoRA goes to the recipe on the page and the note follows it', async () => {
+    h.fake.fake.state.sendTo.pending = [arrival()]
+    const calls = heldReads()
+    const started = sendTo().start()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    create().selectRecipe('qwen21-base-t2i')
+    calls[0].resolve([NEW_KREA])
+    await started
+    expect(calls).toHaveLength(1)
+    expect(create().loras.map((e) => e.file)).toEqual([NEW_KREA.file])
+    expect(sendTo().notices[0].hint).toMatch(/recipe here is /)
+  })
+})
+
+describe('many messages', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `17657800000${String(i).padStart(2, '0')}-rulz-trainer-abcdef${String(i).padStart(2, '0')}`)
+  it('a message with a button is never dropped to make room (Open in Create)', async () => {
+    setDialogProbe(() => true)
+    h.fake.fake.state.sendTo.pending = ids(6).map((id, i) => arrival({ id, lora: `krea2/l${i}.safetensors` }))
+    await sendTo().start()
+    expect(sendTo().notices.map((n) => n.id)).toEqual(ids(6))
+    expect(sendTo().notices.every((n) => n.action === 'open')).toBe(true)
+    // another look at what the main process holds shows none of them twice
+    await sendTo().pull()
+    expect(sendTo().notices).toHaveLength(6)
+    expect(h.fake.fake.state.sendTo.pending).toHaveLength(6)
+  })
+  it('the oldest ones without a button go first; the new one stays', async () => {
+    setDialogProbe(() => true)
+    const [a, b, c, p1, p2] = ids(5)
+    h.fake.fake.state.sendTo.pending = [a, b, c].map((id, i) => arrival({ id, lora: `krea2/l${i}.safetensors` }))
+    await sendTo().start()
+    h.fake.fake.state.sendTo.pending.push(arrival({ id: p1, lora: undefined, problem: 'one' }))
+    await sendTo().pull()
+    expect(sendTo().notices.map((n) => n.id)).toEqual([a, b, c, p1])
+    h.fake.fake.state.sendTo.pending.push(arrival({ id: p2, lora: undefined, problem: 'two' }))
+    await sendTo().pull()
+    expect(sendTo().notices.map((n) => n.id)).toEqual([a, b, c, p2]) // p1 (no button) went, not a, b or c
+    // the dropped one was handed back already and does not come again
+    await sendTo().pull()
+    expect(sendTo().notices.map((n) => n.id)).toEqual([a, b, c, p2])
+  })
+  it('only messages with a button left: even a new message without one stays, and the list may be longer than 4', async () => {
+    setDialogProbe(() => true)
+    const all = ids(5)
+    h.fake.fake.state.sendTo.pending = all.slice(0, 4).map((id, i) => arrival({ id, lora: `krea2/l${i}.safetensors` }))
+    await sendTo().start()
+    h.fake.fake.state.sendTo.pending.push(arrival({ id: all[4], lora: undefined, problem: 'new' }))
+    await sendTo().pull()
+    expect(sendTo().notices.map((n) => n.id)).toEqual(all)
   })
 })

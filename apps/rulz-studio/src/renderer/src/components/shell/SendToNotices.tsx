@@ -38,7 +38,8 @@ function Notice({ notice }: { notice: SendNotice }) {
 
 /**
  * What came of a LoRA that another RulZ app handed over (Send to). Fixed above the pages and above an open window
- * (pointer-events-auto: an open window blocks the rest of the page), so a message is never hidden by one.
+ * (pointer-events-auto: an open window blocks the rest of the page), so a message is never hidden by one. Messages with a
+ * button are never dropped, so the list can grow taller than the window: it scrolls then.
  */
 export function SendToNotices() {
   const notices = useSendTo((s) => s.notices)
@@ -48,7 +49,7 @@ export function SendToNotices() {
       data-send-notice
       role="status"
       aria-live="polite"
-      className="pointer-events-auto fixed top-14 left-1/2 z-[60] flex w-[min(640px,calc(100vw-32px))] -translate-x-1/2 flex-col gap-2"
+      className="pointer-events-auto fixed top-14 left-1/2 z-[60] flex max-h-[calc(100vh-72px)] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 flex-col gap-2 overflow-y-auto"
     >
       {notices.map((n) => (
         <Notice key={n.id} notice={n} />
