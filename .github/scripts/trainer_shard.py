@@ -1,7 +1,7 @@
 """Print the test files of one app that belong to one CI shard.
 
-The Apps workflow runs the pytest suites of RulZ AI Trainer, RulZ Music Trainer and RulZ LLM Trainer in several
-parallel jobs each. Every tests/**/test_*.py file is listed, sorted by path, and file i goes to shard (i mod COUNT) + 1.
+The Apps workflow runs the pytest suites of RulZ AI Trainer, RulZ Music Trainer, RulZ LLM Trainer and RulZ Simple
+Video Clip Extractor in several parallel jobs each. Every tests/**/test_*.py file is listed, sorted by path, and file i goes to shard (i mod COUNT) + 1.
 Round-robin spreads the alphabetical clusters of slow files (the Trainer's test_app_*, test_race_*, test_vast_*,
 test_wizard_*) over all shards. Every file lands in exactly one shard.
 
@@ -25,7 +25,7 @@ TRAINER_DIR = Path(__file__).resolve().parents[2] / "apps" / "RulzTrainer"
 def list_test_files(app_dir: Path = TRAINER_DIR) -> list[str]:
     """Every test file under tests/ (subfolders included), as sorted posix paths relative to app_dir.
 
-    The same names pytest collects by default (python_files = test_*.py *_test.py; none of the three apps changes
+    The same names pytest collects by default (python_files = test_*.py *_test.py; none of these apps changes
     that), so no file that `pytest tests` would run is left out of every shard."""
     tests = app_dir / "tests"
     found = set(tests.rglob("test_*.py")) | set(tests.rglob("*_test.py"))

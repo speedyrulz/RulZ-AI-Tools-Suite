@@ -414,6 +414,11 @@ def test_in_fixed_length_the_clip_box_moves_to_the_cuts(window, video):
     assert w.sel_start == pytest.approx(cuts[0], abs=0.5 / FPS)
 
 
+def flat(pairs):
+    """(start, end) pairs as one list: pytest.approx takes no nested ones."""
+    return [x for pair in pairs for x in pair]
+
+
 @needs_ffmpeg
 def test_add_scenes_to_list_adds_every_scene_once(window, video):
     w = window
@@ -422,7 +427,7 @@ def test_add_scenes_to_list_adds_every_scene_once(window, video):
     w.add_scenes_to_list()
     bounds = [w.info.start_time] + w.scene_cuts + [w.info.end_time]
     got = [(e.start, e.end) for e in w.clips.entries]
-    assert got == pytest.approx(list(zip(bounds, bounds[1:])), abs=0.5 / FPS)
+    assert flat(got) == pytest.approx(flat(zip(bounds, bounds[1:])), abs=0.5 / FPS)
     w.add_scenes_to_list()    # again: nothing twice
     assert len(w.clips) == len(bounds) - 1
     # only the scenes between In and Out, cut to them
@@ -431,7 +436,7 @@ def test_add_scenes_to_list_adds_every_scene_once(window, video):
     w.mark_in, w.mark_out = cuts[0] + 5 / FPS, cuts[2] + 5 / FPS
     w.add_scenes_to_list()
     got = [(e.start, e.end) for e in w.clips.entries]
-    assert got == pytest.approx([(w.mark_in, cuts[1]), (cuts[1], cuts[2]), (cuts[2], w.mark_out)], abs=1e-6)
+    assert flat(got) == pytest.approx([w.mark_in, cuts[1], cuts[1], cuts[2], cuts[2], w.mark_out], abs=1e-6)
 
 
 @needs_ffmpeg
@@ -446,7 +451,7 @@ def test_in_fixed_length_each_long_enough_scene_gets_one_clip_at_its_start(windo
     long_enough = [a for a, b in zip(bounds, bounds[1:]) if b - a >= 40 / FPS - 1e-6]
     assert len(long_enough) == len(bounds) - 2
     got = [(e.start, e.end) for e in w.clips.entries]
-    assert got == pytest.approx([(a, a + 40 / FPS) for a in long_enough], abs=1e-6)
+    assert flat(got) == pytest.approx(flat((a, a + 40 / FPS) for a in long_enough), abs=1e-6)
     assert "left out" in w.status.currentMessage()
 
 
