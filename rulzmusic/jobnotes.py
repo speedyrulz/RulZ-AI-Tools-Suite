@@ -144,7 +144,8 @@ class FleetNotes:
                     if rec.get("race") or str(rec.get("group") or "") in races:
                         continue  # a run of a race: the race's note tells it
                     seconds = rec.get("elapsed") if isinstance(rec.get("elapsed"), (int, float)) else None
-                    key = make_key("vast", event.get("instance"), event["run"])
+                    # a lost run can still end (its instance came back): news of its own, so the kind is in the key
+                    key = make_key("vast", event.get("instance"), event["run"], kind)
                     written += post_note(RUN_RESULTS[kind], str(event.get("job") or ""), key, where="vast", at=at,
                                          seconds=seconds)
             except Exception:  # noqa: BLE001
