@@ -1,18 +1,22 @@
 import { ArrowLeft } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
 import type { Theme } from '@shared/types'
 import type { PhoneModel } from '@shared/phone'
 import { ModelPicker } from '../components/ModelPicker'
-import { Button, Field, IconButton, Input, Switch, TopBar } from '../components/ui'
-import { cn, formatNumber, relativeTime } from '../lib/format'
+import { Button, Field, IconButton, Input, Sheet, Switch, TopBar } from '../components/ui'
+import { ForgetComputerSheet } from '../components/WaitingTexts'
+import { cn, errorMessage, formatNumber, relativeTime } from '../lib/format'
 import { isNative } from '../lib/native'
 import { GOAL_CHOICES } from '../lib/goals'
 import { LINE_SPACINGS, TEXT_SIZES } from '../lib/readingPrefs'
 import { link } from '../lib/remote'
+import { copySizeLine, needsComputerLine } from '../lib/waiting'
 import { useAlerts } from '../stores/alerts'
 import { useApp } from '../stores/app'
 import { useGoals } from '../stores/goals'
 import { useLink } from '../stores/link'
+import { useOffline } from '../stores/offline'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 
@@ -40,10 +44,14 @@ function ProjectModel() {
   // The project object is new on every event from the computer; only opening another project needs the list again.
   const folder = useProject((s) => s.state?.folder)
   const setModel = useProject((s) => s.setModel)
+  // The models are the computer's: without it (or while its project is open from the copy) the list can't be read.
+  const connected = useLink((s) => s.state.kind === 'connected')
+  const fromCopy = useProject((s) => s.fromCopy)
+  const reachable = connected && !fromCopy
   const [models, setModels] = useState<PhoneModel[] | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
-    if (!folder) return
+    if (!folder || !reachable) return
     let live = true
     setError('')
     link.invoke('writing:models').then(
@@ -53,9 +61,10 @@ function ProjectModel() {
     return () => {
       live = false
     }
-  }, [folder])
+  }, [folder, reachable])
 
   if (!project) return <p className="text-[14px] text-muted">Open a project to choose the model it writes with.</p>
+  if (!reachable) return <p className="text-[14px] text-muted">{needsComputerLine('model')}</p>
   if (error) return <p className="text-[14px] text-danger">{error}</p>
   if (!models) return <p className="text-[14px] text-faint">Loading…</p>
   const sorted = [...models].sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.name.localeCompare(b.name))
@@ -143,6 +152,62 @@ function WritingGoal() {
   )
 }
 
+/** Whether projects opened on this phone are kept on it, how much room that takes, and deleting the copies. */
+function OfflineCopies() {
+  const enabled = useOffline((s) => s.enabled)
+  const bytes = useOffline((s) => s.bytes)
+  const setEnabled = useOffline((s) => s.setEnabled)
+  const [asking, setAsking] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  useEffect(() => void useOffline.getState().measure().catch(() => undefined), [])
+
+  const deleteCopies = async (): Promise<void> => {
+    setDeleting(true)
+    try {
+      await useOffline.getState().deleteCopies()
+      setAsking(false)
+      toast.success('The copies were deleted.')
+    } catch (e) {
+      toast.error(errorMessage(e))
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <Section title="Offline">
+      <Field label="Keep copies on this phone" hint="Projects you open are kept on this phone, so you can read and write without your computer." inline>
+        <Switch checked={enabled} onCheckedChange={(on) => void setEnabled(on)} label="Keep copies on this phone" />
+      </Field>
+      <p className="text-[13px] text-muted">{copySizeLine(bytes)}</p>
+      <Button size="sm" onClick={() => setAsking(true)}>
+        Delete the copies
+      </Button>
+      <Sheet
+        open={asking}
+        onOpenChange={(o) => !deleting && setAsking(o)}
+        title="Delete the copies?"
+        footer={
+          <>
+            <Button disabled={deleting} onClick={() => setAsking(false)}>
+              Cancel
+            </Button>
+            <Button variant="danger" disabled={deleting} onClick={() => void deleteCopies()}>
+              Delete the copies
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 px-4 pb-4">
+          <p className="text-[15px] text-muted">This deletes the copies of your projects that this phone keeps, for every computer. The projects on your computer are not touched.</p>
+          <p className="text-[15px] text-muted">Text you wrote that your computer has not received yet stays on this phone, and is sent when the computer answers.</p>
+          <p className="text-[15px] text-muted">A project opens without your computer again after you have opened it once while the computer answers.</p>
+        </div>
+      </Sheet>
+    </Section>
+  )
+}
+
 export function Settings() {
   const theme = useApp((s) => s.theme)
   const setTheme = useApp((s) => s.setTheme)
@@ -157,7 +222,7 @@ export function Settings() {
   const device = useLink((s) => s.device)
   const setDevice = useLink((s) => s.setDevice)
   const select = useLink((s) => s.select)
-  const remove = useLink((s) => s.remove)
+  const [forgetting, setForgetting] = useState(false)
 
   return (
     <div className="flex h-full flex-col">
@@ -176,6 +241,8 @@ export function Settings() {
           <Notifications />
 
           <WritingGoal />
+
+          <OfflineCopies />
 
           <Section title="This phone">
             <Field label="Look">
@@ -212,7 +279,7 @@ export function Settings() {
               <div className="flex flex-wrap gap-2">
                 <Button onClick={() => select(null)}>Switch computer</Button>
                 {computer && (
-                  <Button variant="ghost" className="text-danger" onClick={() => void remove(computer.id)}>
+                  <Button variant="ghost" className="text-danger" onClick={() => setForgetting(true)}>
                     Forget this computer
                   </Button>
                 )}
@@ -220,6 +287,7 @@ export function Settings() {
             </Field>
             <p className="text-[12px] text-faint">RulZ Writer for Android {__APP_VERSION__}</p>
           </Section>
+          <ForgetComputerSheet computer={forgetting ? (computer ?? null) : null} onClose={() => setForgetting(false)} />
         </div>
       </div>
     </div>

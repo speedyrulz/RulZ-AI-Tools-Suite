@@ -6,12 +6,14 @@ import { appendVoiceNote } from '../src/shared/novelVoice'
 import {
   addChapterOps,
   addSceneOps,
+  flatScenes,
   moveChapterOps,
   moveSceneOps,
   neighbourScene,
   proposalOps,
   resolveEntryRef,
   resolveSceneRefs,
+  stillOpenAfterRefusal,
   scenePath,
   stickyOps
 } from '../src/lib/outlineOps'
@@ -73,6 +75,22 @@ describe('outline operations', () => {
     expect(stickyOps(outline, 's1', ['mara'])).toEqual([{ op: 'setScene', sceneId: 's1', field: 'sticky', value: ['mara'] }])
     const withSticky: NovelOutline = { ...outline, chapters: [{ ...outline.chapters[0], scenes: [scene('s1', 'Ferry', { sticky: ['mara'] }), scene('s2', 'L')] }, outline.chapters[1]] }
     expect(stickyOps(withSticky, 's1', ['mara'])).toBeNull()
+  })
+
+  it('goes back to the scene whose text is still open when opening another one was refused', () => {
+    const asked = { folder: 'F', id: 's2' }
+    const files = flatScenes(outline).map((s) => ({ id: s.scene.id, path: scenePath(s.scene) }))
+    const file = (id: string, folder = 'F'): { folder: string; path: string } => ({ folder, path: `manuscript/${id}.md` })
+    expect(stillOpenAfterRefusal(files, asked, 's2', file('s1'))).toBe('s1')
+    expect(stillOpenAfterRefusal(files, asked, 's2', file('s3'))).toBe('s3')
+    // Another scene was chosen meanwhile: that choice gets its own answer.
+    expect(stillOpenAfterRefusal(files, asked, 's3', file('s1'))).toBeNull()
+    expect(stillOpenAfterRefusal(files, asked, null, file('s1'))).toBeNull()
+    // Nothing is open (it could not be read), the scene itself is, or it is no scene of this project any more.
+    expect(stillOpenAfterRefusal(files, asked, 's2', null)).toBeNull()
+    expect(stillOpenAfterRefusal(files, asked, 's2', file('s2'))).toBeNull()
+    expect(stillOpenAfterRefusal(files, asked, 's2', file('s1', 'G'))).toBeNull()
+    expect(stillOpenAfterRefusal(files, asked, 's2', file('gone'))).toBeNull()
   })
 
   it('names the scene file the way the computer does', () => {

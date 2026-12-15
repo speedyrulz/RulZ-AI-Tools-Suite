@@ -4,6 +4,8 @@ import { errorMessage } from '../lib/format'
 import { historyRows, sameText, type HistoryRow } from '../lib/history'
 import { link } from '../lib/remote'
 import { trimContext, wordDiff } from '../lib/wordDiff'
+import { useProject } from '../stores/project'
+import { NeedsComputer } from './NeedsComputer'
 import { Button, Sheet, Spinner } from './ui'
 
 export interface HistorySheetProps {
@@ -31,6 +33,8 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
   const [compare, setCompare] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [restoring, setRestoring] = useState(false)
+  // The project comes from the phone's copy: the computer keeps the versions, and has not opened this project yet.
+  const fromCopy = useProject((s) => s.fromCopy)
   // Each load and each read takes a number; an answer with an old number is ignored.
   const listSeq = useRef(0)
   const readSeq = useRef(0)
@@ -67,12 +71,13 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
       setConfirm(false)
       return
     }
+    if (fromCopy) return
     load()
     return () => {
       listSeq.current++
       readSeq.current++
     }
-  }, [open, load])
+  }, [open, load, fromCopy])
 
   const pick = (row: HistoryRow): void => {
     const seq = ++readSeq.current
@@ -120,7 +125,9 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
     <>
       <Sheet open={open} onOpenChange={onOpenChange} full title={picked ? picked.label : 'History'} description={picked ? `${title} · ${picked.size}` : `Earlier versions of ${title}`}>
         <div className="mx-auto max-w-lg space-y-3 px-4 pb-6">
-          {picked ? (
+          {fromCopy ? (
+            <NeedsComputer feature="history" className="h-auto" />
+          ) : picked ? (
             <>
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="ghost" onClick={() => { readSeq.current++; restoreGen.current++; setRestoring(false); setPicked(null); setText(null); setReading(false); setCompare(false) }}>

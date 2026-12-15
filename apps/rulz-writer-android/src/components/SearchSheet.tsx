@@ -3,7 +3,9 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { cn, formatNumber } from '../lib/format'
 import type { Snippet } from '../lib/search'
+import { useProject } from '../stores/project'
 import { canUndoOutcomes, isInterrupted, undoOffer, useSearch, type Outcome, type OutcomeStatus, type PreviewScene, type SceneHits, type SceneRef } from '../stores/search'
+import { NeedsComputer } from './NeedsComputer'
 import { Badge, Button, Field, Input, Sheet, Spinner } from './ui'
 
 /** How many hits or changes of a scene show before "Show all". */
@@ -158,9 +160,11 @@ function OutcomeList({ list }: { list: Outcome[] }) {
 export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const s = useSearch()
   const [replacing, setReplacing] = useState(false)
+  // The project comes from the phone's copy: every scene is read through the computer, which has not opened it yet.
+  const fromCopy = useProject((s) => s.fromCopy)
   useEffect(() => {
-    if (open) void useSearch.getState().loadRecord()
-  }, [open])
+    if (open && !fromCopy) void useSearch.getState().loadRecord()
+  }, [open, fromCopy])
 
   const running = s.run !== null
   const interrupted = isInterrupted(s)
@@ -362,6 +366,12 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
         )}
       </div>
     )
+  }
+
+  if (fromCopy && !running) {
+    title = 'Search the project'
+    body = <NeedsComputer feature="search" />
+    footer = null
   }
 
   return (

@@ -208,6 +208,13 @@ function blockers(list: QueuedNote[], held: (n: QueuedNote) => boolean): Map<str
 }
 
 /** The queue as it was saved, kept only where it has the right shape. Notes saved by 0.17.0 get their block now. */
+/** sanitizeQueue(), and whether it is all there was: something that is no note was left out otherwise. */
+export function storedQueue(raw: unknown): { value: CaptureQueue; sound: boolean } {
+  const value = sanitizeQueue(raw)
+  const lists = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.entries(raw) : null
+  return { value, sound: !!lists && lists.every(([id, list]) => Array.isArray(list) && list.length === (value[id]?.length ?? 0)) }
+}
+
 export function sanitizeQueue(raw: unknown): CaptureQueue {
   const out: CaptureQueue = {}
   if (!raw || typeof raw !== 'object') return out

@@ -96,16 +96,17 @@ describe('finding 2: a conflict on a buffer that reads clean', () => {
     await flush()
     const first = take('novel:saveFile')
     store.getState().undo()
-    // The computer wrote B, but the answer was lost.
+    // The answer to B was lost; another writer's X is on the computer by now. (B itself there would be the owner's own
+    // save, which is no conflict: see tests/offline-editor.test.ts.)
     first.reject(new Error('Lost the connection.'))
     await s1
     const s2 = store.getState().saveNow()
     await flush()
     const retry = take('novel:saveFile')
     expect(sent(retry)).toMatchObject({ text: 'A', baseHash: 'h1' })
-    retry.resolve({ ok: false, reason: 'conflict', diskHash: 'h2', diskText: 'B' })
+    retry.resolve({ ok: false, reason: 'conflict', diskHash: 'h2', diskText: 'X' })
     await s2
-    expect(store.getState().buffer).toMatchObject({ text: 'A', savedText: 'A', unconfirmed: false, conflict: { diskText: 'B' } })
+    expect(store.getState().buffer).toMatchObject({ text: 'A', savedText: 'A', unconfirmed: false, conflict: { diskText: 'X' } })
     return store
   }
 
@@ -114,7 +115,7 @@ describe('finding 2: a conflict on a buffer that reads clean', () => {
     void store.getState().resync()
     await flush()
     expect(pending('novel:readFile')).toHaveLength(0)
-    expect(store.getState().buffer).toMatchObject({ text: 'A', conflict: { diskText: 'B' } })
+    expect(store.getState().buffer).toMatchObject({ text: 'A', conflict: { diskText: 'X' } })
     expect(draftOf()).toMatchObject({ text: 'A' })
     store.getState().drop()
   })
@@ -124,7 +125,7 @@ describe('finding 2: a conflict on a buffer that reads clean', () => {
     store.getState().onChange({ kind: 'text', folder: FOLDER, path: PATH, hash: 'h3' })
     await flush()
     expect(pending('novel:readFile')).toHaveLength(0)
-    expect(store.getState().buffer).toMatchObject({ text: 'A', conflict: { diskText: 'B' } })
+    expect(store.getState().buffer).toMatchObject({ text: 'A', conflict: { diskText: 'X' } })
     expect(draftOf()).toMatchObject({ text: 'A' })
     store.getState().drop()
   })
@@ -255,7 +256,8 @@ describe('found by the random sequences (seed 14212): reopening while a save of 
     const st = store.getState()
     const kept = st.offer?.draft.text === 'AB' || (st.buffer?.conflict && st.buffer.text === 'AB') || draftOf()?.text === 'AB'
     expect(kept).toBe(true)
-    expect(st.offer).toMatchObject({ draft: { text: 'AB' }, fileChanged: true })
+    // What changed the file is the phone's own save of A: not somebody else's change.
+    expect(st.offer).toMatchObject({ draft: { text: 'AB' }, fileChanged: false })
   })
 })
 

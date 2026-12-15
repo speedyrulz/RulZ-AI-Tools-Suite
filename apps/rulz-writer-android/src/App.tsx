@@ -17,13 +17,15 @@ import { leaveProject, Workspace } from './pages/Workspace'
 import { useAlerts } from './stores/alerts'
 import { openCapture, useCapture } from './stores/capture'
 import { isDarkTheme, useApp } from './stores/app'
-import { listenForFileChanges, resyncEditors, useEntry, useScene } from './stores/editor'
+import { afterConnect, initDraftSync } from './stores/draftSync'
+import { keepDraftsNow, listenForFileChanges, useEntry, useScene } from './stores/editor'
 import { listenForGuidedChanges, useGuided } from './stores/guided'
 import { useGoals } from './stores/goals'
 import { useChapterCheck } from './stores/chapterCheck'
 import { useInterview } from './stores/interview'
 import { anyJobRunning, useJobs } from './stores/jobs'
 import { useLink } from './stores/link'
+import { useOffline } from './stores/offline'
 import { listenForProjectChanges, useProject } from './stores/project'
 import { useUi } from './stores/ui'
 
@@ -41,35 +43,40 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useCapture.getState().init()
   void useGoals.getState().init()
   void useChapterCheck.getState().init()
+  void useOffline.getState().init()
+  initDraftSync()
   listenForProjectChanges()
   listenForFileChanges()
   listenForAdventureChanges()
   listenForGuidedChanges()
 
   // After every (re)connection: the computer let go of the project with the old connection, so open it again,
-  // then send what was typed while away and pick up what happened on the computer.
+  // then send what was typed while away (also in other projects) and pick up what happened on the computer.
   link.onState((s) => {
     if (s.kind !== 'connected') return
-    useApp.setState({ connectedOnce: true })
-    void (async () => {
+    useApp.setState({ connectedOnce: true, offline: false })
+    void useAdventure.getState().load()
+    void useAdventure.getState().refresh()
+    void afterConnect(async () => {
       const project = useProject.getState().state
-      void useAdventure.getState().load()
-      void useAdventure.getState().refresh()
-      if (project) {
-        await useProject.getState().reopen()
-        if (useUi.getState().tab === 'guided') void useGuided.getState().refresh()
-        await useJobs.getState().refresh(project.folder)
-        resyncEditors()
-      }
-    })()
+      if (!project) return
+      if (useUi.getState().tab === 'guided') void useGuided.getState().refresh()
+      await useJobs.getState().refresh(project.folder)
+    })
   })
   let active = true
   const updateBackoff = (): void => {
     link.backgroundIdle = !active && !anyJobRunning(useJobs.getState().jobs)
   }
   useJobs.subscribe(updateBackoff)
-  if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => { active = isActive; updateBackoff() })
-  else document.addEventListener('visibilitychange', () => { active = document.visibilityState === 'visible'; updateBackoff() })
+  const setActive = (now: boolean): void => {
+    active = now
+    updateBackoff()
+    // The phone may close the app in the background: what was typed is written before that.
+    if (!now) void keepDraftsNow()
+  }
+  if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
+  else document.addEventListener('visibilitychange', () => setActive(document.visibilityState === 'visible'))
   onResume(() => {
     active = true
     updateBackoff()
@@ -122,7 +129,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
 export function App() {
   const loaded = useLink((s) => s.loaded)
   const currentId = useLink((s) => s.currentId)
-  const ready = useApp((s) => s.connectedOnce)
+  // "Work offline": the same pages without the computer, from the copies on this phone.
+  const ready = useApp((s) => s.connectedOnce || s.offline)
   const theme = useApp((s) => s.theme)
   const view = useUi((s) => s.view)
   const project = useProject((s) => s.state)
@@ -133,10 +141,10 @@ export function App() {
 
   // A different computer starts from a clean slate.
   useEffect(() => {
-    useApp.setState({ connectedOnce: false })
+    useApp.setState({ connectedOnce: false, offline: false })
     useScene.getState().drop()
     useEntry.getState().drop()
-    useProject.setState({ state: null, projects: [], trash: [] })
+    useProject.getState().reset()
     useJobs.getState().clear()
     useAdventure.getState().close()
     useGuided.getState().reset()

@@ -68,7 +68,8 @@ export const useLink = create<LinkStore>((set, get) => {
       const saved: Computer = { ...computer, id: existing?.id ?? crypto.randomUUID() }
       set((s) => ({ computers: [...s.computers.filter((c) => c.id !== saved.id), saved], currentId: saved.id }))
       await persist()
-      connectTo(saved, get().device)
+      // Another computer was chosen (or this one forgotten) while the list was written: that choice stands.
+      if (get().currentId === saved.id) connectTo(saved, get().device)
     },
 
     remove: async (id) => {

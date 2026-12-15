@@ -257,10 +257,17 @@ class Sim {
     for (const m of now) set.add(m)
   }
 
+  /** Every text the owner typed, in order, with its computer and path. */
+  readonly typed: string[] = []
   /** A write the computer accepted that changes the file: checked against what the request was allowed to do. */
   checkWrite(r: Req, req: NovelSaveRequest, before: string, after: string): void {
     const tag = r.tag
-    const isRun = !!req.refuseIfJournal || !!req.snapshot
+    // A run asks for a snapshot in every write (through the open editor without the journal check). Typing asks for one
+    // only when the computer turned out to hold an earlier text of the owner's whose answer was lost: the owner typed
+    // both texts then, the new one later.
+    const typed = (text: string): number => this.typed.lastIndexOf(`${r.pc}\n${req.path}\n${text}`)
+    const ownAgain = !req.refuseIfJournal && !!req.snapshot && typed(before) >= 0 && typed(after) > typed(before)
+    const isRun = !ownAgain && (!!req.refuseIfJournal || !!req.snapshot)
     this.checkMarkers(r.pc, req.path, before, after, tag ? `${tag.kind} run ${tag.runId}` : 'typing')
     if (!isRun) return
     if (!tag) return this.problem(`a write with a snapshot or a journal check outside any run: ${req.path}`)
@@ -628,7 +635,9 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
         if (!b) break
         const n = ++sim.marker
         sim.note(`type Q${n} in ${b.path}`)
-        scene.getState().edit(`${b.text.replace(/\n$/, '')} Q${n}${sim.chance(0.3) ? ' the cat' : ''}\n`)
+        const text = `${b.text.replace(/\n$/, '')} Q${n}${sim.chance(0.3) ? ' the cat' : ''}\n`
+        scene.getState().edit(text)
+        if (scene.getState().buffer?.text === text) sim.typed.push(`${sim.linked}\n${b.path}\n${computerText(text)}`)
         break
       }
       case 'navigate': {

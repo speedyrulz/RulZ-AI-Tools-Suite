@@ -126,7 +126,9 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
   }
   const pause = (run: ChapterRun, reason: string): void => commit({ ...run, status: 'paused', reason })
 
-  const ready = (run: ChapterRun): boolean => link.connected && linkedComputerId() === run.computerId && useProject.getState().state?.folder === run.folder
+  // (A project open from the phone's copy only is not open on the computer, which would refuse every scene.)
+  const ready = (run: ChapterRun): boolean =>
+    link.connected && linkedComputerId() === run.computerId && useProject.getState().state?.folder === run.folder && !useProject.getState().fromCopy
 
   const finish = (run: ChapterRun): void => {
     const done: ChapterRun = { ...run, status: 'finished', jobId: null, jobHash: null, ownsJob: false, reason: '' }
@@ -370,7 +372,7 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
       pause(run, 'This check started on another computer. Connect to that one to continue, or stop it.')
       return
     }
-    if (useProject.getState().state?.folder !== run.folder) return
+    if (useProject.getState().state?.folder !== run.folder || useProject.getState().fromCopy) return
     void drive()
   }
 
@@ -402,7 +404,7 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
           toast.success(`${p.title}. ${p.body}`)
         })
         useProject.subscribe((s, prev) => {
-          if (s.state?.folder !== prev.state?.folder || (!prev.state && s.state)) maybeResume()
+          if (s.state?.folder !== prev.state?.folder || (!prev.state && s.state) || (prev.fromCopy && !s.fromCopy)) maybeResume()
         })
       }
       maybeResume()
@@ -415,7 +417,7 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
         return false
       }
       const computerId = linkedComputerId()
-      if (!project || !link.connected || !computerId) {
+      if (!project || !link.connected || !computerId || useProject.getState().fromCopy) {
         toast.error('Connect to your computer first.')
         return false
       }
@@ -435,6 +437,7 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
       if (!link.connected) return void toast.error('Not connected to the computer.')
       if (linkedComputerId() !== run.computerId) return void toast.error('This check started on another computer. Connect to that one to continue.')
       if (useProject.getState().state?.folder !== run.folder) return void toast.error('Open the project this check belongs to first.')
+      if (useProject.getState().fromCopy) return void toast.error('The project is not open on your computer yet.')
       commit({ ...run, status: 'running', reason: '' })
       if (aliveGen !== null && aliveGen === generation) wakeAll()
       else void drive()

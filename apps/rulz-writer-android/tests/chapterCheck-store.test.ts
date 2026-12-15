@@ -93,7 +93,7 @@ vi.mock('../src/stores/link', () => ({ linkedComputerId: () => h.computer }))
 vi.mock('../src/stores/editor', () => ({
   useScene: { getState: () => ({ buffer: h.buffer, saveNow: async () => undefined }) },
   hasDraftFor: async (_folder: string, path: string) => h.drafts.has(path),
-  discardDraftFor: async () => undefined
+  setProjectHooks: () => undefined
 }))
 
 const mod = await import('../src/stores/chapterCheck')

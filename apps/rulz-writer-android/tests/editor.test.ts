@@ -275,17 +275,16 @@ describe('accepting an AI result (applyText)', () => {
 })
 
 describe('a file that was deleted', () => {
-  it('lets go without saving, and forgets its draft', async () => {
-    const { discardDraftFor } = await import('../src/stores/editor')
+  it('lets go without saving, and keeps the text the computer never got, marked', async () => {
+    const { allDrafts, keepDraftOfDeleted } = await import('../src/stores/editor')
+    const { currentComputer } = await import('../src/stores/link')
     const store = await opened('Disk text.', 'h1')
     store.getState().edit('Typed.')
     await flush()
     store.getState().drop()
-    await discardDraftFor(FOLDER, PATH)
+    await keepDraftOfDeleted(currentComputer()?.id ?? '', FOLDER, PATH)
     expect(store.getState().buffer).toBeNull()
     expect(calls.filter((c) => c.channel === 'novel:saveFile')).toHaveLength(0)
-    // Opening the file again offers no draft.
-    const again = await opened('Disk text.', 'h1')
-    expect(again.getState().offer).toBeNull()
+    expect(allDrafts().map(([, d]) => d)).toMatchObject([{ text: 'Typed.', needs: { why: 'gone' } }])
   })
 })
