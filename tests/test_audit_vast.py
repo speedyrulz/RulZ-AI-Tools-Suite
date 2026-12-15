@@ -223,9 +223,9 @@ def test_b2_stale_staging_folders_of_a_crashed_pull_are_removed(tmp_path):
     dead = 2 ** 22 + 12345
     while _storage.pid_alive(dead):
         dead += 1
-    old_pid = dest / f".rulz_partial-{dead}-aaaa"
-    old_day = dest / f".rulz_partial-{os.getpid()}-bbbb"
-    fresh = dest / f".rulz_partial-{os.getpid()}-cccc"
+    old_pid = dest / f".rulz_partial-{dead}-aaaaaaaa"
+    old_day = dest / f".rulz_partial-{os.getpid()}-bbbbbbbb"
+    fresh = dest / f".rulz_partial-{os.getpid()}-cccccccc"
     for p in (old_pid, old_day, fresh):
         (p / "job").mkdir(parents=True)
         (p / "job" / "x").write_bytes(b"x")

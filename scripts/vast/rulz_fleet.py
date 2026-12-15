@@ -148,6 +148,21 @@ LOG = logging.getLogger("rulz_fleet")
 STATE_READ_TRIES = 10  # MT: reads of state.json before it counts as damaged (a replace by another process)
 
 
+def state_shape_ok(data: dict) -> bool:
+    """MT (from RT 4.113.1): whether the parts _read fills in have the types it expects (a hand edit or a damaged
+    write can leave {"queue": null}: that is a damaged file too, not something to crash on)."""
+    kinds = {"instances": dict, "ignored": list, "queue": dict, "watches": list, "settings": dict, "readers": dict}
+    if any(name in data and not isinstance(data[name], kind) for name, kind in kinds.items()):
+        return False
+    queue = data.get("queue") or {}
+    if any(name in queue and not isinstance(queue[name], list) for name in ("waiting", "active", "recent")):
+        return False
+    settings = data.get("settings") or {}
+    if "download" in settings and not isinstance(settings["download"], dict):
+        return False
+    return not ("seq" in data and (not isinstance(data["seq"], int) or isinstance(data["seq"], bool)))
+
+
 WINDOWS = os.name == "nt"
 
 
@@ -483,7 +498,7 @@ class Fleet:
         key = (st.st_mtime_ns, st.st_size)
         if self._pull_cache and self._pull_cache[0] == key:
             return self._pull_cache[1]
-        data = self._read_json(self.state_file, {})
+        data = self._settings_state()  # MT (from RT 4.113.1): the backup when state.json is damaged
         settings = data.get("settings") if isinstance(data, dict) else None
         found = {k: settings.get(k) for k in ("pulls_dir", "pulls_roots", "move", "output_root")}             if isinstance(settings, dict) else {}  # MT: output_root
         if time.time() - st.st_mtime > 2:
@@ -610,12 +625,21 @@ class Fleet:
     def _moving(self, fresh: bool = False) -> bool:
         """A live process owns a move journal. fresh: read the state file now (not the cached copy)."""
         if fresh:
-            data = self._read_json(self.state_file, {})
+            data = self._settings_state()
             settings = data.get("settings") if isinstance(data, dict) else None
             move = settings.get("move") if isinstance(settings, dict) else None
         else:
             move = self._pull_settings().get("move")
         return storage.journal_live(move, "downloads")
+
+    def _settings_state(self) -> dict:
+        """MT (from RT 4.113.1): the state file as it is, without the lock, for the download-folder settings:
+        state.json.bak (the last good write) when state.json is damaged, so a pull never goes to the default folder
+        instead of the chosen one."""
+        status, data = self._load_state_file(self.state_file)
+        if status == "bad":
+            status, data = self._load_state_file(self.bak_file)
+        return data if status == "ok" and isinstance(data, dict) else {}
 
     # ---------------------------------------------------------------- storage
 
@@ -635,9 +659,9 @@ class Fleet:
                 continue
             try:
                 data = json.loads(raw.decode("utf-8"))
-            except ValueError:  # includes UnicodeDecodeError
+            except (ValueError, RecursionError):  # ValueError includes UnicodeDecodeError; RecursionError: deep nesting
                 return "bad", None
-            return ("ok", data) if isinstance(data, dict) else ("bad", None)
+            return ("ok", data) if isinstance(data, dict) and state_shape_ok(data) else ("bad", None)
         return "bad", None
 
     def _read(self) -> dict:
@@ -688,10 +712,9 @@ class Fleet:
             data = self._read()
             if self.state_problem:  # MT: never write defaults over a state file that exists but could not be read
                 raise StateDamaged(self.state_problem)
-            from_bak = self.state_from_bak
+            if self.state_from_bak:  # MT (from RT 4.113.1): keep the damaged file (a copy) before anything acts on
+                self._keep_damaged_state()  # the restored state (a dispatch started in the edit, say)
             yield data
-            if from_bak:  # MT: keep the damaged file (a copy: state.json is never missing) before replacing it
-                self._keep_damaged_state()
             self._write_json(self.state_file, data)
             try:
                 self._write_json(self.bak_file, data)  # MT: the last good copy
@@ -699,7 +722,15 @@ class Fleet:
                 LOG.warning("could not write %s: %s", self.bak_file, e)
 
     def _keep_damaged_state(self) -> None:
-        """MT: copy the damaged state.json to state.json.corrupt-<timestamp> (never overwriting an earlier one)."""
+        """MT: copy the damaged state.json to state.json.corrupt-<timestamp> (never overwriting an earlier one), once
+        per damaged content: an edit that is refused repeats this without a new copy each time."""
+        try:
+            damaged = self.state_file.read_bytes()
+            for kept in self.state_file.parent.glob(f"{self.state_file.name}.corrupt-*"):
+                if kept.stat().st_size == len(damaged) and kept.read_bytes() == damaged:
+                    return
+        except OSError:
+            pass  # (then copy: an extra copy is better than none)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time()))
         target = self.state_file.with_name(f"{self.state_file.name}.corrupt-{stamp}")
         n = 1
@@ -2915,7 +2946,12 @@ class Fleet:
         if self.ticker is None:
             self.ticker = try_lock(self.home / "tick.lock")
             if self.ticker is not None:
-                self.recover()
+                try:
+                    self.recover()
+                except BaseException:  # MT (from RT 4.113.1): let go (a damaged state file, say), so the next hold
+                    self.ticker.close()  # recovers first
+                    self.ticker = None
+                    raise
         return self.ticker is not None
 
     def release(self) -> None:
@@ -2975,7 +3011,11 @@ class Fleet:
         True when it looked."""
         if not self.hold():
             return False
-        st = self.read()
+        with self.lock:
+            st = self._read()
+            problem = self.state_problem
+        if problem:  # MT (from RT 4.113.1): a damaged state file is "nothing known", never "nothing to look at"
+            raise StateDamaged(problem)
         if not self.active(st):
             return False
         if self.now() - st.get("ticked", 0) < (every or st["settings"]["poll_every"]):
