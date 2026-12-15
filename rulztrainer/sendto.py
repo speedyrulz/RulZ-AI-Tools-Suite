@@ -96,7 +96,8 @@ INSTEAD = {"pan2": "Use Copy to ComfyUI and load it in a ComfyUI build with PAN 
 
 
 def read_header(path) -> dict:
-    """A safetensors file's header (tensor names and "__metadata__"), without reading a tensor. No torch."""
+    """A safetensors file's header (tensor names and "__metadata__"), without reading a tensor. No torch. ValueError
+    when there is no header, or the file is shorter than the header's largest data offset says (a half-written copy)."""
     with open(path, "rb") as f:
         head = f.read(8)
         if len(head) != 8:
@@ -105,8 +106,16 @@ def read_header(path) -> dict:
         if not 0 < n <= HEADER_MAX:
             raise ValueError("no safetensors header")
         data = json.loads(f.read(n).decode("utf-8"))
+        size = os.fstat(f.fileno()).st_size
     if not isinstance(data, dict):
         raise ValueError("no safetensors header")
+    need = 0
+    for k, v in data.items():
+        offsets = v.get("data_offsets") if k != "__metadata__" and isinstance(v, dict) else None
+        if isinstance(offsets, list) and len(offsets) == 2 and all(isinstance(o, int) for o in offsets):
+            need = max(need, offsets[1])
+    if 8 + n + need > size:
+        raise ValueError("the file is shorter than its header says: a half-written copy?")
     return data
 
 
@@ -139,6 +148,8 @@ def studio_refusal(files, arch: str = "", read: Callable = read_header) -> str |
     keys = [k for k in header if k != "__metadata__"]
     if meta.get("rulztrainer_finetune") == "deltas" or any(k.endswith(".delta") for k in keys):
         return DELTA.format(name=path.name)
+    if not keys:  # (no tensors at all: nothing a loader could use, whatever its metadata says)
+        return NOT_LORA.format(name=path.name)
     if "rulztrainer_version" not in meta and not any(mark in k.lower() for k in keys for mark in ADAPTER_MARKS):
         return NOT_LORA.format(name=path.name)
     return None
@@ -328,14 +339,14 @@ class SendTo:
         return None
 
     def restore(self, entry: dict) -> None:
-        """A claimed entry back where it was (the add did not work). Not twice: an equal entry that came meanwhile stays."""
+        """A claimed entry back where it was (the add did not work). Not twice: an equal entry that came meanwhile stays.
+        It always survives: the inbox may hold more than MAX_ENTRIES until the next arrival drops its oldest."""
         at = int(entry.get("_at", 0))
         entry = {k: v for k, v in entry.items() if k != "_at"}
         with self._lock:
             if self._has(entry) or any(e["id"] == entry["id"] for e in self._entries):
                 return
             self._entries.insert(min(at, len(self._entries)), entry)
-            del self._entries[:-MAX_ENTRIES]
             self.version += 1
 
     def dismiss(self, entry_id) -> bool:
@@ -387,6 +398,10 @@ class SendTo:
     def added_text(rel: str) -> str:
         return added_text(rel)
 
+    @staticmethod
+    def in_list_text(rel: str) -> str:
+        return in_list_text(rel)
+
     def path_problem(self, run_file) -> str | None:
         """Why the run's file cannot be named in a request (the contract's path rule), or None."""
         mod = self.module()
@@ -412,3 +427,7 @@ def banner_text(entry: dict) -> str:
 def added_text(rel: str) -> str:
     return f"Added {rel} to the datasets ticked for the next run. {ADDED_NOTE}"
 
+
+def in_list_text(rel: str) -> str:
+    """The folder joined the dataset list, but a later step did not work: it is not ticked for the next run (yet)."""
+    return f"{rel} is in the dataset list, but it could not be ticked for the next run. Tick it on the Train page."

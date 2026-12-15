@@ -3633,9 +3633,13 @@ instance, so nothing of Send to is imported anywhere else.
   `add_dataset_folder` as `POST /train/datasets`, and the answer is `{"ok": true, "added": <the folder as the dataset list
   keeps it>, "message": "Added <added> to the datasets ticked for the next run. Your other datasets and settings are
   unchanged."}`. 400 `dataset` with the app's own refusal text (for example the datasets folder itself) or an error
-  of the add: the entry **comes back** unchanged, to be dismissed. 409 `gone` when another window answered first.
-  The route changes no draft value: the **page ticks** the folder itself (`tickDataset` on the draft's `datasets`, flushed,
-  then Train is shown), so the other ticked datasets and every other setting stay as they are.
+  of the add: the entry **comes back** unchanged, to be dismissed (also when the inbox is full: a restored entry stays,
+  and the inbox may then hold more than 10 until the next arrival drops its oldest). 409 `gone` when another window answered
+  first. The route changes no draft value: the **page ticks** the folder itself (`tickDataset` on the draft's `datasets`,
+  flushed, then Train is shown), so the other ticked datasets and every other setting stay as they are. When the folder is in
+  the server's list but the draft's change was not saved (the PATCH failed, or the setting is greyed out), the page says
+  "<folder> is in the dataset list, but it could not be ticked for the next run. Tick it on the Train page." and still shows
+  Train; it never says the folder could not be added once the server added it.
 - **`POST /api/v1/sendto/inbox/{id}/dismiss`** (token, local only): `{"ok": true, "already": bool}`; 200 also when it was gone.
 - **`POST /api/v1/runs/{id}/send-to-studio`** `{"name", "how"?: "replace"|"both"}` (token, local only): refuse first, then
   the same copy as `POST /runs/{id}/comfyui` (same settings, same 409 `exists` / `comfyui_folder`), then the request to
@@ -3645,12 +3649,18 @@ instance, so nothing of Send to is imported anywhere else.
   request's `paths` is the run's own file (an absolute local path), not the copy. 409 `refused` (nothing was copied) for
   more or fewer than one file or one file of an expert pair ("needs both files"), the families `comfycopy.family_note` names
   (fibo2, pan2) with what to do instead, a fine-tune delta file (suffix `_finetune`, metadata `rulztrainer_finetune` =
-  `deltas`, or `.delta` tensors; an *extracted* LoRA of a fine-tune is a LoRA and goes), a file with no LoRA layers or
-  that cannot be read, and a folder the contract cannot name. 409 `send_to` when the launcher is not set up, or when the
+  `deltas`, or `.delta` tensors; an *extracted* LoRA of a fine-tune is a LoRA and goes), a file with no tensors or no LoRA
+  layers, a file that cannot be read (also one shorter than its header's largest data offset says: a half-written copy; only
+  the header is read), and a folder the contract cannot name. The name in `lora` comes from the ComfyUI folder this copy
+  really used (not from settings read again afterwards); the public `/comfyui` answer has no field for it. 409 `send_to` when the launcher is not set up, or when the
   request failed **after** the copy ("<name> was copied to ComfyUI, but it was not sent to RulZ Studio. ..."). A page that is
   not on this PC gets 403 `local_only`; the route is in `LOCAL_ONLY_ROUTES`. Files of a vast.ai run must be downloaded first.
 - **Pages.** The shell shows each entry on every page of the app: "Folder sent from <app>: <path>" with the secondary
   "Use as dataset" and the ghost "Dismiss" (no primary button); an entry with a `problem` shows that text and Dismiss. The
-  inbox is read every 2 s while the page is in view. The Files list shows "Send to RulZ Studio" (secondary) beside Copy to
-  ComfyUI when `saved.send_studio` is true; on a file of an expert pair it is disabled with the reason. The classic page does
-  the same from `webui.py` (`build_sent_folders`, `JobFiles.send_to_studio`).
+  inbox is read every 2 s while the page is in view (an answer that lands after a newer read's answer is dropped; a server
+  that says `receiving: false` is asked again only when the page comes back into view). The Files list shows "Send to RulZ
+  Studio" (secondary) beside Copy to ComfyUI when `saved.send_studio` is true; on a file of an expert pair (a group of the
+  server's own with several files, not the page's merged "LoRA files" list) it is disabled with the reason. After Replace
+  or Keep both, a 409 `send_to` (the copy is there, only the request failed) closes the question and shows the error. The
+  classic page does the same from `webui.py` (`build_sent_folders`, `JobFiles.send_to_studio`; the file, the model family
+  and the ComfyUI folder the click named are the ones checked, copied and sent).

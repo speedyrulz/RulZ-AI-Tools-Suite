@@ -263,9 +263,16 @@ def _job_arch(folder: Path) -> str:
 def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
     """Copy to ComfyUI, as the classic Files box does (rulztrainer.comfycopy). name: a file's name or a pair's stem.
     how: None (a conflict answers 409 `exists`), "replace" or "both"."""
+    folder, files = _comfy_row(run, hooks, name, how, "Copy to ComfyUI")
+    return _copy_to_comfyui(folder, files, hooks, how)[0]
+
+
+def _copy_to_comfyui(folder: Path, files: list[Path], hooks: Hooks, how) -> tuple[dict, str]:
+    """The copy itself, for the row's `files`: (the answer of comfyui(), the ComfyUI LoRA folder this copy really used).
+    The folder is not a field of the public answer: Send to RulZ Studio names the copy by it, so the name cannot come
+    from settings that were read again after the copy."""
     from rulztrainer import comfycopy
 
-    folder, files = _comfy_row(run, hooks, name, how, "Copy to ComfyUI")
     settings = comfycopy.load_settings(_need(lambda: hooks.comfy_settings_path, "ComfyUI settings")() or "")
     target_folder = settings["comfy_loras"].strip()
     if not target_folder:
@@ -315,8 +322,8 @@ def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
     except OSError as e:
         raise ApiError(500, "copy", f"Could not copy: {e}") from e
     copied = [t for r, t in results if r != "same"]
-    return {"ok": True, "result": "copied" if copied else "same", "targets": [str(t) for _, t in results],
-            "copied": [str(t) for t in copied], "note": comfycopy.family_note(arch)}
+    return ({"ok": True, "result": "copied" if copied else "same", "targets": [str(t) for _, t in results],
+             "copied": [str(t) for t in copied], "note": comfycopy.family_note(arch)}, target_folder)
 
 
 def studio_service(hooks: Hooks):
@@ -334,8 +341,6 @@ def send_to_studio(run: Run, hooks: Hooks, name, how) -> dict:
     `exists` question and `how` answers), then a request that names the run's own file and the name ComfyUI lists the
     copy by. What ComfyUI cannot load as saved, an expert pair and a file that is not on this PC are refused before
     anything is copied. A failed send after a good copy says so: the file is in ComfyUI either way."""
-    from rulztrainer import comfycopy
-
     svc = studio_service(hooks)
     from rulztrainer.sendto import SendToError  # (only where Send to is on: never imported on a vast.ai instance)
 
@@ -345,11 +350,11 @@ def send_to_studio(run: Run, hooks: Hooks, name, how) -> dict:
         why = svc.path_problem(files[0])
     if why is not None:
         raise ApiError(409, "refused", why)
-    copied = comfyui(run, hooks, name, how)  # (its 409s, `exists` and `comfyui_folder`, are the UI's questions too)
+    # (its 409s, `exists` and `comfyui_folder`, are the UI's questions too; the files are the ones checked above)
+    copied, used_folder = _copy_to_comfyui(folder, files, hooks, how)
     src = files[0]
     try:
-        settings = comfycopy.load_settings(_need(lambda: hooks.comfy_settings_path, "ComfyUI settings")() or "")
-        lora = svc.lora_name(settings["comfy_loras"].strip(), copied["targets"][0])
+        lora = svc.lora_name(used_folder, copied["targets"][0])
         svc.send_lora(src, lora)
     except SendToError as e:
         raise ApiError(409, "send_to", f"{Path(copied['targets'][0]).name} was copied to ComfyUI, but it was not sent "

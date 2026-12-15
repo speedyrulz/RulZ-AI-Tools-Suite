@@ -451,3 +451,30 @@ def test_the_main_block_makes_the_service_before_the_hooks_are_built_and_only_on
     top = [ln for ln in head.splitlines() if ln.startswith(("import ", "from "))]
     assert not [ln for ln in top if "sendto" in ln]  # (the ones inside functions run when a button is pressed)
     assert "sendto=SENDTO" in head[head.index("def new_ui_hooks"):]
+
+
+def test_the_name_comes_from_the_folder_the_copy_really_used_not_from_settings_read_again(world, tmp_path, monkeypatch):
+    """The ComfyUI folder is changed (a second window, the settings page) while the copy runs: the name sent to Studio is
+    still the one below the folder the copy went into, and the public answer has no extra field for it."""
+    from rulztrainer import comfycopy
+
+    lora_file(world)
+    used = comfy(world, tmp_path, sub="krea2")
+    elsewhere = tmp_path / "Other" / "models" / "loras"
+    elsewhere.mkdir(parents=True)
+    real = comfycopy.copy_lora
+
+    def copy_then_change_settings(src, target, *a, **k):
+        res = real(src, target, *a, **k)
+        comfycopy.save_settings(world.hooks.comfy_settings_path, {"comfy_loras": str(elsewhere), "comfy_subfolders": False})
+        return res
+
+    monkeypatch.setattr(comfycopy, "copy_lora", copy_then_change_settings)
+    r = send(world)
+    assert r.status_code == 200, r.text
+    assert r.json()["lora"] == f"krea2/{NAME}" and (used / NAME).is_file()
+    assert requests(world)[-1]["lora"] == f"krea2/{NAME}"
+    assert set(r.json()) == {"ok", "result", "targets", "copied", "note", "sent", "lora", "message"}  # (no folder field)
+    monkeypatch.setattr(comfycopy, "copy_lora", real)
+    plain = post(world, f"/runs/{world.info['runs']['finished']['id']}/comfyui", {"name": NAME}).json()
+    assert set(plain) == {"ok", "result", "targets", "copied", "note"}

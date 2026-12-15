@@ -40,19 +40,20 @@ export function copyToast(r: ComfyCopyAnswer | null, name: string): { main: stri
 
 export interface FileBlock {
   title: string
-  groups: { title: string; files: SavedFile[] }[]
+  /** `pair`: the server's own group holds several files (an expert pair), not a group the page made by merging singles. */
+  groups: { title: string; files: SavedFile[]; pair: boolean }[]
 }
 
 /** One "LoRA files" block for every single-file group; a group of several files (an expert pair) is its own block. */
 export function lorablocks(groups: { title: string; files: SavedFile[] }[]): FileBlock[] {
   const out: FileBlock[] = []
   const singles = groups.filter((g) => g.files.length === 1)
-  const flat: FileBlock = { title: 'LoRA files', groups: [{ title: 'LoRA files', files: singles.flatMap((g) => g.files) }] }
+  const flat: FileBlock = { title: 'LoRA files', groups: [{ title: 'LoRA files', files: singles.flatMap((g) => g.files), pair: false }] }
   let placed = false
   for (const g of groups) {
     if (g.files.length === 1) {
       if (!placed) { out.push(flat); placed = true }
-    } else if (g.files.length > 1) out.push({ title: g.title, groups: [g] })
+    } else if (g.files.length > 1) out.push({ title: g.title, groups: [{ ...g, pair: true }] })
   }
   return out
 }
@@ -145,7 +146,11 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
     } catch (e) {
       if (e instanceof ApiError && e.code === 'comfyui_folder') setFolderDlg({ retry: { name, how, studio: true } })
       else if (e instanceof ApiError && e.code === 'exists') setConflict({ name, text: e.message, studio: true })
-      else toast(errText(e), 'error')
+      else if (e instanceof ApiError && e.code === 'send_to') {
+        // the copy is in ComfyUI and only the request to the launcher failed (or there is no launcher): another click would only copy again
+        setConflict(null)
+        toast(errText(e), 'error')
+      } else toast(errText(e), 'error')
     } finally {
       setBusy(false)
     }
@@ -202,7 +207,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
                     {b.groups.map((g) => (
                       <Fragment key={g.title}>
                         {g.title !== b.title ? <tr className="fv-grouprow"><th className="cv-left" colSpan={6} scope="colgroup">{g.title}</th></tr> : null}
-                        {g.files.map((f) => <FileRow key={f.name} f={f} comfyui={d.comfyui} studio={!!d.send_studio && !remote} pair={g.files.length > 1} busy={busy} remote={remote} onCopy={(x) => copy(x.name)} onStudio={(x) => sendStudio(x.name)} onFolder={() => setFolderDlg({})} />)}
+                        {g.files.map((f) => <FileRow key={f.name} f={f} comfyui={d.comfyui} studio={!!d.send_studio && !remote} pair={g.pair} busy={busy} remote={remote} onCopy={(x) => copy(x.name)} onStudio={(x) => sendStudio(x.name)} onFolder={() => setFolderDlg({})} />)}
                       </Fragment>
                     ))}
                   </tbody>
