@@ -1,5 +1,5 @@
 """What a scan reads about a photo besides its faces (hashes, position, old dates), the one re-read of photos
-analyzed before 1.12.0, and libraries from before it."""
+analyzed before 1.13.0, and libraries from before it."""
 import os
 from datetime import datetime
 
