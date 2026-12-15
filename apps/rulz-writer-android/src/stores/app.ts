@@ -8,10 +8,18 @@ interface AppState {
   theme: Theme
   /** The computer answered at least once since the computer was chosen. */
   connectedOnce: boolean
+  /**
+   * The owner chose "Work offline" on the Connecting page: the pages are shown although the computer has not answered.
+   * Cleared by a connection and by choosing another computer.
+   */
+  offline: boolean
+  /** The chosen computer has a project on this phone that can be opened without it (kept up to date by stores/offline.ts). */
+  hasCopy: boolean
   /** Size and spacing of the text in the writing editors and adventure passages. */
   textSize: TextSize
   lineSpacing: LineSpacing
   init: () => Promise<void>
+  setOffline: (offline: boolean) => void
   setTheme: (theme: Theme) => Promise<void>
   setTextSize: (size: TextSize) => Promise<void>
   setLineSpacing: (spacing: LineSpacing) => Promise<void>
@@ -20,6 +28,8 @@ interface AppState {
 export const useApp = create<AppState>((set) => ({
   theme: 'dark',
   connectedOnce: false,
+  offline: false,
+  hasCopy: false,
   textSize: DEFAULT_TEXT_SIZE,
   lineSpacing: DEFAULT_LINE_SPACING,
 
@@ -30,6 +40,8 @@ export const useApp = create<AppState>((set) => ({
     const [textSize, lineSpacing] = await Promise.all([loadPref<unknown>('textSize', null), loadPref<unknown>('lineSpacing', null)])
     set({ textSize: parseTextSize(textSize), lineSpacing: parseLineSpacing(lineSpacing) })
   },
+
+  setOffline: (offline) => set({ offline }),
 
   setTextSize: async (textSize) => {
     set({ textSize })

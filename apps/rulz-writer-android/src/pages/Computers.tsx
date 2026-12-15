@@ -1,18 +1,20 @@
-import { ChevronDown, Laptop, Plus, QrCode, Trash2 } from 'lucide-react'
+import { ChevronDown, Laptop, Plus, QrCode, Smartphone, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { linkProblem } from '../components/LinkStatus'
 import { LogoWordmark } from '../components/Logo'
-import { Button, Field, IconButton, Input, Sheet, Spinner } from '../components/ui'
+import { Button, Field, IconButton, Input, Spinner } from '../components/ui'
+import { ForgetComputerSheet } from '../components/WaitingTexts'
 import { cleanHost, DEFAULT_PORT, parsePairingLink, validPort, type Computer } from '../lib/computers'
 import { cn } from '../lib/format'
 import { link } from '../lib/remote'
+import { WORK_OFFLINE_LINE } from '../lib/waiting'
+import { useApp } from '../stores/app'
 import { useLink } from '../stores/link'
 
 /** The computers this phone has paired with, and how to add one. */
 export function Computers() {
   const computers = useLink((s) => s.computers)
   const select = useLink((s) => s.select)
-  const remove = useLink((s) => s.remove)
   const [adding, setAdding] = useState(computers.length === 0)
   const [forget, setForget] = useState<Computer | null>(null)
 
@@ -55,27 +57,7 @@ export function Computers() {
         )}
       </div>
 
-      <Sheet
-        open={!!forget}
-        onOpenChange={(o) => !o && setForget(null)}
-        title={`Forget ${forget?.name}?`}
-        footer={
-          <>
-            <Button onClick={() => setForget(null)}>Cancel</Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                void remove(forget!.id)
-                setForget(null)
-              }}
-            >
-              Forget
-            </Button>
-          </>
-        }
-      >
-        <p className="px-4 pb-4 text-[15px] text-muted">To connect again later, scan the QR code in RulZ LLM Suite's Settings, Phone access, on the computer.</p>
-      </Sheet>
+      <ForgetComputerSheet computer={forget} onClose={() => setForget(null)} />
     </div>
   )
 }
@@ -160,6 +142,9 @@ export function Connecting() {
   const state = useLink((s) => s.state)
   const computer = useLink((s) => s.computers.find((c) => c.id === s.currentId))
   const select = useLink((s) => s.select)
+  // The chosen computer has a project on this phone that opens without it.
+  const hasCopy = useApp((s) => s.hasCopy)
+  const setOffline = useApp((s) => s.setOffline)
   const name = computer?.name ?? 'your computer'
   const problem = linkProblem(state, name)
 
@@ -187,6 +172,14 @@ export function Connecting() {
             >
               Try again
             </Button>
+          )}
+          {hasCopy && (
+            <div className="space-y-1.5 pt-1 pb-2">
+              <Button size="lg" className="w-full" onClick={() => setOffline(true)}>
+                <Smartphone size={18} /> Work offline
+              </Button>
+              <p className="text-[13px] text-muted">{WORK_OFFLINE_LINE}</p>
+            </div>
           )}
           <Button variant="ghost" onClick={() => select(null)}>
             Choose another computer

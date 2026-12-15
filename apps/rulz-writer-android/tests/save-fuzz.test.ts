@@ -3,8 +3,8 @@ import type { NovelChange, NovelSaveRequest, NovelTextFile } from '../src/shared
 
 // Random sequences against a pretend computer, to close the class of interleaving bugs in the editor's save code.
 // A seeded generator drives typing, undo, redo, Accept, Restore, leaving, dropping, opening, reconnecting, another
-// writer changing the file, and the answers to requests (ok, refused, thrown with or without having written, or left
-// hanging) in random order. After everything settles, the owner's latest text must be on the computer, in a conflict
+// writer changing the file, and the answers to requests (ok, refused, not sent, thrown with or without having written,
+// or left hanging) in random order. After everything settles, the owner's latest text must be on the computer, in a conflict
 // on screen, in a draft on the phone, or kept by the computer (its history snapshot, or replaced by another writer
 // after it got there). A snapshot or another writer counts only when it came after the owner's latest change to that
 // text (a change that left something unconfirmed on the phone), so an owner who goes back to a text wants it as the
@@ -42,12 +42,15 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 type Call = { channel: string; args: unknown[]; resolve: (v: unknown) => void; reject: (e: Error) => void }
 const calls: Call[] = []
 const hooks: { onInvoke?: (channel: string, args: unknown[]) => void } = {}
+/** The saves of the whole batch: requests that reached the link, and those the computer wrote (see the floor at the end). */
+const tally = { sent: 0, written: 0 }
 vi.mock('../src/lib/remote', () => ({
   link: {
     invoke: (channel: string, ...args: unknown[]) =>
       new Promise((resolve, reject) => {
         if (dead.now) return reject(new Error('The app was killed.'))
         hooks.onInvoke?.(channel, args)
+        if (channel === 'novel:saveFile') tally.sent++
         calls.push({ channel, args, resolve, reject })
       }),
     on: () => () => undefined
@@ -151,6 +154,7 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
     if (req.baseHash !== hashOf(disk)) return false
     if (req.snapshot) snapshotted.set(disk, ++clock)
     disk = req.text
+    tally.written++
     events.push({ kind: 'text', folder: FOLDER, path: PATH, hash: hashOf(disk) })
     return true
   }
@@ -192,15 +196,18 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
     if (after !== undefined && after !== before) setOwner(after, before, why)
   }
 
-  // Replacements (Accept, Restore): one session each; sent at most once while they are being saved.
-  const reps = new Map<string, { session: number; sends: number; settled: boolean }>()
+  // Replacements (Accept, Restore): one session each; sent at most once on one base while they are being saved. (Sent
+  // again on another base when the computer turned out to hold an earlier text of the owner's whose answer was lost.)
+  const reps = new Map<string, { session: number; sends: number; settled: boolean; bases: string[] }>()
   hooks.onInvoke = (channel, args) => {
     if (channel !== 'novel:saveFile') return
     const rep = reps.get((args[0] as NovelSaveRequest).text)
     if (!rep || rep.settled) return
     rep.sends++
+    const base = (args[0] as NovelSaveRequest).baseHash
     if (rep.session !== session) problem(`the replacement ${(args[0] as NovelSaveRequest).text} of an earlier session was sent`)
-    if (rep.sends > 1) problem(`the replacement ${(args[0] as NovelSaveRequest).text} was sent twice while it was being saved`)
+    if (rep.bases.includes(base) || rep.sends > 2) problem(`the replacement ${(args[0] as NovelSaveRequest).text} was sent twice while it was being saved`)
+    rep.bases.push(base)
   }
   const tracked: { what: string; settled: boolean }[] = []
   const track = <T,>(what: string, p: Promise<T>, then?: (v: T) => void): void => {
@@ -244,9 +251,14 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
       c.resolve({ ok: false, reason: 'error', error: 'Disk full.' })
       return `${what}: refused`
     }
-    if (r < 0.75) {
+    if (r < 0.68) {
       c.reject(new Error('Lost the connection.'))
       return `${what}: thrown, not written`
+    }
+    if (r < 0.75) {
+      // It never left the phone (NotSentError in remote.ts).
+      c.reject(Object.assign(new Error('Not connected.'), { notSent: true }))
+      return `${what}: not sent`
     }
     const wrote = write(req)
     c.reject(new Error('Lost the connection.'))
@@ -288,7 +300,7 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
         break
       case 'accept': {
         const text = `R${++reps_n}`
-        const rep = { session, sends: 0, settled: false }
+        const rep = { session, sends: 0, settled: false, bases: [] }
         reps.set(text, rep)
         const before = b?.text
         line = `accept ${text}`
@@ -302,7 +314,7 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
       }
       case 'restore': {
         const text = `V${++reps_n}`
-        const rep = { session, sends: 0, settled: false }
+        const rep = { session, sends: 0, settled: false, bases: [] }
         reps.set(text, rep)
         const before = b?.text
         line = `restore ${text}`
@@ -442,6 +454,9 @@ async function runSeed(seed: number, steps: number): Promise<Outcome> {
     while (events.length) store.getState().onChange(events.shift()!)
     while (calls.length) answer(calls.shift()!, true)
     await micro()
+    // Text that could not leave the phone has no retry: it goes at the next connection.
+    if (store.getState().buffer?.waiting) void store.getState().resync()
+    await micro()
     quiet = calls.length === 0 && events.length === 0 && vi.getTimerCount() === 0
     if (!quiet) {
       await vi.advanceTimersByTimeAsync(6000)
@@ -492,11 +507,17 @@ describe('random save sequences against a pretend computer', () => {
       if (outcome.problems.length) failed.push({ seed, outcome })
     }
     vi.useRealTimers()
+    console.log(`saves sent: ${tally.sent}, written: ${tally.written} (${SEEDS.length} seeds)`)
     const report = failed
       .slice(0, Number(process.env.FUZZ_SHOW ?? 3))
       .map(({ seed, outcome }) => [`seed ${seed}:`, ...outcome.problems.map((p) => `  ${p}`), ...(failed[0].seed === seed ? outcome.log.map((l) => `    ${l}`) : [])].join('\n'))
       .join('\n')
     if (failed.length) console.log(`failing seeds: ${failed.map((f) => f.seed).join(', ')}`)
     expect(report, `${failed.length} of ${SEEDS.length} seeds failed`).toBe('')
+    // A batch that hardly sends anything proves nothing (about 1.8 are sent and 0.7 written per seed).
+    if (SEEDS.length >= 100 && STEPS >= 40) {
+      expect(tally.sent / SEEDS.length, 'saves sent per seed').toBeGreaterThan(1.2)
+      expect(tally.written / SEEDS.length, 'saves written per seed').toBeGreaterThan(0.45)
+    }
   }, 60_000 + SEEDS.length * 40)
 })

@@ -882,7 +882,9 @@ describe('a scene deleted on the computer', () => {
       return undefined
     }
     await m.search.useSearch.getState().replace()
-    expect(outcome(m, 'c.md')).toMatchObject({ status: 'unconfirmed', reason: GONE })
+    // The computer answered that the file is gone, so this save wrote nothing. (A missing file reads as empty text,
+    // which the editor does not take for the emptied scene any more.)
+    expect(outcome(m, 'c.md')).toMatchObject({ status: 'skipped', reason: GONE })
     h.s.before = {}
     await m.search.useSearch.getState().undo()
     expect(disk('c.md')).toBeUndefined()

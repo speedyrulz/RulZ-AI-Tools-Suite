@@ -155,7 +155,7 @@ describe('a save already waiting when a replacement starts (finding 1)', () => {
 })
 
 describe('a save without an answer leaves the buffer unconfirmed (finding 2)', () => {
-  it('sends the undone text after a lost save of the typed text, and shows the conflict', async () => {
+  it('sends the undone text after a lost save of the typed text, and again on that text when the computer holds it', async () => {
     const store = await opened('A', 'h1')
     store.getState().edit('AB')
     const autosave = store.getState().saveNow()
@@ -173,10 +173,14 @@ describe('a save without an answer leaves the buffer unconfirmed (finding 2)', (
     const second = takeSave()
     expect(second.args[0]).toMatchObject({ text: 'A', baseHash: 'h1' })
     second.resolve({ ok: false, reason: 'conflict', diskHash: 'h2', diskText: 'AB' })
-    // The conflict is shown: the file stays open, nothing is dropped.
-    expect(await left).toBe(false)
-    expect(store.getState().buffer).toMatchObject({ text: 'A', conflict: { diskHash: 'h2', diskText: 'AB' } })
-    store.getState().drop()
+    await flush()
+    // AB is the owner's own lost save, not somebody else's change: no question, the undone text replaces it (and the
+    // computer keeps a copy of AB).
+    const third = takeSave()
+    expect(third.args[0]).toMatchObject({ text: 'A', baseHash: 'h2', snapshot: true })
+    expect(store.getState().buffer).toMatchObject({ text: 'A', conflict: null })
+    third.resolve({ ok: true, hash: 'h3' })
+    expect(await left).toBe(true)
   })
 
   it('keeps a draft of the undone text when it cannot be sent either', async () => {

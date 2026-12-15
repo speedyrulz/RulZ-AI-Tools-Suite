@@ -36,6 +36,8 @@ and pairing code) is kept in the app's private storage and left out of Android b
 choose a path or type an action, and use the map to return to earlier passages. Export shares the current path.
 
 - **Projects**: the projects in the computer's Writing folder; open one or start a new one.
+- **Offline** (0.19.0): the phone keeps a copy of the projects you open, so you can read and write with the computer
+  off; what you write is sent when it is back. See *Working offline* below.
 - **Write**: pick a scene from **Chapters and scenes** and write in it. Your text is saved on the computer about a
   second after you stop typing, with the same safety rules as the desktop: a save made on top of a file that changed
   on the computer is a conflict, and you see the computer's text next to yours and choose which to keep. If the file
@@ -104,6 +106,45 @@ choose a path or type an action, and use the map to return to earlier passages. 
 - **Settings**: the model of the open project; notifications when a job finishes while the app is in the background,
   **Stay connected in the background** (Android shows a small ongoing notification for it); this phone's look, text
   size and line spacing for writing and reading (0.16.0), the writing goal (0.17.0), and name; switch or forget computers.
+
+## Working offline
+
+(0.19.0) With the computer off or out of reach, you can still read and write. Open the app and, on the page that can't
+reach the computer, tap **Work offline**. It is offered once a project has been opened on this phone with the computer
+connected. A banner under the top bar says "Offline: your text is kept on this phone", and the app looks for the
+computer in the background.
+
+**What is kept.** While the computer is connected, the app keeps a copy on the phone of each project you open: the
+list of projects, each project's outline and story bible, and every scene and entry. It stays up to date by itself, in
+the background. The copy is only a help: losing it costs nothing, since the computer has everything. **Settings >
+Offline** has the switch (on by default), shows how much room the copies take, and **Delete the copies** removes them.
+Text you wrote that the computer hasn't received is not part of the copies and is not deleted with them.
+
+**What works.** The Projects page lists the projects that have a copy ("Not on this phone yet" marks the others), and
+you can open one, read every scene and entry, and write in them. The save badge says **On this phone** for text the
+computer doesn't have yet.
+
+**What needs the computer.** New projects, Adventures, new scenes, chapters and entries, deleting, changing the
+outline, Write with AI, Guided, State, Check, Interview, Search, Earlier versions and choosing the model. Each says
+"This needs your computer" instead of failing.
+
+**How the text is sent.** What you write is kept on the phone within two seconds, and it is sent when the computer
+answers, by itself, also for a project you have closed. The Projects page shows how many texts are waiting, with the project, the
+scene and the time; each one can be opened, tried again, copied or thrown away (it asks first). **Forget this
+computer** says how many texts would be lost. A text is sent only when the file on the computer is still the one you
+started from, and the computer keeps the text it replaces in the scene's history. One scene or entry can be up to 4 MB;
+a longer one stays on the phone and says so.
+
+**When both sides changed.** If the scene changed on the computer while you wrote on the phone, nothing is sent. The text
+is marked **Needs you**; open it and the conflict screen shows both texts, and you choose which to keep.
+
+**When a scene was removed on the computer.** Your text is not thrown away. The screen says the scene was removed and
+shows your text. **Keep it on this phone** closes the scene and leaves the text in the waiting list; restoring the scene
+from the trash on the computer sends it. You can also copy the text, or throw it away (it asks first). For a story
+bible entry, **Make it again** creates the entry on the computer with your text.
+
+**When you delete a scene or entry with unsent text.** The text is sent first, so the computer's trash holds it. If it
+can't be sent, it stays on the phone in the waiting list, and restoring the scene from the trash brings the two together.
 
 ## Limits
 
@@ -180,7 +221,7 @@ In a browser, saved computers go to `localStorage`, and a pairing link can be gi
 
 ## Later
 
-Not in this version: a chapter-wide consistency check, notifications after Android stops
+Not in this version: adding or moving scenes while the computer is off, notifications after Android stops
 the app (push notifications would need a cloud service), a built-in QR scanner (the phone's camera app does it),
 several computers at once.
 

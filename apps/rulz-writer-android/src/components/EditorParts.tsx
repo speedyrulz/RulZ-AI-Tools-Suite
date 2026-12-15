@@ -1,11 +1,14 @@
-import { CloudOff, FileWarning, History } from 'lucide-react'
-import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
-import { isDirty } from '../lib/autosave'
+import { CloudOff, FileWarning, History, Smartphone } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { isDirty, isEntryPath, isGone } from '../lib/autosave'
 import { readingStyle } from '../lib/readingPrefs'
+import { TOO_LARGE } from '../lib/remote'
+import { deletedBanner, goneSheet, THROW_AWAY_QUESTION } from '../lib/waiting'
 import { wordDiff } from '../lib/wordDiff'
 import { useApp } from '../stores/app'
 import type { EditorStore } from '../stores/editor'
 import { cn } from '../lib/format'
+import { copyText } from './WaitingTexts'
 import { Badge, Button, Sheet, Spinner, Textarea } from './ui'
 
 /** Saved / Saving / Not saved yet, next to the title. */
@@ -15,6 +18,17 @@ export function SaveBadge({ store }: { store: EditorStore }) {
   if (buffer.readOnly) return <Badge>Read only</Badge>
   if (buffer.conflict) return <Badge tone="danger">Conflict</Badge>
   if (buffer.saving !== null) return <Badge tone="neutral">Saving…</Badge>
+  // Typed without the computer: kept on the phone, sent when it answers. The top bar is full at 360 px, so on a narrow
+  // screen only the icon shows (the words stay for a screen reader and as the title).
+  if (buffer.waiting && isDirty(buffer))
+    return (
+      <span title="On this phone: not on your computer yet">
+        <Badge tone="warn">
+          <Smartphone size={12} aria-hidden />
+          <span className="max-[400px]:sr-only">On this phone</span>
+        </Badge>
+      </span>
+    )
   if (buffer.error && isDirty(buffer)) return <Badge tone="warn">Not saved</Badge>
   if (isDirty(buffer)) return <Badge tone="neutral">Unsaved</Badge>
   return <Badge tone="ok">Saved</Badge>
@@ -45,17 +59,21 @@ export function EditorBanners({ store }: { store: EditorStore }) {
           </div>
         </Banner>
       )}
-      {buffer.changedOnDisk !== 'none' && !buffer.conflict && (
-        <Banner icon={<FileWarning size={16} />} tone="warn" title={buffer.changedOnDisk === 'deleted' ? 'This file was removed on the computer' : 'This file changed on the computer'}>
+      {buffer.waiting && isDirty(buffer) && !buffer.conflict && !buffer.error && !offer && (
+        <p className="flex items-center gap-1.5 text-[12.5px] text-warn">
+          <Smartphone size={14} className="shrink-0" aria-hidden /> Kept on this phone. It is sent when your computer answers.
+        </p>
+      )}
+      {buffer.changedOnDisk === 'deleted' && !buffer.conflict && <RemovedBanner store={store} />}
+      {buffer.changedOnDisk === 'changed' && !buffer.conflict && (
+        <Banner icon={<FileWarning size={16} />} tone="warn" title="This file changed on the computer">
           <p>You have edits that aren’t saved yet.</p>
           <div className="mt-2 flex flex-wrap gap-2">
-            {buffer.changedOnDisk === 'changed' && (
-              <Button size="sm" onClick={() => void actions.saveNow()}>
-                Compare
-              </Button>
-            )}
+            <Button size="sm" onClick={() => void actions.saveNow()}>
+              Compare
+            </Button>
             <Button size="sm" onClick={() => void actions.loadFromDisk()}>
-              {buffer.changedOnDisk === 'changed' ? 'Use the computer’s text' : 'Load it again'}
+              Use the computer’s text
             </Button>
           </div>
         </Banner>
@@ -67,7 +85,7 @@ export function EditorBanners({ store }: { store: EditorStore }) {
       )}
       {buffer.error && !buffer.conflict && isDirty(buffer) && (
         <Banner icon={<CloudOff size={16} />} tone="warn" title="Your changes aren’t saved yet">
-          <p>{buffer.error} They stay here and I try again.</p>
+          <p>{buffer.error} {buffer.error === TOO_LARGE ? 'Your text stays on this phone until then.' : 'They stay here and I try again.'}</p>
           <div className="mt-2">
             <Button size="sm" onClick={() => void actions.saveNow()}>
               Try now
@@ -76,6 +94,28 @@ export function EditorBanners({ store }: { store: EditorStore }) {
         </Banner>
       )}
     </div>
+  )
+}
+
+/**
+ * The file was removed on the computer while it is open. Loading it again can only fail (there is nothing to load), so
+ * the button is Save now, and only with unsaved text: saving brings up the choices (ConflictSheet).
+ */
+function RemovedBanner({ store }: { store: EditorStore }) {
+  const buffer = store((s) => s.buffer)
+  if (!buffer) return null
+  const words = deletedBanner(isEntryPath(buffer.path), isDirty(buffer))
+  return (
+    <Banner icon={<FileWarning size={16} />} tone="warn" title={words.title}>
+      <p>{words.text}</p>
+      {words.button && (
+        <div className="mt-2">
+          <Button size="sm" onClick={() => void store.getState().saveNow()}>
+            {words.button}
+          </Button>
+        </div>
+      )}
+    </Banner>
   )
 }
 
@@ -90,15 +130,21 @@ function Banner({ icon, title, tone, children }: { icon: ReactNode; title: strin
   )
 }
 
-/** Shown when a save found that the file on the computer is not what the phone started from. */
-export function ConflictSheet({ store }: { store: EditorStore }) {
+/**
+ * Shown when a save found that the file on the computer is not what the phone started from, or that it is gone.
+ * `onClosed` is told the path of the file when the owner's choice closed it (Keep it on this phone, Throw away): the
+ * screen that showed it must not stay on an empty page.
+ */
+export function ConflictSheet({ store, onClosed }: { store: EditorStore; onClosed?: (path: string) => void }) {
   const buffer = store((s) => s.buffer)
   const conflict = buffer?.conflict ?? null
   const keep = store((s) => s.keepMine)
   const useDisk = store((s) => s.useDisk)
   const diskText = conflict?.diskText
   const mine = buffer?.text
-  const diff = useMemo(() => (diskText !== undefined && mine !== undefined ? wordDiff(diskText, mine) : []), [diskText, mine])
+  const gone = isGone(buffer)
+  const diff = useMemo(() => (!gone && diskText !== undefined && mine !== undefined ? wordDiff(diskText, mine) : []), [gone, diskText, mine])
+  if (gone && buffer) return <GoneSheet store={store} onClosed={onClosed} />
   return (
     <Sheet
       open={!!conflict}
@@ -152,13 +198,109 @@ export function ConflictSheet({ store }: { store: EditorStore }) {
   )
 }
 
+/**
+ * The file is gone from the computer (it answered a save with an empty hash). There is nothing to compare, so no diff and
+ * no empty "On the computer" box: only the owner's text and what can be done with it. The choices stay in the footer,
+ * which does not scroll, so they are reachable on a small screen; throwing away asks in place first.
+ */
+function GoneSheet({ store, onClosed }: { store: EditorStore; onClosed?: (path: string) => void }) {
+  const buffer = store((s) => s.buffer)
+  const keepMine = store((s) => s.keepMine)
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const path = buffer?.path ?? ''
+  const entry = isEntryPath(path)
+  const words = goneSheet(entry)
+  // Another file, or another question: the old question does not stay.
+  useEffect(() => setAsking(false), [path])
+  if (!buffer) return null
+
+  const keepOnPhone = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      // False: it could not be kept here, the owner has been told, and the file stays open.
+      if (await store.getState().keepOnPhone()) onClosed?.(path)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const throwAway = (): void => {
+    store.getState().throwAway()
+    setAsking(false)
+    onClosed?.(path)
+  }
+
+  return (
+    <Sheet
+      open
+      onOpenChange={() => undefined}
+      dismissable={false}
+      full
+      title={words.title}
+      description={words.description}
+      footer={
+        asking ? (
+          <div className="flex w-full flex-col gap-2">
+            <p className="text-[13.5px] text-muted">{THROW_AWAY_QUESTION}</p>
+            <div className="flex gap-2">
+              <Button className="flex-1" onClick={() => setAsking(false)}>
+                Keep it
+              </Button>
+              <Button className="flex-1" variant="danger" onClick={throwAway}>
+                Throw away
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex w-full flex-col gap-2">
+            {entry ? (
+              <>
+                <Button variant="primary" disabled={busy} onClick={() => void keepMine()}>
+                  Make it again
+                </Button>
+                <Button disabled={busy} onClick={() => void keepOnPhone()}>
+                  {busy && <Spinner />} Keep it on this phone
+                </Button>
+              </>
+            ) : (
+              <Button variant="primary" disabled={busy} onClick={() => void keepOnPhone()}>
+                {busy && <Spinner />} Keep it on this phone
+              </Button>
+            )}
+            <div className="flex gap-2">
+              <Button className="flex-1" variant="ghost" onClick={() => copyText(buffer.text)}>
+                Copy text
+              </Button>
+              <Button className="flex-1" variant="ghost" disabled={busy} onClick={() => setAsking(true)}>
+                Throw away
+              </Button>
+            </div>
+          </div>
+        )
+      }
+    >
+      <div className="space-y-4 px-4 pb-4">
+        <section>
+          <h3 className="mb-1 text-[13px] font-medium tracking-wide text-faint uppercase">Your text</h3>
+          <div className="max-h-[45dvh] overflow-y-auto rounded-lg border border-border p-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-body">
+            {buffer.text || '(empty)'}
+          </div>
+        </section>
+        <p className="text-[13px] text-muted">{words.keepHelp}</p>
+        {words.makeHelp && <p className="text-[13px] text-muted">{words.makeHelp}</p>}
+      </div>
+    </Sheet>
+  )
+}
+
 /** A multi-line text box that follows the buffer. Its element is handed out so AI actions can read the selection. */
 export function BufferTextarea({
   store,
   taRef,
   className,
   placeholder,
-  onSelection
+  onSelection,
+  onRetry
 }: {
   store: EditorStore
   taRef?: RefObject<HTMLTextAreaElement | null>
@@ -166,9 +308,12 @@ export function BufferTextarea({
   placeholder?: string
   /** The selection as it was last seen (a button tap can collapse it before the tap is handled). */
   onSelection?: (start: number, end: number) => void
+  /** Opens the file again after it could not be opened (the message says why, with a button for this). */
+  onRetry?: () => void
 }) {
   const buffer = store((s) => s.buffer)
   const loading = store((s) => s.loading)
+  const loadError = store((s) => s.loadError)
   const pending = store((s) => s.pendingSelection)
   const locked = store((s) => !!s.offer || s.leaving || s.applying)
   const own = useRef<HTMLTextAreaElement>(null)
@@ -187,7 +332,21 @@ export function BufferTextarea({
     store.getState().clearSelection()
   }, [pending, buffer, store, ref])
 
-  if (!buffer) return <div className="flex flex-1 items-center justify-center text-faint">{loading ? <Spinner /> : null}</div>
+  if (!buffer) {
+    // The file could not be opened (for example: it was never kept on this phone, and the computer can't be reached).
+    if (!loading && loadError)
+      return (
+        <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
+          <p className="text-[14px] text-muted">{loadError}</p>
+          {onRetry && (
+            <Button size="sm" onClick={onRetry}>
+              Try again
+            </Button>
+          )}
+        </div>
+      )
+    return <div className="flex flex-1 items-center justify-center text-faint">{loading ? <Spinner /> : null}</div>
+  }
   return (
     <Textarea
       ref={ref}

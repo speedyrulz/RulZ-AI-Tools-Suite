@@ -17,22 +17,45 @@ interface GoalsState extends GoalData {
 
 const data = (s: GoalsState): GoalData => ({ goal: s.goal, days: s.days })
 
+/**
+ * The stored days were read. While they can't be, nothing is written (that would replace them with today's words only):
+ * every save tries to read them again first.
+ */
+let known = false
+/** The goal was chosen before the stored one could be read: the choice stands. */
+let chosen = false
+
+/** Reads the stored goal and days, and adds the words counted since the start to them. */
+async function read(): Promise<void> {
+  let failed = false
+  const stored = sanitizeGoals(await loadPref<unknown>(PREF, null, (why) => (failed = why === 'failed'), (value) => ({ value, sound: !!value && typeof value === 'object' && !Array.isArray(value) })), Date.now())
+  if (known || failed) return
+  known = true
+  const s = useGoals.getState()
+  const goal = chosen ? s.goal : stored.goal
+  const days = { ...stored.days }
+  for (const [k, e] of Object.entries(s.days)) days[k] = { words: (days[k]?.words ?? 0) + e.words, goal }
+  useGoals.setState({ goal, days })
+}
+
+async function save(): Promise<void> {
+  if (!known) await read()
+  if (known) await savePref(PREF, data(useGoals.getState()))
+}
+
 export const useGoals = create<GoalsState>((set, get) => ({
   ...EMPTY_GOALS,
   loaded: false,
   init: async () => {
     if (get().loaded) return
-    const stored = sanitizeGoals(await loadPref<unknown>(PREF, null), Date.now())
-    // Words counted while the preference was being read are kept.
-    const merged = get().days
-    const days = { ...stored.days }
-    for (const [k, e] of Object.entries(merged)) days[k] = { words: (days[k]?.words ?? 0) + e.words, goal: e.goal }
-    set({ goal: stored.goal, days, loaded: true })
+    await read()
+    set({ loaded: true })
     watchEditor(useScene)
   },
   setGoal: async (goal) => {
     set(setGoalData(data(get()), goal, Date.now()))
-    await savePref(PREF, data(get()))
+    if (!known) chosen = true
+    await save()
   }
 }))
 
@@ -45,7 +68,7 @@ export function countSave(done: SaveWatch, now: number = Date.now()): void {
   const next = addWords(data(s), words, now)
   if (next === data(s)) return
   useGoals.setState({ days: next.days })
-  void savePref(PREF, { goal: next.goal, days: next.days })
+  void save()
 }
 
 let unsubscribe: (() => void) | null = null

@@ -18,7 +18,37 @@ const REQUEST_TIMEOUT_MS = 120_000
 const MAX_BACKOFF_MS = 15_000
 
 /** The computer answered, but with an error: the link itself is fine. */
-export class RemoteError extends Error {}
+export class RemoteError extends Error {
+  /** Told by this mark (see isRefused in autosave.ts), not by the class. */
+  readonly refused = true
+}
+
+/**
+ * The request never left the phone, so the computer did nothing with it. Any other failure (a lost connection, no
+ * answer in time) says nothing about what the computer did.
+ */
+export class NotSentError extends Error {
+  /** Told by this mark (see isNotSent in autosave.ts), not by the class. */
+  readonly notSent = true
+}
+
+/** The computer closes the connection for a longer message (maxPayload in the desktop's src/main/phone/server.ts). */
+const MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+
+export const TOO_LARGE = 'This text is too long to send to your computer in one piece (more than 4 MB). Shorten it, or move a part of it to another scene or entry.'
+
+/** Refused on the phone, for the computer: sending it would only cost the connection, every time. */
+export class TooLargeError extends RemoteError {
+  /** Told by this mark (see isTooLarge in autosave.ts), not by the class. */
+  readonly tooLarge = true
+  constructor() {
+    super(TOO_LARGE)
+  }
+}
+
+/** A character is three bytes at most, so a short message needs no counting. */
+const tooLarge = (message: string): boolean =>
+  message.length * 3 > MAX_MESSAGE_BYTES && (message.length > MAX_MESSAGE_BYTES || new TextEncoder().encode(message).length > MAX_MESSAGE_BYTES)
 
 /** Asked by the heartbeat: the computer answers null for it from a map lookup, which is as cheap as a request gets. */
 const HEARTBEAT_JOB = 'rulz-heartbeat'
@@ -54,6 +84,11 @@ export class RemoteLink {
 
   get connected(): boolean {
     return this.state.kind === 'connected'
+  }
+
+  /** The computer requests go to (connected or not); null when there is none. */
+  get computerId(): string | null {
+    return this.computer?.id ?? null
   }
 
   /** Connects to a computer (dropping any other), and keeps reconnecting until told to stop. */
@@ -116,8 +151,10 @@ export class RemoteLink {
 
   private request(channel: string, args: unknown[], timeoutMs: number): Promise<unknown> {
     const ws = this.ws
-    if (!ws || !this.connected) return Promise.reject(new Error(`Not connected to ${this.computer?.name ?? 'your computer'}.`))
+    if (!ws || !this.connected) return Promise.reject(new NotSentError(`Not connected to ${this.computer?.name ?? 'your computer'}.`))
     const id = String(this.nextId++)
+    const message = JSON.stringify({ t: 'invoke', id, channel, args })
+    if (tooLarge(message)) return Promise.reject(new TooLargeError())
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
@@ -125,12 +162,12 @@ export class RemoteLink {
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
       try {
-        ws.send(JSON.stringify({ t: 'invoke', id, channel, args }))
+        ws.send(message)
       } catch {
         // The socket is closing under us: nothing will ever answer this request.
         clearTimeout(timer)
         this.pending.delete(id)
-        reject(new Error(`Lost the connection to ${this.computer?.name ?? 'your computer'}.`))
+        reject(new NotSentError(`Lost the connection to ${this.computer?.name ?? 'your computer'}.`))
       }
     })
   }

@@ -168,6 +168,40 @@ describe('A5: Preferences report failures and keep a corrupt value', () => {
     vi.unstubAllGlobals()
   })
 
+  it('a value that is not what it should be is put aside too, and what can be used of it is given', async () => {
+    const store = new Map<string, string>()
+    let full = false
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (full) throw new Error('quota')
+        store.set(k, v)
+      },
+      removeItem: (k: string) => void store.delete(k)
+    })
+    const native = await vi.importActual<typeof import('../src/lib/native')>('../src/lib/native')
+    const { storedDrafts } = await import('../src/lib/autosave')
+    const good = { text: 'Mine.', baseHash: 'h1', savedAt: 1 }
+    const told: string[] = []
+    const load = (): Promise<unknown> => native.loadPref('drafts', {}, (why) => told.push(why), storedDrafts)
+    store.set('drafts', JSON.stringify({ a: good }))
+    expect(await load()).toEqual({ a: good })
+    expect(told).toEqual([])
+    store.set('drafts', '[]')
+    expect(await load()).toEqual({})
+    expect(store.get('drafts.corrupt')).toBe('[]')
+    store.set('drafts', JSON.stringify({ a: good, b: { text: 'No base.' } }))
+    expect(await load()).toEqual({ a: good })
+    expect(store.get('drafts.corrupt-2')).toContain('No base.')
+    expect(told).toEqual(['unreadable', 'unreadable'])
+    // It could not be put aside: nothing is given, so nothing is written over it.
+    store.set('drafts', JSON.stringify({ a: good, c: 1 }))
+    full = true
+    expect(await load()).toEqual({})
+    expect(told.at(-1)).toBe('failed')
+    vi.unstubAllGlobals()
+  })
+
   it('a draft that cannot be written to Preferences shows the "couldn’t be kept" message', async () => {
     const { createEditor, resetDraftCache } = await import('../src/stores/editor')
     resetDraftCache()

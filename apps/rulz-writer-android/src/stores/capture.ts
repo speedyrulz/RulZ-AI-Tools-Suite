@@ -1,4 +1,5 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import { toast } from 'sonner'
 import { create } from 'zustand'
 import type { NovelProjectState, NovelSaveResult } from '@shared/novel'
 import {
@@ -20,6 +21,7 @@ import {
   sendable,
   sharedToNote,
   stampOf,
+  storedQueue,
   waitingFor,
   type CaptureQueue,
   type EntryChoice,
@@ -27,13 +29,13 @@ import {
   type QueuedNote,
   type SubmitResult
 } from '../lib/capture'
-import { mustKeep } from '../lib/autosave'
+import { mustKeep, RETRY_MS } from '../lib/autosave'
 import { errorMessage } from '../lib/format'
-import { isNative, loadPref, savePref } from '../lib/native'
+import { isNative, loadPref, savePref, type PrefTrouble } from '../lib/native'
 import { entryPath } from '../lib/outlineOps'
 import { link, RemoteError } from '../lib/remote'
 import { stopReading } from '../lib/speech'
-import { useEntry } from './editor'
+import { draftNeedsOwner, hasDraftNow, loadDrafts, useDrafts, useEntry } from './editor'
 import { currentComputer, linkedComputerId } from './link'
 import { useProject } from './project'
 import { useUi } from './ui'
@@ -57,6 +59,8 @@ import { useUi } from './ui'
 // - A note for the entry open in the phone's Bible editor waits until that entry is saved, so a later "Keep mine" in
 //   the editor cannot drop it. (Typing that starts while the save is on its way can still meet a conflict there; the
 //   editor's conflict sheet shows the computer's text, note included.)
+// - A note for an entry with unsent text on this phone (a draft) waits until that text is sent: the note would change
+//   the entry under the draft, which could then only be sent by asking the owner.
 
 interface SharedItem {
   text?: string
@@ -76,6 +80,7 @@ const CACHE_KEY = 'captureCache'
 
 const READ_ONLY = 'This entry can’t be changed from the phone (it isn’t plain text).'
 const NOT_KEPT = 'The phone could not keep the note, so nothing was sent. Try again, or copy the text.'
+const QUEUE_UNREADABLE = 'The phone could not read the notes that wait on it, so this one was not kept and nothing was sent. Try again in a moment, or copy the text.'
 const COUNT_NOT_KEPT = 'The phone could not update its list of waiting notes, so the note was not sent. Try again.'
 const NOT_OPEN = /not open/i
 
@@ -100,6 +105,7 @@ interface Hold {
   message: string
   folder: string
   path: string
+  entryName: string
 }
 
 interface CaptureStore {
@@ -109,7 +115,7 @@ interface CaptureStore {
   incoming: { id: number; text: string }[]
   /** The note being sent right now. */
   sendingId: string | null
-  /** Notes held back for now (the entry is open in the Bible editor with unsaved text), by note id. */
+  /** Notes held back for now (the entry has unsent text, in the Bible editor or waiting on the phone), by note id. */
   holds: Record<string, Hold>
   /** Per computer: the project the last note went to, and the last project opened. */
   lastCapture: Record<string, string>
@@ -157,7 +163,7 @@ class Moved extends Error {}
 class SaveRefused extends CaptureRefused {}
 /** The entry is not there any more: nothing can be added to it twice, so the note's stored count goes too. */
 class EntryGone extends CaptureRefused {}
-/** The note waits on the phone for now (the entry is open with unsaved text). */
+/** The note waits on the phone for now (the entry has unsent text). */
 class Held extends Error {
   constructor(readonly hold: Hold) {
     super(hold.message)
@@ -223,17 +229,25 @@ async function call<T>(l: Lease, folder: string, fn: () => Promise<T>): Promise<
   return r
 }
 
-/** The entry is open in the phone's Bible editor with something the computer has not confirmed. */
+/** A note can't go to the entry now: it has unsent text, in the Bible editor or waiting on the phone. */
 function entryBusy(folder: string, path: string): boolean {
+  return editorBusy(folder, path) || hasDraftNow(folder, path)
+}
+
+/** The entry is open in the phone's Bible editor with something the computer has not confirmed. */
+function editorBusy(folder: string, path: string): boolean {
   const s = useEntry.getState()
   const b = s.buffer
   if (!b || b.folder !== folder || b.path.toLowerCase() !== path.toLowerCase()) return false
   return mustKeep(b) || b.saving !== null || !!s.offer || s.applying || s.leaving
 }
 
-function waitMessage(entryName: string): string {
-  return `Waits until “${entryName}”, open in the Bible tab, is saved.`
+function waitMessage(folder: string, path: string, entryName: string): string {
+  if (editorBusy(folder, path)) return `Waits until “${entryName}”, open in the Bible tab, is saved.`
+  if (draftNeedsOwner(folder, path)) return `“${entryName}” has text on this phone that needs you first (see the waiting texts on the Projects page). The note is added after that.`
+  return `Waits until your text in “${entryName}” is sent.`
 }
+const holdFor = (folder: string, path: string, entryName: string): Hold => ({ message: waitMessage(folder, path, entryName), folder, path, entryName })
 
 /** Opens the capture layer over whatever is on screen (reading aloud stops). */
 export function openCapture(): void {
@@ -242,6 +256,12 @@ export function openCapture(): void {
 }
 
 let saving: Promise<unknown> = Promise.resolve()
+/**
+ * The stored queue has been read. While it can't be, nothing is written to its key (that would replace every stored
+ * note), so no note can be kept either; it is read again every few seconds, and before every write.
+ */
+let queueKnown = false
+let queueRetry: ReturnType<typeof setTimeout> | null = null
 
 export const useCapture = create<CaptureStore>((set, get) => {
   link.onState(() => {
@@ -252,12 +272,36 @@ export const useCapture = create<CaptureStore>((set, get) => {
   const holding = new Set<string>()
   const isHeld = (n: QueuedNote): boolean => holding.has(n.id) || !!get().holds[n.id]
 
+  /** Reads the stored notes and puts them before those made since the start. False when the phone did not give them. */
+  const readQueue = async (): Promise<boolean> => {
+    let why = null as PrefTrouble | null
+    const stored = sanitizeQueue(await loadPref<CaptureQueue>(QUEUE_KEY, {}, (t) => (why = t), storedQueue))
+    if (queueKnown) return true
+    if (why === 'failed') {
+      if (!queueRetry) toast.error('The phone could not read the quick notes that wait on it. Nothing was deleted, and it is tried again.')
+      else clearTimeout(queueRetry)
+      queueRetry = setTimeout(() => void readQueue().then((ok) => (ok ? flush() : undefined)), RETRY_MS)
+      return false
+    }
+    if (why === 'unreadable') toast.error(`${Object.keys(stored).length ? 'Some of the' : 'The'} quick notes that waited on this phone are damaged and could not be read. They were put aside on the phone, not deleted.`)
+    queueKnown = true
+    if (queueRetry) clearTimeout(queueRetry)
+    queueRetry = null
+    set((s) => {
+      const queue = { ...stored }
+      for (const [id, list] of Object.entries(s.queue)) queue[id] = [...queueOf(stored, id), ...list.filter((n) => !queueOf(stored, id).some((x) => x.id === n.id))]
+      return { queue }
+    })
+    return true
+  }
+
   /**
    * Saves the latest queue; saves run one after the other so an older one can't land last. `confirm`: the new note
    * this save keeps for the first time (other saves leave notes out until their own first save succeeded).
    */
   const persist = (confirm?: string): Promise<boolean> => {
     const run = saving.then(async () => {
+      if (!queueKnown && !(await readQueue())) return false
       let q = get().queue
       if (holding.size) {
         const out: CaptureQueue = {}
@@ -296,11 +340,11 @@ export const useCapture = create<CaptureStore>((set, get) => {
   const settleEditor = async (l: Lease, folder: string, path: string, entryName: string): Promise<void> => {
     if (!entryBusy(folder, path)) return
     const s = useEntry.getState()
-    if (!s.buffer?.conflict && !s.offer) {
+    if (editorBusy(folder, path) && !s.buffer?.conflict && !s.offer) {
       await s.saveNow()
       keep(l)
     }
-    if (entryBusy(folder, path)) throw new Held({ message: waitMessage(entryName), folder, path })
+    if (entryBusy(folder, path)) throw new Held(holdFor(folder, path, entryName))
   }
 
   /**
@@ -313,6 +357,10 @@ export const useCapture = create<CaptureStore>((set, get) => {
     const first = now()
     if (!first) return
     const folder = first.folder
+    // Whether an entry has unsent text is known once the drafts have been read. (If they can't be, the note goes: the
+    // worst that can follow is a question to the owner about the two texts.)
+    await loadDrafts()
+    keep(l)
     // Opened at every delivery: it is harmless when already open, and the entry list is fresh.
     const state = await call(l, folder, () => link.invoke('novel:openProject', folder))
     rememberEntries(l.computerId, folder, entriesOf(state))
@@ -332,7 +380,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
       if (!note) return
       if (note.sentCount !== undefined && countBlocks(sent.text, note.block) > note.sentCount) {
         // Typing may have started while the entry was read: it waits, and the check runs again.
-        if (entryBusy(folder, sentPath)) throw new Held({ message: waitMessage(first.entryName), folder, path: sentPath })
+        if (entryBusy(folder, sentPath)) throw new Held(holdFor(folder, sentPath, first.entryName))
         return
       }
     }
@@ -366,7 +414,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
       // save went to counts (a note kept without that entry is from a build that went by the same entry).
       if (note.sentCount !== undefined && (note.resolvedEntryId ?? entryId) === entryId && count > note.sentCount) return
       // Checked again right before the save: typing may have started while the file was read.
-      if (entryBusy(folder, path)) throw new Held({ message: waitMessage(first.entryName), folder, path })
+      if (entryBusy(folder, path)) throw new Held(holdFor(folder, path, first.entryName))
       if (!(await change((q) => patchNote(q, l.computerId, id, { sentCount: count, resolvedEntryId: entryId })))) {
         // Not stored, and no save went out: the note keeps the count (and its entry) it had.
         set((s) => ({ queue: patchNote(s.queue, l.computerId, id, { sentCount: note.sentCount, resolvedEntryId: note.resolvedEntryId }) }))
@@ -502,14 +550,18 @@ export const useCapture = create<CaptureStore>((set, get) => {
     const holds = get().holds
     const ids = Object.keys(holds)
     if (!ids.length) return
-    const free = ids.filter((id) => !entryBusy(holds[id].folder, holds[id].path))
-    if (!free.length) return
-    set((s) => {
-      const next = { ...s.holds }
-      for (const id of free) delete next[id]
-      return { holds: next }
-    })
-    void flush()
+    const next: Record<string, Hold> = {}
+    let changed = false
+    for (const id of ids) {
+      const { folder, path, entryName } = holds[id]
+      if (!entryBusy(folder, path)) continue
+      // The reason can change while it waits: that text needs the owner now, or its file was opened or closed.
+      next[id] = holdFor(folder, path, entryName)
+      if (next[id].message !== holds[id].message) changed = true
+    }
+    const freed = Object.keys(next).length < ids.length
+    if (freed || changed) set({ holds: next })
+    if (freed) void flush()
   }
 
   return {
@@ -524,13 +576,13 @@ export const useCapture = create<CaptureStore>((set, get) => {
 
     init: () => {
       initPromise ??= (async () => {
-        const [queue, lastCapture, lastOpened, cache] = await Promise.all([
-          loadPref<unknown>(QUEUE_KEY, {}),
+        const [, lastCapture, lastOpened, cache] = await Promise.all([
+          readQueue(),
           loadPref<Record<string, string>>(LAST_CAPTURE_KEY, {}),
           loadPref<Record<string, string>>(LAST_OPENED_KEY, {}),
           loadPref<Partial<Cache>>(CACHE_KEY, {})
         ])
-        set({ queue: sanitizeQueue(queue), lastCapture, lastOpened, cache: { projects: cache.projects ?? {}, entries: cache.entries ?? {} }, loaded: true })
+        set({ lastCapture, lastOpened, cache: { projects: cache.projects ?? {}, entries: cache.entries ?? {} }, loaded: true })
         // The last project opened, for the capture screen's first choice.
         let seen = useProject.getState().state?.folder
         useProject.subscribe((s) => {
@@ -545,6 +597,8 @@ export const useCapture = create<CaptureStore>((set, get) => {
         })
         // A note held for the entry open in the Bible editor goes once that entry is saved (or closed).
         useEntry.subscribe(releaseHolds)
+        // The same for one held for a waiting draft: once the draft is sent, or thrown away.
+        useDrafts.subscribe(releaseHolds)
         link.onState((s) => {
           if (s.kind === 'connected') void flush()
         })
@@ -626,7 +680,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
       if (!(await persist(note.id))) {
         holding.delete(note.id)
         set((s) => ({ queue: dequeue(s.queue, computerId, note.id) }))
-        return { status: 'failed', error: NOT_KEPT }
+        return { status: 'failed', error: queueKnown ? NOT_KEPT : QUEUE_UNREADABLE }
       }
       // Kept: the note is safe on the phone from here on.
       try {

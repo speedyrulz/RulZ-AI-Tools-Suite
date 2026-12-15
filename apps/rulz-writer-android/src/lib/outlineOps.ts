@@ -22,6 +22,17 @@ export function flatScenes(outline: NovelOutline): { chapterId: string; chapterT
   return outline.chapters.flatMap((c) => c.scenes.map((scene) => ({ chapterId: c.id, chapterTitle: c.title, scene })))
 }
 
+/**
+ * An editor refused to open the scene or entry `asked` for and may still have another one open (it needs an answer first,
+ * or its text could be kept nowhere): the one of `files` the screen goes back to, so no text stands under another title.
+ * Null when there is nothing to go back to, or when `now`, the one on screen, is a newer choice, which has its own answer.
+ */
+export function stillOpenAfterRefusal(files: { id: string; path: string }[], asked: { folder: string; id: string }, now: string | null, open: { folder: string; path: string } | null): string | null {
+  if (now !== asked.id || open?.folder !== asked.folder) return null
+  const still = files.find((f) => f.path === open.path)?.id
+  return still !== undefined && still !== asked.id ? still : null
+}
+
 /** The scene before or after this one in reading order (null at the ends). */
 export function neighbourScene(outline: NovelOutline, sceneId: string, step: -1 | 1): NovelScene | null {
   const all = flatScenes(outline)
