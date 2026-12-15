@@ -6,14 +6,26 @@
 //   so  up' @ down' = sum_i w_i * s_i * up_i @ down_i  exactly (up to the saved dtype's rounding).
 // - shrink: the stacked layer is reduced to rank min(k, R) with an SVD of the low-rank factors (never the full
 //   out x in matrix). The kept share of the layer's energy (sum of kept squared singular values / sum of all) is
-//   reported per layer.
+//   reported per layer. One LoRA is enough here (the result is that LoRA at the chosen rank, times its weight); one
+//   LoRA in 'concat' mode would only be a copy and is refused.
+// - rank table: for a few target ranks the mean and lowest kept share, computed on demand from one decomposition per
+//   layer (the same measure the shrink reports), so a rank can be picked before anything is saved.
 // Conv layers (down [r, in, kh, kw], up [out, r, 1, 1]) are handled as 2-D by flattening down to [r, in*kh*kw].
 // Supported: plain LoRA keys (lora_up/lora_down, lora_A/lora_B, lora.up/lora.down) with optional .alpha. Not
-// supported (refused with a reason): LoKr, LoHa, DoRA (dora_scale), lora_mid (LoCon tucker), full diffs (.diff), and
-// up weights with a kernel larger than 1x1.
+// supported (refused with a reason): LoKr, LoHa, DoRA (dora_scale), lora_mid (LoCon tucker), full diffs (.diff),
+// OFT and BOFT (oft_blocks: rotations, not low-rank changes), the RulZ AI Trainer's combined files (rz_ / rz2_ key
+// prefixes), and up weights with a kernel larger than 1x1.
 
 /** Most input LoRAs one merge may combine. */
 export const MAX_LORA_MERGE_INPUTS = 10
+
+/** The largest rank one layer may have after the inputs are stacked, for a shrink or a rank table (memory: rank x rank
+ *  matrices). Exact (concat) merges have no such limit. */
+export const MAX_SHRINK_STACKED_RANK = 4096
+
+/** Why one LoRA is refused in 'concat' mode (the result would be a copy of it). */
+export const ONE_LORA_EXACT_PROBLEM =
+  'One LoRA kept at every rank is the same file: choose Shrink to a smaller rank, or add another LoRA.'
 
 export type LoraMergeMode = 'concat' | 'shrink'
 /** 'source' = the dtype of the first input's up weights. */
@@ -50,8 +62,10 @@ export interface LoraMergeInputInfo {
   readable: boolean
   error: string | null
   sizeBytes: number | null
-  /** "LoRA", "LoKr", "LoHa", "DoRA", "mixed" or "unknown". */
+  /** "LoRA", "LoKr", "LoHa", "DoRA", "OFT", "BOFT", "Combined (...)", "mixed" or "unknown". */
   format: string
+  /** Block size of an OFT or BOFT file (shown instead of a rank); null or missing otherwise. */
+  blockSize?: number | null
   keyStyle: 'comfy' | 'kohya' | 'diffusers' | 'unknown'
   /** Layers (modules) with a usable up/down pair. */
   modules: number
@@ -82,8 +96,44 @@ export interface LoraMergeCheck {
   estimatedBytes: number | null
 }
 
+/** Asks for the rank table of the LoRAs as they are weighted (the same inputs a merge would take). */
+export interface LoraRankTableRequest {
+  /** Chosen by the caller; the progress events of this request carry it. */
+  id: string
+  names: string[]
+  /** One weight per name, -10..10. */
+  weights: number[]
+  /** The rank chosen on the page; its row is always in the table. */
+  rank: number
+}
+
+/** The kept share of each layer's energy when every layer is cut to `rank`: mean and lowest over the layers (0..1). */
+export interface LoraRankTableRow {
+  rank: number
+  mean: number
+  min: number
+}
+
+export interface LoraRankTable {
+  /** Ascending by rank. The last row may be the full rank (everything kept). */
+  rows: LoraRankTableRow[]
+  /** Layers in the result. */
+  layers: number
+  /** The largest rank any layer has (the sum of the inputs' ranks in that layer): a row at this rank keeps everything. */
+  maxRank: number
+}
+
+export interface LoraRankTableProgress {
+  /** The id of the request this is the progress of. */
+  id: string
+  done: number
+  total: number
+}
+
 export interface LoraMergeInspectRequest {
   names: string[]
+  /** One weight per name; the check words warnings by weight (for example a one-LoRA shrink). Missing: weight 1. */
+  weights?: number[]
   mode: LoraMergeMode
   rank: number
   dtype: LoraMergeDtype

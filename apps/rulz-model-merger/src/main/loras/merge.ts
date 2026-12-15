@@ -6,13 +6,14 @@ import type {
   LoraMergeInputInfo,
   LoraMergeMode,
   LoraMergeRecipe,
-  LoraMergeRecord
+  LoraMergeRecord,
+  LoraRankTable
 } from '@shared/loraMerge'
-import { MAX_LORA_MERGE_INPUTS } from '@shared/loraMerge'
-import { describeLoraFile, isTextEncoderLoraKey } from '../merge/inspect'
+import { MAX_LORA_MERGE_INPUTS, MAX_SHRINK_STACKED_RANK, ONE_LORA_EXACT_PROBLEM } from '@shared/loraMerge'
+import { combinedParts, describeLoraFile, isTextEncoderLoraKey } from '../merge/inspect'
 import { encodeValues, tensorValues } from '../models/tensors'
 import type { SafetensorsHeader } from '../models/safetensors'
-import { shrinkLayer } from './linalg'
+import { layerEnergyAtRanks, shrinkLayer } from './linalg'
 
 /** Above this total input size the check warns about memory use. */
 const LARGE_INPUT_BYTES = 8 * 1024 ** 3
@@ -57,8 +58,17 @@ function numel(shape: number[]): number {
   return n
 }
 
+const OFT_REASON =
+  'OFT and BOFT are rotations and cannot be merged with LoRAs here. A later version can bake them into a model and extract a LoRA from that.'
+
 /** Why a file cannot be merged, from its key names alone; null when the keys look like a plain LoRA. */
 function unsupportedFromKeys(keys: string[]): string | null {
+  const parts = combinedParts(keys)
+  if (parts) {
+    const what = `it is a RulZ AI Trainer combined file (${parts.join(' + ')})`
+    return parts.includes('OFT') ? `${what}. ${OFT_REASON}` : `${what}, which cannot be merged; only plain LoRA layers (up and down weights) can be merged`
+  }
+  if (keys.some((k) => k.endsWith('.oft_blocks'))) return OFT_REASON
   if (keys.some((k) => /\.(lokr_|hada_)/.test(k))) {
     return 'it is a LoKr or LoHa file; only plain LoRA layers (up and down weights) can be merged'
   }
@@ -177,9 +187,9 @@ export function parseLoraLayers(header: SafetensorsHeader): {
   return { layers, family, keyStyle, unsupported }
 }
 
-function describeFormat(header: SafetensorsHeader): { format: string; hint: string | null } {
+function describeFormat(header: SafetensorsHeader): { format: string; hint: string | null; blockSize: number | null } {
   const d = describeLoraFile('', header, null, null)
-  return { format: d.format, hint: d.baseModelHint }
+  return { format: d.format, hint: d.baseModelHint, blockSize: d.blockSize }
 }
 
 export function describeMergeInput(name: string, header: SafetensorsHeader | null, error: string | null): LoraMergeInputInfo {
@@ -195,6 +205,7 @@ export function describeMergeInput(name: string, header: SafetensorsHeader | nul
       modules: 0,
       textEncoderModules: 0,
       rank: null,
+      blockSize: null,
       dtype: null,
       baseModelHint: null,
       supported: false,
@@ -202,7 +213,7 @@ export function describeMergeInput(name: string, header: SafetensorsHeader | nul
     }
   }
   const parsed = parseLoraLayers(header)
-  const { format, hint } = describeFormat(header)
+  const { format, hint, blockSize } = describeFormat(header)
   let min = Infinity
   let max = 0
   let te = 0
@@ -224,6 +235,7 @@ export function describeMergeInput(name: string, header: SafetensorsHeader | nul
     modules: parsed.layers.size,
     textEncoderModules: te,
     rank: parsed.layers.size > 0 ? { min, max } : null,
+    blockSize,
     dtype: dtypes.size === 0 ? null : dtypes.size === 1 ? [...dtypes][0] : 'mixed',
     baseModelHint: hint,
     supported: parsed.unsupported === null,
@@ -255,7 +267,9 @@ export function checkLoraMerge(
 ): LoraMergeCheck {
   const problems: string[] = []
   const warnings: string[] = []
-  if (infos.length < 2) problems.push('Choose at least two LoRAs to merge.')
+  // One LoRA is enough to shrink (the result is that LoRA at the chosen rank); kept at every rank it would be a copy.
+  if (infos.length === 0) problems.push(req.mode === 'shrink' ? 'Choose at least one LoRA.' : 'Choose at least two LoRAs to merge.')
+  else if (infos.length === 1 && req.mode !== 'shrink') problems.push(ONE_LORA_EXACT_PROBLEM)
   if (infos.length > MAX_LORA_MERGE_INPUTS) problems.push(`A merge combines at most ${MAX_LORA_MERGE_INPUTS} LoRAs.`)
 
   const usable: Array<{ index: number; info: LoraMergeInputInfo; layers: Map<string, LoraLayer>; header: SafetensorsHeader }> = []
@@ -321,6 +335,16 @@ export function checkLoraMerge(
       `${badCount} shared layer${badCount === 1 ? ' has' : 's have'} a different shape between the LoRAs (for example ${badShape.join(', ')}); they are for different models.`
     )
   }
+  if (req.mode === 'shrink') {
+    // The shrink decomposes the stacked layer (rank = the inputs' ranks added up) with rank x rank matrices.
+    let stacked = 0
+    for (const list of byMatch.values()) stacked = Math.max(stacked, list.reduce((n, x) => n + x.layer.rank, 0))
+    if (stacked > MAX_SHRINK_STACKED_RANK) {
+      problems.push(
+        `These LoRAs add up to rank ${stacked} in one layer; the app can shrink at most rank ${MAX_SHRINK_STACKED_RANK} at once. Merge fewer LoRAs, or shrink them one by one first.`
+      )
+    }
+  }
   if (req.mode === 'shrink' && (!Number.isInteger(req.rank) || req.rank < 1 || req.rank > 1024)) {
     problems.push('The target rank must be a whole number from 1 to 1024.')
   }
@@ -331,6 +355,16 @@ export function checkLoraMerge(
       warnings.push(
         `Only ${Math.round((shared / smaller) * 100)}% of the smaller LoRA's layers are also in another LoRA; the rest are copied over unchanged by their weight.`
       )
+    }
+  }
+  if (req.mode === 'shrink' && infos.length === 1 && usable.length === 1 && Number.isInteger(req.rank) && req.rank >= 1) {
+    let rankMax = 0
+    for (const l of usable[0].layers.values()) rankMax = Math.max(rankMax, l.rank)
+    if (rankMax > 0 && req.rank >= rankMax) {
+      // Weight 0 has its own warning (the result adds nothing); weight 1 gives the same LoRA, any other a scaled copy.
+      const w = req.weights?.[0]
+      if (w === undefined || w === 1) warnings.push(`Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file only changes precision.`)
+      else if (w !== 0) warnings.push(`Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file is a copy scaled by its weight, at the same rank.`)
     }
   }
   const hints = new Set(usable.map((u) => u.info.baseModelHint).filter((h): h is string => !!h))
@@ -423,6 +457,79 @@ function outputDtype(recipeDtype: LoraMergeDtype, firstUpDtype: string | null): 
   return 'F32'
 }
 
+interface LayerSource {
+  input: number
+  layer: LoraLayer
+}
+
+/** The layers of all inputs by match key, in the order they first appear. */
+function collectSources(parsed: Array<{ layers: Map<string, LoraLayer> }>): { order: string[]; sources: Map<string, LayerSource[]> } {
+  const order: string[] = []
+  const sources = new Map<string, LayerSource[]>()
+  parsed.forEach((p, input) => {
+    for (const [match, layer] of p.layers) {
+      const list = sources.get(match)
+      if (list) list.push({ input, layer })
+      else {
+        sources.set(match, [{ input, layer }])
+        order.push(match)
+      }
+    }
+  })
+  return { order, sources }
+}
+
+/**
+ * Stacks the inputs' factors of one layer along the rank: up' = [w1*s1*up1 | w2*s2*up2 | ...] (out x R),
+ * down' = [down1; down2; ...] (R x in). With balance (a shrink or a rank table), each input's factors are first scaled
+ * to the same Frobenius norm (delta unchanged), so no input's directions fall under the rank-drop threshold of the Gram
+ * eigen-decompositions just because its up and down weights have very different magnitudes. Concat keeps the factors
+ * as they are.
+ */
+function assembleLayer(
+  inputs: MergeInput[],
+  list: LayerSource[],
+  balance: boolean
+): { up: Float64Array; down: Float64Array; out: number; inFlat: number; R: number } {
+  const { out, inFlat } = list[0].layer
+  let R = 0
+  for (const x of list) R += x.layer.rank
+  const up = new Float64Array(out * R)
+  const down = new Float64Array(R * inFlat)
+  let col = 0
+  for (const x of list) {
+    const inp = inputs[x.input]
+    const l = x.layer
+    const scale = layerScale(inp, l)
+    const u = tensorValues(inp.header, inp.data, l.up)
+    const d = tensorValues(inp.header, inp.data, l.down)
+    let cu = scale
+    let cd = 1
+    if (balance) {
+      let nu = 0
+      let nd = 0
+      for (let i = 0; i < u.length; i++) nu += u[i] * u[i]
+      for (let i = 0; i < d.length; i++) nd += d[i] * d[i]
+      nu = Math.sqrt(nu) * Math.abs(scale)
+      nd = Math.sqrt(nd)
+      if (nu > 0 && nd > 0 && Number.isFinite(nu) && Number.isFinite(nd)) {
+        const c = Math.sqrt(nd / nu)
+        cu = scale * c
+        cd = 1 / c
+      }
+    }
+    for (let o = 0; o < out; o++) {
+      const src = o * l.rank
+      const dst = o * R + col
+      for (let c = 0; c < l.rank; c++) up[dst + c] = cu * u[src + c]
+    }
+    if (cd === 1) down.set(d, col * inFlat)
+    else for (let i = 0; i < d.length; i++) down[col * inFlat + i] = cd * d[i]
+    col += l.rank
+  }
+  return { up, down, out, inFlat, R }
+}
+
 export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, opts: MergeOptions): Promise<MergeResult> {
   const infos = inputs.map((i) => describeMergeInput(i.name, i.header, null))
   const check = checkLoraMerge(
@@ -434,18 +541,7 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
   if (inputs.some((i) => !Number.isFinite(i.weight))) throw new Error('Every weight must be a number.')
 
   const parsed = inputs.map((i) => parseLoraLayers(i.header))
-  const order: string[] = []
-  const sources = new Map<string, Array<{ input: number; layer: LoraLayer }>>()
-  parsed.forEach((p, input) => {
-    for (const [match, layer] of p.layers) {
-      const list = sources.get(match)
-      if (list) list.push({ input, layer })
-      else {
-        sources.set(match, [{ input, layer }])
-        order.push(match)
-      }
-    }
-  })
+  const { order, sources } = collectSources(parsed)
 
   // Suffixes of the first input; dtype from its first layer's up weights.
   const firstLayer = parsed[0].layers.values().next().value as LoraLayer
@@ -465,45 +561,10 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
     if (opts.signal?.aborted) throw abortError()
     const list = sources.get(match)!
     const ref = list[0].layer
-    const { out, inFlat } = ref
-    let R = 0
-    for (const x of list) R += x.layer.rank
-    let up: Float64Array = new Float64Array(out * R)
-    let down: Float64Array = new Float64Array(R * inFlat)
-    let col = 0
-    for (const x of list) {
-      const inp = inputs[x.input]
-      const l = x.layer
-      const scale = layerScale(inp, l)
-      const u = tensorValues(inp.header, inp.data, l.up)
-      const d = tensorValues(inp.header, inp.data, l.down)
-      // Shrink: balance this input's factors (same Frobenius norm for scale*up and down, delta unchanged) so no
-      // input's directions fall under the rank-drop threshold of the Gram eigen-decompositions just because its
-      // up and down weights have very different magnitudes. Concat keeps the factors as they are.
-      let cu = scale
-      let cd = 1
-      if (shrink) {
-        let nu = 0
-        let nd = 0
-        for (let i = 0; i < u.length; i++) nu += u[i] * u[i]
-        for (let i = 0; i < d.length; i++) nd += d[i] * d[i]
-        nu = Math.sqrt(nu) * Math.abs(scale)
-        nd = Math.sqrt(nd)
-        if (nu > 0 && nd > 0 && Number.isFinite(nu) && Number.isFinite(nd)) {
-          const c = Math.sqrt(nd / nu)
-          cu = scale * c
-          cd = 1 / c
-        }
-      }
-      for (let o = 0; o < out; o++) {
-        const src = o * l.rank
-        const dst = o * R + col
-        for (let c = 0; c < l.rank; c++) up[dst + c] = cu * u[src + c]
-      }
-      if (cd === 1) down.set(d, col * inFlat)
-      else for (let i = 0; i < d.length; i++) down[col * inFlat + i] = cd * d[i]
-      col += l.rank
-    }
+    const asm = assembleLayer(inputs, list, shrink)
+    const { out, inFlat, R } = asm
+    let up: Float64Array = asm.up
+    let down: Float64Array = asm.down
     let outRank = R
     if (shrink) {
       if (R > recipe.rank) {
@@ -556,6 +617,74 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
     modules: total,
     rank: { min: rankMin, max: rankMax },
     energyKept: shrink ? { mean: total > 0 ? energySum / total : 1, min: energyMin } : null
+  }
+}
+
+/** The ranks a rank table lists: 8, 16, 32, 64, 128 and the chosen one, each capped at the largest layer rank. */
+export function rankTableRanks(maxRank: number, chosen: number): number[] {
+  const set = new Set<number>()
+  for (const r of [8, 16, 32, 64, 128, chosen]) {
+    if (!Number.isFinite(r)) continue
+    set.add(Math.min(Math.max(1, Math.floor(r)), Math.max(1, maxRank)))
+  }
+  return [...set].sort((a, b) => a - b)
+}
+
+/**
+ * The share of each layer's energy kept at several target ranks, for the weighted sum of the inputs (one input is
+ * allowed). One decomposition per layer gives all ranks at once, and it is the one a shrink uses: the share at the
+ * chosen rank equals the energy a shrink to that rank reports. A layer whose rank is at or under a target keeps all of
+ * it there (as in a shrink, which leaves such a layer alone).
+ */
+export async function computeRankTable(
+  inputs: MergeInput[],
+  chosenRank: number,
+  opts: { onProgress?: (done: number, total: number) => void; signal?: AbortSignal } = {}
+): Promise<LoraRankTable> {
+  const infos = inputs.map((i) => describeMergeInput(i.name, i.header, null))
+  const check = checkLoraMerge(
+    infos,
+    inputs.map((i) => i.header),
+    { mode: 'shrink', rank: chosenRank, dtype: 'source', weights: inputs.map((i) => i.weight) }
+  )
+  if (check.problems.length > 0) throw new Error(check.problems.join(' '))
+  if (inputs.some((i) => !Number.isFinite(i.weight))) throw new Error('Every weight must be a number.')
+  const { order, sources } = collectSources(inputs.map((i) => parseLoraLayers(i.header)))
+  let maxRank = 1
+  for (const match of order) {
+    let R = 0
+    for (const x of sources.get(match)!) R += x.layer.rank
+    maxRank = Math.max(maxRank, R)
+  }
+  const ranks = rankTableRanks(maxRank, chosenRank)
+  const sum = ranks.map(() => 0)
+  const min = ranks.map(() => 1)
+  const total = order.length
+  let done = 0
+  for (const match of order) {
+    if (opts.signal?.aborted) throw abortError()
+    const list = sources.get(match)!
+    let R = 0
+    for (const x of list) R += x.layer.rank
+    let energy: number[]
+    if (R <= ranks[0]) energy = ranks.map(() => 1)
+    else {
+      const asm = assembleLayer(inputs, list, true)
+      energy = layerEnergyAtRanks(asm.up, asm.down, asm.out, asm.inFlat, asm.R, ranks)
+    }
+    for (let i = 0; i < ranks.length; i++) {
+      sum[i] += energy[i]
+      min[i] = Math.min(min[i], energy[i])
+    }
+    done++
+    opts.onProgress?.(done, total)
+    await new Promise((r) => setImmediate(r))
+    if (opts.signal?.aborted) throw abortError()
+  }
+  return {
+    rows: ranks.map((rank, i) => ({ rank, mean: total > 0 ? sum[i] / total : 1, min: min[i] })),
+    layers: total,
+    maxRank
   }
 }
 

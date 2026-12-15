@@ -450,6 +450,7 @@ def member_allowed(name: str, allowed) -> bool:
 
 PROMOTE_TRIES = 20  # MT: os.replace tries (50 ms apart) when the target file is open (Windows PermissionError)
 PARTIAL_PREFIX = ".rulz_partial-"
+PARTIAL_NAME = re.compile(r"\.rulz_partial-(\d+)-[0-9a-f]{8}")  # MT: only folders extract itself names are cleaned
 PARTIAL_STALE = 24 * 3600  # MT: a staging folder of a live pid older than this is a leftover too
 
 
@@ -458,29 +459,26 @@ def clean_stale_partials(dest: Path) -> None:
     alive, or older than a day. A staging folder of a live pull (fresh, live pid) stays."""
     import _storage as storage  # MT: the copy of RT's storage beside this file (standard library only)
 
-    try:
-        found = [p for p in dest.iterdir() if p.name.startswith(PARTIAL_PREFIX) and p.is_dir()]
+    try:  # MT (from RT 4.113.1): a folder not named exactly as extract names its own is never removed
+        found = [(p, PARTIAL_NAME.fullmatch(p.name)) for p in dest.iterdir()]
+        found = [(p, int(m.group(1))) for p, m in found if m and p.is_dir() and not p.is_symlink()]
     except OSError:
         return
-    for path in found:
-        try:
-            pid = int(path.name[len(PARTIAL_PREFIX):].split("-")[0])
-        except ValueError:
-            pid = None
+    for path, pid in found:
         try:
             old = time.time() - path.stat().st_mtime > PARTIAL_STALE
         except OSError:
             continue
-        if old or pid is None or not storage.pid_alive(pid):
+        if old or not storage.pid_alive(pid):
             shutil.rmtree(path, ignore_errors=True)
 
 
 def promote(staged: Path, target: Path) -> None:
     """MT: put a completely written file in its place (os.replace: the old file is never half-written). Retried
     briefly when the target is open; if that fails, the staged file is left where it is and the error names it."""
-    target.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(PROMOTE_TRIES):
         try:
+            target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staged, target)
             return
         except PermissionError as e:
@@ -488,6 +486,8 @@ def promote(staged: Path, target: Path) -> None:
                 raise PromoteFailed(f"could not replace {target} (is it open in another program?): the downloaded "
                                     f"copy is kept at {staged}") from e
             time.sleep(0.05)
+        except OSError as e:  # MT (from RT 4.113.1): any other failure keeps the staged copy too
+            raise PromoteFailed(f"could not put {target} in place ({e}): the downloaded copy is kept at {staged}") from e
 
 
 def lands_inside(real_dest: str, real_target: str) -> bool:

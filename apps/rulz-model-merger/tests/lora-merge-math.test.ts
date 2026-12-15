@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LoraMergeRecipe } from '../src/shared/loraMerge'
+import { ONE_LORA_EXACT_PROBLEM } from '../src/shared/loraMerge'
 import { shrinkLayer, svdSmall, symmetricEigen } from '../src/main/loras/linalg'
 import {
   checkLoraMerge,
@@ -387,7 +388,9 @@ describe('checkLoraMerge', () => {
   })
   it('blocks too few or too many inputs and unreadable or unsupported ones', () => {
     const a = infoOf('a', loraSpecs([L('lora_unet_x', 2, 1)]))
-    expect(run([a]).problems).toContain('Choose at least two LoRAs to merge.')
+    expect(run([]).problems).toContain('Choose at least two LoRAs to merge.')
+    // One LoRA kept at every rank is a copy of itself (one LoRA is fine when it is shrunk).
+    expect(run([a]).problems).toContain(ONE_LORA_EXACT_PROBLEM)
     const many = Array.from({ length: 11 }, (_, i) => infoOf(`n${i}`, loraSpecs([L('lora_unet_x', 2, i)])))
     expect(run(many).problems.join(' ')).toMatch(/at most 10/)
     const bad = describeMergeInput('bad', null, 'could not open it')
@@ -542,7 +545,7 @@ describe('mergeLoras', () => {
     const a = input('a', [L('lora_unet_x', 2, 1)], 1)
     const b = input('b', [L('lora_unet_zzz', 2, 2)], 1)
     await expect(mergeLoras([a, b], recipe(), opts(2))).rejects.toThrow(/No layer is shared/)
-    await expect(mergeLoras([a], recipe(), opts(1))).rejects.toThrow(/at least two/)
+    await expect(mergeLoras([a], recipe(), opts(1))).rejects.toThrow(/same file/)
     const c = input('c', [L('lora_unet_x', 2, 3), L('lora_unet_y', 2, 4), L('lora_unet_z', 2, 5)], 1)
     const d = input('d', [L('lora_unet_x', 2, 6), L('lora_unet_y', 2, 7), L('lora_unet_z', 2, 8)], 1)
     const seen: Array<[number, number]> = []

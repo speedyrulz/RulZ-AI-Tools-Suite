@@ -1,5 +1,5 @@
 // Messages between LoraMergeService and the merge worker thread.
-import type { LoraMergeRecipe } from '@shared/loraMerge'
+import type { LoraMergeRecipe, LoraRankTable } from '@shared/loraMerge'
 
 export interface LoraWorkerRequest {
   inputs: Array<{ name: string; uncPath: string; weight: number }>
@@ -25,4 +25,17 @@ export interface LoraWorkerDone {
 export type LoraWorkerMessage =
   | { type: 'progress'; done: number; total: number }
   | LoraWorkerDone
+  | { type: 'error'; message: string }
+
+/** Computes a rank table instead of a merge (the worker tells the two apart by `kind`). */
+export interface RankTableWorkerRequest {
+  kind: 'rankTable'
+  inputs: Array<{ name: string; uncPath: string; weight: number }>
+  /** The rank chosen on the page; its row is always in the table. */
+  rank: number
+}
+
+export type RankTableWorkerMessage =
+  | { type: 'progress'; done: number; total: number }
+  | { type: 'tableDone'; table: LoraRankTable }
   | { type: 'error'; message: string }

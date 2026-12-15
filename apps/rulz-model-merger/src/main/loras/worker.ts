@@ -2,11 +2,21 @@
 // Started by LoraMergeService; the main thread can terminate it at any time (cancel).
 import { parentPort, workerData } from 'node:worker_threads'
 import { readSafetensorsFile, writeSafetensors } from '../models/tensors'
-import { mergeLoras, verifyMergedLora } from './merge'
-import type { LoraWorkerMessage, LoraWorkerRequest } from './workerTypes'
+import { computeRankTable, mergeLoras, verifyMergedLora } from './merge'
+import type { LoraWorkerMessage, LoraWorkerRequest, RankTableWorkerMessage, RankTableWorkerRequest } from './workerTypes'
 
-function post(m: LoraWorkerMessage): void {
+function post(m: LoraWorkerMessage | RankTableWorkerMessage): void {
   parentPort?.postMessage(m)
+}
+
+async function runTable(req: RankTableWorkerRequest): Promise<void> {
+  const inputs: Array<{ name: string; header: Awaited<ReturnType<typeof readSafetensorsFile>>['header']; data: Buffer; weight: number }> = []
+  for (const i of req.inputs) {
+    const f = await readSafetensorsFile(i.uncPath)
+    inputs.push({ name: i.name, header: f.header, data: f.data, weight: i.weight })
+  }
+  const table = await computeRankTable(inputs, req.rank, { onProgress: (done, total) => post({ type: 'progress', done, total }) })
+  post({ type: 'tableDone', table })
 }
 
 async function run(req: LoraWorkerRequest): Promise<void> {
@@ -34,6 +44,8 @@ async function run(req: LoraWorkerRequest): Promise<void> {
   })
 }
 
-run(workerData as LoraWorkerRequest).catch((e: unknown) => {
+const request = workerData as LoraWorkerRequest | RankTableWorkerRequest
+const started = 'kind' in request && request.kind === 'rankTable' ? runTable(request) : run(request as LoraWorkerRequest)
+started.catch((e: unknown) => {
   post({ type: 'error', message: e instanceof Error ? e.message : String(e) })
 })
