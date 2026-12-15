@@ -262,7 +262,10 @@ def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: boo
             starts.append(fmt0 if info.audio_start_time is None else info.audio_start_time)
         counts_from = max(ss, min(starts) - fmt0)
     shift = counts_from - zero
-    return [*(["-itsoffset", f"{shift:.6f}"] if abs(shift) > 1e-6 else []), "-ss", f"{ss:.6f}"]
+    seek = ["-ss", f"{ss:.6f}"]
+    if "mpegts" in container and ss <= 0:
+        seek = []     # (even -ss 0 is a seek, and at a low frame rate it lands after the first keyframe)
+    return [*(["-itsoffset", f"{shift:.6f}"] if abs(shift) > 1e-6 else []), *seek]
 
 
 def build_command(info: VideoInfo, start: float, end: float,

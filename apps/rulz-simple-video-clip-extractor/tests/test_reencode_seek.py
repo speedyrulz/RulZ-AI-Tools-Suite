@@ -7,6 +7,7 @@ CPU only: the NVENC encoder is swapped for ffv1, nothing here touches a GPU.
 """
 import hashlib
 import os
+import struct
 import subprocess
 
 import av
@@ -218,9 +219,9 @@ def test_a_ts_or_flv_clip_picks_the_same_frames_as_the_same_video_in_mp4(source,
         assert fps24(src, a, tmp_path / "o1.mkv") == fps24(mp4, a_mp4, tmp_path / "o2.mkv"), label
 
 
-def piped_clip(src, a, b, out):
+def piped_clip(src, a, b, out, s=NVENC):
     """The piped pair run for real: raw frames from the decoder straight into the (CPU) encoder."""
-    dec, enc = build_piped_commands(src.info, a, b, "o.mkv", NVENC, 0, False, SIZE, SIZE)[1]
+    dec, enc = build_piped_commands(src.info, a, b, "o.mkv", s, 0, False, SIZE, SIZE)[1]
     d = subprocess.Popen(dec, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     e = subprocess.run(cpu_encoder(enc, out), stdin=d.stdout, capture_output=True)
     d.stdout.close()
@@ -238,6 +239,51 @@ def test_the_piped_sound_stays_with_the_picture(source, tmp_path, kind, ext):
         assert abs(v0 - a0) < 0.026 and abs(a0) < 0.026, (label, v0, a0)
         assert abs(vlen - alen) < 0.05 and abs(alen - (b - a)) < 0.05, (label, vlen, alen, b - a)
         assert len(hashes(str(out))) == len(indices(src, a, b))
+
+
+@pytest.mark.parametrize("rate", [5, 10])
+def test_a_slow_ts_without_sound_keeps_its_first_gop(tmp_path, rate):
+    """At a low frame rate even -ss 0 aims past the first keyframe's dts."""
+    path = str(tmp_path / "slow.ts")
+    _ffmpeg("-f", "lavfi", "-i", f"testsrc2=size=160x96:rate={rate}:duration={40 / rate}", "-c:v", "libx264", "-g", "10",
+            "-bf", "3", "-x264-params", "b-adapt=0:scenecut=0", "-pix_fmt", "yuv420p", path)
+    src = Source(path)
+    assert not src.info.has_audio
+    for i in (0, 1, 5, 10, 13):
+        a, b = src.frames[i][0], src.frames[i + 6][0]
+        out = tmp_path / "o.mkv"
+        run(cpu_encoder(build_command(src.info, a, b, str(out), NVENC), out))
+        assert hashes(str(out)) == [h for _, h in src.frames[i:i + 6]], i
+
+
+def pitch(path, at):
+    """The pitch (Hz) of the sound around `at` seconds into a clip, from its zero crossings."""
+    raw = run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-af",
+               "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1"]).stdout
+    pcm = struct.unpack(f"<{len(raw) // 2}h", raw)
+    i, n = int((at - 0.1) * 48000), 9600
+    part = pcm[i:i + n]
+    assert len(part) == n
+    ups = [j + x / (x - y) for j, (x, y) in enumerate(zip(part, part[1:])) if x < 0 <= y]
+    return (len(ups) - 1) * 48000 / (ups[-1] - ups[0])
+
+
+@pytest.mark.parametrize("audio", ["copy", "aac"])
+@pytest.mark.parametrize("ext", ["ts", "flv"])
+def test_the_sound_is_the_one_heard_at_that_moment(tmp_path, ext, audio):
+    """The pitch rises by 1000 Hz a second, so the sound itself tells which moment it is from."""
+    path = str(tmp_path / f"rise.{ext}")
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x96:rate=30:duration=4", "-f", "lavfi", "-i",
+            "aevalsrc='0.5*sin(2*PI*(1000*t+500*t*t))':s=48000:d=4", "-c:v", "libx264", "-g", "24", "-bf", "3",
+            "-x264-params", "open-gop=1:b-adapt=0:scenecut=0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", path)
+    src, s = Source(path), ExportSettings(mode="nvenc", fps=None, audio=audio)
+    for i in (0, 5, 24, 50):
+        a, b = src.frames[i][0], src.frames[i + 30][0]
+        want = pitch(path, a - src.info.fmt_start_time + 0.5)
+        out = tmp_path / "o.mkv"
+        run(cpu_encoder(build_command(src.info, a, b, str(out), s), out))
+        assert pitch(out, 0.5) == pytest.approx(want, abs=15), i          # (15 Hz: 15 ms)
+        assert pitch(piped_clip(src, a, b, tmp_path / "p.mkv", s), 0.5) == pytest.approx(want, abs=15), i
 
 
 # ------------------------------------------------------------------ the shape of the commands
@@ -325,8 +371,8 @@ def test_a_ts_clock_counts_from_the_tracks_the_command_reads():
     info.audio_start_time = None
     assert reencode_input(info, 2.4, audio=True) == both                             # (not known: the file's start)
     late = mp4_info(container="mpegts", has_audio=True, audio_start_time=0.3)        # sound that starts later
-    assert reencode_input(late, 0.5, audio=True) == ["-ss", "0.000000"]
-    assert reencode_input(late, 0.5, video=False, audio=True) == ["-itsoffset", "0.300000", "-ss", "0.000000"]
+    assert reencode_input(late, 0.5, audio=True) == []
+    assert reencode_input(late, 0.5, video=False, audio=True) == ["-itsoffset", "0.300000"]
 
 
 @pytest.mark.parametrize("kind", ["hevc-many", "h264"])
