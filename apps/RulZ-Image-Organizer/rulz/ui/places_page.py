@@ -20,6 +20,9 @@ MISSING = ("RulZ can't tell where a photo was taken without its place list (asse
            "Reinstall RulZ Image Organizer to get it back.")
 
 
+UNREADABLE = ("Could not read your library", "RulZ could not read your library just now. Press F5 to try again.")
+
+
 class PlacesPage(QStackedWidget):
     def __init__(self, ctx):
         super().__init__()
@@ -105,6 +108,7 @@ class PlacesOverview(QWidget):
 
     def _failed(self):
         self._key = None  # a busy library: the next refresh reads it again
+        self.grid.set_empty(*UNREADABLE)  # only seen when the grid is empty: what is shown stays
 
     def _loaded(self, ov: places.Overview):
         sections = []
@@ -215,6 +219,7 @@ class PlaceDetail(QWidget):
             return
         if reset_scroll:  # another place: what was shown is not this place's
             self.sub.setText(places.place_where(place))
+            self.grid.set_empty("Looking at your photos…", "")
             self.grid.set_sections([])
             self.grid.clear_selection()
         self._shown = key
@@ -225,6 +230,7 @@ class PlaceDetail(QWidget):
 
     def _failed(self):
         self._shown = None  # a busy library: the next refresh reads it again
+        self.grid.set_empty(*UNREADABLE)
 
     def _loaded(self, place: places.Place, photos: list, reset_scroll: bool):
         if place != self.place:

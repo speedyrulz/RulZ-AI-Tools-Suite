@@ -300,6 +300,22 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
         found = one(left, nested=True, hook=note_persons if len(place_spans) < len(spans) else None)
         return found if found is not None else True
 
+    def persons_in(g: str, conds: list[str]) -> bool:
+        """The last try for a group nothing else could read: every place name in it belongs to a person, and the plain
+        comparison missed that person ("Mom Sao Paulo" with "São Paulo Lee") or stumbled over the word before it
+        ("Mom from Nice" with "Nice Smith"). Those persons, and whatever else the group names."""
+        spans = finder.find(g, _not_a_place_word, _name_spans(g, [n for n in by_name if " " in n]))
+        owners = [whole_words_n(sp.key) for sp in spans]
+        if not spans or not all(owners):
+            return False
+        left = _cut(g, spans)
+        if attributes.parse_group(left)[0] and one(left, nested=True) is not None:
+            return False
+        queries.extend((ids, conds) for ids in owners)
+        for sp in spans:
+            add_note(g[sp.start:sp.end])
+        return True
+
     def one(g: str, nested: bool = False, hook=None) -> SearchResult | None:
         """One group of the search. A SearchResult when it can't be found, else None. ``nested``: the rest of a
         group that had a place in it (dates were taken out before, and places are not looked for again)."""
@@ -377,6 +393,8 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
             queries.extend((ids, conds) for ids in per_word)
             if hook is not None:
                 hook()
+            return None
+        if finder is not None and persons_in(g, conds):
             return None
         problem = f"No one named “{name}”. Name people on the People page to search for them."
         if db.ai_stats()["tagged"] or db.ai_stats()["searches"]:

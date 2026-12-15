@@ -648,3 +648,52 @@ def test_b2_10_the_empty_state_gives_both_numbers(qapp, window, tmp_path):
     grid = window.places.overview.grid
     _wait(qapp, lambda: grid.empty_title == "Still reading your photos")
     assert "2 photos without a location" in grid.empty_text and "where 1 photo were taken" in grid.empty_text
+
+
+def test_b3_1_a_person_typed_without_the_accents_is_found_next_to_another_name(db):
+    a, b, c = _library(db, [SAO_PAULO, SAO_PAULO, FAR])
+    mom, lee = _person(db, "Mom"), _person(db, "São Paulo Lee")
+    _face(db, a, mom)
+    _face(db, b, lee)
+    _face(db, c, mom)
+    _face(db, c, lee)
+    for text in ("Mom São Paulo", "Mom Sao Paulo", "Sao Paulo Mom", "Mom in Sao Paulo", "Mom from Sao Paulo"):
+        r = _find(db, text)
+        assert r.photo_ids == {c} and r.problem is None, text
+        assert r.note and "is taken as a person" in r.note, text
+    r = _find(db, "Nobody Sao Paulo")  # a word nobody knows is still said
+    assert r.photo_ids == set() and r.problem and not r.note
+
+
+def test_b3_2_from_joins_a_person_as_in_and_at_do(db):
+    a, b = _library(db, [NICE, FAR])
+    mom, nice = _person(db, "Mom"), _person(db, "Nice Smith")
+    _face(db, a, mom)
+    _face(db, b, mom)
+    _face(db, b, nice)
+    for word in ("in", "at", "from"):
+        r = _find(db, f"Mom {word} Nice")
+        assert r.photo_ids == {b} and r.note, word
+    assert _find(db, "from Nice").photo_ids == {b}
+
+
+def test_b3_3_the_places_page_says_when_the_library_cannot_be_read(qapp, window, tmp_path, monkeypatch):
+    gui_library(window, tmp_path, [PARIS_FR])
+    real_overview, real_photos = places.overview, places.place_photos
+
+    def broken(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    page = window.places
+    monkeypatch.setattr(places, "overview", broken)
+    window.navigate(window.PLACES)
+    _wait(qapp, lambda: page.overview.grid.empty_title == "Could not read your library")
+    monkeypatch.setattr(places, "overview", real_overview)
+    page.overview.refresh()
+    _wait(qapp, lambda: len(page.overview.grid.flat) == 1)
+    monkeypatch.setattr(places, "place_photos", broken)
+    page.open_place(page.overview.grid.flat[0].key)
+    _wait(qapp, lambda: page.detail.grid.empty_title == "Could not read your library")
+    monkeypatch.setattr(places, "place_photos", real_photos)
+    page.detail.refresh()
+    _wait(qapp, lambda: len(page.detail.grid.flat) == 1)
