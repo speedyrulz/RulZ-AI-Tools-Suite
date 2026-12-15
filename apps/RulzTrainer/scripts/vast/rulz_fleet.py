@@ -836,7 +836,15 @@ class Fleet:
                 LOG.warning("could not write %s: %s", self.bak_file, e)
 
     def _keep_damaged_state(self) -> None:
-        """Copy the damaged state.json to state.json.corrupt-<timestamp> (never overwriting an earlier one)."""
+        """Copy the damaged state.json to state.json.corrupt-<timestamp> (never overwriting an earlier one), once per
+        damaged content: an edit that is refused repeats this without a new copy each time."""
+        try:
+            damaged = self.state_file.read_bytes()
+            for kept in self.state_file.parent.glob(f"{self.state_file.name}.corrupt-*"):
+                if kept.stat().st_size == len(damaged) and kept.read_bytes() == damaged:
+                    return
+        except OSError:
+            pass  # (then copy: an extra copy is better than none)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time()))
         target = self.state_file.with_name(f"{self.state_file.name}.corrupt-{stamp}")
         n = 1
