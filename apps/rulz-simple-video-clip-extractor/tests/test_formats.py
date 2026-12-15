@@ -30,8 +30,8 @@ def make_video(path, codec="libx264", n=75, fps=25, gop=12, size=(160, 96)):
     with av.open(path, "w") as out:
         opts = {"x265-params": "log-level=error"} if codec == "libx265" else {}
         st = out.add_stream(codec, rate=fps, options=opts)
-        st.width, st.height, st.pix_fmt = w, h, "yuv420p"
-        st.codec_context.gop_size = gop
+        cc = st.codec_context
+        cc.width, cc.height, cc.pix_fmt, cc.gop_size = w, h, "yuv420p", gop
         for i in range(n):
             img = np.full((h, w, 3), (i * 3) % 256, dtype=np.uint8)
             for pkt in st.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
