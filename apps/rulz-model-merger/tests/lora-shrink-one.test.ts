@@ -197,7 +197,10 @@ describe('shrink with one LoRA', () => {
     expect(warn(8)).toEqual(["Rank 8 is not below the LoRA's rank 8: the file only changes precision."])
     expect(warn(64)).toEqual(["Rank 64 is not below the LoRA's rank 8: the file only changes precision."])
     expect(warn(7)).toEqual([])
-    expect(warn(8, 0.5)).toEqual(["Rank 8 is not below the LoRA's rank 8: the file only changes by its weight and precision."])
+    expect(warn(8, 0.5)).toEqual(["Rank 8 is not below the LoRA's rank 8: the file is a copy scaled by its weight, at the same rank."])
+    // weight 0 has the zero-weight warning only, not a rank warning
+    const zero = checkLoraMerge([info], [solo.header], { mode: 'shrink', rank: 8, dtype: 'source', weights: [0] }).warnings
+    expect(zero).toEqual(['a.safetensors has weight 0, so it adds nothing to the result.'])
   })
 
   it('writes a recipe that says it was a one-LoRA shrink', async () => {

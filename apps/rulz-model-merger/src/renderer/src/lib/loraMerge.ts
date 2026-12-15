@@ -139,7 +139,7 @@ export function buildRecipe(rows: LoraRow[], opts: { mode: LoraMergeMode; rank: 
 }
 
 export function buildInspectRequest(rows: LoraRow[], opts: { mode: LoraMergeMode; rank: number; dtype: LoraMergeDtype }): LoraMergeInspectRequest {
-  return { names: namedList(rows), mode: opts.mode, rank: opts.rank, dtype: opts.dtype }
+  return { names: namedList(rows), weights: namedRows(rows).map((r) => r.weight), mode: opts.mode, rank: opts.rank, dtype: opts.dtype }
 }
 
 export function formatRankRange(r: { min: number; max: number } | null): string {

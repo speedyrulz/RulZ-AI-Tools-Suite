@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
 import type { GridJob } from '@shared/grid'
 import type { HistoryEntry } from '@shared/history'
-import type { LoraMergeJob } from '@shared/loraMerge'
+import type { LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
 import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
@@ -418,7 +418,7 @@ async function main(): Promise<void> {
     broadcast('loraMerge:job', job)
     recordFinal({ kind: 'loraMerge', job })
   })
-  loraMerge.on('tableProgress', (p: { done: number; total: number }) => broadcast('loraMerge:tableProgress', p))
+  loraMerge.on('tableProgress', (p: LoraRankTableProgress) => broadcast('loraMerge:tableProgress', p))
 
   keyStore = new KeyStore(app.getPath('userData'), safeStorage)
   quant = new QuantService({

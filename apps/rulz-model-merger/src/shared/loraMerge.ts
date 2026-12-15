@@ -19,6 +19,10 @@
 /** Most input LoRAs one merge may combine. */
 export const MAX_LORA_MERGE_INPUTS = 10
 
+/** The largest rank one layer may have after the inputs are stacked, for a shrink or a rank table (memory: rank x rank
+ *  matrices). Exact (concat) merges have no such limit. */
+export const MAX_SHRINK_STACKED_RANK = 4096
+
 /** Why one LoRA is refused in 'concat' mode (the result would be a copy of it). */
 export const ONE_LORA_EXACT_PROBLEM =
   'One LoRA kept at every rank is the same file: choose Shrink to a smaller rank, or add another LoRA.'
@@ -94,6 +98,8 @@ export interface LoraMergeCheck {
 
 /** Asks for the rank table of the LoRAs as they are weighted (the same inputs a merge would take). */
 export interface LoraRankTableRequest {
+  /** Chosen by the caller; the progress events of this request carry it. */
+  id: string
   names: string[]
   /** One weight per name, -10..10. */
   weights: number[]
@@ -118,12 +124,16 @@ export interface LoraRankTable {
 }
 
 export interface LoraRankTableProgress {
+  /** The id of the request this is the progress of. */
+  id: string
   done: number
   total: number
 }
 
 export interface LoraMergeInspectRequest {
   names: string[]
+  /** One weight per name; the check words warnings by weight (for example a one-LoRA shrink). Missing: weight 1. */
+  weights?: number[]
   mode: LoraMergeMode
   rank: number
   dtype: LoraMergeDtype

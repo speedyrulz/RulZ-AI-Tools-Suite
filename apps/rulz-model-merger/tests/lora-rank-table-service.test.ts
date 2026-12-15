@@ -29,7 +29,7 @@ function setup() {
     onMessage: (_m: RankTableWorkerMessage): void => undefined,
     finish: (_m: RankTableWorkerMessage): void => undefined,
     terminated: 0,
-    progress: [] as Array<{ done: number; total: number }>
+    progress: [] as Array<{ id: string; done: number; total: number }>
   }
   const wsl: WslRunner = {
     run: async () => ({ code: 0, stdout: `${MODELS}\n`, stderr: '' }),
@@ -63,7 +63,7 @@ function setup() {
       return h
     }
   })
-  svc.on('tableProgress', (p: { done: number; total: number }) => f.progress.push(p))
+  svc.on('tableProgress', (p: { id: string; done: number; total: number }) => f.progress.push(p))
   return { f, svc }
 }
 
@@ -75,7 +75,7 @@ async function settle(): Promise<void> {
 describe('rank table service', () => {
   it('sends the weighted inputs to the worker and returns its table, with progress', async () => {
     const { f, svc } = setup()
-    const p = svc.rankTable({ names: ['a.safetensors', 'sub/b.safetensors'], weights: [1, -0.5], rank: 32 })
+    const p = svc.rankTable({ id: 'r1', names: ['a.safetensors', 'sub/b.safetensors'], weights: [1, -0.5], rank: 32 })
     await settle()
     expect(f.req).toEqual({
       kind: 'rankTable',
@@ -88,33 +88,33 @@ describe('rank table service', () => {
     f.onMessage({ type: 'progress', done: 1, total: 2 })
     f.finish({ type: 'tableDone', table })
     await expect(p).resolves.toEqual(table)
-    expect(f.progress).toEqual([{ done: 1, total: 2 }])
+    expect(f.progress).toEqual([{ id: 'r1', done: 1, total: 2 }])
   })
 
   it('works for one LoRA and refuses inputs that cannot be merged', async () => {
     const { f, svc } = setup()
-    const p = svc.rankTable({ names: ['a.safetensors'], weights: [1], rank: 16 })
+    const p = svc.rankTable({ id: 'r1', names: ['a.safetensors'], weights: [1], rank: 16 })
     await settle()
     expect(f.req?.inputs).toHaveLength(1)
     f.finish({ type: 'tableDone', table })
     await p
     const bad = setup()
-    await expect(bad.svc.rankTable({ names: ['broken.safetensors'], weights: [1], rank: 16 })).rejects.toThrow(/cannot read it/)
+    await expect(bad.svc.rankTable({ id: 'r1', names: ['broken.safetensors'], weights: [1], rank: 16 })).rejects.toThrow(/cannot read it/)
     expect(bad.f.req).toBeNull()
     // the failed call did not leave the service busy
-    const next = bad.svc.rankTable({ names: ['a.safetensors'], weights: [1], rank: 16 })
+    const next = bad.svc.rankTable({ id: 'r1', names: ['a.safetensors'], weights: [1], rank: 16 })
     await settle()
     bad.f.finish({ type: 'tableDone', table })
     await expect(next).resolves.toEqual(table)
   })
 
   it.each([
-    [{ names: [], weights: [], rank: 16 }, /at least one/],
-    [{ names: ['a'], weights: [], rank: 16 }, /weight/],
-    [{ names: ['a'], weights: [11], rank: 16 }, /from -10 to 10/],
-    [{ names: [' '], weights: [1], rank: 16 }, /file name/],
-    [{ names: ['a'], weights: [1], rank: 0 }, /rank/],
-    [{ names: Array.from({ length: 11 }, () => 'a'), weights: Array.from({ length: 11 }, () => 1), rank: 16 }, /At most 10/]
+    [{ id: 'r1', names: [], weights: [], rank: 16 }, /at least one/],
+    [{ id: 'r1', names: ['a'], weights: [], rank: 16 }, /weight/],
+    [{ id: 'r1', names: ['a'], weights: [11], rank: 16 }, /from -10 to 10/],
+    [{ id: 'r1', names: [' '], weights: [1], rank: 16 }, /file name/],
+    [{ id: 'r1', names: ['a'], weights: [1], rank: 0 }, /rank/],
+    [{ id: 'r1', names: Array.from({ length: 11 }, () => 'a'), weights: Array.from({ length: 11 }, () => 1), rank: 16 }, /At most 10/]
   ])('refuses %j', async (req, msg) => {
     const { svc } = setup()
     await expect(svc.rankTable(req)).rejects.toThrow(msg)
@@ -123,10 +123,10 @@ describe('rank table service', () => {
   it('runs one table at a time and can be cancelled', async () => {
     const { f, svc } = setup()
     expect(svc.cancelRankTable()).toBe(false)
-    const p = svc.rankTable({ names: ['a.safetensors'], weights: [1], rank: 16 })
+    const p = svc.rankTable({ id: 'r1', names: ['a.safetensors'], weights: [1], rank: 16 })
     const settled = p.catch((e: Error) => e)
     await settle()
-    await expect(svc.rankTable({ names: ['a.safetensors'], weights: [1], rank: 16 })).rejects.toThrow(/already being computed/)
+    await expect(svc.rankTable({ id: 'r1', names: ['a.safetensors'], weights: [1], rank: 16 })).rejects.toThrow(/already being computed/)
     expect(svc.cancelRankTable()).toBe(true)
     const err = (await settled) as Error
     expect(err.name).toBe('AbortError')
@@ -137,7 +137,7 @@ describe('rank table service', () => {
 
   it('reports an error of the worker', async () => {
     const { f, svc } = setup()
-    const p = svc.rankTable({ names: ['a.safetensors'], weights: [1], rank: 16 })
+    const p = svc.rankTable({ id: 'r1', names: ['a.safetensors'], weights: [1], rank: 16 })
     await settle()
     f.finish({ type: 'error', message: 'out of memory' })
     await expect(p).rejects.toThrow('out of memory')
@@ -145,12 +145,12 @@ describe('rank table service', () => {
 
   it('stops a table when the app quits', async () => {
     const { f, svc } = setup()
-    const p = svc.rankTable({ names: ['a.safetensors'], weights: [1], rank: 16 })
+    const p = svc.rankTable({ id: 'r1', names: ['a.safetensors'], weights: [1], rank: 16 })
     const settled = p.catch((e: Error) => e)
     await settle()
     await svc.dispose()
     expect(((await settled) as Error).name).toBe('AbortError')
     expect(f.terminated).toBe(1)
-    await expect(svc.rankTable({ names: ['a.safetensors'], weights: [1], rank: 16 })).rejects.toThrow(/closing/)
+    await expect(svc.rankTable({ id: 'r1', names: ['a.safetensors'], weights: [1], rank: 16 })).rejects.toThrow(/closing/)
   })
 })

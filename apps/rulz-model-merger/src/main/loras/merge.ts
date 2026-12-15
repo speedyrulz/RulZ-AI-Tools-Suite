@@ -9,7 +9,7 @@ import type {
   LoraMergeRecord,
   LoraRankTable
 } from '@shared/loraMerge'
-import { MAX_LORA_MERGE_INPUTS, ONE_LORA_EXACT_PROBLEM } from '@shared/loraMerge'
+import { MAX_LORA_MERGE_INPUTS, MAX_SHRINK_STACKED_RANK, ONE_LORA_EXACT_PROBLEM } from '@shared/loraMerge'
 import { combinedParts, describeLoraFile, isTextEncoderLoraKey } from '../merge/inspect'
 import { encodeValues, tensorValues } from '../models/tensors'
 import type { SafetensorsHeader } from '../models/safetensors'
@@ -335,6 +335,16 @@ export function checkLoraMerge(
       `${badCount} shared layer${badCount === 1 ? ' has' : 's have'} a different shape between the LoRAs (for example ${badShape.join(', ')}); they are for different models.`
     )
   }
+  if (req.mode === 'shrink') {
+    // The shrink decomposes the stacked layer (rank = the inputs' ranks added up) with rank x rank matrices.
+    let stacked = 0
+    for (const list of byMatch.values()) stacked = Math.max(stacked, list.reduce((n, x) => n + x.layer.rank, 0))
+    if (stacked > MAX_SHRINK_STACKED_RANK) {
+      problems.push(
+        `These LoRAs add up to rank ${stacked} in one layer; the app can shrink at most rank ${MAX_SHRINK_STACKED_RANK} at once. Merge fewer LoRAs, or shrink them one by one first.`
+      )
+    }
+  }
   if (req.mode === 'shrink' && (!Number.isInteger(req.rank) || req.rank < 1 || req.rank > 1024)) {
     problems.push('The target rank must be a whole number from 1 to 1024.')
   }
@@ -351,12 +361,10 @@ export function checkLoraMerge(
     let rankMax = 0
     for (const l of usable[0].layers.values()) rankMax = Math.max(rankMax, l.rank)
     if (rankMax > 0 && req.rank >= rankMax) {
+      // Weight 0 has its own warning (the result adds nothing); weight 1 gives the same LoRA, any other a scaled copy.
       const w = req.weights?.[0]
-      warnings.push(
-        w === undefined || w === 1
-          ? `Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file only changes precision.`
-          : `Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file only changes by its weight and precision.`
-      )
+      if (w === undefined || w === 1) warnings.push(`Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file only changes precision.`)
+      else if (w !== 0) warnings.push(`Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file is a copy scaled by its weight, at the same rank.`)
     }
   }
   const hints = new Set(usable.map((u) => u.info.baseModelHint).filter((h): h is string => !!h))

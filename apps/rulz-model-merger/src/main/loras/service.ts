@@ -125,6 +125,8 @@ export class LoraMergeService extends EventEmitter {
   /** Set when the app quits: a start still on its way does not begin a merge. */
   private disposed = false
   private table: TableRun | null = null
+  /** Settles when the worker of every cancelled rank table has exited (its memory is free again). */
+  private tableStopping: Promise<void> = Promise.resolve()
 
   constructor(private readonly d: LoraMergeServiceDeps) {
     super()
@@ -178,7 +180,7 @@ export class LoraMergeService extends EventEmitter {
   async inspect(req: LoraMergeInspectRequest): Promise<LoraMergeCheck> {
     const s = this.d.settings()
     const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
-    const r = await this.readInputs(modelsAbs, s.distro, req.names, { mode: req.mode, rank: req.rank, dtype: req.dtype })
+    const r = await this.readInputs(modelsAbs, s.distro, req.names, { mode: req.mode, rank: req.rank, dtype: req.dtype, weights: req.weights })
     return r.check
   }
 
@@ -193,6 +195,7 @@ export class LoraMergeService extends EventEmitter {
     const n = Array.isArray(req?.names) ? req.names.length : 0
     if (n < 1) throw new Error('Choose at least one LoRA.')
     if (n > MAX_LORA_MERGE_INPUTS) throw new Error(`At most ${MAX_LORA_MERGE_INPUTS} LoRAs can be combined at once.`)
+    if (typeof req.id !== 'string' || !req.id) throw new Error('The request needs an id.')
     if (!Array.isArray(req.weights) || req.weights.length !== n) throw new Error('Every LoRA needs a weight.')
     for (let i = 0; i < n; i++) {
       const name = req.names[i]
@@ -203,10 +206,15 @@ export class LoraMergeService extends EventEmitter {
     if (!Number.isInteger(req.rank) || req.rank < 1 || req.rank > 1024) throw new Error('The rank must be a whole number from 1 to 1024.')
     const run: TableRun = { handle: null, cancelled: false }
     this.table = run
+    const id = req.id
     const cancelled = (): Error => Object.assign(new Error('The calculation was cancelled.'), { name: 'AbortError' })
     try {
+      // A table stopped just before still holds its memory until its worker has exited.
+      await this.waitTableStopped()
+      if (run.cancelled || this.disposed) throw cancelled()
       const s = this.d.settings()
       const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+      if (run.cancelled || this.disposed) throw cancelled()
       const names = req.names.map((x) => x.trim())
       const { check } = await this.readInputs(modelsAbs, s.distro, names, { mode: 'shrink', rank: req.rank, dtype: 'source', weights: req.weights })
       if (check.problems.length) throw new Error(check.problems.join(' '))
@@ -220,11 +228,11 @@ export class LoraMergeService extends EventEmitter {
       let lastEmit = 0
       const throttle = this.d.progressMs ?? 200
       run.handle = runWorker(workerReq, (m) => {
-        if (m.type !== 'progress' || run.cancelled) return
+        if (m.type !== 'progress' || run.cancelled || this.table !== run) return
         const t = this.now()
         if (m.done >= m.total || t - lastEmit >= throttle) {
           lastEmit = t
-          this.emit('tableProgress', { done: m.done, total: m.total })
+          this.emit('tableProgress', { id, done: m.done, total: m.total })
         }
       })
       const result = await run.handle.done
@@ -237,13 +245,31 @@ export class LoraMergeService extends EventEmitter {
     }
   }
 
-  /** Stops the rank table being computed; true when there was one. Its rankTable() call rejects. */
+  /**
+   * Stops the rank table being computed; true when there was one. Its rankTable() call rejects. The slot is free at
+   * once (a new table may be asked for); the stopped worker is waited for by waitTableStopped().
+   */
   cancelRankTable(): boolean {
     const run = this.table
     if (!run) return false
     run.cancelled = true
-    void Promise.resolve(run.handle?.terminate()).catch(() => undefined)
+    this.table = null
+    const stop = Promise.resolve(run.handle?.terminate()).catch(() => undefined)
+    this.tableStopping = Promise.all([this.tableStopping, stop]).then(() => undefined)
     return true
+  }
+
+  /** Waits (at most the dispose wait) until the worker of a cancelled rank table has exited. */
+  private async waitTableStopped(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      this.tableStopping,
+      new Promise<void>((r) => {
+        timer = setTimeout(r, this.d.disposeWaitMs ?? 60_000)
+        timer.unref?.()
+      })
+    ])
+    clearTimeout(timer)
   }
 
   private validate(recipe: LoraMergeRecipe): string | null {
@@ -268,12 +294,14 @@ export class LoraMergeService extends EventEmitter {
   async start(recipeIn: LoraMergeRecipe): Promise<LoraMergeJob> {
     if (this.disposed) throw new Error('The app is closing.')
     if (this.busy) throw new Error('A LoRA merge is already running.')
-    // A rank table in progress would compete for memory and the CPU; the merge goes first.
-    this.cancelRankTable()
     this.busy = true
     try {
       const problem = this.validate(recipeIn)
       if (problem) throw new Error(problem)
+      // A rank table in progress would compete for memory and the CPU; the merge goes first, once the table's worker
+      // has exited.
+      this.cancelRankTable()
+      await this.waitTableStopped()
       const stemRaw = recipeIn.outputName.trim()
       const stem = sanitizeOutputName(stemRaw)
       // sanitizeOutputName falls back to "merged" for an empty result; a name with no letter or digit is refused instead.
@@ -495,6 +523,7 @@ export class LoraMergeService extends EventEmitter {
   async dispose(): Promise<void> {
     this.disposed = true
     this.cancelRankTable()
+    await this.waitTableStopped()
     const a = this.active
     if (!a) return
     const stop = async (): Promise<void> => {

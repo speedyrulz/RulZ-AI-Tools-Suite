@@ -34,9 +34,12 @@ export interface RankTableState {
   progress: LoraRankTableProgress | null
   /** rankTableKey of the rows the table is for; null while idle. */
   key: string | null
+  /** Id of the request being computed; progress events for any other id are ignored. */
+  requestId: string | null
 }
 
-const IDLE_TABLE: RankTableState = { status: 'idle', table: null, error: null, progress: null, key: null }
+const IDLE_TABLE: RankTableState = { status: 'idle', table: null, error: null, progress: null, key: null, requestId: null }
+let requestCounter = 0
 
 interface LoraMergeStore {
   rows: LoraRow[]
@@ -100,13 +103,16 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
     if (rows === before) return
     carryRowKeys(before, rows)
     const namesChanged = namedList(before).join('\n') !== namedList(rows).join('\n')
+    const weightsChanged = namedRows(before).map((r) => r.weight).join('\n') !== namedRows(rows).map((r) => r.weight).join('\n')
     const patch: Partial<LoraMergeStore> = { rows }
     if (!get().nameTouched && namesChanged) patch.outputName = suggestLoraOutputName(rows, get())
     set(patch)
     // A table made for other LoRAs or weights no longer says anything about these.
     const rt = get().rankTable
     if (rt.status !== 'idle' && rt.key !== rankTableKey(rows)) void get().cancelRankTable()
-    // Only the named inputs (and their order) make a new question; weights do not.
+    // The named inputs (and their order) make a new question. A weight change asks again too (the check words some
+    // warnings by weight) but keeps the answer on screen until the new one comes.
+    if (!namesChanged && weightsChanged) get().runCheck()
     if (namesChanged) {
       set({ check: null, checkError: null })
       get().runCheck()
@@ -168,14 +174,15 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
     if (rankTable.status === 'running' || named.length < 1) return
     const seq = ++tableSeq
     const key = rankTableKey(rows)
-    set({ rankTable: { status: 'running', table: null, error: null, progress: null, key } })
+    const requestId = `table-${++requestCounter}-${Date.now().toString(36)}`
+    set({ rankTable: { status: 'running', table: null, error: null, progress: null, key, requestId } })
     try {
-      const table = await invoke('loraMerge:rankTable', { names: named.map((r) => r.name), weights: named.map((r) => r.weight), rank })
+      const table = await invoke('loraMerge:rankTable', { id: requestId, names: named.map((r) => r.name), weights: named.map((r) => r.weight), rank })
       if (seq !== tableSeq) return
-      set({ rankTable: { status: 'done', table, error: null, progress: null, key } })
+      set({ rankTable: { status: 'done', table, error: null, progress: null, key, requestId: null } })
     } catch (e) {
       if (seq !== tableSeq) return
-      set({ rankTable: { status: 'error', table: null, error: errText(e), progress: null, key } })
+      set({ rankTable: { status: 'error', table: null, error: errText(e), progress: null, key, requestId: null } })
     }
   },
 
@@ -239,7 +246,7 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
     })
     const offProgress = window.rulz.on('loraMerge:tableProgress', (progress) => {
       const rt = get().rankTable
-      if (rt.status === 'running') set({ rankTable: { ...rt, progress } })
+      if (rt.status === 'running' && rt.requestId === progress.id) set({ rankTable: { ...rt, progress } })
     })
     void (async () => {
       const jobs = await call('loraMerge:jobs')

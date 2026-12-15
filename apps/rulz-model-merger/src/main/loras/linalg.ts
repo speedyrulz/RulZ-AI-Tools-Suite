@@ -304,6 +304,44 @@ function svdViaGram(a: Float64Array, m: number, n: number): { u: Float64Array; s
 
 const DROP = 1e-12
 
+/**
+ * Scales column i of up and row i of down so both have the same Frobenius norm (the product up @ down is unchanged).
+ * Without it the relative cut-off of the Gram eigenvalues drops a direction whose up and down parts are huge and tiny
+ * next to the other components'. Returns copies; a component with a zero side is left alone.
+ */
+function balanceComponents(up: Float64Array, down: Float64Array, out: number, inFlat: number, rank: number): { up: Float64Array; down: Float64Array } {
+  const nu = new Float64Array(rank)
+  const nd = new Float64Array(rank)
+  for (let o = 0; o < out; o++) {
+    const row = o * rank
+    for (let i = 0; i < rank; i++) nu[i] += up[row + i] * up[row + i]
+  }
+  for (let i = 0; i < rank; i++) {
+    const row = i * inFlat
+    let s = 0
+    for (let c = 0; c < inFlat; c++) s += down[row + c] * down[row + c]
+    nd[i] = s
+  }
+  const cu = new Float64Array(rank).fill(1)
+  for (let i = 0; i < rank; i++) {
+    const a = Math.sqrt(nu[i])
+    const b = Math.sqrt(nd[i])
+    if (a > 0 && b > 0 && Number.isFinite(a) && Number.isFinite(b)) cu[i] = Math.sqrt(b / a)
+  }
+  const bu = new Float64Array(up.length)
+  for (let o = 0; o < out; o++) {
+    const row = o * rank
+    for (let i = 0; i < rank; i++) bu[row + i] = up[row + i] * cu[i]
+  }
+  const bd = new Float64Array(down.length)
+  for (let i = 0; i < rank; i++) {
+    const row = i * inFlat
+    const f = 1 / cu[i]
+    for (let c = 0; c < inFlat; c++) bd[row + c] = down[row + c] * f
+  }
+  return { up: bu, down: bd }
+}
+
 interface Decomposition {
   eb: { values: Float64Array; vectors: Float64Array }
   ea: { values: Float64Array; vectors: Float64Array }
@@ -407,7 +445,8 @@ export function layerEnergyAtRanks(
   ranks: number[]
 ): number[] {
   if (up.length !== out * rank || down.length !== rank * inFlat) throw new Error('layerEnergyAtRanks: the factor sizes do not match.')
-  const dec = decomposeLayer(up, down, out, inFlat, rank)
+  const bal = balanceComponents(up, down, out, inFlat, rank)
+  const dec = decomposeLayer(bal.up, bal.down, out, inFlat, rank)
   if (!dec) return ranks.map(() => 1)
   return ranks.map((k) => energyShare(dec.svd.s, dec.numRank, k))
 }
@@ -427,6 +466,10 @@ export function shrinkLayer(
 ): { up: Float64Array; down: Float64Array; k: number; energyKept: number } {
   if (up.length !== out * rank || down.length !== rank * inFlat) throw new Error('shrinkLayer: the factor sizes do not match.')
   if (k < 1) throw new Error('shrinkLayer: k must be at least 1.')
+  // Balanced per rank component first: the product is the same, the decomposition no longer loses small directions.
+  const bal = balanceComponents(up, down, out, inFlat, rank)
+  up = bal.up
+  down = bal.down
   const dec = decomposeLayer(up, down, out, inFlat, rank)
   // A zero layer: keep a single zero term so the file still has a valid rank.
   if (!dec) return { up: new Float64Array(out), down: new Float64Array(inFlat), k: 1, energyKept: 1 }
