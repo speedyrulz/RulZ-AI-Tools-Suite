@@ -466,7 +466,7 @@ python -m rulzmusic.train my-run.yaml --encode-only
 Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences). The
 `*-finetune-example.yaml` files are the same runs as full fine-tunes (see Full fine-tune above).
 
-Since 0.16.0 an ACE-Step 1.5 config without `timestep_mode` trains with the model's own reference timesteps, as the
+Since 0.16.1 an ACE-Step 1.5 config without `timestep_mode` trains with the model's own reference timesteps, as the
 WebUI and the example config always did (before, such a config fell back to logit-normal). A run resumed from an older
 checkpoint continues with reference timesteps; set `timestep_mode: logit_normal` under `train:` to keep the old
 behaviour.
