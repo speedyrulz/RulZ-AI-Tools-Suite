@@ -12,6 +12,7 @@ import { countSave } from './goals'
 import { currentComputer, linkedComputerId, useLink } from './link'
 import { keepFile } from './offline'
 import { useProject } from './project'
+import { holdProjects, openProject as openOnComputer } from './projectUse'
 
 // Sends the text that waits on this phone (the drafts, stores/editor.ts) once the computer can be reached: after a
 // connection, after a project was opened, when an editor let go of a file, when the drafts could be read after all, and
@@ -26,6 +27,7 @@ import { useProject } from './project'
 // - It goes only to the computer and the project it was written for (the folder may hold another one by now), on the
 //   connection the sending started on. After every wait the computer, the connection and the draft are looked at again.
 // - A draft is forgotten only when the computer holds its text, and only if it is still the same draft.
+// - A project is held open (stores/projectUse.ts) from the first request for it until the sending ends, however it ends.
 
 /** A text that waits on this phone, for the list on the Projects page. */
 export interface WaitingDraft {
@@ -101,7 +103,7 @@ async function askOpen<T>(l: Lease, folder: string, projectId: string | undefine
   } catch (e) {
     if (!isRefused(e) || !NOT_OPEN.test(errorMessage(e))) throw e
   }
-  const state = await ask(l, () => link.invoke('novel:openProject', folder))
+  const state = await ask(l, () => openOnComputer(folder))
   if (isForeign({ projectId }, state.project?.id)) throw new Stopped()
   return ask(l, fn)
 }
@@ -228,7 +230,7 @@ async function sendDraft(l: Lease, key: string, openProject: Opener): Promise<vo
 
 // ---- the run ---------------------------------------------------------------------------------------------------------
 
-async function runOnce(): Promise<void> {
+async function runOnce(hold: (folder: string) => void): Promise<void> {
   const computerId = currentComputer()?.id
   if (!computerId) return
   const l: Lease = { computerId, gen: linkGen }
@@ -239,9 +241,10 @@ async function runOnce(): Promise<void> {
   const openProject: Opener = async (folder) => {
     const known = opened.get(folder)
     if (known) return known
+    hold(folder)
     let now: Opened
     try {
-      now = { id: (await ask(l, () => link.invoke('novel:openProject', folder))).project?.id }
+      now = { id: (await ask(l, () => openOnComputer(folder))).project?.id }
     } catch (e) {
       if (!isRefused(e)) throw e
       now = { refused: errorMessage(e) }
@@ -274,16 +277,18 @@ export function sendDrafts(): Promise<void> {
     return running
   }
   running = (async () => {
+    const projects = holdProjects()
     try {
       do {
         again = false
-        await runOnce()
+        await runOnce(projects.hold)
       } while (again)
     } catch {
       // Nothing is lost: every draft is where it was, and the next connection or opening tries again.
     } finally {
       // In the same step as the last look at `again`: a call after it starts a new run.
       running = null
+      projects.release()
     }
   })()
   return running

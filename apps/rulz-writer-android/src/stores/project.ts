@@ -4,11 +4,12 @@ import type { NovelProjectState, NovelProjectSummary, NovelStatePatchResult, Nov
 import { isForeign, isNotSent, isRefused } from '../lib/autosave'
 import { errorMessage } from '../lib/format'
 import { listKey, offlineDb, projectKey, projectsPrefix, type ListCopy, type ProjectCopy } from '../lib/offlineDb'
-import { link, NotSentError } from '../lib/remote'
+import { link } from '../lib/remote'
 import { findChapter, findScene, isOutlineConflict, OUTLINE_CONFLICT_MESSAGE } from '@shared/novelOutline'
 import { entryPath, flatScenes, scenePath } from '../lib/outlineOps'
 import { holdFile, keepDraftOfDeleted, setProjectHooks, useEntry, useScene, type EditorStore } from './editor'
 import { currentComputer } from './link'
+import { closeUnused, createProject, holdProject, isOtherComputer, notYet, openProject, setOnScreen } from './projectUse'
 
 interface ProjectStore {
   projects: NovelProjectSummary[]
@@ -73,8 +74,7 @@ const computerId = (): string => currentComputer()?.id ?? ''
  * A request to the chosen computer. While a computer is being paired the connection can still be that of the one before
  * it, which would open and change its own project in a folder of the same name: nothing is sent then.
  */
-const invoke: typeof link.invoke = (channel, ...args) =>
-  typeof link.computerId === 'string' && link.computerId !== computerId() ? Promise.reject(new NotSentError('Your computer is being connected.')) : link.invoke(channel, ...args)
+const invoke: typeof link.invoke = (channel, ...args) => (isOtherComputer() ? Promise.reject(notYet()) : link.invoke(channel, ...args))
 /** The project on the computer is not the one that is open here (its folder was replaced or renamed). */
 const isOther = (open: NovelProjectState, now: NovelProjectState): boolean => isForeign({ projectId: open.project?.id }, now.project?.id)
 /** A project is being opened again on a new connection (see reopen). */
@@ -178,7 +178,7 @@ export const useProject = create<ProjectStore>((set, get) => {
   }
   const refuseOther = (open: NovelProjectState): void => {
     refuse(open, OTHER_PROJECT)
-    void invoke('novel:closeProject', open.folder).catch(() => undefined)
+    void closeUnused()
   }
 
   /**
@@ -212,20 +212,26 @@ export const useProject = create<ProjectStore>((set, get) => {
       const open = get().state
       if (!open || !get().fromCopy || !link.connected) return
       const mine = epoch
-      let state: NovelProjectState
+      // (Let go of after the state is set: the project would be closed as it appears.)
+      const release = holdProject(open.folder)
       try {
-        state = await invoke('novel:openProject', open.folder)
-      } catch (e) {
-        // Another project was opened (or this one left) meanwhile: look again what is open now.
+        let state: NovelProjectState
+        try {
+          state = await openProject(open.folder)
+        } catch (e) {
+          // Another project was opened (or this one left) meanwhile: look again what is open now.
+          if (mine !== epoch) continue
+          // No answer: the next connection tries again.
+          if (!isRefused(e)) return
+          return refuse(open, errorMessage(e))
+        }
         if (mine !== epoch) continue
-        // No answer: the next connection tries again.
-        if (!isRefused(e)) return
-        return refuse(open, errorMessage(e))
+        if (isOther(open, state)) return refuseOther(open)
+        set({ state, fromCopy: false, copyRefused: '' })
+        return
+      } finally {
+        release()
       }
-      if (mine !== epoch) continue
-      if (isOther(open, state)) return refuseOther(open)
-      set({ state, fromCopy: false, copyRefused: '' })
-      return
     }
   }
 
@@ -263,10 +269,14 @@ export const useProject = create<ProjectStore>((set, get) => {
 
     create: async (title) => {
       try {
-        const state = await invoke('novel:createProject', title.trim())
-        await get().close()
-        epoch++
-        set({ state, fromCopy: false, copyRefused: '', trash: [] })
+        const { state, release } = await createProject(title.trim())
+        try {
+          await get().close()
+          epoch++
+          set({ state, fromCopy: false, copyRefused: '', trash: [] })
+        } finally {
+          release()
+        }
         void get().loadList()
         return true
       } catch (e) {
@@ -277,11 +287,11 @@ export const useProject = create<ProjectStore>((set, get) => {
 
     open: async (folder) => {
       const mine = ++epoch
+      // Let go of after the state is set. Then the project before this one is closed, or this one when it was not waited for.
+      const release = holdProject(folder)
       try {
-        const state = await invoke('novel:openProject', folder)
+        const state = await openProject(folder)
         if (mine !== epoch) return false
-        const old = get().state
-        if (old && old.folder !== folder) void invoke('novel:closeProject', old.folder).catch(() => undefined)
         set({ state, fromCopy: false, copyRefused: '', trash: [] })
         return true
       } catch (e) {
@@ -298,6 +308,8 @@ export const useProject = create<ProjectStore>((set, get) => {
         // Looked at again after that wait: a connection made meanwhile found no project open here and opened none.
         if (link.connected) void goLive()
         return true
+      } finally {
+        release()
       }
     },
 
@@ -306,9 +318,10 @@ export const useProject = create<ProjectStore>((set, get) => {
       if (!folder) return
       if (get().fromCopy) return goLive()
       const mine = ++epoch
+      const release = holdProject(folder)
       const run = (async () => {
         try {
-          const state = await invoke('novel:openProject', folder)
+          const state = await openProject(folder)
           // Dropped when another project was opened or closed meanwhile.
           const open = get().state
           if (open?.folder !== folder) return
@@ -318,6 +331,8 @@ export const useProject = create<ProjectStore>((set, get) => {
         } catch (e) {
           // Without a connection there is nothing to tell: the next one opens it again.
           if (mine === epoch && !isNotSent(e)) toast.error(`Couldn’t open the project again: ${errorMessage(e)}`)
+        } finally {
+          release()
         }
       })()
       if (!newConnection) return run
@@ -328,11 +343,10 @@ export const useProject = create<ProjectStore>((set, get) => {
     },
 
     close: async () => {
-      const folder = get().state?.folder
-      const onComputer = !get().fromCopy
       epoch++
       set({ state: null, fromCopy: false, copyRefused: '', trash: [] })
-      if (folder && onComputer) await invoke('novel:closeProject', folder).catch(() => undefined)
+      // (While something still works in it, it is closed when that has ended.)
+      await closeUnused()
     },
 
     reset: () => {
@@ -450,6 +464,12 @@ setProjectHooks({
   },
   titlesOf,
   reopening: (folder) => (reopening?.folder === folder ? reopening.done : null)
+})
+
+// One that the computer can't open for this screen (copyRefused) needs not be open there.
+setOnScreen(() => {
+  const { state, copyRefused } = useProject.getState()
+  return state && !copyRefused ? state.folder : null
 })
 
 /** Applies events from the computer: the project state changed (outline, project, bible, state). */

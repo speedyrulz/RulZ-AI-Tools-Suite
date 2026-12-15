@@ -20,10 +20,15 @@ import { wordCount } from '../src/shared/novelText'
 // - A save goes to the file and the computer the text was written for, and never replaces somebody else's text that the
 //   owner was not shown.
 // - A text the owner threw away is not sent, and an entry that is gone is made again only when they said so.
+// - Whenever the phone is connected and nothing is under way: the project on screen is open on the computer (a), and no
+//   other project is (b). Every second seed has an older computer, where a close can overtake an open that is still
+//   running and leave the project open: (b) is not asked of that one, (a) is.
+// - A close goes only to a project that was opened over the same connection.
 // At the end, with a connection and nobody else writing, everything is settled: no flag stuck, and whatever still waits
 // has a reason or a question on screen, also without a new connection.
 //
-// FUZZ_COUNT (runs, default 300), FUZZ_FROM (first seed, default 1), FUZZ_SEED (one seed), FUZZ_STEPS (default 60).
+// FUZZ_COUNT (runs, default 300), FUZZ_FROM (first seed, default 1), FUZZ_SEED (one seed), FUZZ_STEPS (default 60),
+// FUZZ_COMPUTER (ordered or older, for all seeds).
 
 interface Req {
   pc: string
@@ -31,6 +36,8 @@ interface Req {
   channel: string
   args: unknown[]
   outcome?: { value: unknown } | { refused: string }
+  /** Run after its connection was lost: whether its project was open when the computer got it (it looks at that first). */
+  open?: boolean
   resolve: (v: unknown) => void
   refuse: (message: string) => void
   lose: (message: string) => void
@@ -38,6 +45,8 @@ interface Req {
 
 const h = vi.hoisted(() => ({
   connected: false,
+  /** (A new object for every connection, as RemoteLink has it.) */
+  state: { kind: 'idle' },
   linked: 'pc1',
   stateListeners: new Set<(s: { kind: string }) => void>(),
   eventListeners: new Set<(p: unknown) => void>(),
@@ -83,6 +92,9 @@ vi.mock('../src/lib/remote', async (original) => {
     link: {
       get connected() {
         return h.connected
+      },
+      get state() {
+        return h.state
       },
       get computerId() {
         return h.linked
@@ -164,6 +176,8 @@ interface Owed {
 
 /** Over all seeds: a batch in which too little happened proves nothing. */
 const tally = { sent: 0, written: 0, bySync: 0, kills: 0, offlineTyped: 0, conflicts: 0, gone: 0, readOnly: 0, refusedReadOnly: 0, blind: 0, aside: 0, bursts: 0, pairing: 0, deleted: 0, deletedUnsent: 0, otherProject: 0 }
+/** The same for what is open on the computer: how often it was looked at, and the situations in which it can go wrong. */
+const held = { looked: 0, notOnScreen: 0, openDuringOpen: { AB: 0, ABA: 0, AA: 0 }, leftGoingLive: 0, lostInUse: 0, sameFolder: 0, overtaken: 0, lateAnswer: 0, outOfOrder: 0, closes: 0 }
 
 class Sim {
   readonly rnd: () => number
@@ -179,6 +193,12 @@ class Sim {
   storageFrom = 0
   conn = 0
   openOn = new Set<string>()
+  /** Projects the phone asked this connection to open, and has not asked to close since. */
+  asked = new Set<string>()
+  /** The computer before the last change to another one, and what was open there. */
+  before: { pc: string; open: Set<string> } | null = null
+  /** An older computer runs a close before an open that came first and is still reading the project. */
+  readonly older: boolean
   pending: Req[] = []
   /**
    * Sent before the connection was lost: the computer may still run them, until it has run a newer save of the same
@@ -207,6 +227,7 @@ class Sim {
 
   constructor(readonly seed: number) {
     this.rnd = random(seed)
+    this.older = process.env.FUZZ_COMPUTER ? process.env.FUZZ_COMPUTER === 'older' : seed % 2 === 1
     for (const pc of PCS)
       for (const folder of FOLDERS)
         for (const path of PATHS) {
@@ -273,10 +294,12 @@ class Sim {
     if (r.channel === 'novel:listProjects') return answer(FOLDERS.map((folder) => ({ id: folder, title: folder.slice(-5), folder, updatedAt: '', words: 0 })))
     const save = r.channel === 'novel:saveFile' ? (r.args[0] as NovelSaveRequest) : null
     const folder = save ? save.folder : String(r.args[0])
-    // What an old connection sent was sent for projects open then; they count as open for it still.
-    const open = r.conn !== this.conn || this.openOn.has(folder)
+    const open = r.open ?? this.openOn.has(folder)
     if (r.channel === 'novel:openProject') {
-      if (r.conn === this.conn) this.openOn.add(folder)
+      if (r.conn === this.conn) {
+        this.openOn.add(folder)
+        if (this.before && this.before.pc !== r.pc && this.before.open.delete(folder)) held.sameFolder++
+      }
       return answer(this.state(r.pc, folder))
     }
     if (r.channel === 'novel:closeProject') {
@@ -336,6 +359,63 @@ class Sim {
     this.put(pc, folder, path, null, 'desktop')
   }
 
+  /** The request the computer runs next: in the order they came, but for a close on an older computer. */
+  next(): Req | undefined {
+    const first = this.pending.find((x) => !x.outcome)
+    if (!this.older || first?.channel !== 'novel:openProject' || this.chance(0.2)) return first
+    const close = this.pending.find((x) => !x.outcome && x.channel === 'novel:closeProject' && x.args[0] === first.args[0])
+    if (close) held.overtaken++
+    return close ?? first
+  }
+  /** Takes out a request whose answer arrives now: the oldest, or a project opened before one that came first. */
+  take(): Req | undefined {
+    let r: Req | undefined = this.pending[0]
+    if (this.chance(0.3)) {
+      const folders = (x: Req): boolean => x.channel === 'novel:openProject' || x.channel === 'novel:closeProject'
+      const quick = this.pending.find((x, i) => i > 0 && x.channel === 'novel:openProject' && !this.pending.slice(0, i).some((y) => folders(y) && y.args[0] === x.args[0]))
+      if (quick) {
+        held.outOfOrder++
+        if (!quick.outcome) this.run(quick)
+        r = quick
+      }
+    }
+    if (!r) return undefined
+    while (!r.outcome) this.run(this.next()!)
+    this.pending.splice(this.pending.indexOf(r), 1)
+    return r
+  }
+  /**
+   * The answer to the owner's opening a project takes too long: the phone goes on without it, and the computer may still
+   * open it. (One that the phone asks for by itself is asked for again at the next connection, as for any lost answer.)
+   */
+  tooLate(): boolean {
+    const { state } = this.app.useProject.getState()
+    if (state || this.app.sync.useDraftSync.getState().sending !== null) return false
+    const r = this.pending.find((x) => x.channel === 'novel:openProject')
+    if (!r) return false
+    held.lateAnswer++
+    r.lose('Your computer took too long to answer.')
+    return true
+  }
+  /** The connection is lost: which of its requests the computer got, and which of those it runs only later. */
+  lose(): Req[] {
+    const open = new Set(this.openOn)
+    const lost = this.pending.splice(0)
+    if (lost.some((r) => r.channel === 'novel:openProject') || this.app.sync.useDraftSync.getState().sending !== null) held.lostInUse++
+    for (const r of lost) {
+      // Some reached the computer, some did not, and some are run later.
+      const fate = this.rnd()
+      if (r.outcome || fate >= 0.55) continue
+      const folder = r.channel === 'novel:saveFile' ? (r.args[0] as NovelSaveRequest).folder : String(r.args[0])
+      r.open = open.has(folder)
+      if (r.channel === 'novel:openProject') open.add(folder)
+      if (r.channel === 'novel:closeProject') open.delete(folder)
+      if (fate < 0.4) this.run(r)
+      else this.orphans.push(r)
+    }
+    return lost
+  }
+
   deliver(r: Req): void {
     const o = r.outcome!
     if ('value' in o) r.resolve(o.value)
@@ -355,6 +435,11 @@ class Sim {
     const real = await import('../src/lib/remote')
     const { useProject, listenForProjectChanges } = await import('../src/stores/project')
     h.send = (channel, args, resolve, reject) => {
+      if (channel === 'novel:openProject') this.asked.add(String(args[0]))
+      if (channel === 'novel:closeProject') {
+        held.closes++
+        if (!this.asked.delete(String(args[0]))) this.problem(`${String(args[0])} was closed on ${h.linked}, which was not asked to open it on this connection`)
+      }
       if (channel === 'novel:saveFile') {
         const r = args[0] as NovelSaveRequest
         tally.sent++
@@ -404,19 +489,13 @@ class Sim {
 
   setConnected(on: boolean): void {
     h.connected = on
+    h.state = { kind: on ? 'connected' : 'connecting' }
     if (on) {
       this.conn++
       this.openOn = new Set()
-    } else {
-      for (const r of this.pending.splice(0)) {
-        // Some reached the computer, some did not, and some are run later.
-        const fate = this.rnd()
-        if (!r.outcome && fate < 0.4) this.run(r)
-        else if (!r.outcome && fate < 0.55) this.orphans.push(r)
-        r.lose('Lost the connection to pc.')
-      }
-    }
-    for (const fn of [...h.stateListeners]) fn({ kind: on ? 'connected' : 'connecting' })
+      this.asked = new Set()
+    } else for (const r of this.lose()) r.lose('Lost the connection to pc.')
+    for (const fn of [...h.stateListeners]) fn(h.state)
   }
 
   async kill(): Promise<void> {
@@ -432,11 +511,8 @@ class Sim {
     const done = Math.floor(this.rnd() * (this.writes.length + 1))
     for (const w of this.writes.splice(0).slice(0, done)) if (!(this.writeFails && w.key === 'drafts')) this.prefs.set(w.key, w.raw)
     h.connected = false
-    for (const r of this.pending.splice(0)) {
-      const fate = this.rnd()
-      if (!r.outcome && fate < 0.4) this.run(r)
-      else if (!r.outcome && fate < 0.55) this.orphans.push(r)
-    }
+    h.state = { kind: 'connecting' }
+    this.lose()
     // Typed, or undone, too late to be written (or with storage that refuses): when only the computer has that text, a
     // save still on its way would replace it, and nothing could prevent that.
     for (const [id, list] of this.owed) if (list.some((o) => !this.isStored(id, o.text))) this.orphans = this.orphans.filter((r) => this.savedFile(r) !== id)
@@ -602,6 +678,18 @@ class Sim {
       }
   }
 
+  /** Connected, and nothing under way: the project on screen is open on the computer, and nothing else. */
+  checkOpen(): void {
+    if (!h.connected || this.pairing || this.pending.length || this.writes.length) return
+    const { state, fromCopy, copyRefused } = this.app.useProject.getState()
+    held.looked++
+    if (state && !fromCopy && !this.openOn.has(state.folder)) this.problem(`(a) ${state.folder} is on screen, and not open on the computer`)
+    const wanted = state && !copyRefused ? state.folder : null
+    if (!wanted) held.notOnScreen++
+    if (this.older) return
+    for (const folder of this.openOn) if (folder !== wanted) this.problem(`(b) ${folder} is open on the computer, and ${wanted ?? 'nothing'} is on screen`)
+  }
+
   // ---- the steps ----
 
   async step(): Promise<void> {
@@ -616,17 +704,17 @@ class Sim {
     const id = b && this.id(store.getState().computerId, b.folder, b.path)
 
     if (roll < 14) {
-      const r = this.pending.find((x) => !x.outcome)
+      const r = this.next()
       this.note(r ? `computer runs ${r.channel}` : 'computer (nothing to run)')
       if (r) this.run(r)
     } else if (roll < 28) {
-      const r = this.pending[0]
+      const r = this.take()
       this.note(r ? `answer ${r.channel}` : 'answer (nothing)')
-      if (r) {
-        if (!r.outcome) this.run(r)
-        this.pending.shift()
-        this.deliver(r)
-      }
+      if (r) this.deliver(r)
+    } else if (roll < 32 && this.tooLate()) {
+      this.note('the phone waits no longer for a project to open')
+      await this.settle()
+      if (this.chance(0.4)) this.leaveProject()
     } else if (roll < 36) {
       this.note('everything flows')
       await this.flow()
@@ -646,6 +734,7 @@ class Sim {
       } else {
         this.note('connected')
         this.setConnected(true)
+        if (app.useProject.getState().fromCopy && this.chance(0.15)) this.leaveProject()
       }
     } else if (roll < 51.5) {
       this.note('killed, and started again')
@@ -708,15 +797,16 @@ class Sim {
       this.run(r)
     } else if (roll < 66 || (!folder && this.chance(0.8))) {
       if (!folder) {
-        const to = this.unseen()?.folder ?? this.pick(FOLDERS)
-        this.note(`open project ${to}`)
-        void app.useProject.getState().open(to)
-      } else if (this.chance(0.4)) {
-        this.note('leave the project')
-        void (async () => {
-          if ((await app.scene.getState().leave()) && (await app.entry.getState().leave())) await app.useProject.getState().close()
-        })()
-      }
+        const unseen = this.unseen()
+        const to = unseen?.folder ?? this.pick(FOLDERS)
+        // Sometimes another one, or the same, is tapped before the first has answered.
+        const other = FOLDERS.find((f) => f !== to)!
+        const way = !unseen && this.chance(0.4) ? this.pick(['AB', 'ABA', 'AA'] as const) : null
+        const order = way === 'AB' ? [to, other] : way === 'ABA' ? [to, other, to] : way === 'AA' ? [to, to] : [to]
+        if (way && h.connected && !this.pairing) held.openDuringOpen[way]++
+        this.note(`open project ${order.join(', then ')}`)
+        for (const f of order) void app.useProject.getState().open(f)
+      } else if (this.chance(0.4)) this.leaveProject()
     } else if (roll < 71 || (!b && folder && this.chance(0.8))) {
       if (folder) {
         const unseen = this.unseen()
@@ -737,6 +827,7 @@ class Sim {
     }
     this.check()
     this.checkAside()
+    this.checkOpen()
     if ((app.useProject.getState().state?.project.id as string | undefined) === 'other') this.problem('another project took the place of the open one')
   }
 
@@ -801,6 +892,17 @@ class Sim {
       this.note('killed right after that, and started again')
       await this.kill()
     }
+  }
+
+  leaveProject(): void {
+    const { app } = this
+    this.note('leave the project')
+    void (async () => {
+      if (!(await app.scene.getState().leave()) || !(await app.entry.getState().leave())) return
+      const { state, fromCopy } = app.useProject.getState()
+      if (app === this.app && fromCopy && this.pending.some((r) => r.channel === 'novel:openProject' && r.args[0] === state?.folder)) held.leftGoingLive++
+      await app.useProject.getState().close()
+    })()
   }
 
   /** The owner does something with the file on screen. */
@@ -907,16 +1009,20 @@ class Sim {
 
   choose(to: string): void {
     this.pairing = null
-    if (h.connected) this.setConnected(false)
+    if (h.connected) this.leaveComputer(to)
     h.linked = to
     this.letGoOfAll(to)
   }
   /** The list of computers was written: the connection goes over to the new one. */
   paired(): void {
     this.note(`${this.pairing} is paired`)
-    if (h.connected) this.setConnected(false)
+    if (h.connected) this.leaveComputer(this.pairing!)
     h.linked = this.pairing!
     this.pairing = null
+  }
+  leaveComputer(to: string): void {
+    if (to !== h.linked) this.before = { pc: h.linked, open: new Set(this.openOn) }
+    this.setConnected(false)
   }
   /** As App.tsx does it when another computer is chosen. */
   letGoOfAll(to: string): void {
@@ -931,12 +1037,11 @@ class Sim {
     for (let i = 0; i < 200; i++) {
       this.flushWrites()
       await this.settle()
-      const r = this.pending.shift()
+      const r = this.take()
       if (!r) {
-        if (!this.writes.length) return
+        if (!this.writes.length) return this.checkOpen()
         continue
       }
-      if (!r.outcome) this.run(r)
       this.deliver(r)
       await this.settle()
     }
@@ -1082,9 +1187,17 @@ describe('random sequences without and with the computer', () => {
         expect(tally.pairing).toBeGreaterThan(0)
         expect(tally.deletedUnsent).toBeGreaterThan(0)
         expect(tally.otherProject).toBeGreaterThan(0)
+        expect(held.looked / SEEDS.length).toBeGreaterThan(1)
+        expect(held.notOnScreen / SEEDS.length).toBeGreaterThan(0.2)
+        for (const n of Object.values(held.openDuringOpen)) expect(n).toBeGreaterThan(0)
+        expect(held.leftGoingLive).toBeGreaterThan(0)
+        expect(held.lostInUse / SEEDS.length).toBeGreaterThan(0.1)
+        expect(held.sameFolder).toBeGreaterThan(0)
+        expect(held.lateAnswer).toBeGreaterThan(0)
+        if (!process.env.FUZZ_COMPUTER) expect(held.overtaken).toBeGreaterThan(0)
       }
     },
     60_000 + SEEDS.length * 400
   )
-  afterAll(() => console.log(`${SEEDS.length} seeds: ${JSON.stringify(tally)}`))
+  afterAll(() => console.log(`${SEEDS.length} seeds: ${JSON.stringify(tally)}, ${JSON.stringify(held)}`))
 })
