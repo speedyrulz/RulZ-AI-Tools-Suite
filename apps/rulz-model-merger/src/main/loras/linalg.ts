@@ -430,8 +430,16 @@ function decomposeLayer(up: Float64Array, down: Float64Array, out: number, inFla
   const svd = svdSmall(core, ku, kd)
   const q = svd.s.length
   if (q === 0 || !(svd.s[0] > 0)) return null
+  // Two floors: relative to the largest value, and relative to the size of the inputs (||up|| ||down|| bounds the
+  // product's norm before any cancellation). Exact cancellation leaves only rounding noise, which the second floor drops
+  // even though the noise itself is the largest value left.
+  let nu = 0
+  let nd = 0
+  for (let i = 0; i < up.length; i++) nu += up[i] * up[i]
+  for (let i = 0; i < down.length; i++) nd += down[i] * down[i]
+  const floor = Math.max(DROP * svd.s[0], DROP * Math.sqrt(nu) * Math.sqrt(nd))
   let numRank = q
-  while (numRank > 0 && svd.s[numRank - 1] <= DROP * svd.s[0]) numRank--
+  while (numRank > 0 && svd.s[numRank - 1] <= floor) numRank--
   if (numRank === 0) return null
   return { qu: qru.q, ku, qd: qrd.q, kd, svd, numRank }
 }

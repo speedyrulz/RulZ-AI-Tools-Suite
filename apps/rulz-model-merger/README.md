@@ -121,7 +121,8 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
   LoHa, DoRA, LoCon mid weights, full diffs, OFT, BOFT, and the Trainer's combined files: OFT and BOFT are rotations,
   not low-rank changes, and cannot be merged with LoRAs here), when the LoRAs use different layer names (different trainers or model
   types), when they share no layer, or when a shared layer has different shapes. It warns when they share less than
-  half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory).
+  half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory). In the
+  shrink mode (and for the rank table) it also blocks LoRAs whose ranks add up to more than 4096 in one layer.
 - **Check after saving.** The app reads the saved file back and compares 16 of its layers with the weighted sum of the
   inputs. For an exact merge they must agree within the rounding of the saved precision.
 - **Saving.** The result and its `.recipe.json` (inputs, weights, mode, rank, app version, the inputs' header hashes)
@@ -129,7 +130,10 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
   existing file is never overwritten; the new one gets `-2`, `-3`... instead. **Cancel** stops the merge and removes
   only its own partial file. If the move into `loras/merged/` fails, the merged LoRA stays in the staging folder and
   the error says where. Quitting the app during a LoRA merge stops it and removes its partial file.
-- **Speed** (CPU, two MOSS LoRAs of rank 32 with 252 layers): exact merge 11 s, shrink to rank 32 about 25 s.
+- **Speed** (CPU, two MOSS LoRAs of rank 32 with 252 layers, measured with 0.4.0): exact merge 11 s, shrink to rank 32
+  about 25 s. Since 0.18.0 a shrink works from a QR of each layer's factors, which is more exact for badly balanced
+  factors and somewhat slower: one SDXL LoRA of rank 64 with 788 layers (394 MB) took 44 s for the rank table and
+  74 s to shrink to rank 32 (197 MB, mean 98.0% kept, lowest layer 81.5%).
 - LoRA files reached through a symbolic link with an absolute target cannot be read from Windows over
   `\\wsl.localhost\`; use a hard link or a copy in the models folder.
 
@@ -472,6 +476,9 @@ npm test
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results and History pages have been tried with made-up data in the built window, not yet with real renders.
+- Shrinking one LoRA and the rank table (0.18.0) have run on a real LoRA outside the window; the page itself and its
+  worker thread have not been tried in the running app yet. The OFT check has run on real files: ComfyUI applied an
+  OFT file to Krea 2 on the CPU (all 64 layers, none skipped), but no OFT has been baked through the app yet.
 - The own server runs bash without a login shell, so variables set in `~/.bashrc` (for example CUDA paths) are not
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
 - Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring, verifying and a

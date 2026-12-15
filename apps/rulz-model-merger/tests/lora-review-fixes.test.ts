@@ -474,3 +474,53 @@ describe('ill-conditioned layers', () => {
     expect(t1 - t0).toBeLessThan(10000)
   })
 })
+
+describe('cancellation and tiny layers', () => {
+  it('a product that cancels exactly is a zero layer', () => {
+    const a = 0.375
+    const up = Float64Array.of(a, -a, a, -a)
+    const down = Float64Array.of(a, a, a, a)
+    expect(Array.from(product(up, down, 2, 2, 2))).toEqual([0, 0, 0, 0])
+    expect(layerEnergyAtRanks(up, down, 2, 2, 2, [1, 2])).toEqual([1, 1])
+    const s = shrinkLayer(up, down, 2, 2, 2, 1)
+    expect(s.energyKept).toBe(1)
+    expect(s.k).toBe(1)
+    expect(Array.from(s.up).every((x) => x === 0) && Array.from(s.down).every((x) => x === 0)).toBe(true)
+  })
+
+  it('a layer that is merely tiny is kept', () => {
+    const rnd = rng(21)
+    const out = 12
+    const inn = 14
+    const r = 6
+    const up = mat(out, r, (_i, j) => (rnd() * 2 - 1) * Math.exp(-0.5 * j))
+    const down = mat(r, inn, () => rnd() * 2 - 1)
+    const want = layerEnergyAtRanks(up, down, out, inn, r, [2, 4])
+    for (const scale of [1e-8, 1e-12]) {
+      const u = up.map((x) => x * scale)
+      const d = down.map((x) => x * scale)
+      const got = layerEnergyAtRanks(u, d, out, inn, r, [2, 4])
+      expect(got[0]).toBeLessThan(1)
+      expect(got[0]).toBeCloseTo(want[0], 8)
+      expect(got[1]).toBeCloseTo(want[1], 8)
+      const sh = shrinkLayer(u, d, out, inn, r, 4)
+      expect(sh.k).toBe(4)
+      expect(sh.energyKept).toBeCloseTo(want[1], 8)
+      expect(Math.max(...Array.from(sh.up).map(Math.abs))).toBeGreaterThan(0)
+    }
+  })
+
+  it('a core of 100 x 100 (rank, rows and columns all above 90) agrees with the dense reference', () => {
+    const out = 100
+    const inn = 110
+    const r = 100
+    const rnd = rng(31)
+    const up = mat(out, r, (_i, j) => (rnd() * 2 - 1) * Math.exp(-0.05 * j))
+    const down = mat(r, inn, () => rnd() * 2 - 1)
+    for (const k of [10, 50, 99]) {
+      const e = shrinkError(up, down, out, inn, r, k)
+      expect(Math.abs(layerEnergyAtRanks(up, down, out, inn, r, [k])[0] - e.kept)).toBeLessThan(1e-8)
+      expect(Math.abs(e.err - e.best)).toBeLessThan(1e-7 * (1 + e.best))
+    }
+  })
+})
