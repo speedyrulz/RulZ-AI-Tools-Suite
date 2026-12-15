@@ -263,6 +263,14 @@ describe('checkMerge', () => {
     expect(res.compatible).toBe(true)
   })
 
+  it('lets a Flux model saved by ComfyUI merge with an original (_norm.scale against _norm.weight)', () => {
+    const norms = (end: string): ReturnType<typeof layers> => Object.fromEntries([0, 1, 2].map((i) => [`single_blocks.${i}.norm.key_norm.${end}`, ['BF16', [128]]])) as ReturnType<typeof layers>
+    const pair = (end: string): string[] =>
+      checkMerge({ ...base, mode: 'weighted', a: src('a.safetensors', header({ ...layers('', 10), ...norms('scale') })), b: src('b.safetensors', header({ ...layers('', 10), ...norms(end) })), c: null }).problems
+    expect(pair('weight')).toEqual([])
+    expect(pair('other')[0]).toMatch(/different model types/)
+  })
+
   it('names up to three keys with a different shape', () => {
     const a = layers('', 10)
     const bT = layers('', 10)

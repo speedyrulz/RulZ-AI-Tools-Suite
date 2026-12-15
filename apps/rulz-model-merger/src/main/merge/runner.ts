@@ -24,7 +24,7 @@ import { parseCapabilities } from '../comfy/parse'
 import type { WslRunner } from '../server/wsl'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { buildMergeGraph, completeBlocks, validateRecipe, type BuiltGraph } from './graph'
-import { blockNodeOptions, checkMerge, describeLoraFile, describeModelFile, isTextEncoderLoraKey, normalizeKeys } from './inspect'
+import { blockNodeOptions, checkMerge, comparableKeys, describeLoraFile, describeModelFile, isTextEncoderLoraKey } from './inspect'
 import {
   freeMemoryBytes,
   listOutputCandidates,
@@ -587,8 +587,8 @@ export class MergeRunner extends EventEmitter {
         message: `Saved ${tensorCount} tensors. Model A's header could not be read, so the keys were not compared with it.`
       }
     }
-    const outKeys = normalizeKeys(header).keys
-    const aKeys = normalizeKeys(ctx.aHeader).keys
+    const outKeys = comparableKeys(header)
+    const aKeys = comparableKeys(ctx.aHeader)
     // Buffers (such as rope.bands) are not saved by ComfyUI and are rebuilt on load; only weights, biases and
     // quantization data count as missing.
     const isReal = (k: string): boolean => /\.(weight|bias)$/.test(k) || k.includes('scale') || k.includes('comfy_quant')
