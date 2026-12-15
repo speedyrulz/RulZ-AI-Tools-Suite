@@ -236,11 +236,11 @@ class Phone {
   constructor(readonly ws: WebSocket) {
     ws.on('message', (d) => this.messages.push(JSON.parse(d.toString()) as Msg))
   }
-  static async connect(port: number, token: string): Promise<Phone> {
+  static async connect(port: number, token: string, device = 'Pixel'): Promise<Phone> {
     const ws = new WebSocket(`ws://127.0.0.1:${port}${PHONE_PATH}`)
     const phone = new Phone(ws)
     await new Promise((r, j) => ws.once('open', r).once('error', j))
-    ws.send(JSON.stringify({ t: 'hello', token, device: 'Pixel', protocol: PHONE_PROTOCOL }))
+    ws.send(JSON.stringify({ t: 'hello', token, device, protocol: PHONE_PROTOCOL }))
     await phone.wait((m) => m.t === 'welcome')
     return phone
   }
@@ -291,7 +291,7 @@ describe('guided events per connection', () => {
     server = new PhoneServer(host, () => undefined)
     await server.listen(['127.0.0.1'], 0, 'code')
     const one = await Phone.connect(server.port!, 'code')
-    const two = await Phone.connect(server.port!, 'code')
+    const two = await Phone.connect(server.port!, 'code', 'Galaxy')
     phones.push(one, two)
     await one.invoke('novel:openProject', 'C:/p1')
     await two.invoke('novel:openProject', 'C:/p2')
