@@ -14,7 +14,7 @@ import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import AsyncIterator, Callable
+from typing import AsyncIterator, Awaitable, Callable
 from urllib.parse import urlsplit
 
 from PIL import Image, features
@@ -22,7 +22,7 @@ from PIL import Image, features
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 
-from .crawler import ImageCandidate, RiskyAddress, guarded_get
+from .crawler import ImageCandidate, RiskyAddress, RobotsBlocked, guarded_get
 from .urls import sniff_image
 
 try:
@@ -51,6 +51,10 @@ ACCEPT = ("image/avif," if AVIF_OK else "") + "image/webp,image/*,*/*;q=0.8"
 
 class FetchError(Exception):
     """The image could not be fetched or is not a type the engine can read. Fails only that image."""
+
+
+class FetchBlocked(FetchError):
+    """Not downloaded because a redirect led to an address robots.txt rules out."""
 
 
 class RateLimited(FetchError):
@@ -183,10 +187,12 @@ def check_data_url(url: str, page: str, max_bytes: int) -> FetchedImage:
 
 async def fetch_image(
     context: BrowserContext, cand: ImageCandidate, timeout_s: float, max_bytes: int, gate: HostGate | None = None,
-    guard: Callable[[str], bool] | None = None,
+    guard: Callable[[str], bool] | None = None, allowed: Callable[[str], Awaitable[bool]] | None = None,
 ) -> FetchedImage:
     """Tries each of cand.urls in turn; the error reported is the last one's. `guard` (a signed-in crawl): redirects
-    are followed by guarded_get, and an address it refuses is never requested, straight or through a redirect."""
+    are followed by guarded_get, and an address it refuses is never requested, straight or through a redirect.
+    `allowed` (Respect robots.txt) is asked about each address a redirect leads to, before it is requested; the
+    caller has already checked cand.urls."""
     gate = gate or HostGate()
     err: FetchError | None = None
     for n, url in enumerate(cand.urls):
@@ -199,7 +205,7 @@ async def fetch_image(
                 async with gate.slot_after_hold(host):
                     if guess and gate.cooling(host):  # a 429 arrived while this waited for a slot
                         break
-                    img = await _fetch_one(context, url, cand.page, timeout_s, max_bytes, guard)
+                    img = await _fetch_one(context, url, cand.page, timeout_s, max_bytes, guard, allowed)
             except RateLimited as e:
                 gate.limited(host, e.retry_after_s, hold=not guess)
                 err = e
@@ -215,18 +221,20 @@ async def fetch_image(
 
 async def _fetch_one(
     context: BrowserContext, url: str, page: str, timeout_s: float, max_bytes: int,
-    guard: Callable[[str], bool] | None = None,
+    guard: Callable[[str], bool] | None = None, allowed: Callable[[str], Awaitable[bool]] | None = None,
 ) -> FetchedImage:
     if url[:5].lower() == "data:":
         return await asyncio.to_thread(check_data_url, url, page, max_bytes)
     kwargs = dict(headers={"Referer": page, "Accept": ACCEPT}, timeout=timeout_s * 1000, fail_on_status_code=False)
     try:
-        if guard is not None:
-            resp = await guarded_get(context.request, url, guard, **kwargs)
+        if guard is not None or allowed is not None:
+            resp = await guarded_get(context.request, url, guard, allowed, **kwargs)
         else:
             resp = await context.request.get(url, **kwargs)
     except RiskyAddress as e:
         raise FetchError(f"refused: {e}") from e
+    except RobotsBlocked as e:
+        raise FetchBlocked(f"blocked by robots.txt: {e}") from e
     except PlaywrightError as e:
         raise FetchError(f"fetch failed: {str(e).splitlines()[0]}") from e
     try:

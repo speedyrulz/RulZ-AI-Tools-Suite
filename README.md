@@ -135,6 +135,7 @@ it landed, and so is a page **Respect robots.txt** rules out at its new address;
 (since 1.8.0) pictures too: each picture address is checked against the robots.txt of the site that serves it,
 which may be another site than the page's (an image CDN). A blocked full-size original falls back to the page's
 own copy; a picture with no allowed address is not downloaded and counts as *pictures skipped (robots.txt)*.
+A picture address that redirects is checked again at every step (since 1.14.1), before the new address is asked for.
 Problems names each site that blocked a picture, once.
 
 **Review and teach** (since 1.12.0): on a finished search, the results have a **Matches** and a **Review** tab. Review
@@ -264,7 +265,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 339 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 343 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 154 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```
