@@ -5,6 +5,8 @@
 // own message (every error is one of the fixed sentences below), read an instance's environment, ssh or ip fields, or
 // send a destroy twice. Fetch and timers are given by the caller; there is no default for either.
 
+import { createHash } from 'node:crypto'
+
 const BASE = 'https://console.vast.ai/api'
 const USER_AGENT = 'rulz-ai-tools-suite'
 const BACKOFF_SECONDS = [1, 2, 4, 8]
@@ -37,7 +39,10 @@ export interface VastInstance {
   id: number
   /** 0 = not reported. */
   machineId: number
+  /** For the window: one line, trimmed and cut. */
   label: string
+  /** A hash of the label exactly as vast.ai sent it, to tell one label from another. Never leaves the main process. */
+  labelHash: string
   /** actual_status in lower case, or 'unknown'. */
   status: string
   billing: boolean
@@ -114,6 +119,9 @@ const posInt = (v: unknown): number | null => {
 /** One line of plain text: control and invisible formatting characters become spaces. */
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\p{C}+/gu, ' ').trim().slice(0, max) : '')
 
+/** (JSON keeps every difference: spaces, control characters, length, and a text from no text.) */
+export const labelHash = (label: unknown): string => createHash('sha256').update(JSON.stringify(label ?? null)).digest('hex')
+
 /** actual_status values of an instance on its way to running (rulz_market.py, _ON_THE_WAY). */
 const ON_THE_WAY = new Set(['loading', 'created', 'scheduling', 'connecting', ''])
 
@@ -135,6 +143,7 @@ export function parseInstance(raw: unknown): VastInstance | null {
     id,
     machineId: posInt(raw.machine_id) ?? 0,
     label: str(raw.label, 120),
+    labelHash: labelHash(raw.label),
     status: actual || 'unknown',
     billing: actual === 'running' || (intended === 'running' && ON_THE_WAY.has(actual)),
     gpuName: str(raw.gpu_name, 80),
@@ -221,20 +230,34 @@ export class VastApi implements RentalsApi {
     const all = new Map<number, VastInstance>()
     const seen = new Set<string>()
     let token = ''
+    let rows = 0
+    /** vast.ai's own count, from the pages that give one. */
+    let total: number | null = null
     for (let page = 0; page < MAX_PAGES; page++) {
       const after = token ? `&after_token=${encodeURIComponent(token)}` : ''
       const json = this.objectOf(await this.read(`/v1/instances/?limit=${PAGE_SIZE}${after}`, key))
       if (!Array.isArray(json.instances)) throw new VastApiError('unreadable')
+      const next = json.next_token
+      const last = next === undefined || next === null || next === ''
+      if (json.total_instances !== undefined && json.total_instances !== null) {
+        const said = num(json.total_instances)
+        // (instances that came or went between two pages: the pages are not one list)
+        if (said === null || (total !== null && said !== total)) throw new VastApiError('unreadable')
+        total = said
+      }
+      // An empty page is a part that is missing, unless it is the only one (an account without instances) or the last
+      // one after as many rows as vast.ai counts (the rows ended exactly at a page).
+      if (!json.instances.length && (!last || (page > 0 && total !== rows))) throw new VastApiError('unreadable')
+      rows += json.instances.length
       for (const row of json.instances) {
         const inst = parseInstance(row)
         // It might be an instance that bills: a list without it would not be all of them.
         if (!inst) throw new VastApiError('unreadable')
         all.set(inst.id, inst)
       }
-      const next = json.next_token
-      if (next === undefined || next === null || next === '') {
-        const total = json.total_instances
-        if (total !== undefined && total !== null && num(total) !== all.size) throw new VastApiError('unreadable')
+      if (last) {
+        // (a row that came twice must not make up for one that is missing)
+        if (total !== null && (total !== rows || total !== all.size)) throw new VastApiError('unreadable')
         return [...all.values()]
       }
       if (typeof next !== 'string' || seen.has(next)) throw new VastApiError('unreadable')

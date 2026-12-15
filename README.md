@@ -146,7 +146,8 @@ ignored list (**Stop ignoring** takes it off); it does not stop the instance. **
 reads the instance again from vast.ai, says that everything on it is deleted and cannot be brought back, and has Cancel
 selected, so Enter never destroys. An instance that no RulZ app labelled needs a tick box, "I know what this instance
 is". Nothing is ever destroyed automatically, and a Destroy is sent only once: if the answer is unclear, you check
-vast.ai yourself. **Settings** has a **Warn about idle rentals** switch (on by default, and usable while the launcher
+vast.ai yourself. How the last Destroy ended stays on the page until you dismiss it, and quitting the launcher while one
+runs asks first. **Settings** has a **Warn about idle rentals** switch (on by default, and usable while the launcher
 stays in the tray): it checks vast.ai every 5 minutes and shows a Windows notification when a rented GPU was under 5%
 for 30 minutes. It only warns.
 

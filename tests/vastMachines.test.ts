@@ -5,7 +5,7 @@ import { promises as fsPromises, existsSync, mkdirSync, mkdtempSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MACHINE_APP_ID, machineKey, machineListPath, readMachines, setIgnored } from '../src/main/vastMachines'
+import { MACHINE_APP_ID, machineKey, machineListPath, MachineListError, readMachines, setIgnored } from '../src/main/vastMachines'
 
 let dir = ''
 let sub = ''
@@ -13,7 +13,24 @@ let file = ''
 let lock = ''
 /** Paths the module handed to the file layer (all inside `dir`, or the test throws). */
 let touched: string[] = []
-const hooks: { rename?: (from: string, to: string) => void; link?: () => void } = {}
+type Hook = (path: string) => void
+/** Run before the real call, with its path; what they throw is what the module gets. */
+const hooks: { rename?: (from: string, to: string) => void; link?: () => void; open?: Hook; mkdir?: Hook; readFile?: Hook; stat?: Hook; rm?: Hook } = {}
+/** The text of a failed change: always a MachineListError, and never a path or a file system's own words. */
+async function refusal(p: Promise<void>): Promise<string> {
+  const e = await p.then(
+    () => null,
+    (x: unknown) => x
+  )
+  expect(e).toBeInstanceOf(MachineListError)
+  const text = (e as Error).message
+  plain(text)
+  return text
+}
+function plain(text: string): void {
+  for (const leak of ['rulz-machines-', 'vast-machines.json', '\\', tmpdir(), 'EPERM', 'EISDIR', 'ENOENT', 'secret-detail']) expect(text).not.toContain(leak)
+}
+const fileError = (code: string): Error => Object.assign(new Error(`${code}: secret-detail, open '${file}'`), { code })
 const fast = { lockWaitMs: 400, lockRetryMs: 20 }
 const ADD = (machineId: number, gpu = ''): { machineId: number; gpu: string; ignored: boolean } => ({ machineId, gpu, ignored: true })
 const REMOVE = (machineId: number): { machineId: number; gpu: string; ignored: boolean } => ({ machineId, gpu: '', ignored: false })
@@ -30,13 +47,13 @@ beforeEach(() => {
   file = join(sub, 'vast-machines.json')
   lock = `${file}.lock`
   touched = []
-  hooks.rename = undefined
-  hooks.link = undefined
+  for (const k of Object.keys(hooks) as Array<keyof typeof hooks>) delete hooks[k]
   type Fn = (...a: unknown[]) => unknown
   const wrap = (name: 'readFile' | 'open' | 'mkdir' | 'stat' | 'rm'): void => {
     const real = fsPromises[name] as unknown as Fn
-    vi.spyOn(fsPromises, name as 'readFile').mockImplementation(((...a: unknown[]) => {
+    vi.spyOn(fsPromises, name as 'readFile').mockImplementation((async (...a: unknown[]) => {
       guard(a[0])
+      hooks[name]?.(String(a[0]))
       return real.apply(fsPromises, a)
     }) as never)
   }
@@ -129,7 +146,8 @@ describe('reading', () => {
   it.each([
     ['not JSON', '{oops'],
     ['not an object', '[1,2]'],
-    ['no version', '{"ignored":{}}'],
+    ['a version that is no number', '{"version":"1","ignored":{}}'],
+    ['a version that is null', '{"version":null,"ignored":{}}'],
     ['ignored not an object', '{"version":1,"ignored":[]}'],
     ['favorites not an object', '{"version":1,"favorites":"x"}'],
     ['empty', '']
@@ -139,6 +157,14 @@ describe('reading', () => {
     expect(r.ignored).toEqual([])
     expect(r.favorites).toEqual([])
     expect(r.error).toMatch(/^The vast.ai machine list could not be read: /)
+  })
+
+  it('a file without a version is read as version 1, as the Python apps do, and gets it with the next change', async () => {
+    seed({ ignored: { '3': { added: 'x' } }, favorites: { '4': { added: 'y' } } })
+    expect(await readMachines(file)).toEqual({ ignored: [3], favorites: [4], error: null })
+    await setIgnored(file, ADD(5))
+    expect(json().version).toBe(1)
+    expect(await readMachines(file)).toEqual({ ignored: [3, 5], favorites: [4], error: null })
   })
 
   it('a newer version reads as empty with an error', async () => {
@@ -160,6 +186,15 @@ describe('reading', () => {
     const r = await readMachines(file)
     expect(r.ignored).toEqual([])
     expect(r.error).toMatch(/could not be read: the file could not be opened/)
+    plain(r.error!)
+  })
+
+  it('quotes no file system error', async () => {
+    seed({ version: 1 })
+    hooks.readFile = () => {
+      throw fileError('EPERM')
+    }
+    expect((await readMachines(file)).error).toBe('The vast.ai machine list could not be read: the file could not be opened')
   })
 })
 
@@ -302,7 +337,8 @@ describe('a file that must not be changed', () => {
   it.each([
     ['not JSON', '{oops'],
     ['not an object', '[1,2]'],
-    ['no version', '{"ignored":{}}'],
+    ['a version that is no number', '{"version":"1","ignored":{}}'],
+    ['a version that is null', '{"version":null,"ignored":{}}'],
     ['ignored not an object', '{"version":1,"ignored":[]}'],
     ['empty', '']
   ])('a damaged file (%s) is refused for adding and removing, and stays byte for byte', async (_n, text) => {
@@ -333,7 +369,7 @@ describe('a file that must not be changed', () => {
 
   it('a file that cannot be opened (a folder in its place) is refused', async () => {
     mkdirSync(file, { recursive: true })
-    await expect(setIgnored(file, ADD(9))).rejects.toThrow(/left as it is/)
+    expect(await refusal(setIgnored(file, ADD(9)))).toMatch(/left as it is/)
     expect(existsSync(lock)).toBe(false)
   })
 })
@@ -437,8 +473,71 @@ describe('the lock', () => {
           throw new Error('disk full')
         }
       })
-    ).rejects.toThrow(/could not be locked: disk full/)
+    ).rejects.toThrow('The vast.ai machine list could not be locked. Nothing was changed.')
     expect(existsSync(lock)).toBe(false)
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('a folder or a lock that cannot be made is a fixed sentence, not the file system\'s', async () => {
+    hooks.mkdir = () => {
+      throw fileError('EPERM')
+    }
+    expect(await refusal(setIgnored(file, ADD(54), fast))).toBe('The vast.ai machine list could not be locked. Nothing was changed.')
+    hooks.mkdir = undefined
+    hooks.open = (p) => {
+      if (p === lock) throw fileError('EPERM')
+    }
+    expect(await refusal(setIgnored(file, ADD(54), fast))).toBe('The vast.ai machine list could not be locked. Nothing was changed.')
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('waits before every retry: after a stale takeover, a failed rename and a lock that is gone', async () => {
+    const pause = { lockWaitMs: 2000, lockRetryMs: 60 }
+    const opens: number[] = []
+    const onOpen = (p: string): void => {
+      if (p === lock) opens.push(performance.now())
+    }
+    const gaps = (): number[] => opens.slice(1).map((t, i) => t - opens[i])
+    // The lock was stale, and our rename took it over.
+    staleLock('dead-app')
+    hooks.open = onOpen
+    await setIgnored(file, ADD(70), pause)
+    expect(opens).toHaveLength(2)
+    expect(gaps()[0]).toBeGreaterThanOrEqual(55)
+    // The first rename fails.
+    opens.length = 0
+    staleLock('dead-app')
+    let failed = false
+    hooks.rename = (a) => {
+      if (a === lock && !failed) {
+        failed = true
+        throw fileError('EBUSY')
+      }
+    }
+    await setIgnored(file, ADD(71), pause)
+    expect(opens).toHaveLength(3)
+    for (const g of gaps()) expect(g).toBeGreaterThanOrEqual(55)
+    // Released between the create and the look at it.
+    hooks.rename = undefined
+    opens.length = 0
+    writeFileSync(lock, 'other-app')
+    hooks.stat = (p) => {
+      if (p === lock) rmSync(lock, { force: true })
+    }
+    await setIgnored(file, ADD(72), pause)
+    expect(opens).toHaveLength(2)
+    expect(gaps()[0]).toBeGreaterThanOrEqual(55)
+    expect((await readMachines(file)).ignored).toEqual([70, 71, 72])
+  })
+
+  it('makes no attempt after the time is over, also right after a stale takeover', async () => {
+    staleLock('dead-app')
+    let opens = 0
+    hooks.open = (p) => {
+      if (p === lock) opens++
+    }
+    expect(await refusal(setIgnored(file, ADD(73), { lockWaitMs: 20, lockRetryMs: 60 }))).toMatch(/in use by another program/)
+    expect(opens).toBe(1)
     expect(existsSync(file)).toBe(false)
   })
 
@@ -448,7 +547,9 @@ describe('the lock', () => {
     hooks.rename = (_a, b) => {
       if (b === file) throw Object.assign(new Error('access denied'), { code: 'EPERM' })
     }
-    await expect(setIgnored(file, ADD(60), { ...fast, renameTries: 2, renameRetryMs: 5 })).rejects.toThrow(/could not be saved: access denied/)
+    expect(await refusal(setIgnored(file, ADD(60), { ...fast, renameTries: 2, renameRetryMs: 5 }))).toBe(
+      'The vast.ai machine list could not be saved. Nothing was changed.'
+    )
     expect(readFileSync(file, 'utf8')).toBe(before)
     expect(existsSync(lock)).toBe(false)
     expect(leftovers()).toEqual([])

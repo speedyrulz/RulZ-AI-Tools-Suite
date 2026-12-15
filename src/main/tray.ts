@@ -16,12 +16,13 @@ export function closeDecision(o: { trayActive: boolean; realQuit: boolean }): 'h
 }
 
 /**
- * What a quit does while installs may be running (confirmQuit in index.ts):
- * - quit: nothing to stop it (no jobs, or the jobs were stopped already).
+ * What a quit does while installs or a Destroy on the Rentals page may be running (confirmQuit in index.ts):
+ * - quit: nothing to stop it (no jobs, or the jobs were stopped already; no Destroy, or the quit was agreed to).
  * - stop-and-quit: Windows is ending the session; the jobs are told to stop and nothing is asked.
  * - wait: the question is open, or "Cancel install and quit" is stopping the jobs (at most CANCEL_WAIT_MS): the quit
  *   that follows that comes by itself.
- * - ask: ask whether to cancel the installs.
+ * - ask: ask whether to cancel the installs (and, with `destroying`, to quit without the outcome of the Destroy).
+ * - ask-destroy: only a Destroy runs: ask whether to quit without its outcome.
  */
 export function quitDecision(o: {
   quitting: boolean
@@ -29,11 +30,31 @@ export function quitDecision(o: {
   sessionEnding: boolean
   cancelling: boolean
   asking: boolean
-}): 'quit' | 'stop-and-quit' | 'wait' | 'ask' {
-  if (o.quitting || !o.hasJobs) return 'quit'
-  if (o.sessionEnding) return 'stop-and-quit'
-  if (o.cancelling || o.asking) return 'wait'
-  return 'ask'
+  /** A Destroy runs that the user has not agreed to quit during. */
+  destroying: boolean
+}): 'quit' | 'stop-and-quit' | 'wait' | 'ask' | 'ask-destroy' {
+  const jobs = o.hasJobs && !o.quitting
+  // (a Destroy never holds up the end of the session)
+  if (o.sessionEnding) return jobs ? 'stop-and-quit' : 'quit'
+  if (!jobs && !o.destroying) return 'quit'
+  if (o.asking || (o.cancelling && jobs)) return 'wait'
+  return jobs ? 'ask' : 'ask-destroy'
+}
+
+/** The question of confirmQuit: `names` are the apps being installed or updated. The second button quits. */
+export function quitQuestion(names: string[], destroying: boolean): { message: string; detail: string; buttons: [string, string] } {
+  const jobs = `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} still being installed or updated.`
+  const cancels = 'Quitting now cancels it. You can install or repair it again later.'
+  const destroy = 'A vast.ai instance is still being destroyed.'
+  const lost =
+    'The request may already have been sent. If you quit now, its result will not be shown: check vast.ai to see whether the instance is gone.'
+  if (!destroying) return { message: jobs, detail: cancels, buttons: ['Keep installing', 'Cancel install and quit'] }
+  if (!names.length) return { message: destroy, detail: lost, buttons: ['Keep waiting', 'Quit anyway'] }
+  return {
+    message: `${jobs} ${destroy}`,
+    detail: `Quitting now cancels the install. You can install or repair it again later.\n\n${lost}`,
+    buttons: ['Keep the launcher open', 'Cancel install and quit']
+  }
 }
 
 /** The login item the setting asks for: on only while the tray and Start with Windows are both on. */

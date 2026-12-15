@@ -32,7 +32,7 @@ import { Rentals } from './rentals'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { Store } from './store'
-import { closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, systemMode } from './tray'
+import { closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { demoRentals, VastApi, type Timers } from './vastApi'
@@ -370,6 +370,7 @@ async function main(): Promise<void> {
     readKey: vast.readKey,
     readMachines: () => readMachines(vast.machines),
     setIgnored: (change) => setIgnored(vast.machines, change),
+    ignoreOff: sysMode === 'off',
     now: () => Date.now(),
     timers,
     emit: (state) => broadcast('rentals:changed', state),
@@ -512,14 +513,16 @@ async function main(): Promise<void> {
   handle('apps:launch', async (id) => {
     await apps.launch(id)
     // The app runs on its own, so the launcher can go (to the tray, when it is on). Not while an install is still
-    // running: quitting would cancel it. Only the Launch button: starts from the tray, the quick box or the jump list don't.
-    if (store.getSettings().closeOnLaunch && !apps.hasActiveJobs()) {
+    // running: quitting would cancel it. Nor during a Destroy on the Rentals page: its outcome would be lost. Only the
+    // Launch button: starts from the tray, the quick box or the jump list don't.
+    const busy = (): boolean => apps.hasActiveJobs() || rentals.destroyRunning() > 0
+    if (store.getSettings().closeOnLaunch && !busy()) {
       // One at a time, and called off when the window is brought back in the meantime (see showWindow).
       if (launchCloseTimer) clearTimeout(launchCloseTimer)
       launchCloseTimer = setTimeout(() => {
         launchCloseTimer = null
         // Looked at again: an install started (or the setting turned off) in the meantime keeps the launcher as it is.
-        if (!store.getSettings().closeOnLaunch || apps.hasActiveJobs()) return
+        if (!store.getSettings().closeOnLaunch || busy()) return
         if (trayActive()) hideMain()
         else app.quit()
       }, 800)
@@ -594,7 +597,11 @@ async function main(): Promise<void> {
       // Installs the update this process found on GitHub; the window only says which one.
       const known = offeredUpdate(u.tag)
       if (!known) throw new Error('Check for updates again, then update.')
-      await installSelfUpdate(known, (f) => broadcast('self:progress', f), () => apps.activeJobNames())
+      await installSelfUpdate(known, (f) => broadcast('self:progress', f), () => {
+        // (asked before the download and again before the updater starts: it ends in a quit)
+        if (rentals.destroyRunning()) throw new Error('A vast.ai instance is still being destroyed. Update the launcher when that is done.')
+        return apps.activeJobNames()
+      })
     } catch (e) {
       broadcast('self:progress', -1)
       throw e
@@ -617,8 +624,15 @@ async function main(): Promise<void> {
   let cancelling = false
   /** The question is open: a second quit (the tray's Quit again) must not open a second one on top. */
   let asking = false
+  /**
+   * The Destroy "quit anyway" was answered for (one quit can ask twice: the window's close, then before-quit). A later
+   * one has another number and is asked about again.
+   */
+  let destroyAgreed = 0
   const confirmQuit = (): boolean => {
-    const decision = quitDecision({ quitting, hasJobs: apps.hasActiveJobs(), sessionEnding, cancelling, asking })
+    const destroyRun = rentals.destroyRunning()
+    const destroying = destroyRun > destroyAgreed
+    const decision = quitDecision({ quitting, hasJobs: apps.hasActiveJobs(), sessionEnding, cancelling, asking, destroying })
     if (decision === 'quit') return true
     // Windows is shutting down or signing out: never hold it up with a question. The jobs end with the session.
     if (decision === 'stop-and-quit') {
@@ -629,13 +643,10 @@ async function main(): Promise<void> {
     // The quit comes by itself once the jobs are stopped (below, at most 15 s); quitting now would leave them running
     // half-stopped. The open question is not asked twice.
     if (decision === 'wait') return false
-    const names = apps.activeJobNames()
     const options: Electron.MessageBoxSyncOptions = {
       type: 'warning',
       title: 'RulZ AI Tools Suite',
-      message: `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} still being installed or updated.`,
-      detail: 'Quitting now cancels it. You can install or repair it again later.',
-      buttons: ['Keep installing', 'Cancel install and quit'],
+      ...quitQuestion(decision === 'ask' ? apps.activeJobNames() : [], destroying),
       defaultId: 0,
       cancelId: 0,
       noLink: true
@@ -651,6 +662,8 @@ async function main(): Promise<void> {
       asking = false
     }
     if (choice !== 1) return false
+    if (destroying) destroyAgreed = destroyRun
+    if (decision === 'ask-destroy') return true
     cancelling = true
     void apps.cancelAll().finally(() => {
       cancelling = false

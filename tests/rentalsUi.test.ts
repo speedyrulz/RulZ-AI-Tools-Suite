@@ -8,6 +8,7 @@ import {
   canDestroy,
   costText,
   countText,
+  destroyNotice,
   destroyTexts,
   dollars,
   duration,
@@ -16,10 +17,13 @@ import {
   idleText,
   idleWarningHint,
   idleWarningOn,
+  isDestroying,
   labelText,
   listTimeText,
   outcomeInfo,
+  outcomeKey,
   pageMode,
+  priceText,
   rate,
   runningFor,
   sortRentals,
@@ -53,7 +57,7 @@ function rental(over: Partial<RentalView> = {}): RentalView {
 }
 
 function state(over: Partial<RentalsState> = {}): RentalsState {
-  return { seq: 1, rentals: null, at: null, loading: false, problem: null, message: null, listError: null, ...over }
+  return { seq: 1, rentals: null, at: null, loading: false, problem: null, message: null, listError: null, destroying: [], lastDestroy: null, ...over }
 }
 
 describe('texts and numbers', () => {
@@ -118,8 +122,19 @@ describe('texts and numbers', () => {
     expect(stoppedText({ storagePerHour: null })).toContain('did not say')
   })
 
-  it('writes the idle warning', () => {
-    expect(idleText(0, 42 * 60_000)).toBe('GPU under 5% for 42 min. It may be idle, or downloading or uploading.')
+  it('writes the idle warning up to the time of the list, and none for an old list', () => {
+    const at = 42 * 60_000
+    expect(idleText({ idleSince: 0 }, { at, stale: false })).toBe('GPU under 5% for 42 min. It may be idle, or downloading or uploading.')
+    expect(idleText({ idleSince: null }, { at, stale: false })).toBeNull()
+    expect(idleText({ idleSince: 0 }, { at, stale: true })).toBeNull()
+    expect(idleText({ idleSince: 0 }, { at: null, stale: false })).toBeNull()
+  })
+
+  it('writes the price, and never $0 for one that was not reported', () => {
+    expect(priceText(rental())).toBe('$0.500 per hour')
+    expect(priceText(rental({ dollarsPerHour: null }))).toBe('not reported')
+    expect(priceText(rental({ billing: false }))).toBe('$0.020 per hour (disk)')
+    expect(priceText(rental({ billing: false, storagePerHour: null }))).toBe('disk price not reported')
   })
 
   it('says whose account it is', () => {
@@ -170,6 +185,31 @@ describe('totals and order', () => {
     )
   })
 
+  it('leaves a missing price out of the sum and says so; without a list there is no sum', () => {
+    const none = rental({ id: 7, dollarsPerHour: null })
+    const t = totals([...list, none])
+    expect(t).toMatchObject({ billing: 3, runningUnknown: 1 })
+    expect(t.runningPerHour).toBeCloseTo(1.75)
+    expect(headerText(t).running).toBe('Running: $1.75 per hour (1 price not reported)')
+    expect(headerText(totals([...list, none, none])).running).toBe('Running: $1.75 per hour (2 prices not reported)')
+    expect(headerText(totals([none])).running).toBe('Running: 1 price not reported')
+    // (a stopped one bills only its disk: its full price is not missed)
+    expect(totals([rental({ billing: false, dollarsPerHour: null })]).runningUnknown).toBe(0)
+    expect(headerText(null)).toEqual({ running: 'No list of instances yet', disks: null })
+  })
+
+  it('puts an unknown price after the known ones, in the same order every time', () => {
+    const mixed = [
+      rental({ id: 5, dollarsPerHour: null }),
+      rental({ id: 4, dollarsPerHour: 0 }),
+      rental({ id: 3, dollarsPerHour: null }),
+      rental({ id: 2, dollarsPerHour: 1 }),
+      rental({ id: 1, billing: false, dollarsPerHour: 9 })
+    ]
+    expect(sortRentals(mixed).map((r) => r.id)).toEqual([2, 4, 3, 5, 1])
+    expect(sortRentals([...mixed].reverse()).map((r) => r.id)).toEqual([2, 4, 3, 5, 1])
+  })
+
   it('puts billing ones first, then the dearest, then the lowest id, without touching the input', () => {
     const copy = [...list]
     const sorted = sortRentals(list)
@@ -192,15 +232,17 @@ describe('which state is shown', () => {
   it('picks the page mode', () => {
     expect(pageMode(null).kind).toBe('loading')
     expect(pageMode(state({ loading: true })).kind).toBe('loading')
-    expect(pageMode(state({ problem: 'no-key' }))).toEqual({ kind: 'no-key', showList: false, stale: false })
-    expect(pageMode(state({ problem: 'auth', rentals: [rental()] }))).toEqual({ kind: 'auth', showList: false, stale: false })
-    expect(pageMode(state({ rentals: [] })).kind).toBe('none')
-    expect(pageMode(state({ rentals: [rental()] }))).toEqual({ kind: 'list', showList: true, stale: false })
+    expect(pageMode(state({ problem: 'no-key' }))).toEqual({ kind: 'no-key', showList: false, stale: false, none: false })
+    expect(pageMode(state({ problem: 'auth', rentals: [rental()] }))).toEqual({ kind: 'auth', showList: false, stale: false, none: false })
+    expect(pageMode(state({ rentals: [] }))).toEqual({ kind: 'none', showList: false, stale: false, none: true })
+    expect(pageMode(state({ rentals: [rental()] }))).toEqual({ kind: 'list', showList: true, stale: false, none: false })
   })
 
   it('keeps the old list when vast.ai cannot be reached, and marks it', () => {
-    expect(pageMode(state({ problem: 'unreachable', rentals: [rental()] }))).toEqual({ kind: 'unreachable', showList: true, stale: true })
-    expect(pageMode(state({ problem: 'unreachable', rentals: null }))).toEqual({ kind: 'unreachable', showList: false, stale: false })
+    expect(pageMode(state({ problem: 'unreachable', rentals: [rental()] }))).toEqual({ kind: 'unreachable', showList: true, stale: true, none: false })
+    expect(pageMode(state({ problem: 'unreachable', rentals: null }))).toEqual({ kind: 'unreachable', showList: false, stale: false, none: false })
+    // (an old list without instances is a list: "none", with the problem)
+    expect(pageMode(state({ problem: 'unreachable', rentals: [] }))).toEqual({ kind: 'unreachable', showList: false, stale: true, none: true })
   })
 })
 
@@ -233,6 +275,27 @@ describe('the Destroy question', () => {
     expect(canDestroy({ ask: foreign, now: 0, ticked: false, busy: false })).toBe(false)
     expect(canDestroy({ ask: foreign, now: 0, ticked: true, busy: false })).toBe(true)
     expect(canDestroy({ ask: foreign, now: 20_000, ticked: true, busy: false })).toBe(false)
+  })
+
+  it('knows which instance is being destroyed', () => {
+    expect(isDestroying(null, 1)).toBe(false)
+    expect(isDestroying(state({ destroying: [2, 3] }), 1)).toBe(false)
+    expect(isDestroying(state({ destroying: [2, 3] }), 3)).toBe(true)
+  })
+
+  it('shows the last outcome until it is dismissed, but not while its own dialog does', () => {
+    const last = { id: 5, label: 'mine', result: { outcome: 'unclear' as const, message: 'Check vast.ai.' }, at: 1000 }
+    const s = state({ lastDestroy: last })
+    expect(destroyNotice(null, null, null)).toBeNull()
+    expect(destroyNotice(state(), null, null)).toBeNull()
+    expect(destroyNotice(s, null, null)).toBe(last)
+    expect(destroyNotice(s, null, 5)).toBeNull()
+    // (a dialog about another instance does not show it)
+    expect(destroyNotice(s, null, 6)).toBe(last)
+    expect(destroyNotice(s, outcomeKey(last), null)).toBeNull()
+    // A later outcome, of the same instance too, is a new one.
+    const next = { ...last, at: 2000 }
+    expect(destroyNotice(state({ lastDestroy: next }), outcomeKey(last), null)).toBe(next)
   })
 
   it('names each outcome', () => {

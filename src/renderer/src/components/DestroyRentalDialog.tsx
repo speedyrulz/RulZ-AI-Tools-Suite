@@ -12,7 +12,7 @@ import {
   gpuLabel,
   labelText,
   outcomeInfo,
-  rate,
+  priceText,
   statusInfo,
   stoppedText,
   TICK_LABEL,
@@ -56,7 +56,16 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
  * the dialog only closes, and another try needs the dialog opened again. Enter never destroys: Cancel has the focus
  * and Destroy is never the default button.
  */
-export function DestroyRentalDialog({ id, onClose }: { id: number; onClose: (shown: DestroyShown | null) => void }) {
+export function DestroyRentalDialog({
+  id,
+  onSend,
+  onClose
+}: {
+  id: number
+  /** The Destroy is sent: from now on this dialog shows how it goes and ends. */
+  onSend: () => void
+  onClose: (shown: DestroyShown | null) => void
+}) {
   const [phase, setPhase] = useState<Phase>('preparing')
   const [ask, setAsk] = useState<DestroyAsk | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -121,6 +130,7 @@ export function DestroyRentalDialog({ id, onClose }: { id: number; onClose: (sho
     if (sent.current || !ask || !canDestroy({ ask, now: Date.now(), ticked, busy: phase === 'destroying' })) return
     sent.current = true
     setPhase('destroying')
+    onSend()
     invoke('rentals:destroy', ask.confirmId)
       .then(
         (r) => (r && typeof r.message === 'string' && ['destroyed', 'refused', 'unclear'].includes(r.outcome) ? r : DESTROY_LOST),
@@ -204,7 +214,7 @@ export function DestroyRentalDialog({ id, onClose }: { id: number; onClose: (sho
               <Row label="Status">
                 <ToneStatus tone={st.tone} word={st.word} />
               </Row>
-              <Row label="Price">{r.billing ? `${rate(r.dollarsPerHour)} per hour` : stoppedText(r)}</Row>
+              <Row label="Price">{r.billing ? priceText(r) : stoppedText(r)}</Row>
               <Row label="Cost so far">{costText(r) ?? 'not reported'}</Row>
             </dl>
 

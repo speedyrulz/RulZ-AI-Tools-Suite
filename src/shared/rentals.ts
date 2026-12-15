@@ -29,8 +29,8 @@ export interface RentalView {
   billing: boolean
   gpuName: string
   numGpus: number
-  /** The full price per hour, disk included; what is billed per hour while `billing`. */
-  dollarsPerHour: number
+  /** The full price per hour, disk included; what is billed per hour while `billing`. null = not reported (never shown as $0). */
+  dollarsPerHour: number | null
   /** What the disk costs per hour (billed also while stopped); null = not reported. */
   storagePerHour: number | null
   /** Epoch ms; null = not reported. */
@@ -66,6 +66,19 @@ export interface RentalsState {
   message: string | null
   /** Why the favorite / ignored lists could not be read; null = fine. */
   listError: string | null
+  /** Ids a Destroy is under way for. */
+  destroying: number[]
+  /** The newest Destroy outcome since the launcher started, so it is not lost with the dialog; null = none. */
+  lastDestroy: DestroyOutcome | null
+}
+
+export interface DestroyOutcome {
+  id: number
+  /** The label, or '' when it had none. */
+  label: string
+  result: DestroyResult
+  /** Epoch ms. */
+  at: number
 }
 
 export interface DestroyAsk {
@@ -81,7 +94,7 @@ export type DestroyResult =
   | { outcome: 'destroyed'; message: string }
   /** Nothing was sent, or vast.ai said no: the instance is still there and still billed. */
   | { outcome: 'refused'; message: string }
-  /** Sent, but not proven gone: check vast.ai. Never sent again without a new confirm. */
+  /** Not proven gone (sent, or vast.ai's answers do not settle it): check vast.ai. Never sent again without a new confirm. */
   | { outcome: 'unclear'; message: string }
 
 export type RentalsAnswer<T> = { ok: true; value: T } | { ok: false; message: string }

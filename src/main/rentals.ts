@@ -5,6 +5,8 @@
 // - Nothing is destroyed without a confirm id of prepareDestroy, each good for one try of two minutes; one DELETE is
 //   sent per try and it is never repeated. "Destroyed" needs proof (a complete list without the instance); an answer
 //   that could not be read proves nothing.
+// - Another key may be another account: from the moment one is saved or cleared, nothing that was read with the old one
+//   is shown or told any more, also when its answer is still on the way (`epoch`).
 // - The API key is read anew for each use and never kept: only a salted hash of it stays in memory, to notice another
 //   key. No state, answer, error or notification holds it, or any text from a vast.ai answer but the RentalView fields.
 // - Everything outside (vast.ai, the key, files, clock, timers, window) is given to the constructor; nothing defaults.
@@ -22,6 +24,7 @@ import {
   type RentalView
 } from '@shared/rentals'
 import { VAST_TEXT, VastApiError, type DestroyReply, type RentalsApi, type Timers, type VastInstance } from './vastApi'
+import { MachineListError } from './vastMachines'
 
 /** From the end of one read to the next. */
 export const POLL_MS = 5 * 60_000
@@ -50,14 +53,16 @@ export interface RentalsDeps {
   readKey(): Promise<string | null>
   /** The shared machine lists (vastMachines.ts, its path bound). */
   readMachines(): Promise<MachineMarks>
-  /** Marks a machine in the shared list; throws an Error with a text for the user. */
+  /** Marks a machine in the shared list; throws a MachineListError with a text for the user. */
   setIgnored(change: { machineId: number; gpu: string; ignored: boolean }): Promise<void>
+  /** This run may write nothing (the folder may be the owner's real profile): ignoring is off. */
+  ignoreOff: boolean
   /** Epoch ms. */
   now(): number
   timers: Timers
   emit(state: RentalsState): void
   notify(note: IdleNote): void
-  /** May read in the background at all: only the installed launcher on its own profile. */
+  /** May read in the background and show notifications at all: only the installed launcher on its own profile. */
   background: boolean
   trayOn(): boolean
   /** The "Warn about idle rentals" setting. */
@@ -68,7 +73,10 @@ interface Confirm {
   confirmId: string
   id: number
   machineId: number
+  /** For the window. */
   label: string
+  /** Of the label exactly as vast.ai sent it: what is compared. */
+  labelHash: string
   startedAt: number | null
   keyHash: string
   preparedAt: number
@@ -86,6 +94,9 @@ const NO_KEY = 'There is no vast.ai API key on this PC.'
 const KEY_UNREADABLE = 'The vast.ai API key could not be read.'
 const NOT_SENT = 'Nothing was sent: the instance was not destroyed.'
 const STILL_THERE = 'The instance was not destroyed and is still billed.'
+const NOT_CONFIRMED =
+  'vast.ai answered that it has no such instance, but its list could not be read to confirm that. Nothing was sent. Check vast.ai: if the instance is still there, it is billed.'
+const IGNORE_OFF = 'Ignoring machines is off in this run of the launcher.'
 const UNCLEAR =
   "The destroy request was sent, but vast.ai's list has not shown the instance gone. Check vast.ai: while it is there, it is billed."
 
@@ -124,11 +135,15 @@ export class Rentals {
     loading: false,
     problem: null,
     message: null,
-    listError: null
+    listError: null,
+    destroying: [],
+    lastDestroy: null
   }
   private readonly salt = randomBytes(32)
-  /** The key the list and the idle history belong to; null = none read. */
-  private keyHash: string | null = null
+  /** The key the list and the idle history belong to; null = there is none; undefined = not read yet. */
+  private keyHash: string | null | undefined = undefined
+  /** Goes up with every change of the key: what was asked before it is not used any more. */
+  private epoch = 0
   /** The key vast.ai refused: the background asks nothing until there is another one. */
   private authHash: string | null = null
 
@@ -151,7 +166,9 @@ export class Rentals {
   private readonly confirms = new Map<number, Confirm>()
   private prepareNo = 0
   private readonly lastPrepare = new Map<number, number>()
-  private readonly destroying = new Set<number>()
+  /** The instances a Destroy is under way for, each with the number of that Destroy. */
+  private readonly destroying = new Map<number, number>()
+  private destroyNo = 0
 
   constructor(private readonly deps: RentalsDeps) {}
 
@@ -185,9 +202,19 @@ export class Rentals {
     this.schedule()
   }
 
-  /** The saved key was changed in Settings: a page that shows the old one's answer reads again. */
+  /** The key was saved or cleared in Settings: everything of the old one goes at once, and an open page reads again. */
   keyChanged(): void {
-    if (this.watching) void this.readAgain()
+    // The read under way (if any) is left to end by itself: the epoch keeps its answer out, and nothing waits for it.
+    this.reading = null
+    this.forget()
+    this.set({ loading: false })
+    if (this.watching) void this.read()
+    else this.schedule()
+  }
+
+  /** The number of the newest Destroy under way; 0 = none. For the question before a quit. */
+  destroyRunning(): number {
+    return Math.max(0, ...this.destroying.values())
   }
 
   /** Nothing is read, sent or told any more. */
@@ -229,6 +256,16 @@ export class Rentals {
     }
   }
 
+  /** Drops everything that belongs to the key so far: it may be another account's now. */
+  private forget(): void {
+    this.epoch++
+    this.keyHash = undefined
+    this.authHash = null
+    this.appliedNo = 0
+    this.spells.clear()
+    this.set({ rentals: null, at: null, problem: null, message: null, lastDestroy: null })
+  }
+
   private stopTimer(): void {
     if (this.timer !== null) this.deps.timers.clear(this.timer)
     this.timer = null
@@ -261,14 +298,20 @@ export class Rentals {
 
   private read(): Promise<void> {
     if (this.disposed) return Promise.resolve()
-    this.reading ??= this.readNow()
-      .catch(() => this.set({ loading: false, problem: 'unreachable', message: VAST_TEXT.network }))
+    if (this.reading) return this.reading
+    const mine: Promise<void> = this.readNow()
+      .catch(() => {
+        if (this.reading === mine) this.set({ loading: false, problem: 'unreachable', message: VAST_TEXT.network })
+      })
       .finally(() => {
+        // (the key changed meanwhile: a newer read, or none, has taken its place)
+        if (this.reading !== mine) return
         this.reading = null
         this.endedAt = this.deps.now()
         this.schedule()
       })
-    return this.reading
+    this.reading = mine
+    return mine
   }
 
   /** A read that begins after this call: one under way may have asked before what just happened. */
@@ -279,30 +322,35 @@ export class Rentals {
 
   private async readNow(): Promise<void> {
     const no = ++this.readNo
+    let epoch = this.epoch
     this.stopTimer()
     this.set({ loading: true })
     const key = await this.key()
+    if (epoch !== this.epoch) return
     if (key === undefined) return this.fail(no, 'unreachable', KEY_UNREADABLE)
     const hash = key === null ? null : this.hash(key)
     if (hash !== this.keyHash) {
-      // Another key may be another account's: nothing of the old one stays.
+      // Changed by another program than Settings (the key files are shared).
+      if (this.keyHash !== undefined) this.forget()
       this.keyHash = hash
-      this.authHash = null
-      this.appliedNo = 0
-      this.spells.clear()
-      this.set({ rentals: null, at: null, problem: null, message: null })
+      epoch = this.epoch
     }
     if (key === null) return this.fail(no, 'no-key', NO_KEY)
     let list: VastInstance[]
     try {
       list = await this.deps.api.list(key)
     } catch (e) {
+      if (epoch !== this.epoch) return
       const auth = e instanceof VastApiError && e.kind === 'auth'
       if (auth) this.authHash = hash
       return this.fail(no, auth ? 'auth' : 'unreachable', textOf(e))
     }
     const at = this.deps.now()
     await this.readMarks()
+    // Is it still the key this was asked with? (another program, or a save in Settings that has not been told yet)
+    const now = await this.key()
+    if (epoch !== this.epoch) return
+    if (now !== undefined && (now === null ? null : this.hash(now)) !== hash) return this.keyChanged()
     this.apply(no, list, at, { loading: false })
   }
 
@@ -344,7 +392,7 @@ export class Rentals {
       billing: i.billing,
       gpuName: i.gpuName,
       numGpus: i.numGpus,
-      dollarsPerHour: i.dollarsPerHour ?? 0,
+      dollarsPerHour: i.dollarsPerHour,
       storagePerHour: i.storagePerHour,
       startedAt: i.startedAt,
       costUpTo: hours === null || i.dollarsPerHour === null ? null : i.dollarsPerHour * hours,
@@ -380,10 +428,12 @@ export class Rentals {
     const rental = this.current.rentals?.find((r) => r.id === id)
     if (!rental || typeof ignored !== 'boolean') return { ok: false, message: 'That instance is not in the list any more. Refresh it.' }
     if (rental.machineId <= 0) return { ok: false, message: 'vast.ai did not say which machine this is.' }
+    if (this.deps.ignoreOff) return { ok: false, message: IGNORE_OFF }
     try {
       await this.deps.setIgnored({ machineId: rental.machineId, gpu: gpuText(rental), ignored })
     } catch (e) {
-      return { ok: false, message: (e instanceof Error && e.message) || 'The vast.ai machine list could not be changed.' }
+      // (any other error can quote a path)
+      return { ok: false, message: e instanceof MachineListError ? e.message : 'The vast.ai machine list could not be changed.' }
     }
     await this.readMarks()
     this.set({
@@ -408,10 +458,11 @@ export class Rentals {
 
   /** One notification for the instances that are idle long enough and were not told about in this spell. */
   private warn(list: VastInstance[]): void {
-    if (this.disposed || !this.deps.trayOn() || !this.deps.warnIdle()) return
+    if (this.disposed || !this.backgroundOn()) return
     const due = list.filter((i) => {
       const spell = this.spells.get(i.id)
-      return !!spell && !spell.warned && spell.last - spell.since >= IDLE_MS
+      // (one that is being destroyed is told about only if it stays)
+      return !!spell && !this.destroying.has(i.id) && !spell.warned && spell.last - spell.since >= IDLE_MS
     })
     if (!due.length) return
     for (const i of due) this.spells.get(i.id)!.warned = true
@@ -432,6 +483,7 @@ export class Rentals {
     const no = ++this.prepareNo
     this.lastPrepare.set(id, no)
     this.confirms.delete(id)
+    const epoch = this.epoch
     const key = await this.key()
     if (typeof key !== 'string') return { ok: false, message: key === null ? NO_KEY : KEY_UNREADABLE }
     let inst: VastInstance | null
@@ -440,6 +492,7 @@ export class Rentals {
     } catch (e) {
       return { ok: false, message: textOf(e) }
     }
+    if (epoch !== this.epoch) return { ok: false, message: 'The vast.ai API key was changed meanwhile. Ask again.' }
     if (!inst) {
       void this.readAgain()
       return { ok: false, message: 'vast.ai no longer has this instance.' }
@@ -452,6 +505,7 @@ export class Rentals {
       id,
       machineId: inst.machineId,
       label: inst.label,
+      labelHash: inst.labelHash,
       startedAt: inst.startedAt,
       keyHash: this.hash(key),
       preparedAt: at,
@@ -475,18 +529,32 @@ export class Rentals {
     this.confirms.delete(c.id)
     if (this.expired(c)) return refused(`The question was open too long. ${NOT_SENT}`)
     if (this.destroying.has(c.id)) return refused('This instance is being destroyed already.')
-    this.destroying.add(c.id)
+    const epoch = this.epoch
+    this.destroying.set(c.id, ++this.destroyNo)
+    this.set({ destroying: [...this.destroying.keys()] })
     const progress = { sent: false }
     let result: DestroyResult
     try {
       result = await this.run(c, progress)
     } catch {
       result = progress.sent ? { outcome: 'unclear', message: UNCLEAR } : refused(`Something went wrong. ${NOT_SENT}`)
-    } finally {
-      this.destroying.delete(c.id)
     }
+    this.destroying.delete(c.id)
+    this.set({
+      destroying: [...this.destroying.keys()],
+      // With another key saved meanwhile, only the caller is told: the page is about another account by now.
+      ...(epoch === this.epoch ? { lastDestroy: { id: c.id, label: c.label, result, at: this.timeOr(c.preparedAt) } } : {})
+    })
     void this.readAgain()
     return result
+  }
+
+  private timeOr(fallback: number): number {
+    try {
+      return this.deps.now()
+    } catch {
+      return fallback
+    }
   }
 
   private async run(c: Confirm, progress: { sent: boolean }): Promise<DestroyResult> {
@@ -501,33 +569,47 @@ export class Rentals {
       return refused(`${textOf(e)} ${NOT_SENT}`)
     }
     if (!inst) {
-      // Asked of the list too: it must not say the opposite.
-      if ((await this.look(c)) === 'there') {
-        return refused(`vast.ai gave two different answers about this instance. ${NOT_SENT} Check vast.ai.`)
-      }
+      // Only a complete list without it proves that.
+      const limit = this.limit(PROOF_MS)
+      const seen = await Promise.race([this.look(c), limit.over]).finally(limit.end)
+      if (seen === 'there') return refused(`vast.ai gave two different answers about this instance. ${NOT_SENT} Check vast.ai.`)
+      if (seen !== 'gone') return { outcome: 'unclear', message: NOT_CONFIRMED }
       return { outcome: 'destroyed', message: 'vast.ai no longer has this instance: it was already gone.' }
     }
-    if (inst.machineId !== c.machineId || inst.label !== c.label || inst.startedAt !== c.startedAt) {
+    if (inst.machineId !== c.machineId || inst.labelHash !== c.labelHash || inst.startedAt !== c.startedAt) {
       return refused(`The instance changed since the question. ${NOT_SENT} Look at it again first.`)
+    }
+    // Reading the instance can take a while: is it still the key the question was asked with?
+    const again = await this.key()
+    // Nothing is awaited from here to the DELETE.
+    if (typeof again !== 'string' || this.hash(again) !== c.keyHash) {
+      return refused(`The vast.ai API key was changed since the question. ${NOT_SENT}`)
     }
     if (this.expired(c)) return refused(`The question was open too long. ${NOT_SENT}`)
     if (this.disposed) return refused(NOT_SENT)
 
     progress.sent = true
-    const reply = await this.deps.api.destroy(key, c.id).catch((): DestroyReply => ({ kind: 'unknown' }))
+    const reply = await this.deps.api.destroy(again, c.id).catch((): DestroyReply => ({ kind: 'unknown' }))
     if (reply.kind === 'refused') return refused(`${VAST_TEXT[reply.reason]} ${STILL_THERE}`)
     return (await this.provenGone(c))
       ? { outcome: 'destroyed', message: "The instance is gone: vast.ai's list no longer has it." }
       : { outcome: 'unclear', message: UNCLEAR }
   }
 
+  /** Resolves after `ms`, for a race; `end` takes its timer away. */
+  private limit(ms: number): { over: Promise<'over'>; end: () => void } {
+    const { timers } = this.deps
+    let timer: unknown
+    const over = new Promise<'over'>((resolve) => {
+      timer = timers.set(() => resolve('over'), ms)
+    })
+    return { over, end: () => timers.clear(timer) }
+  }
+
   /** Looks at the list until it no longer has the instance, for a minute at most. */
   private async provenGone(c: Confirm): Promise<boolean> {
     const { timers } = this.deps
-    let limit: unknown
-    const over = new Promise<'over'>((resolve) => {
-      limit = timers.set(() => resolve('over'), PROOF_MS)
-    })
+    const { over, end } = this.limit(PROOF_MS)
     try {
       for (let wait = FIRST_LOOK_MS; ; wait = LOOK_EVERY_MS) {
         let pause: unknown
@@ -542,7 +624,7 @@ export class Rentals {
         if (seen === 'over') return false
       }
     } finally {
-      timers.clear(limit)
+      end()
     }
   }
 
@@ -552,6 +634,7 @@ export class Rentals {
    */
   private async look(c: Confirm): Promise<'gone' | 'there' | 'unknown'> {
     const no = ++this.readNo
+    const epoch = this.epoch
     const key = await this.key()
     if (typeof key !== 'string' || this.hash(key) !== c.keyHash) return 'unknown'
     let list: VastInstance[]
@@ -560,9 +643,8 @@ export class Rentals {
     } catch {
       return 'unknown'
     }
-    if (list.some((i) => i.id === c.id)) return 'there'
-    // Shown at once, and no read that began earlier can bring the instance back.
-    if (this.keyHash === c.keyHash) this.apply(no, list, this.deps.now())
-    return 'gone'
+    // Shown at once (a reading for the idle history too), and no read that began earlier can bring the instance back.
+    if (epoch === this.epoch && this.keyHash === c.keyHash) this.apply(no, list, this.deps.now())
+    return list.some((i) => i.id === c.id) ? 'there' : 'gone'
   }
 }

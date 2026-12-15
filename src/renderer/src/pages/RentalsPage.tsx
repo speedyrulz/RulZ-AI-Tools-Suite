@@ -1,7 +1,7 @@
-import { AlertTriangle, ArrowLeft, Ban, CloudCog, ExternalLink, KeyRound, Loader2, RefreshCw, Settings, Star, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Ban, CloudCog, ExternalLink, KeyRound, Loader2, RefreshCw, Settings, Star, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { VAST_INSTANCES_URL, type RentalsState, type RentalView } from '@shared/rentals'
+import { VAST_INSTANCES_URL, type DestroyOutcome, type RentalsState, type RentalView } from '@shared/rentals'
 import { DestroyRentalDialog, ToneStatus } from '../components/DestroyRentalDialog'
 import { Badge, Button } from '../components/ui'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -12,14 +12,18 @@ import {
   costText,
   COST_TOOLTIP,
   countText,
+  destroyNotice,
   duration,
   gpuLabel,
   headerText,
   idleText,
+  isDestroying,
   labelText,
   listTimeText,
+  outcomeInfo,
+  outcomeKey,
   pageMode,
-  rate,
+  priceText,
   runningFor,
   sortRentals,
   statusInfo,
@@ -29,6 +33,9 @@ import {
 } from '../lib/rentals'
 
 const clock = (ms: number): string => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+
+/** The outcome notice the user closed. Outside the page, so that it stays closed when the page is left and opened again. */
+let dismissedOutcome: string | null = null
 
 /** A clock that ticks every 30 seconds, so "running for" and "read 2 min ago" stay current. */
 function useNow(): number {
@@ -52,6 +59,8 @@ function Field({ label, children, title }: { label: string; children: ReactNode;
 function RentalRow({
   r,
   now,
+  list,
+  destroying,
   marksReady,
   pending,
   onIgnore,
@@ -59,6 +68,10 @@ function RentalRow({
 }: {
   r: RentalView
   now: number
+  /** The list this row is from: its time, and whether it is an old one. */
+  list: { at: number | null; stale: boolean }
+  /** A Destroy is under way for it. */
+  destroying: boolean
   /** The favorite / ignored lists were read, so Ignore can be trusted. */
   marksReady: boolean
   pending: boolean
@@ -68,6 +81,7 @@ function RentalRow({
   const st = statusInfo(r.status)
   const up = runningFor(r.startedAt, now)
   const cost = costText(r)
+  const idle = idleText(r, list)
   return (
     <li className="rounded-xl border border-border bg-panel px-5 py-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -103,8 +117,10 @@ function RentalRow({
               {r.mark === 'ignored' ? 'Stop ignoring' : 'Ignore machine'}
             </Button>
           )}
-          <Button size="sm" variant="danger" onClick={() => onDestroy(r)}>
-            <Trash2 className="size-3.5" /> Destroy…
+          {/* Not red: the one red button is in the dialog, where the Destroy is confirmed. */}
+          <Button size="sm" variant="secondary" disabled={destroying} onClick={() => onDestroy(r)}>
+            {destroying ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
+            {destroying ? 'Destroying…' : 'Destroy…'}
           </Button>
         </div>
       </div>
@@ -121,7 +137,7 @@ function RentalRow({
       </p>
 
       <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-4">
-        <Field label="Price">{r.billing ? `${rate(r.dollarsPerHour)} per hour` : r.storagePerHour === null ? 'disk price not reported' : `${rate(r.storagePerHour)} per hour (disk)`}</Field>
+        <Field label="Price">{priceText(r)}</Field>
         <Field label={r.billing ? 'Running for' : 'Started'}>{up === null ? 'not reported' : r.billing ? up : `${up} ago`}</Field>
         <Field label="Cost" title={COST_TOOLTIP}>
           <span className="cursor-help underline decoration-dotted underline-offset-2">{cost ?? 'not reported'}</span>
@@ -135,11 +151,11 @@ function RentalRow({
           <span>{stoppedText(r)}</span>
         </p>
       )}
-      {r.idleSince !== null && (
+      {idle && (
         <p className="mt-3 flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-[13px] text-warn-text" role="status">
           <AlertTriangle className="mt-px size-4 shrink-0" aria-hidden />
           <span>
-            <span className="font-medium">Possibly idle.</span> {idleText(r.idleSince, now)}
+            <span className="font-medium">Possibly idle.</span> {idle}
           </span>
         </p>
       )}
@@ -157,10 +173,38 @@ function Notice({ icon, children, actions }: { icon: ReactNode; children: ReactN
   )
 }
 
+/** How the last Destroy ended, until it is dismissed: the dialog that asked for it may be gone (a reload, say). */
+function OutcomeNotice({ o, onDismiss }: { o: DestroyOutcome; onDismiss: () => void }) {
+  const info = outcomeInfo(o.result.outcome)
+  return (
+    <section
+      className="mt-6 flex items-start gap-3 rounded-xl border border-border bg-panel px-5 py-4 text-[13px] text-muted"
+      aria-label="Result of the last Destroy"
+      aria-live="polite"
+    >
+      <div className="min-w-0 flex-1 space-y-1">
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <ToneStatus tone={info.tone} word={info.word} />
+          <span className="text-text tabular-nums">Instance {o.id}</span>
+          {o.label && <span className="font-mono text-[12px] break-all text-faint">{o.label}</span>}
+          <span className="text-[12px] text-faint tabular-nums">{clock(o.at)}</span>
+        </p>
+        <p>{o.result.message}</p>
+      </div>
+      <Button size="sm" variant="secondary" onClick={onDismiss}>
+        <X className="size-3.5" /> Dismiss
+      </Button>
+    </section>
+  )
+}
+
 export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; onOpenSettings: () => void }) {
   const [state, setState] = useState<RentalsState | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [destroyId, setDestroyId] = useState<number | null>(null)
+  /** The open dialog has sent its Destroy, so it shows the outcome. */
+  const [dialogSent, setDialogSent] = useState(false)
+  const [dismissed, setDismissed] = useState(dismissedOutcome)
   const [pending, setPending] = useState<ReadonlySet<number>>(new Set())
   const [failed, setFailed] = useState<string | null>(null)
   const alive = useRef(true)
@@ -222,8 +266,8 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
 
   const mode = pageMode(state)
   const list = useMemo(() => (mode.showList && state?.rentals ? sortRentals(state.rentals) : []), [mode.showList, state?.rentals])
-  const sum = useMemo(() => totals(list), [list])
-  const head = headerText(sum)
+  const head = useMemo(() => headerText(state?.rentals ? totals(state.rentals) : null), [state?.rentals])
+  const outcome = destroyNotice(state, dismissed, dialogSent ? destroyId : null)
   const busy = refreshing || !!state?.loading
 
   return (
@@ -252,7 +296,7 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
             <div className="font-[family-name:var(--font-display)] text-lg font-semibold tabular-nums">{head.running}</div>
             {head.disks && <div className="text-[13px] text-muted tabular-nums">{head.disks}</div>}
             <div className="mt-0.5 text-[12px] text-faint tabular-nums">
-              {state?.rentals ? `${countText(state.rentals.length)} · ` : ''}Read {listTimeText(state?.at ?? null, now, clock)}
+              {state?.rentals ? `${countText(state.rentals.length)} · Read ${listTimeText(state.at, now, clock)}` : 'Not read yet'}
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -265,6 +309,16 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
             </Button>
           </div>
         </section>
+
+        {outcome && (
+          <OutcomeNotice
+            o={outcome}
+            onDismiss={() => {
+              dismissedOutcome = outcomeKey(outcome)
+              setDismissed(dismissedOutcome)
+            }}
+          />
+        )}
 
         {failed && (
           <Notice icon={<AlertTriangle />}>
@@ -296,7 +350,8 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
             <p className="mt-0.5">{state?.message ?? 'The list could not be read.'}</p>
             {mode.stale && state?.at != null ? (
               <p className="mt-0.5">
-                The list below is the last one that was read, at {clock(state.at)} ({duration(now - state.at)} ago). It may be out of date.
+                {mode.none ? 'What is below' : 'The list below'} is from the last time it was read, at {clock(state.at)} ({duration(now - state.at)} ago). It
+                may be out of date.
               </p>
             ) : (
               <p className="mt-0.5">No list has been read yet, so nothing is shown.</p>
@@ -312,7 +367,7 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
           </Notice>
         )}
 
-        {mode.kind === 'none' && (
+        {mode.none && (
           <Notice icon={<CloudCog />}>
             <p className="font-medium text-text">No instances were found on this account</p>
             <p className="mt-0.5">Apps with their own vast.ai key may still have instances on another account.</p>
@@ -326,10 +381,15 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
                 key={r.id}
                 r={r}
                 now={now}
+                list={{ at: state?.at ?? null, stale: mode.stale }}
+                destroying={isDestroying(state, r.id)}
                 marksReady={!state?.listError}
                 pending={pending.has(r.id)}
                 onIgnore={ignore}
-                onDestroy={(x) => setDestroyId(x.id)}
+                onDestroy={(x) => {
+                  setDialogSent(false)
+                  setDestroyId(x.id)
+                }}
               />
             ))}
           </ul>
@@ -339,8 +399,16 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
       {destroyId !== null && (
         <DestroyRentalDialog
           id={destroyId}
+          onSend={() => setDialogSent(true)}
           onClose={(shown) => {
+            // The dialog showed it already. An unclear one stays on the page: it still has to be checked on vast.ai.
+            const last = state?.lastDestroy
+            if (shown && last?.id === destroyId && last.result.outcome !== 'unclear') {
+              dismissedOutcome = outcomeKey(last)
+              setDismissed(dismissedOutcome)
+            }
             setDestroyId(null)
+            setDialogSent(false)
             // Whatever the answer, the list is read again so the page shows what is true now.
             if (shown) refresh()
           }}

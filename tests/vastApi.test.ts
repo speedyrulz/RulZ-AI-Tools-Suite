@@ -1,7 +1,7 @@
 // The vast.ai calls of the Rentals page (src/main/vastApi.ts). No network: the only fetch is a stand-in that throws on
 // any request it was not told to answer, and the key is a made-up one.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { demoRentals, parseInstance, VAST_TEXT, VAST_TIMEOUT_MS, VastApi, VastApiError, type VastFetch, type VastRequest } from '../src/main/vastApi'
+import { demoRentals, labelHash, parseInstance, VAST_TEXT, VAST_TIMEOUT_MS, VastApi, VastApiError, type VastFetch, type VastRequest } from '../src/main/vastApi'
 
 const KEY = 'FaKe-vast-key-Zq9x8w7v6u5t4s3r'
 const ENV_TOKEN = 'hf_FaKeEnvTokenNeverShown123'
@@ -85,6 +85,7 @@ describe('parseInstance', () => {
       id: 101,
       machineId: 555,
       label: 'rulz-trainer-0123abcd',
+      labelHash: labelHash('rulz-trainer-0123abcd'),
       status: 'running',
       billing: true,
       gpuName: 'RTX 4090',
@@ -141,6 +142,7 @@ describe('parseInstance', () => {
       id: 7,
       machineId: 0,
       label: '',
+      labelHash: labelHash(null),
       status: 'unknown',
       billing: false,
       gpuName: '',
@@ -159,6 +161,15 @@ describe('parseInstance', () => {
 
   it('puts texts on one line', () => {
     expect(parseInstance(row({ label: ' a\r\nb\tc ' }))!.label).toBe('a b c')
+  })
+
+  it('tells labels apart that look the same, by a hash of the exact text', () => {
+    const long = 'x'.repeat(120)
+    const labels = ['a', ' a', 'a ', 'a\n', 'a\u200b', `${long}1`, `${long}2`, '', null]
+    const hashes = labels.map((label) => parseInstance(row({ label }))!.labelHash)
+    expect(new Set(hashes).size).toBe(labels.length)
+    expect(parseInstance(row({ label: ' a' }))!.labelHash).toBe(hashes[1])
+    for (const h of hashes) expect(h).toMatch(/^[0-9a-f]{64}$/)
   })
 })
 
@@ -248,7 +259,7 @@ describe('list', () => {
     const first: [string, string, Answer] = ['GET', LIST, { body: { instances: [row()], next_token: 'a+b=' } }]
     expect(await failure(api([first, ['GET', page2, new Error('down')]]).api.list(KEY))).toBe('network')
     expect(await failure(api([first, ['GET', page2, { text: 'oops' }]]).api.list(KEY))).toBe('unreadable')
-    expect(await failure(api([first, ['GET', page2, { body: { instances: [], next_token: 'a+b=' } }]]).api.list(KEY))).toBe('unreadable')
+    expect(await failure(api([first, ['GET', page2, { body: { instances: [row({ id: 102 })], next_token: 'a+b=' } }]]).api.list(KEY))).toBe('unreadable')
     expect(await failure(api([['GET', LIST, { body: { instances: [], next_token: 5 } }]]).api.list(KEY))).toBe('unreadable')
   })
 
@@ -259,7 +270,41 @@ describe('list', () => {
   })
 
   it("throws when vast.ai's own count differs from the list", async () => {
+    for (const total_instances of [0, 2, 'many', {}]) {
+      expect(await failure(api([['GET', LIST, { body: { instances: [row()], total_instances } }]]).api.list(KEY))).toBe('unreadable')
+    }
     expect(await failure(api([['GET', LIST, { body: { instances: [], total_instances: 1 } }]]).api.list(KEY))).toBe('unreadable')
+    expect(await api([['GET', LIST, { body: { instances: [], total_instances: 0 } }]]).api.list(KEY)).toEqual([])
+  })
+
+  it('checks the count of every page that gives one, not only the last', async () => {
+    const pages = (first: Record<string, unknown>, second: Record<string, unknown>): VastApi =>
+      api([
+        ['GET', LIST, { body: { instances: [row()], next_token: 'a+b=', ...first } }],
+        ['GET', page2, { body: { instances: [row({ id: 102 })], ...second } }]
+      ]).api
+    // (only the first page has one, and it is right; then wrong; then they differ, the last one being right)
+    expect(await pages({ total_instances: 2 }, {}).list(KEY)).toHaveLength(2)
+    expect(await failure(pages({ total_instances: 3 }, {}).list(KEY))).toBe('unreadable')
+    expect(await failure(pages({ total_instances: 3 }, { total_instances: 2 }).list(KEY))).toBe('unreadable')
+    // A row that came twice does not make up for a missing one, nor the other way round.
+    expect(await failure(pages({ total_instances: 2 }, { instances: [row()] }).list(KEY))).toBe('unreadable')
+    expect(await failure(pages({ total_instances: 1 }, { instances: [row()] }).list(KEY))).toBe('unreadable')
+  })
+
+  it('throws on an empty page, or one without a list, when there is more than one page', async () => {
+    const first: [string, string, Answer] = ['GET', LIST, { body: { instances: [row()], next_token: 'a+b=' } }]
+    for (const body of [{ instances: [] }, { instances: [], total_instances: 2 }, {}, { instances: null }, { total_instances: 1 }]) {
+      expect(await failure(api([first, ['GET', page2, { body }]]).api.list(KEY)), JSON.stringify(body)).toBe('unreadable')
+    }
+    expect(await failure(api([['GET', LIST, { body: { instances: [], next_token: 'a+b=' } }]]).api.list(KEY))).toBe('unreadable')
+  })
+
+  it('takes an empty last page when vast.ai counts exactly the rows before it', async () => {
+    const first: [string, string, Answer] = ['GET', LIST, { body: { instances: [row()], next_token: 'a+b=', total_instances: 1 } }]
+    for (const body of [{ instances: [] }, { instances: [], total_instances: 1 }]) {
+      expect(await api([first, ['GET', page2, { body }]]).api.list(KEY), JSON.stringify(body)).toHaveLength(1)
+    }
   })
 
   it('throws when the answer is not a list of instances', async () => {

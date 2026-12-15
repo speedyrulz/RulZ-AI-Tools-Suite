@@ -1,7 +1,7 @@
 // Pure logic of the Rentals page: sorting, totals, durations and texts. No window, no clock of its own (`now` is always
 // passed in), nothing here talks to the main process, so tests/rentalsUi.test.ts can run it all.
 import { findApp } from '@shared/catalog'
-import { IDLE_MS, IDLE_UTIL, type DestroyAsk, type RentalApp, type RentalsState, type RentalView } from '@shared/rentals'
+import { IDLE_MS, IDLE_UTIL, type DestroyAsk, type DestroyOutcome, type RentalApp, type RentalsState, type RentalView } from '@shared/rentals'
 
 /** What the account line says: the list is the account of the vast.ai key in Settings, not necessarily every account. */
 export const ACCOUNT_LINE =
@@ -16,6 +16,12 @@ export function dollars(n: number): string {
 export function rate(n: number): string {
   const v = Number.isFinite(n) ? n : 0
   return `$${v.toFixed(v < 1 ? 3 : 2)}`
+}
+
+/** What an instance costs per hour now: the full price while it bills, else its disk's. Never $0 for a missing price. */
+export function priceText(r: Pick<RentalView, 'billing' | 'dollarsPerHour' | 'storagePerHour'>): string {
+  if (r.billing) return r.dollarsPerHour === null ? 'not reported' : `${rate(r.dollarsPerHour)} per hour`
+  return r.storagePerHour === null ? 'disk price not reported' : `${rate(r.storagePerHour)} per hour (disk)`
 }
 
 /** "5 min", "2 h 10 min", "3 d 4 h". Never negative. */
@@ -102,14 +108,20 @@ export function utilText(r: Pick<RentalView, 'gpuUtil'>): string {
   return r.gpuUtil === null || !Number.isFinite(r.gpuUtil) ? 'not reported' : `${Math.round(r.gpuUtil)}%`
 }
 
-/** The warning on an instance that has been under the idle limit for the whole idle time. */
-export function idleText(idleSince: number, now: number): string {
-  return `GPU under ${IDLE_UTIL}% for ${duration(now - idleSince)}. It may be idle, or downloading or uploading.`
+/**
+ * The warning on an instance that has been under the idle limit for the whole idle time, up to the time of the list
+ * (nothing is known about the time since); null = none. An old list (`stale`) warns about nothing.
+ */
+export function idleText(r: Pick<RentalView, 'idleSince'>, list: { at: number | null; stale: boolean }): string | null {
+  if (r.idleSince === null || list.at === null || list.stale) return null
+  return `GPU under ${IDLE_UTIL}% for ${duration(list.at - r.idleSince)}. It may be idle, or downloading or uploading.`
 }
 
 export interface Totals {
-  /** What the billing instances cost per hour. */
+  /** What the billing instances cost per hour (those that reported it). */
   runningPerHour: number
+  /** How many of the billing ones did not report a price. */
+  runningUnknown: number
   /** What the disks of the others cost per hour (those that reported it). */
   disksPerHour: number
   /** How many of the others did not report a disk price. */
@@ -119,36 +131,42 @@ export interface Totals {
 }
 
 export function totals(list: readonly RentalView[]): Totals {
-  const t: Totals = { runningPerHour: 0, disksPerHour: 0, disksUnknown: 0, count: list.length, billing: 0 }
+  const t: Totals = { runningPerHour: 0, runningUnknown: 0, disksPerHour: 0, disksUnknown: 0, count: list.length, billing: 0 }
   for (const r of list) {
     if (r.billing) {
-      t.runningPerHour += r.dollarsPerHour
       t.billing++
+      if (r.dollarsPerHour === null) t.runningUnknown++
+      else t.runningPerHour += r.dollarsPerHour
     } else if (r.storagePerHour === null) t.disksUnknown++
     else t.disksPerHour += r.storagePerHour
   }
   return t
 }
 
-export function headerText(t: Totals): { running: string; disks: string | null } {
+/** The header of the page; without a list (null) there is nothing to add up, so no price either. */
+export function headerText(t: Totals | null): { running: string; disks: string | null } {
+  if (!t) return { running: 'No list of instances yet', disks: null }
   const stopped = t.count - t.billing
   let disks: string | null = null
   if (stopped > 0) {
     const part = t.disksUnknown < stopped ? `${dollars(t.disksPerHour)} per hour` : 'price not reported'
     disks = `Disks of stopped instances: ${part}${t.disksUnknown > 0 && t.disksUnknown < stopped ? ' (some not reported)' : ''}`
   }
-  return { running: `Running: ${dollars(t.runningPerHour)} per hour`, disks }
+  const unknown = t.runningUnknown ? `${t.runningUnknown} ${t.runningUnknown === 1 ? 'price' : 'prices'} not reported` : ''
+  const sum = `${dollars(t.runningPerHour)} per hour`
+  // (with no price known at all there is no sum: $0.00 would read as free)
+  const running = !unknown ? sum : t.runningUnknown === t.billing ? unknown : `${sum} (${unknown})`
+  return { running: `Running: ${running}`, disks }
 }
 
 export function countText(n: number): string {
   return `${n} ${n === 1 ? 'instance' : 'instances'}`
 }
 
-/** Billing instances first, then the dearest, then the oldest id: the order does not jump around on a refresh. */
+/** Billing instances first, then the dearest (unknown prices last), then the oldest id: the order does not jump around. */
 export function sortRentals(list: readonly RentalView[]): RentalView[] {
-  return [...list].sort(
-    (a, b) => Number(b.billing) - Number(a.billing) || b.dollarsPerHour - a.dollarsPerHour || a.id - b.id
-  )
+  const price = (r: RentalView): number => r.dollarsPerHour ?? -1
+  return [...list].sort((a, b) => Number(b.billing) - Number(a.billing) || price(b) - price(a) || a.id - b.id)
 }
 
 /** The time of the list: "14:05 (2 min ago)", or "not read yet". */
@@ -169,22 +187,43 @@ export interface PageMode {
   kind: PageKind
   /** The list is drawn (also with an unreachable problem, where it is the old one). */
   showList: boolean
-  /** The list shown is the last complete one, not a fresh read. */
+  /** The list (also an empty one) is the last complete one, not a fresh read. */
   stale: boolean
+  /** That list has no instances: the page says so. */
+  none: boolean
 }
 
 /** What the page shows for a state. Only 'unreachable' keeps an old list; a refused key or none shows no instance. */
 export function pageMode(state: RentalsState | null): PageMode {
-  if (!state) return { kind: 'loading', showList: false, stale: false }
-  if (state.problem === 'no-key') return { kind: 'no-key', showList: false, stale: false }
-  if (state.problem === 'auth') return { kind: 'auth', showList: false, stale: false }
-  if (state.problem === 'unreachable') {
-    const has = !!state.rentals && state.rentals.length > 0
-    return { kind: 'unreachable', showList: has, stale: has }
-  }
-  if (!state.rentals) return { kind: 'loading', showList: false, stale: false }
-  if (state.rentals.length === 0) return { kind: 'none', showList: false, stale: false }
-  return { kind: 'list', showList: true, stale: false }
+  const nothing = { showList: false, stale: false, none: false }
+  if (!state) return { kind: 'loading', ...nothing }
+  if (state.problem === 'no-key' || state.problem === 'auth') return { kind: state.problem, ...nothing }
+  const none = state.rentals?.length === 0
+  const showList = !!state.rentals && !none
+  if (state.problem === 'unreachable') return { kind: 'unreachable', showList, stale: state.rentals !== null, none }
+  if (!state.rentals) return { kind: 'loading', ...nothing }
+  return { kind: none ? 'none' : 'list', showList, stale: false, none }
+}
+
+/** Whether a Destroy is under way for an instance, whichever window or dialog began it. */
+export function isDestroying(state: Pick<RentalsState, 'destroying'> | null, id: number): boolean {
+  return !!state?.destroying.includes(id)
+}
+
+/** Tells one outcome from another, to remember which one was dismissed. */
+export const outcomeKey = (o: Pick<DestroyOutcome, 'id' | 'at'>): string => `${o.id}:${o.at}`
+
+/**
+ * The outcome of the last Destroy as the page's notice, or null: there is none, it was dismissed, or the dialog that
+ * sent it is open and shows it itself (`inDialog`: the instance of that dialog).
+ */
+export function destroyNotice(
+  state: Pick<RentalsState, 'lastDestroy'> | null,
+  dismissed: string | null,
+  inDialog: number | null
+): DestroyOutcome | null {
+  const last = state?.lastDestroy ?? null
+  return last && outcomeKey(last) !== dismissed && last.id !== inDialog ? last : null
 }
 
 /** The text of the Destroy question for an instance. */

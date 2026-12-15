@@ -14,6 +14,17 @@ const FILE_NAME = 'vast-machines.json'
 const MAX_GPU = 80
 const SUPPORTED_VERSION = 1
 
+/**
+ * The only error this module throws on purpose. Its text is a fixed sentence for the window: never the text of a file
+ * error, which quotes the path.
+ */
+export class MachineListError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'MachineListError'
+  }
+}
+
 export interface MachineListTimings {
   /** How long to wait for another program's lock. */
   lockWaitMs: number
@@ -72,8 +83,9 @@ function parseFile(text: string): Parsed {
   }
   if (!isObject(json)) return { ok: false, reason: 'the file is not a JSON object' }
   const v = json.version
-  if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: 'the file has no version number' }
-  if (v > SUPPORTED_VERSION) return { ok: false, reason: `the file is version ${v}, newer than this app understands (${SUPPORTED_VERSION})` }
+  // A file without one is read as version 1, as the Python apps do.
+  if (v !== undefined && !Number.isInteger(v)) return { ok: false, reason: 'its version is not a number' }
+  if (typeof v === 'number' && v > SUPPORTED_VERSION) return { ok: false, reason: `the file is version ${v}, newer than this app understands (${SUPPORTED_VERSION})` }
   for (const k of ['ignored', 'favorites']) if (k in json && !isObject(json[k])) return { ok: false, reason: `the ${k} entry is not an object` }
   return { ok: true, doc: json }
 }
@@ -105,7 +117,7 @@ async function readText(path: string): Promise<{ text: string | null; error: str
     }
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { text: null, error: null }
-    return { text: null, error: `the file could not be opened (${(e as Error).message})` }
+    return { text: null, error: 'the file could not be opened' }
   }
 }
 
@@ -119,20 +131,22 @@ export async function readMachines(path: string): Promise<MachineListRead> {
     const p = parseFile(r.text)
     if (!p.ok) return { ...empty, error: `The vast.ai machine list could not be read: ${p.reason}` }
     return listsOf(p.doc)
-  } catch (e) {
-    return { ...empty, error: `The vast.ai machine list could not be read: ${(e as Error).message}` }
+  } catch {
+    return { ...empty, error: 'The vast.ai machine list could not be read: the file could not be opened' }
   }
 }
+
+const NOT_LOCKED = 'The vast.ai machine list could not be locked. Nothing was changed.'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 /**
- * After a stale takeover rename: checks the renamed file. Still stale: it is deleted and false comes back (retry the
- * create at once). Fresh: another program replaced the stale lock just before our rename and we moved its live lock,
- * so it is put back with an exclusive hard link (which fails if a new lock exists already), the renamed name is
- * removed and true comes back (wait, then retry). Without a stat or hard links, the renamed file is deleted as before.
+ * After a stale takeover rename: checks the renamed file. Still stale: it is deleted. Fresh: another program replaced
+ * the stale lock just before our rename and we moved its live lock, so it is put back with an exclusive hard link
+ * (which fails if a new lock exists already) and the renamed name is removed. Without a stat or hard links, the
+ * renamed file is deleted as before. The caller waits and tries the create again in every case.
  */
-async function putBackLiveLock(lock: string, aside: string, staleMs: number): Promise<boolean> {
+async function putBackLiveLock(lock: string, aside: string, staleMs: number): Promise<void> {
   let live = false
   try {
     live = Date.now() - (await fs.stat(aside)).mtimeMs <= staleMs
@@ -140,22 +154,27 @@ async function putBackLiveLock(lock: string, aside: string, staleMs: number): Pr
     // Cannot tell: treat it as the stale lock.
   }
   if (live) {
-    try {
-      await fs.link(aside, lock)
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') live = false // no hard links here: delete it as before
-    }
+    // (it fails when a new lock is there already, or without hard links: then the renamed one is only deleted)
+    await fs.link(aside, lock).catch(() => undefined)
   }
   await fs.rm(aside, { force: true }).catch(() => undefined)
-  return live
 }
 
 /** Creates the lock with a random token in it and returns the token. */
 async function takeLock(lock: string, t: MachineListTimings): Promise<string> {
-  await fs.mkdir(dirname(lock), { recursive: true })
+  try {
+    await fs.mkdir(dirname(lock), { recursive: true })
+  } catch {
+    throw new MachineListError(NOT_LOCKED)
+  }
   const deadline = Date.now() + t.lockWaitMs
   const token = `${process.pid}-${randomBytes(8).toString('hex')}`
-  for (;;) {
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > 1) {
+      // Every retry comes by here, the one after a stale takeover included: it waits, and gives up once the time is over.
+      await sleep(t.lockRetryMs)
+      if (Date.now() >= deadline) throw new MachineListError('The vast.ai machine list is in use by another program. Nothing was changed. Try again in a moment.')
+    }
     let created = false
     try {
       const h = await fs.open(lock, 'wx')
@@ -171,32 +190,22 @@ async function takeLock(lock: string, t: MachineListTimings): Promise<string> {
       if (created) {
         // The lock exists but holds no token of ours: remove it now rather than leave it until it goes stale.
         await fs.rm(lock, { force: true }).catch(() => undefined)
-        throw new Error(`The vast.ai machine list could not be locked: ${(e as Error).message}`)
+        throw new MachineListError(NOT_LOCKED)
       }
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(`The vast.ai machine list could not be locked: ${(e as Error).message}`)
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new MachineListError(NOT_LOCKED)
     }
-    // Every retry path, the stale takeover included, gives up here once the wait is over.
-    if (Date.now() >= deadline) throw new Error('The vast.ai machine list is in use by another program. Nothing was changed. Try again in a moment.')
     try {
       const st = await fs.stat(lock)
       if (Date.now() - st.mtimeMs > t.staleMs) {
         // Take a stale lock over by renaming it: only one program's rename can succeed, and a live lock created
         // meanwhile under the same name is never deleted by its own name.
         const aside = `${lock}.stale-${process.pid}-${randomBytes(4).toString('hex')}`
-        let renamed = false
-        try {
-          await fs.rename(lock, aside)
-          renamed = true
-        } catch {
-          // Someone else took it over first, or it cannot be renamed: wait, then try the create again.
-        }
-        if (!renamed || (await putBackLiveLock(lock, aside, t.staleMs))) await sleep(t.lockRetryMs)
-        continue
+        await fs.rename(lock, aside)
+        await putBackLiveLock(lock, aside, t.staleMs)
       }
     } catch {
-      continue // gone in the meantime: try again at once
+      // Gone in the meantime, taken over by someone else first, or it cannot be renamed.
     }
-    await sleep(t.lockRetryMs)
   }
 }
 
@@ -219,9 +228,9 @@ async function writeAtomic(path: string, text: string, t: MachineListTimings): P
         await sleep(t.renameRetryMs)
       }
     }
-  } catch (e) {
+  } catch {
     await fs.rm(tmp, { force: true }).catch(() => undefined)
-    throw new Error(`The vast.ai machine list could not be saved: ${(e as Error).message}`)
+    throw new MachineListError('The vast.ai machine list could not be saved. Nothing was changed.')
   }
 }
 
@@ -242,11 +251,11 @@ async function update(path: string, t: MachineListTimings, change: (ignored: Rec
   const token = await takeLock(lock, t)
   try {
     const r = await readText(path)
-    if (r.error) throw new Error(`The vast.ai machine list could not be read, so it was left as it is: ${r.error}`)
+    if (r.error) throw new MachineListError(`The vast.ai machine list could not be read, so it was left as it is: ${r.error}`)
     let doc: Record<string, unknown> = { version: SUPPORTED_VERSION, ignored: {}, favorites: {} }
     if (r.text !== null) {
       const p = parseFile(r.text)
-      if (!p.ok) throw new Error(`The vast.ai machine list could not be read, so it was left as it is: ${p.reason}`)
+      if (!p.ok) throw new MachineListError(`The vast.ai machine list could not be read, so it was left as it is: ${p.reason}`)
       doc = p.doc
     }
     const ignored = isObject(doc.ignored) ? { ...doc.ignored } : {}
@@ -266,12 +275,12 @@ async function update(path: string, t: MachineListTimings, change: (ignored: Rec
 
 /**
  * Ignores a machine (taking it off the favorites in the same write) or un-ignores it. An entry that is already ignored
- * is left as it is. Throws an Error with a text for the user, and changes nothing, when the id is not a machine id, the
- * file is damaged or newer, or another program holds the lock for too long.
+ * is left as it is. Throws a MachineListError with a text for the user, and changes nothing, when the id is not a
+ * machine id, the file is damaged or newer, or another program holds the lock for too long.
  */
 export async function setIgnored(path: string, req: SetIgnoredRequest, timings: Partial<MachineListTimings> = {}): Promise<void> {
   const id = machineKey(req.machineId)
-  if (id === null) throw new Error('That machine id is not valid, so it cannot be marked.')
+  if (id === null) throw new MachineListError('That machine id is not valid, so it cannot be marked.')
   const t = { ...DEFAULT_TIMINGS, ...timings }
   await update(path, t, (ignored, favorites) => {
     if (!req.ignored) return dropId(ignored, id)
