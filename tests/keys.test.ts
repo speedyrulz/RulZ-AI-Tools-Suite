@@ -223,6 +223,34 @@ describe('vast.ai API key', () => {
     expect((await stores({ VAST_API_KEY: ' ' }).status()).vast.from).toBe('saved')
   })
 
+  it('readVast gives the key of the place status names, trimmed', async () => {
+    expect(await stores().readVast()).toBeNull()
+    await put(vastOld(), `  ${SECRET}\r\n`)
+    expect(await stores().readVast()).toBe(SECRET)
+    await put(vastFile(), ' \n')
+    expect(await stores().readVast()).toBe(SECRET)
+    await put(vastFile(), `${SECRET2}\n`)
+    expect(await stores().readVast()).toBe(SECRET2)
+    expect(await stores({ VAST_API_KEY: '  ' }).readVast()).toBe(SECRET2)
+    expect(await stores({ VAST_API_KEY: ' env-key ' }).readVast()).toBe('env-key')
+  })
+
+  it('readVast gives null, not the next place, when the first one holds no usable key', async () => {
+    await put(vastOld(), SECRET)
+    for (const bad of ['two words', 'two\nlines', 'x'.repeat(513), 'caf\u00e9']) {
+      expect(await stores({ VAST_API_KEY: bad }).readVast(), bad).toBeNull()
+      await put(vastFile(), bad)
+      expect(await stores().readVast(), bad).toBeNull()
+    }
+  })
+
+  it('readVast never throws: a file that cannot be read counts as none', async () => {
+    const readFile = async (): Promise<never> => {
+      throw Object.assign(new Error(`EBUSY ${SECRET}`), { code: 'EBUSY' })
+    }
+    expect(await stores({}, { fs: guardedFs({ readFile }) }).readVast()).toBeNull()
+  })
+
   it('not set without any', async () => {
     expect((await stores().status()).vast).toEqual({ set: false, from: null, line: 'vast.ai API key: not set' })
   })

@@ -421,6 +421,8 @@ export interface Settings {
   trayMode?: boolean
   /** Starts the launcher in the tray at sign-in (a login item). Only while trayMode is on. */
   startWithWindows?: boolean
+  /** A Windows notification when a vast.ai instance looks idle (only while trayMode is on); undefined = on. */
+  warnIdleRentals?: boolean
   /** The global shortcut that opens the quick-launch box (an Electron accelerator, see accelerator.ts), or null. */
   quickLaunchKey?: string | null
 }

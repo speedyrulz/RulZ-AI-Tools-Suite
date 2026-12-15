@@ -16,24 +16,64 @@ export function closeDecision(o: { trayActive: boolean; realQuit: boolean }): 'h
 }
 
 /**
- * What a quit does while installs may be running (confirmQuit in index.ts):
- * - quit: nothing to stop it (no jobs, or the jobs were stopped already).
+ * What a quit does while installs or a Destroy on the Rentals page may be running (confirmQuit in index.ts):
+ * - quit: nothing to stop it (no jobs and no Destroy), or the quit is certain already.
  * - stop-and-quit: Windows is ending the session; the jobs are told to stop and nothing is asked.
  * - wait: the question is open, or "Cancel install and quit" is stopping the jobs (at most CANCEL_WAIT_MS): the quit
  *   that follows that comes by itself.
- * - ask: ask whether to cancel the installs.
+ * - ask: ask whether to cancel the installs (and, with `destroying`, to quit without the outcome of the Destroy).
+ * - ask-destroy: only a Destroy runs: ask whether to quit without its outcome.
+ *
+ * Once the quit is certain (`quitting`, or `cancelling` while the jobs are being stopped) nothing is asked any more:
+ * the installs are closed for good by then (AppManager.cancelAll), so an answer that keeps the launcher open would
+ * leave one that cannot install. No Destroy can begin from then on either (Rentals.close), so one that still runs is
+ * one the question was about.
  */
 export function quitDecision(o: {
+  /** The quit is certain: it was agreed to and the jobs were stopped, or it went through before-quit. */
   quitting: boolean
   hasJobs: boolean
   sessionEnding: boolean
   cancelling: boolean
   asking: boolean
-}): 'quit' | 'stop-and-quit' | 'wait' | 'ask' {
-  if (o.quitting || !o.hasJobs) return 'quit'
-  if (o.sessionEnding) return 'stop-and-quit'
-  if (o.cancelling || o.asking) return 'wait'
-  return 'ask'
+  /** A Destroy runs. */
+  destroying: boolean
+}): 'quit' | 'stop-and-quit' | 'wait' | 'ask' | 'ask-destroy' {
+  if (o.quitting) return 'quit'
+  // (a Destroy never holds up the end of the session)
+  if (o.sessionEnding) return o.hasJobs ? 'stop-and-quit' : 'quit'
+  if (o.cancelling) return o.hasJobs ? 'wait' : 'quit'
+  if (!o.hasJobs && !o.destroying) return 'quit'
+  if (o.asking) return 'wait'
+  return o.hasJobs ? 'ask' : 'ask-destroy'
+}
+
+/**
+ * Whether a "yes, quit" must be asked for again, because something began while the question was open (without a parent
+ * window the launcher can still be used behind it): a Destroy it did not mention, or an install when it was only about
+ * a Destroy. `destroyRun` is Rentals.destroyRunning(), which goes up with every new Destroy.
+ */
+export function askAgain(
+  asked: { decision: 'ask' | 'ask-destroy'; destroyRun: number },
+  now: { hasJobs: boolean; destroyRun: number }
+): boolean {
+  return now.destroyRun > asked.destroyRun || (asked.decision === 'ask-destroy' && now.hasJobs)
+}
+
+/** The question of confirmQuit: `names` are the apps being installed or updated. The second button quits. */
+export function quitQuestion(names: string[], destroying: boolean): { message: string; detail: string; buttons: [string, string] } {
+  const jobs = `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} still being installed or updated.`
+  const cancels = 'Quitting now cancels it. You can install or repair it again later.'
+  const destroy = 'A vast.ai instance is still being destroyed.'
+  const lost =
+    'The request may already have been sent. If you quit now, its result will not be shown: check vast.ai to see whether the instance is gone.'
+  if (!destroying) return { message: jobs, detail: cancels, buttons: ['Keep installing', 'Cancel install and quit'] }
+  if (!names.length) return { message: destroy, detail: lost, buttons: ['Keep waiting', 'Quit anyway'] }
+  return {
+    message: `${jobs} ${destroy}`,
+    detail: `Quitting now cancels the install. You can install or repair it again later.\n\n${lost}`,
+    buttons: ['Keep the launcher open', 'Cancel install and quit']
+  }
 }
 
 /** The login item the setting asks for: on only while the tray and Start with Windows are both on. */

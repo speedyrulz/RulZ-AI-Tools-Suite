@@ -2,9 +2,10 @@
 // plain files the Python apps read, so every app finds a key saved here. A port of the RulZ AI Trainer's
 // apps/RulzTrainer/rulztrainer/app/keystores.py (the stores, their texts) and keyroutes.py's check_value.
 //
-// What nothing here ever does: return, log or put into a text a key's value; contact the network. Status reads a key
-// file only to learn whether it holds any text, and drops the text at once. The home folder and the environment are
-// given to createKeyStores (index.ts passes os.homedir() and process.env; tests a temporary folder and a plain object).
+// What nothing here ever does: log or put into a text a key's value; contact the network. Nothing returns a value
+// either, except readVast, which is for the main process only (never reachable by IPC). Status reads a key file only to
+// learn whether it holds any text, and drops the text at once. The home folder and the environment are given to
+// createKeyStores (index.ts passes os.homedir() and process.env; tests a temporary folder and a plain object).
 
 import { randomBytes } from 'node:crypto'
 import * as nodeFs from 'node:fs/promises'
@@ -41,6 +42,12 @@ export interface KeyStores {
   save(name: unknown, value: unknown): Promise<KeyResult>
   /** Removes the saved key file. Never throws. */
   clear(name: unknown): Promise<KeyResult>
+  /**
+   * The vast.ai API key itself, for the main process' own calls to vast.ai (rentals.ts): from the first place that
+   * status('vast') would name; null when there is none or it cannot be a key. MAIN PROCESS ONLY: no IPC handler may
+   * call this or return what it gives. Never throws, never logs.
+   */
+  readVast(): Promise<string | null>
 }
 
 // ---------------------------------------------------------------- the typed value (keyroutes.check_value)
@@ -446,6 +453,20 @@ export function createKeyStores(deps: KeyStoreDeps): KeyStores {
           return { ok: false, message: e instanceof Refused ? e.message : clearFailed(name) }
         }
       })
+    },
+
+    async readVast() {
+      const fileText = (p: string): Promise<string> => fs.readFile(p, 'utf8').catch(() => '')
+      try {
+        // The same order as vast.status(): the first place that holds any text decides, also when it holds no usable key.
+        let text = env[VAST_ENV] ?? ''
+        if (!text.trim()) text = await fileText(vastCliFile(home))
+        if (!text.trim()) text = await fileText(vastOldFile(home))
+        const checked = checkValue(text)
+        return 'value' in checked ? checked.value : null
+      } catch {
+        return null
+      }
     }
   }
 }
