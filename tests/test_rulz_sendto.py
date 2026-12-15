@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -312,9 +313,29 @@ class Receiving(Folder):
         pic = self.tmp / "a.jpg"
         pic.write_bytes(b"x")
         file = self.handover(self.good([str(pic)]))
-        with mock.patch.object(rs.os, "rename", side_effect=FileNotFoundError("taken")):
+        with mock.patch.object(rs.os, "replace", side_effect=FileNotFoundError("taken")):
             self.assertEqual(rs.poll("image-preparer"), [])
-        self.assertTrue(file.exists())  # not ours: nothing shown, nothing deleted
+        self.assertEqual(list(file.parent.iterdir()), [file])  # not ours: nothing shown, nothing deleted or left behind
+
+    def test_of_several_looks_at_once_one_takes_the_file(self):
+        # On Windows several renames of one file that start together can all succeed: the name is claimed first.
+        pic = self.tmp / "a.jpg"
+        pic.write_bytes(b"x")
+        for _ in range(40):
+            file = self.handover(self.good([str(pic)]))
+            barrier, got = threading.Barrier(4), []
+
+            def look():
+                barrier.wait()
+                got.extend(rs.poll("image-preparer"))
+
+            threads = [threading.Thread(target=look) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual([(a.problem, a.request is not None) for a in got], [(None, True)])
+            self.assertEqual(list(file.parent.iterdir()), [])
 
     def test_a_file_being_read_by_another_copy_is_left_alone(self):
         pic = self.tmp / "a.jpg"
