@@ -66,12 +66,14 @@ const MERGE_KIND_LABEL: Record<MergeRecipe['mode'], string> = {
   bake: 'Bake'
 }
 
-/** Merge / Bake / Add difference / Per block / LoRA merge / Grid. */
+/** Merge / Bake / Add difference / Per block / LoRA merge (LoRA shrink for one LoRA) / Grid. */
 export function entryKindLabel(e: HistoryEntry): string {
   return safe(() => {
     if (e.kind === 'merge') return MERGE_KIND_LABEL[e.job.recipe.mode] ?? 'Merge'
     if (e.kind === 'quantMeasure') return 'Measure'
     if (e.kind === 'quantVerify') return 'Verify'
+    // One LoRA shrunk to a smaller rank is not a merge: the entry says so.
+    if (e.kind === 'loraMerge' && e.job.recipe.inputs.length === 1) return 'LoRA shrink'
     return e.kind === 'loraMerge' ? 'LoRA merge' : e.kind === 'quantize' ? 'Quantize' : e.kind === 'grid' ? 'Grid' : 'Entry'
   }, 'Entry')
 }
@@ -259,10 +261,12 @@ export function mergePageWillChange(current: MergeRecipe, incoming: MergeRecipe)
   return snapshotOf({ ...current, outputName: '' }) !== snapshotOf({ ...incoming, outputName: '' })
 }
 
-/** The form rows of a saved LoRA merge recipe; at least two rows, so the form keeps its usual shape. */
+/** The form rows of a saved LoRA merge recipe: one row per input. A one-LoRA shrink gets just its row (an empty row
+ *  next to it would block the start); a recipe with no inputs gets two empty rows, the form's usual shape. */
 export function loraRowsFromRecipe(recipe: LoraMergeRecipe): LoraRow[] {
   const rows = recipe.inputs.slice(0, MAX_LORA_MERGE_INPUTS).map((i) => ({ name: i.name, weight: i.weight }))
-  while (rows.length < 2) rows.push({ name: '', weight: 1 })
+  const wanted = rows.length === 1 && recipe.mode === 'shrink' ? 1 : 2
+  while (rows.length < wanted) rows.push({ name: '', weight: 1 })
   return rows
 }
 

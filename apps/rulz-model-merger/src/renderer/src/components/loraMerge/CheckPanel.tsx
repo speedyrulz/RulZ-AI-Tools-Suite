@@ -13,7 +13,7 @@ function InputLine({ info }: { info: LoraMergeInputInfo }) {
         </span>
         {info.readable ? (
           <>
-            <Badge tone={info.supported ? 'neutral' : 'danger'}>{formatInputKind(info.format, info.rank)}</Badge>
+            <Badge tone={info.supported ? 'neutral' : 'danger'}>{formatInputKind(info.format, info.rank, info.blockSize)}</Badge>
             <span className="text-xs text-faint tabular-nums">
               {info.modules.toLocaleString('en-US')} layers
               {info.textEncoderModules > 0 ? `, ${info.textEncoderModules.toLocaleString('en-US')} text encoder` : ''}
@@ -47,10 +47,22 @@ function Totals({ check }: { check: LoraMergeCheck }) {
   )
 }
 
-export function CheckPanel({ check, checking, checkError, ready }: { check: LoraMergeCheck | null; checking: boolean; checkError: string | null; ready: boolean }) {
+export function CheckPanel({
+  check,
+  checking,
+  checkError,
+  ready,
+  readyText = 'Pick two LoRAs to check them.'
+}: {
+  check: LoraMergeCheck | null
+  checking: boolean
+  checkError: string | null
+  ready: boolean
+  readyText?: string
+}) {
   return (
     <Card title="Check" description="Looks at the LoRA headers before anything is merged.">
-      {!ready && !checking && <p className="text-[13px] text-muted">Pick two LoRAs to check them.</p>}
+      {!ready && !checking && <p className="text-[13px] text-muted">{readyText}</p>}
       {checking && (
         <p className="flex items-center gap-2 text-[13px] text-muted">
           <Loader2 size={14} className="animate-spin" />

@@ -76,10 +76,16 @@ other modes; they are then applied to the merge result. Up to 10 LoRAs, applied 
 own strength (the slider covers −2 to 2, the number box takes −10 to 10). For a full checkpoint each LoRA also has a
 text-encoder strength.
 
-- **Fit check before baking.** The app reads each LoRA's header: its format (LoRA, LoKr, LoHa, DoRA), rank, and how many
-  of its layers are in model A, also when A stores q, k and v as one fused layer. A LoRA none of whose layers are in A
+- **Fit check before baking.** The app reads each LoRA's header: its format (LoRA, LoKr, LoHa, DoRA, OFT, BOFT), rank
+  (an OFT or BOFT file shows its block size instead), and how many of its layers are in model A, also when A stores q,
+  k and v as one fused layer. A LoRA none of whose layers are in A
   (made for another model type) blocks the bake; one that fits only partly gives a warning. LoRAs with diffusers layer
   names (`transformer.…`) are mapped by ComfyUI itself, so the app cannot check them beforehand and says so.
+- **OFT and BOFT files** (ComfyUI loads both) are checked like LoRAs and can be baked.
+- **Combined files** from the RulZ AI Trainer (several adapters in one file, layers named `rz_…` or `rz2_…`, shown as
+  "Combined (OFT + LoRA + LoKr)") block the bake: ComfyUI's own LoRA loader cannot read them. Load them with the
+  RulZ OFT + LoRA + LoKr Loader node from ComfyUI-RulZnodes instead. The app decides by the layer names, not by the
+  file's metadata.
 - **Check after baking** (own server). ComfyUI logs every LoRA weight it could not place (`lora key not loaded`). The
   app counts these lines for the job and marks the result as failed if any were skipped, with a few of the key names.
   Text-encoder weights in a diffusion-model bake are counted apart, because a diffusion-model file has no text encoder.
@@ -90,8 +96,8 @@ text-encoder strength.
 
 ## Merging LoRAs
 
-The **LoRA merge** page combines two to ten LoRAs into one new LoRA. The app computes it itself, on the CPU in a
-background thread; ComfyUI does not need to run. It reads the LoRAs from the own server's models folder
+The **LoRA merge** page combines two to ten LoRAs into one new LoRA, or shrinks a single LoRA to a smaller rank. The app
+computes it itself, on the CPU in a background thread; ComfyUI does not need to run. It reads the LoRAs from the own server's models folder
 (`models/loras`) and saves the result to `models/loras/merged/`, where ComfyUI lists it.
 
 Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10 to 10; negative weights subtract a LoRA).
@@ -99,10 +105,21 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
 | Result | What it computes |
 | --- | --- |
 | Keep every rank (exact) | Stacks the LoRAs along the rank. The result equals the weighted sum of their changes exactly (up to the saved precision); its rank is the sum of the inputs' ranks, so the file is as large as the inputs together. |
-| Shrink to a smaller rank | Reduces each layer of that exact result to the chosen rank (8 to 512) with an SVD of the small factors, never the full weight matrix. The app reports how much of each layer it kept (mean and lowest). |
+| Shrink to a smaller rank | Reduces each layer of that exact result to the chosen rank (8 to 512) with an SVD of the small factors, never the full weight matrix. The app reports how much of each layer it kept (mean and lowest). One LoRA is enough in this mode. |
 
+- **Shrinking one LoRA.** In **Shrink to a smaller rank** a single LoRA is enough: the result is that LoRA at the chosen
+  rank (times its weight; default 1), saved with a name like `<name>_r32`. In **Keep every rank (exact)** one LoRA is
+  refused, because the result would be the same file. A target rank that is not below the LoRA's rank gets a warning:
+  the file would only change precision. The recipe and the History entry ("Shrink <name> to rank 32") show it was a
+  one-LoRA shrink, and Reopen and Re-run work for it.
+- **Rank table.** In the shrink mode a **Compute** button fills a table before anything is saved: for the target ranks 8,
+  16, 32, 64 and 128 (cut to the LoRA's own rank) and the rank you chose, the share of each layer's change that stays, as
+  a mean and as the lowest layer. It is the same measure the app reports after a shrink, and one calculation per layer
+  gives all ranks. It runs in the background thread with progress and Cancel, works for two or more LoRAs too (the
+  table is for their weighted sum), and starting a merge stops it.
 - **Check before merging.** The app reads each LoRA's header and blocks the merge when a file cannot be merged (LoKr,
-  LoHa, DoRA, LoCon mid weights, full diffs), when the LoRAs use different layer names (different trainers or model
+  LoHa, DoRA, LoCon mid weights, full diffs, OFT, BOFT, and the Trainer's combined files: OFT and BOFT are rotations,
+  not low-rank changes, and cannot be merged with LoRAs here), when the LoRAs use different layer names (different trainers or model
   types), when they share no layer, or when a shared layer has different shapes. It warns when they share less than
   half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory).
 - **Check after saving.** The app reads the saved file back and compares 16 of its layers with the weighted sum of the

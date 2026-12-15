@@ -122,7 +122,8 @@ beforeEach(() => problems.mockReset().mockReturnValue([]))
 
 describe('start validation', () => {
   it.each([
-    [{ inputs: [{ name: 'a', weight: 1 }] }, 'at least two'],
+    [{ inputs: [{ name: 'a', weight: 1 }] }, 'same file'],
+    [{ inputs: [] }, 'at least two'],
     [{ inputs: Array.from({ length: 11 }, (_, i) => ({ name: `n${i}`, weight: 1 })) }, 'At most 10'],
     [{ inputs: [{ name: ' ', weight: 1 }, { name: 'b', weight: 1 }] }, 'file name'],
     [{ inputs: [{ name: 'a', weight: 11 }, { name: 'b', weight: 1 }] }, 'from -10 to 10'],

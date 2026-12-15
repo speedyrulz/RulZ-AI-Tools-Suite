@@ -206,6 +206,8 @@ function registerIpc(): void {
   handle('loraMerge:start', (recipe) => loraMerge.start(recipe))
   handle('loraMerge:cancel', (id) => loraMerge.cancel(id))
   handle('loraMerge:jobs', () => loraMerge.jobs())
+  handle('loraMerge:rankTable', (req) => loraMerge.rankTable(req))
+  handle('loraMerge:rankTableCancel', () => loraMerge.cancelRankTable())
   handle('loraMerge:list', () => loraMerge.list())
   handle('quant:probe', () => quant.probe())
   handle('quant:listModels', () => quant.list())
@@ -416,6 +418,7 @@ async function main(): Promise<void> {
     broadcast('loraMerge:job', job)
     recordFinal({ kind: 'loraMerge', job })
   })
+  loraMerge.on('tableProgress', (p: { done: number; total: number }) => broadcast('loraMerge:tableProgress', p))
 
   keyStore = new KeyStore(app.getPath('userData'), safeStorage)
   quant = new QuantService({

@@ -9,7 +9,15 @@ import type {
   ServerState
 } from './types'
 import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe } from './merge'
-import type { LoraMergeCheck, LoraMergeInspectRequest, LoraMergeJob, LoraMergeRecipe } from './loraMerge'
+import type {
+  LoraMergeCheck,
+  LoraMergeInspectRequest,
+  LoraMergeJob,
+  LoraMergeRecipe,
+  LoraRankTable,
+  LoraRankTableProgress,
+  LoraRankTableRequest
+} from './loraMerge'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
 import type { HistoryEntry } from './history'
 import type {
@@ -72,6 +80,11 @@ export interface IpcInvoke {
   /** Starts a LoRA merge in the app (worker thread). Rejects when the recipe is invalid or a merge is running. */
   'loraMerge:start': (recipe: LoraMergeRecipe) => LoraMergeJob
   'loraMerge:cancel': (jobId: string) => LoraMergeJob
+  /** The share of each layer's energy kept at a few target ranks, for the LoRAs as they are weighted (one LoRA is
+   *  enough). Computed in the worker thread; progress comes on 'loraMerge:tableProgress'. Rejects when cancelled. */
+  'loraMerge:rankTable': (req: LoraRankTableRequest) => LoraRankTable
+  /** Stops the rank table being computed; true when there was one. */
+  'loraMerge:rankTableCancel': () => boolean
   /** LoRA merges of this session, newest first. */
   'loraMerge:jobs': () => LoraMergeJob[]
   /** LoRA names in <models>/loras (relative, forward slashes), read from disk; works without a running server. */
@@ -197,6 +210,7 @@ export interface IpcEvents {
   'comfy:status': ConnectionStatus
   'merge:job': MergeJob
   'loraMerge:job': LoraMergeJob
+  'loraMerge:tableProgress': LoraRankTableProgress
   'grid:job': GridJob
   /** A merge or LoRA merge reached a final status and was added to history.json (grids: use grid:job). */
   'history:changed': null

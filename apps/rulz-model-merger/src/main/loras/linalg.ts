@@ -304,22 +304,24 @@ function svdViaGram(a: Float64Array, m: number, n: number): { u: Float64Array; s
 
 const DROP = 1e-12
 
-/**
- * Reduces the layer delta = up @ down (up out x rank, down rank x inFlat) to at most k terms with the best
- * approximation in the Frobenius norm, without forming out x inFlat. The new factors share the singular values
- * evenly (up' = U sqrt(S), down' = sqrt(S) Vt).
- */
-export function shrinkLayer(
-  up: Float64Array,
-  down: Float64Array,
-  out: number,
-  inFlat: number,
-  rank: number,
-  k: number
-): { up: Float64Array; down: Float64Array; k: number; energyKept: number } {
-  if (up.length !== out * rank || down.length !== rank * inFlat) throw new Error('shrinkLayer: the factor sizes do not match.')
-  if (k < 1) throw new Error('shrinkLayer: k must be at least 1.')
+interface Decomposition {
+  eb: { values: Float64Array; vectors: Float64Array }
+  ea: { values: Float64Array; vectors: Float64Array }
+  rb: number
+  ra: number
+  sb: Float64Array
+  sa: Float64Array
+  svd: { u: Float64Array; s: Float64Array; vt: Float64Array }
+  /** Singular values of the layer's change above the numeric floor. */
+  numRank: number
+}
 
+/**
+ * The eigen/SVD step shared by shrinkLayer and layerEnergyAtRanks: the singular values of delta = up @ down (up out x rank,
+ * down rank x inFlat) from the two small Gram matrices, never the out x inFlat matrix. Null for a layer whose change
+ * is zero.
+ */
+function decomposeLayer(up: Float64Array, down: Float64Array, out: number, inFlat: number, rank: number): Decomposition | null {
   // Gram matrices: Gb = up^t up (rank x rank), Ga = down down^t.
   const gb = new Float64Array(rank * rank)
   for (let o = 0; o < out; o++) {
@@ -351,10 +353,7 @@ export function shrinkLayer(
   const ea = symmetricEigen(ga, rank)
   const rb = countAbove(eb.values, DROP)
   const ra = countAbove(ea.values, DROP)
-  if (rb === 0 || ra === 0) {
-    // A zero layer: keep a single zero term so the file still has a valid rank.
-    return { up: new Float64Array(out), down: new Float64Array(inFlat), k: 1, energyKept: 1 }
-  }
+  if (rb === 0 || ra === 0) return null
 
   // C = Lb^1/2 Vb^t Va La^1/2  (rb x ra); Vb, Va are the first rb / ra eigenvector columns.
   const vbtva = new Float64Array(rb * ra)
@@ -378,16 +377,63 @@ export function shrinkLayer(
   const r = svd.s.length
   let numRank = r
   while (numRank > 0 && svd.s[numRank - 1] <= DROP * svd.s[0]) numRank--
-  if (numRank === 0) return { up: new Float64Array(out), down: new Float64Array(inFlat), k: 1, energyKept: 1 }
+  if (numRank === 0) return null
+  return { eb, ea, rb, ra, sb, sa, svd, numRank }
+}
+
+/** Share of the energy (sum of squared singular values) kept by the first k of the numRank values; 1 when all are kept. */
+function energyShare(s: Float64Array, numRank: number, k: number): number {
   const kk = Math.min(k, numRank)
   let total = 0
   let kept = 0
   for (let i = 0; i < numRank; i++) {
-    const e = svd.s[i] * svd.s[i]
+    const e = s[i] * s[i]
     total += e
     if (i < kk) kept += e
   }
-  const energyKept = kk >= numRank || total === 0 ? 1 : kept / total
+  return kk >= numRank || total === 0 ? 1 : kept / total
+}
+
+/**
+ * The share of the layer's energy kept at each of the given ranks, from one decomposition (same measure as the
+ * energyKept of shrinkLayer). A rank at or above the layer's own rank keeps everything; a zero layer keeps 1 at every rank.
+ */
+export function layerEnergyAtRanks(
+  up: Float64Array,
+  down: Float64Array,
+  out: number,
+  inFlat: number,
+  rank: number,
+  ranks: number[]
+): number[] {
+  if (up.length !== out * rank || down.length !== rank * inFlat) throw new Error('layerEnergyAtRanks: the factor sizes do not match.')
+  const dec = decomposeLayer(up, down, out, inFlat, rank)
+  if (!dec) return ranks.map(() => 1)
+  return ranks.map((k) => energyShare(dec.svd.s, dec.numRank, k))
+}
+
+/**
+ * Reduces the layer delta = up @ down (up out x rank, down rank x inFlat) to at most k terms with the best
+ * approximation in the Frobenius norm, without forming out x inFlat. The new factors share the singular values
+ * evenly (up' = U sqrt(S), down' = sqrt(S) Vt).
+ */
+export function shrinkLayer(
+  up: Float64Array,
+  down: Float64Array,
+  out: number,
+  inFlat: number,
+  rank: number,
+  k: number
+): { up: Float64Array; down: Float64Array; k: number; energyKept: number } {
+  if (up.length !== out * rank || down.length !== rank * inFlat) throw new Error('shrinkLayer: the factor sizes do not match.')
+  if (k < 1) throw new Error('shrinkLayer: k must be at least 1.')
+  const dec = decomposeLayer(up, down, out, inFlat, rank)
+  // A zero layer: keep a single zero term so the file still has a valid rank.
+  if (!dec) return { up: new Float64Array(out), down: new Float64Array(inFlat), k: 1, energyKept: 1 }
+  const { eb, ea, rb, ra, sb, sa, svd, numRank } = dec
+  const r = svd.s.length
+  const kk = Math.min(k, numRank)
+  const energyKept = energyShare(svd.s, numRank, k)
 
   // M1 = Vb Lb^-1/2 U_k S_k^1/2  (rank x kk), then up' = up M1.
   const ubs = new Float64Array(rb * kk) // Lb^-1/2 U_k S_k^1/2
