@@ -57,7 +57,17 @@ function combined(layout: 1 | 2, parts: Array<'oft' | 'lora' | 'lokr'> = layout 
 }
 
 const BAKE_BLOCKED = COMBINED_BAKE_BLOCK
-const OFT_MERGE_REASON = 'OFT and BOFT are rotations and cannot be merged with LoRAs here. A later version can bake them into a model and extract a LoRA from that.'
+const OFT_MERGE_REASON = 'OFT and BOFT are rotations and cannot be merged with LoRAs here. Bake the file into a model, then use Extract a LoRA on the Merge page.'
+
+describe('describeLoraFile: names ComfyUI changes', () => {
+  it('a LoRA for "<x>_norm" fits a Flux-type file that stores "<x>_norm.scale"', () => {
+    const t = { dtype: 'F32', shape: [8], offsets: [0, 0] as [number, number] }
+    const file = (tensors: SafetensorsHeader['tensors']): SafetensorsHeader => ({ tensors, metadata: {}, headerBytes: 10, headerSha256: 'x', fileBytes: 1000 })
+    const base = file({ 'single_blocks.0.norm.key_norm.scale': t, 'single_blocks.0.linear1.weight': t })
+    const lora = file({ 'diffusion_model.single_blocks.0.norm.key_norm.diff': t, 'diffusion_model.single_blocks.0.other.diff': t })
+    expect(describeLoraFile('l', lora, base, null)).toMatchObject({ modules: 2, match: 0.5 })
+  })
+})
 
 describe('describeLoraFile: OFT and BOFT', () => {
   it('reads a plain OFT file with its block size and fits it against A', () => {

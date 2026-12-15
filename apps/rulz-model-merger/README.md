@@ -159,6 +159,8 @@ base, B a fine-tune or a saved merge of it; A plus the LoRA then comes close to 
   weights changed too, because those are saved as direct differences; extract again at the rank you want instead.
 - **Speed** (CPU, rank 32, measured with 0.21.0): two FLUX.3 Klein int8 models of 5.4 GiB took 4 min 47 s and gave a
   145 MiB LoRA that kept 64.8% of the change.
+- **Baking it into an int8 model** rounds the weights again. In that same test the baked int8 file held 44.9% of the
+  change instead of 64.8%. Load the LoRA in ComfyUI, or bake it into the bf16 original, to keep all of it.
 
 ## Quantizing
 

@@ -390,7 +390,8 @@ export function describeLoraFile(
 
   let match: number | null = null
   if (aHeader && (keyStyle === 'comfy' || keyStyle === 'kohya') && diffusionModules.size > 0) {
-    const aKeys = [...normalizeKeys(aHeader).keys.keys()]
+    // ComfyUI's names: a LoRA made from a model ComfyUI loaded says "<x>_norm" for a weight the file calls "<x>_norm.scale".
+    const aKeys = [...comparableKeys(aHeader).keys()]
     let hits = 0
     // Weights of A per parent module, to find fused layers (q/k/v trained apart, stored as one qkv weight).
     const children = new Map<string, string[]>()
