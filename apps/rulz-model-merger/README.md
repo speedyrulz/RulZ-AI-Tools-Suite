@@ -400,6 +400,20 @@ Windows' own data protection in the app's data folder (`keys.json`). Paste a key
 `CIVITAI_TOKEN`. A stored key is never shown again; the card only says whether it is set, and **Replace the stored
 key** or an empty Save changes or clears it. Keys shorter than 16 characters are refused.
 
+**Where a key comes from:** the key saved in this app always wins. Where the app has none, it falls back to the
+environment (`VAST_API_KEY`; `HF_TOKEN`, then `HUGGING_FACE_HUB_TOKEN`; `CIVITAI_TOKEN`) and then to the files the suite
+launcher and the other RulZ apps share (Hugging Face's `token` file, honouring `HF_TOKEN_PATH`, `HF_HOME` and
+`XDG_CACHE_HOME`; `~/.config/vastai/vast_api_key`, then `~/.vast_api_key`; `~/.rulztrainer/civitai_token.json`). A value
+there must be one line of 4 to 512 printable characters without spaces or it counts as not set; a
+set but malformed environment value is not set (the files are not tried), and of the two vast.ai files the first one that
+has any text decides. The card says for each key whether it is set in this app, comes from the environment or is saved on
+this PC, and warns when the key saved in the app cannot be read (the app then uses what the environment or the PC gives).
+Save and Clear change only the app's own key; the others are never written or deleted. Without Windows encryption a key
+cannot be saved in the app, but a rental still works with keys from the environment or the PC files. A Hugging Face or
+Civitai token that comes from the environment or this PC is still sent to a rented machine when **Send Hugging Face and
+Civitai tokens** is on: the confirmation names where each token comes from, and it is asked again when a token's source
+changes (for example after you clear the app's token and the PC's takes over).
+
 **App SSH key:** **Create** makes the app's own key pair in WSL (`~/.rulz-model-merger/ssh`), used only for its
 rentals. **Copy** copies the public key; **Add to my vast.ai account** adds it there after you confirm.
 

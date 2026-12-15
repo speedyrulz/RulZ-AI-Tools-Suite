@@ -18,6 +18,7 @@ import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
 import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
+import { createKeyStores } from './keys'
 import { broadcast, handle } from './ipc'
 import { hasUserDataDir, JumpList, jumpListArgsPrefix, jumpListItem, jumpListMode } from './jumpList'
 import { LaunchRequests } from './launchRequests'
@@ -157,6 +158,8 @@ async function main(): Promise<void> {
     tokenState
   })
   await githubToken.load()
+  // Settings' Keys section: the plain key files in the user's profile the apps read (see keys.ts).
+  const keys = createKeyStores({ home: homedir(), env: process.env })
   const catalogDir = app.isPackaged ? join(process.resourcesPath, 'catalog') : join(app.getAppPath(), 'catalog')
 
   const store = new Store(userData)
@@ -411,6 +414,30 @@ async function main(): Promise<void> {
   handle('github:tokenStatus', () => githubToken.status())
   handle('github:setToken', (token) => githubToken.set(token))
   handle('github:test', () => rateLimitStatus())
+  // The Hugging Face, vast.ai and Civitai keys: plain files the apps read (see keys.ts). The stores never throw; a
+  // failure that gets here anyway is answered with a fixed text, never one that could hold a value.
+  handle('keys:status', async () => {
+    try {
+      return await keys.status()
+    } catch {
+      const line = 'The key could not be read.'
+      return { hf: { set: false, from: null, line }, vast: { set: false, from: null, line }, civitai: { set: false, from: null, line } }
+    }
+  })
+  handle('keys:save', async (name, value) => {
+    try {
+      return await keys.save(name, value)
+    } catch {
+      return { ok: false, message: 'The key could not be saved on this PC.' }
+    }
+  })
+  handle('keys:clear', async (name) => {
+    try {
+      return await keys.clear(name)
+    } catch {
+      return { ok: false, message: 'The saved key could not be removed.' }
+    }
+  })
 
   handle('apps:list', () => apps.views())
   handle('apps:refresh', async () => {

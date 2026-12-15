@@ -487,11 +487,22 @@ export interface QuantLpipsStatus {
 export type QuantKeyName = 'VAST_API_KEY' | 'HF_TOKEN' | 'CIVITAI_TOKEN'
 export const QUANT_KEY_NAMES: QuantKeyName[] = ['VAST_API_KEY', 'HF_TOKEN', 'CIVITAI_TOKEN']
 
+export type QuantKeySource = 'app' | 'env' | 'pc'
+
 /** What the renderer may know about the keys: whether each is set, never a value. */
 export interface QuantKeysStatus {
   /** Electron safeStorage can encrypt on this PC; when false nothing is stored (never plain text). */
   encryptionAvailable: boolean
+  /** Whether a usable key exists, from any source in `from`. The preflight and the rental both go by this. */
   set: Record<QuantKeyName, boolean>
+  /** Where the key in use comes from: the app's own store, the environment, or the files on this PC that the suite
+   *  launcher and the other RulZ apps share (null = not set). The same lookup gives get(), so it never disagrees with `set`. */
+  from: Record<QuantKeyName, QuantKeySource | null>
+  /** The environment variable the key comes from when `from` is 'env', else null. */
+  envVar: Record<QuantKeyName, string | null>
+  /** True when the app's own saved key cannot be read (no encryption on this PC, or it does not decrypt): it is skipped,
+   *  and `from` / `set` describe what is used instead (the environment, a file on this PC, or nothing). */
+  appUnreadable: Record<QuantKeyName, boolean>
   /** The app's own SSH key pair in WSL (~/.rulz-model-merger/ssh/id_ed25519, owner-only). */
   sshKey: { exists: boolean; publicKey: string | null; fingerprint: string | null }
 }

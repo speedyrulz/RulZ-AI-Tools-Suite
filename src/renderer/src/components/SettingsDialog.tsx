@@ -1,7 +1,7 @@
-import { ExternalLink, FolderOpen } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleDashed, ExternalLink, FolderOpen } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { acceleratorFromKey, acceleratorLabel } from '@shared/accelerator'
-import type { AppInfo, GitHubLimitStatus, GitHubTokenStatus } from '@shared/ipc'
+import type { AppInfo, GitHubLimitStatus, GitHubTokenStatus, KeyName, KeyResult, KeysStatus, KeyStatus } from '@shared/ipc'
 import { TRAY_MEMORY_MB } from '@shared/tray'
 import { errorMessage, invoke } from '../lib/api'
 import { act, useApps } from '../stores/apps'
@@ -116,6 +116,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </section>
 
         <GitHubTokenField />
+
+        <KeysSection />
 
         <section>
           <div className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Tools on this PC</div>
@@ -337,6 +339,194 @@ function GitHubTokenField() {
       {error && <p className="mt-1.5 text-xs text-danger-text">{error}</p>}
       {limit &&<p className="mt-1.5 text-xs text-faint">{limitLine(limit)}</p>}
     </section>
+  )
+}
+
+/** Settings' Keys rows: what each key is for, and who else uses its file (said before Remove). */
+const KEY_ROWS: { name: KeyName; title: string; shared: string }[] = [
+  {
+    name: 'hf',
+    title: 'Hugging Face token',
+    shared: 'The file is shared: hf auth login and the other RulZ apps use the same one, so they lose the token too.'
+  },
+  {
+    name: 'vast',
+    title: 'vast.ai API key',
+    shared: 'The file is shared: the vastai CLI and the RulZ apps use the same one, so they lose the key too.'
+  },
+  {
+    name: 'civitai',
+    title: 'Civitai token',
+    shared: 'The file is shared: the RulZ AI Trainer uses the same one, so it loses the token too.'
+  }
+]
+
+/**
+ * The Hugging Face, vast.ai and Civitai keys, saved as the plain files the apps read. A key is typed here and handed to
+ * the main process; it never comes back, so the fields are never filled from it.
+ */
+function KeysSection() {
+  const [status, setStatus] = useState<KeysStatus | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  /** Counts the status reads: only the latest one's answer is shown (an older, slower one can't overwrite it). */
+  const reads = useRef(0)
+
+  const read = (): Promise<void> => {
+    const id = ++reads.current
+    return invoke('keys:status').then(
+      (s) => {
+        if (id !== reads.current) return
+        setStatus(s)
+        setError(null)
+      },
+      () => {
+        if (id === reads.current) setError("The keys couldn't be read.")
+      }
+    )
+  }
+  useEffect(() => {
+    void read()
+  }, [])
+
+  return (
+    <section>
+      <div className="mb-2 text-xs font-medium tracking-wide text-faint uppercase">Keys</div>
+      <p className="mb-3 text-xs text-faint">
+        Keys are saved as plain files in your user profile, where the apps and their tools read them. A key set in the
+        environment wins and can&apos;t be removed here.
+      </p>
+      {error && <p className="mb-3 text-xs text-danger-text">{error}</p>}
+      <div className="space-y-4">
+        {KEY_ROWS.map((row) => (
+          <KeyField key={row.name} row={row} status={status?.[row.name] ?? null} onChanged={read} />
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function KeyField({
+  row,
+  status,
+  onChanged
+}: {
+  row: (typeof KEY_ROWS)[number]
+  status: KeyStatus | null
+  onChanged: () => Promise<void>
+}) {
+  const [value, setValue] = useState('')
+  const [result, setResult] = useState<KeyResult | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  /** Set at once (busy only shows after a render): an Enter and a click in quick succession start one action, not two. */
+  const running = useRef(false)
+
+  const run = (task: () => Promise<KeyResult>): void => {
+    if (running.current) return
+    running.current = true
+    setBusy(true)
+    setResult(null)
+    void task()
+      .then(setResult, () => setResult({ ok: false, message: 'That did not work. Try again.' }))
+      .then(onChanged)
+      .finally(() => {
+        running.current = false
+        setBusy(false)
+      })
+  }
+
+  const save = (): void => {
+    // (while a save or removal runs the field and buttons are off; this also stops an Enter that comes before that render)
+    if (!value.trim() || running.current) return
+    const typed = value
+    // The field is emptied at once, whatever the answer.
+    setValue('')
+    setConfirming(false)
+    run(() => invoke('keys:save', row.name, typed))
+  }
+
+  const remove = (): void => {
+    if (running.current) return
+    setConfirming(false)
+    run(() => invoke('keys:clear', row.name))
+  }
+
+  // Only the saved file can be removed here: the old ~/.vast_api_key (named in the status line) is never deleted.
+  const removable = status?.from === 'saved'
+  // The line without its "<title>: " start (the title and Set / Not set already stand there), and nothing for "not set".
+  const line = status?.line ?? ''
+  const short = line.startsWith(`${row.title}: `) ? line.slice(row.title.length + 2) : line
+  const detail = short === 'not set' ? '' : short
+
+  return (
+    <div>
+      <div className="text-sm">{row.title}</div>
+      <div className="mt-0.5 flex items-start gap-1.5 text-xs">
+        {!status ? (
+          <span className="text-faint">Checking…</span>
+        ) : (
+          <>
+            {status.set ? (
+              <CheckCircle2 className="mt-px size-3.5 shrink-0 text-ok" />
+            ) : (
+              <CircleDashed className="mt-px size-3.5 shrink-0 text-faint" />
+            )}
+            <span>
+              <span className={status.set ? 'text-ok' : 'text-faint'}>{status.set ? 'Set' : 'Not set'}</span>
+              {detail && <span className="text-faint"> · {detail}</span>}
+            </span>
+          </>
+        )}
+      </div>
+      {status?.warning && (
+        <div className="mt-1 flex items-start gap-1.5 text-xs text-warn-text">
+          <AlertTriangle className="mt-px size-3.5 shrink-0" />
+          <span>{status.warning}</span>
+        </div>
+      )}
+      <div className="mt-2 flex gap-2">
+        <input
+          type="password"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return
+            e.preventDefault()
+            if (!e.repeat) save()
+          }}
+          placeholder={status?.set ? 'Paste a new one to replace it' : `Paste a ${row.title}`}
+          aria-label={row.title}
+          disabled={busy}
+          autoComplete="off"
+          spellCheck={false}
+          className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-panel-2 px-3 text-[13px] outline-none placeholder:text-faint focus:border-accent disabled:cursor-not-allowed disabled:opacity-45"
+        />
+        <Button disabled={!value.trim() || busy} onClick={save}>
+          Save
+        </Button>
+        {removable && (
+          <Button disabled={busy || confirming} onClick={() => setConfirming(true)}>
+            Remove
+          </Button>
+        )}
+      </div>
+      {confirming && removable && (
+        <div className="mt-2 rounded-lg border border-border bg-panel-2 px-3 py-2.5 text-xs">
+          <p className="text-text">Remove the saved {row.title} from this PC?</p>
+          <p className="mt-0.5 text-muted">{row.shared}</p>
+          <div className="mt-2 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" autoFocus disabled={busy} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="danger" disabled={busy} onClick={remove}>
+              Remove
+            </Button>
+          </div>
+        </div>
+      )}
+      {result && <p className={`mt-1.5 text-xs ${result.ok ? 'text-faint' : 'text-danger-text'}`}>{result.message}</p>}
+    </div>
   )
 }
 

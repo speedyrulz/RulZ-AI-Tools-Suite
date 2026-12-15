@@ -509,10 +509,22 @@ describe('R14 keys', () => {
   })
   it('the store says which keys were imported', async () => {
     const { useKeys } = await freshStores()
-    useKeys.setState({ status: { set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false } } })
-    invoke.mockResolvedValue({ set: { VAST_API_KEY: true, HF_TOKEN: false, CIVITAI_TOKEN: true } })
+    useKeys.setState({ status: { set: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null } } })
+    invoke.mockResolvedValue({ set: { VAST_API_KEY: true, HF_TOKEN: false, CIVITAI_TOKEN: true }, from: { VAST_API_KEY: 'app', HF_TOKEN: null, CIVITAI_TOKEN: 'app' } })
     await useKeys.getState().importEnv()
     expect(toast.info).toHaveBeenCalledWith('Imported: Vast.ai API key, Civitai token.')
+  })
+  it('an import over a key that the environment or the PC already gave is reported as stored', async () => {
+    const { useKeys } = await freshStores()
+    useKeys.setState({ status: { set: { VAST_API_KEY: true, HF_TOKEN: true, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: 'env', HF_TOKEN: 'pc', CIVITAI_TOKEN: null } } })
+    invoke.mockResolvedValue({ set: { VAST_API_KEY: true, HF_TOKEN: true, CIVITAI_TOKEN: false }, from: { VAST_API_KEY: 'app', HF_TOKEN: 'app', CIVITAI_TOKEN: null } })
+    await useKeys.getState().importEnv()
+    expect(toast.info).toHaveBeenLastCalledWith('Imported: Vast.ai API key, Hugging Face token.')
+  })
+  it('the typed key is dropped after a save attempt, whether it worked or not', () => {
+    const src = read('components/settings/CloudKeysCard.tsx')
+    expect(src).not.toContain("if (ok) setValue('')")
+    expect(src).toMatch(/void save\(name, next\)\.then\(\(\) => \{\s*setSaving\(false\)\s*setValue\(''\)/)
   })
   it('Clear asks first', () => {
     const src = read('components/settings/CloudKeysCard.tsx')
