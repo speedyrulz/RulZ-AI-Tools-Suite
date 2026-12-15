@@ -239,7 +239,7 @@ def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict
         d = float(dts) if has_dts else None
         if lead_key is not None:
             if p is not None and p < lead_key and d is not None:
-                lead_dts = d
+                lead_dts = lead_dts if is_hidden else d   # (a frame the edit list hides isn't missed)
             else:
                 if lead_dts is not None and p is not None and p > lead_key and d is not None:
                     # halfway to this packet, so that rounding can't let it through as well

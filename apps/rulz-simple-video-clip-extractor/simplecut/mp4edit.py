@@ -36,12 +36,24 @@ def hide_last_frame(path: str) -> bool:
                     f.write(new)
                 f.flush()
             except OSError:
-                for off, new in edits:   # (a half-changed header: put the old values back)
-                    f.seek(pos + off)
-                    f.write(moov[off:off + len(new)])
+                for off, new in edits:   # (a half-changed header: put back every old value we can)
+                    try:
+                        f.seek(pos + off)
+                        f.write(moov[off:off + len(new)])
+                    except OSError:
+                        pass
                 raise
         return True
     except Exception:  # noqa: BLE001 - whatever went wrong, the clip itself is complete
+        return False
+
+
+def last_frame_is_hidden(path: str) -> bool:
+    """The file's edit list already ends just before its last keyframe, the way hide_last_frame does it."""
+    try:
+        with open(path, "rb") as f:
+            return not _plan(_read_moov(f)[1])
+    except Exception:  # noqa: BLE001 - not a file of that kind
         return False
 
 
@@ -132,6 +144,7 @@ def _table(b: bytes, span: tuple[int, int], dtype: list | str, count_at: int = 4
 
 def _per_sample(b: bytes, span: tuple[int, int], value: str, samples: int) -> np.ndarray:
     """A run-length table (stts, ctts) as one value per sample."""
+    _version(b, span)
     t = _table(b, span, [("n", ">u4"), ("v", value)])
     if int(t["n"].astype(np.int64).sum()) != samples:
         raise _Refused("the tables disagree on the number of samples")
@@ -161,7 +174,10 @@ def _plan(moov: bytes) -> list[tuple[int, bytes]]:
         if _get(moov, _find(moov, trak, b"mdia", b"hdlr"), 8, "4s") != b"vide":
             continue
         stbl = _find(moov, trak, b"mdia", b"minf", b"stbl")
-        samples = _get(moov, _find(moov, stbl, b"stsz"), 8, "I")
+        stsz = _find(moov, stbl, b"stsz")
+        samples = _get(moov, stsz, 8, "I")
+        if not _get(moov, stsz, 4, "I"):
+            _table(moov, stsz, ">u4", 8)     # (a size per sample: they must all be there)
         if samples == 1 and _get(moov, _find(moov, stbl, b"stsd"), 12, "4s") in COVER_ART:
             continue
         if video is not None:
@@ -201,7 +217,7 @@ def _plan(moov: bytes) -> list[tuple[int, bytes]]:
     if not scale:
         raise _Refused("no track clock")
     new = (last_time - start) * movie_scale // scale     # rounded down: ends at or before that frame
-    if not 0 < new or not (before - start) * movie_scale < min(new, old) * scale:
+    if not 0 < new or before < start or not (before - start) * movie_scale < min(new, old) * scale:
         raise _Refused("the frame before it would be hidden too")
     if new >= old:
         return []

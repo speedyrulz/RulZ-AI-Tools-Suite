@@ -9,7 +9,7 @@ from fractions import Fraction
 
 from PySide6.QtCore import QObject, QProcess, Signal
 
-from .mp4edit import hide_last_frame
+from .mp4edit import hide_last_frame, last_frame_is_hidden
 from .probe import VideoInfo
 
 NVENC_CODECS = {
@@ -198,7 +198,12 @@ def open_cut(info: VideoInfo, end: float) -> float | None:
 
 
 def has_extra_frame(info: VideoInfo, end: float) -> bool:
-    """A lossless cut ending here holds one frame too many at its end, the Out keyframe."""
+    """A lossless cut ending here holds one frame too many at its end, the Out keyframe.
+
+    A cut to the end of the video is possible before the keyframe scan is done. The source's own
+    edit list then tells whether it ends with a hidden frame, which the copy would show."""
+    if not info.keyframes and ends_with_video(info, end):
+        return can_hide_frame(info.path) and last_frame_is_hidden(info.path)
     return open_cut(info, end) is not None
 
 

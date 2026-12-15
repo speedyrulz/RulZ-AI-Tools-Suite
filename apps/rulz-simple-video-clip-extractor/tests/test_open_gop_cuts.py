@@ -249,6 +249,27 @@ def test_the_scan_does_not_guess_from_missing_times(monkeypatch, packets):
     assert kfs == [0.0, 0.5] and dts.open_cuts == {}
 
 
+def test_a_frame_that_is_hidden_already_needs_no_out_keyframe(monkeypatch):
+    _, dts = _scan(monkeypatch, "0.0,-0.2,K__", "1.0,0.80,K__", "0.96,0.84,_D_", "1.12,0.88,___")
+    assert dts.open_cuts == {}
+    _, dts = _scan(monkeypatch, "0.0,-0.2,K__", "1.0,0.80,K__", "0.92,0.82,___", "0.96,0.84,_D_", "1.12,0.88,___")
+    assert dts.open_cuts == {1.0: pytest.approx(0.85)}
+
+
+def test_copying_an_exported_mp4_before_its_scan_is_done(source, tmp_path):
+    src = source("hevc-many")
+    a, b = src.info.keyframes[1], src.info.keyframes[3]
+    first, again, mkv = (str(tmp_path / n) for n in ("one.mp4", "two.mp4", "two.mkv"))
+    run_cut(src.info, a, b, first)
+    info = probemod.probe_streams(first)                # no keyframes yet
+    job = run_cut(info, info.start_time, info.end_time, again)
+    assert hashes(again) == src.wanted(a, b) and job.warning == ""
+    job = run_cut(info, info.start_time, info.end_time, mkv)
+    assert hashes(mkv)[:len(src.wanted(a, b))] == src.wanted(a, b) and job.warning == export.EXTRA_FRAME
+    plain = probemod.probe_streams(src.path)            # nothing hidden: copied as before
+    assert not export.has_extra_frame(plain, plain.end_time)
+
+
 def test_frames_hidden_at_the_start_stay_as_they_were(source, tmp_path, monkeypatch):
     """An MP4 whose edit list begins mid-GOP starts with hidden packets, its first keyframe among them."""
     out = str(tmp_path / "mid.mp4")
@@ -498,6 +519,17 @@ def _drop(kind):
     return lambda moov: replace(moov, kind, lambda b: (b"free", pack(b) if isinstance(b, list) else b))
 
 
+def _before_last(moov):
+    """When the last frame but one is shown, on the video track's clock."""
+    from simplecut import mp4edit
+    b = pack(next(t for k, t in moov if k == b"trak" and box(t, b"mdia", b"hdlr")[8:12] == b"vide"))
+    stbl = mp4edit._find(b, (0, len(b)), b"mdia", b"minf", b"stbl")
+    n = mp4edit._get(b, mp4edit._find(b, stbl, b"stsz"), 8, "I")
+    steps = mp4edit._per_sample(b, mp4edit._find(b, stbl, b"stts"), ">u4", n)
+    shown = steps.cumsum() - steps + mp4edit._per_sample(b, mp4edit._find(b, stbl, b"ctts"), ">i4", n)
+    return int(sorted(shown)[-2])
+
+
 REFUSED = {
     "no edit list": _drop(b"elst"),
     "no edts": _drop(b"edts"),
@@ -510,6 +542,9 @@ REFUSED = {
     "no ctts": _drop(b"ctts"),
     "no stts": _drop(b"stts"),
     "no stsz": _drop(b"stsz"),
+    "an unknown ctts version": lambda m: replace(m, b"ctts", lambda b: b"\2" + b[1:]),
+    "a short stsz": lambda m: replace(m, b"stsz", lambda b: b[:-4]),
+    "no other frame in the edit": lambda m: replace(m, b"elst", _edit(1, start=_before_last(m) + 1)),
     "a short ctts": lambda m: replace(m, b"ctts", lambda b: b[:-8]),
     "another number of samples": lambda m: replace(m, b"stts", lambda b: b[:8] + struct.pack(">I", 7) + b[12:]),
     "a last frame that is no keyframe": lambda m: replace(m, b"stss", lambda b: b[:4] + struct.pack(">II", 1, 1)),
@@ -585,6 +620,31 @@ def test_a_failed_write_puts_the_old_bytes_back(raw_cut, tmp_path, monkeypatch):
     monkeypatch.setattr(mp4edit, "open", Flaky, raising=False)
     assert mp4edit.hide_last_frame(path) is False and len(writes) == 6
     assert _read(path) == raw_cut[0]
+
+
+def test_putting_the_old_bytes_back_tries_every_field(raw_cut, tmp_path, monkeypatch):
+    from simplecut import mp4edit
+    path, real, writes = str(tmp_path / "w.mov"), open, []
+    _write(path, raw_cut[0])
+
+    def flaky(*a):
+        f = real(*a, buffering=0)
+
+        class File:
+            __enter__, __exit__ = (lambda s: s), (lambda s, *x: f.close())
+            seek, read, flush = staticmethod(f.seek), staticmethod(f.read), staticmethod(f.flush)
+
+            @staticmethod
+            def write(b):
+                writes.append(b)
+                if len(writes) in (3, 4):        # the last change, and the first field put back
+                    raise OSError("gone for a moment")
+                return f.write(b)
+        return File()
+    monkeypatch.setattr(mp4edit, "open", flaky, raising=False)
+    assert mp4edit.hide_last_frame(path) is False and len(writes) == 6
+    (_, _, el0), (_, _, el1) = _durations(raw_cut[0]), _durations(_read(path))
+    assert el1 == el0 and len(hashes(path)) == len(raw_cut[1]) + 1     # the clip still plays in full
 
 
 def test_a_cover_picture_is_no_second_video_track(source, raw_cut, tmp_path):
