@@ -59,6 +59,8 @@ const normalise = (folder: string): string => {
 
 export class PhoneHandlers {
   private readonly map = new Map<string, AnyHandler>()
+  /** The last open or close of each phone connection and project, while it runs. */
+  private readonly opening = new Map<string, Promise<unknown>>()
 
   constructor(private readonly guards: PhoneGuards) {}
 
@@ -82,6 +84,27 @@ export class PhoneHandlers {
   /** Runs a phone's request: the allowlist first, then the phone-only restrictions, then the handler. */
   async invoke(owner: string, channel: string, args: unknown[]): Promise<unknown> {
     if (!PHONE_INVOKE.has(channel)) throw new Error(REFUSED)
+    if ((channel === 'novel:openProject' || channel === 'novel:closeProject') && typeof args[0] === 'string') return this.inOrder(owner, args[0], () => this.run(owner, channel, args))
+    return this.run(owner, channel, args)
+  }
+
+  /**
+   * Runs the opens and closes of one phone connection for one project in the order they came. An open first looks the
+   * projects up; a close sent after it (the owner left the project right away) would overtake it, find nothing to close,
+   * and leave the project open.
+   */
+  private inOrder<T>(owner: string, folder: string, fn: () => Promise<T>): Promise<T> {
+    const key = `${owner}|${normalise(folder)}`
+    const run = (this.opening.get(key) ?? Promise.resolve()).then(fn, fn)
+    this.opening.set(key, run)
+    const done = (): void => {
+      if (this.opening.get(key) === run) this.opening.delete(key)
+    }
+    void run.then(done, done)
+    return run
+  }
+
+  private async run(owner: string, channel: string, args: unknown[]): Promise<unknown> {
     await this.check(owner, channel, args)
     const fn = this.map.get(channel)
     if (!fn) throw new Error('That is not available yet.')

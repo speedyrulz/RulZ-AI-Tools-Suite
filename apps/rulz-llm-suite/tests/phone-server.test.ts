@@ -493,6 +493,31 @@ describe('the phone service (allowlist and restrictions)', () => {
     expect(await b.invoke('novel:readFile', folder, 'style.md')).toMatchObject(refused)
   })
 
+  it('runs the opens and closes of one phone for one project in the order they came', async () => {
+    const t = await service()
+    const folder = await t.folderOf('Book') // open for the window too
+    const owner = 'phone:quick'
+    const ask = (channel: string, f = folder): Promise<unknown> => t.svc.host.invoke(owner, channel, [f])
+    // Left while it was still opening.
+    await Promise.all([ask('novel:openProject'), ask('novel:closeProject')])
+    expect(t.store.ownersOf(folder)).toEqual(['window'])
+    // Opened again right after that.
+    await Promise.all([ask('novel:openProject'), ask('novel:closeProject'), ask('novel:openProject')])
+    expect(t.store.ownersOf(folder)).toEqual(['window', owner])
+    // A refused open does not hold up what follows it, and the folder may be written differently.
+    const other = folder + (process.platform === 'win32' ? '\\' : '/')
+    await Promise.all([ask('novel:closeProject'), ask('novel:openProject', other), ask('novel:closeProject')])
+    expect(t.store.ownersOf(folder)).toEqual(['window'])
+    const refused = ask('novel:openProject', join(folder, 'bible'))
+    const closed = ask('novel:closeProject', join(folder, 'bible'))
+    await expect(refused).rejects.toThrow('projects folder')
+    await closed
+    // Nobody else has it open: it is really let go of.
+    await t.store.closeProject(folder)
+    await Promise.all([ask('novel:openProject'), ask('novel:closeProject')])
+    expect(t.store.hasOpenProject()).toBe(false)
+  })
+
   it('does not keep a project for a phone whose connection ended while its open was still running', async () => {
     const t = await service()
     const folder = await t.folderOf('Book')

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NovelChange, NovelProjectState } from '@shared/novel'
 import { compareStamps, takeSnapshot, thinSnapshots } from '../src/main/novel/history'
+import { sha256 } from '../src/main/novel/files'
 import { NovelStore } from '../src/main/novel/store'
 
 afterEach(() => {
@@ -356,6 +357,71 @@ describe('links inside .rulz', () => {
     expect(r).toMatchObject({ ok: false, reason: 'error' })
     expect(readFileSync(abs(st, rel), 'utf8')).toBe('v1\n')
     expect(readdirSync(outside)).toEqual([])
+  })
+})
+
+describe('the answer to a save says whether the file holds the text', () => {
+  async function scene() {
+    const s = setup()
+    const st = await s.store.createProject('Answers')
+    const rel = sceneRel(st)
+    writeFileSync(abs(st, rel), 'v1\n')
+    const f = await s.store.readFile(st.folder, rel)
+    s.events.splice(0)
+    const save = (text: string) => s.store.saveFile({ folder: st.folder, path: rel, text, baseHash: f.hash })
+    return { ...s, st, rel, f, save, disk: () => readFileSync(abs(st, rel), 'utf8') }
+  }
+  const failing = (): Error => Object.assign(new Error('The network answer was lost.'), { code: 'EIO' })
+
+  it('saved, and announced, when only the unsaved-edits copy could not be cleared', async () => {
+    const s = await scene()
+    const outside = join(s.base, 'outside')
+    mkdirSync(outside)
+    symlinkSync(outside, join(s.st.folder, '.rulz', 'unsaved'), 'junction')
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const r = await s.save('v2\n')
+    expect(s.disk()).toBe('v2\n')
+    expect(r).toEqual({ ok: true, hash: sha256(Buffer.from('v2\n')) })
+    expect(s.events).toContainEqual({ kind: 'text', folder: s.st.folder, path: s.rel, hash: r.ok ? r.hash : '' })
+    // The same for a save that changes nothing.
+    expect(await s.store.saveFile({ folder: s.st.folder, path: s.rel, text: 'v2\n', baseHash: r.ok ? r.hash : '' })).toEqual(r)
+    expect(readdirSync(outside)).toEqual([])
+  })
+
+  for (const code of ['EIO', 'EPERM']) {
+    it(`saved when the disk reports ${code} although it replaced the file`, async () => {
+      const s = await scene()
+      const real = fsp.rename.bind(fsp)
+      let failed = 0
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        await real(from, to)
+        if (at(String(to)).endsWith(s.rel) && !failed++) throw Object.assign(failing(), { code })
+      })
+      const r = await s.save('v2\n')
+      expect(failed).toBe(1)
+      expect(s.disk()).toBe('v2\n')
+      expect(r).toEqual({ ok: true, hash: (await s.store.readFile(s.st.folder, s.rel)).hash })
+      expect(s.events.filter((e) => e.kind === 'text')).toHaveLength(1)
+    })
+  }
+
+  it('an error when the file was not replaced, and a conflict when it holds another text', async () => {
+    const s = await scene()
+    const real = fsp.rename.bind(fsp)
+    let write = (): void => undefined
+    let code = 'EIO'
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (!at(String(to)).endsWith(s.rel)) return real(from, to)
+      write()
+      throw Object.assign(failing(), { code })
+    })
+    expect(await s.save('v2\n')).toMatchObject({ ok: false, reason: 'error' })
+    expect(s.disk()).toBe('v1\n')
+    code = 'EPERM'
+    write = () => writeFileSync(abs(s.st, s.rel), 'from outside\n')
+    expect(await s.save('v2\n')).toMatchObject({ ok: false, reason: 'conflict', diskText: 'from outside\n' })
+    expect(s.disk()).toBe('from outside\n')
+    expect(s.events).toEqual([])
   })
 })
 

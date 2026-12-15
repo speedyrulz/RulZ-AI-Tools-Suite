@@ -45,7 +45,8 @@ Differences from Coding Agent:
    project is dropped only when no owner is left. A phone connection that closes releases all its projects. When a
    phone connects again (same Tailscale address and device name), its earlier connection is dropped at once and
    nothing that still arrives on it is run: a late save could otherwise replace newer text. Its projects are released
-   once the requests that were already running are done.
+   once the requests that were already running are done. Opens and closes of one connection for one project run in the
+   order they came, so a close sent while the open still runs lets go of the project.
 3. **One journal per file belongs to the desktop.** The phone never calls `novel:journal`/`novel:discardJournal`; it
    keeps an unsaved draft on the phone itself (Capacitor Preferences) and offers it back after a restart.
 
