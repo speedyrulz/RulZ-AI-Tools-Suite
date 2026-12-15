@@ -53,6 +53,19 @@ class VideoInfo:
     color_transfer: str = ""
     keyframes: list[float] = field(default_factory=list)  # sorted pts seconds
     keyframe_dts: dict[float, float] = field(default_factory=dict)  # pts -> dts seconds
+    # keyframe pts -> where (dts seconds) a lossless cut that ends there must stop to keep the frames
+    # shown before that keyframe but stored after it; only keyframes with such frames (open GOPs)
+    open_cuts: dict[float, float] = field(default_factory=dict)
+    hidden_end: float | None = None   # pts of the keyframe an MP4's edit list hides at its end
+
+    def set_keyframes(self, kfs: list[float], dts: dict[float, float]):
+        """Take what scan_keyframes() found."""
+        self.keyframes, self.keyframe_dts = kfs, dts
+        self.open_cuts = getattr(dts, "open_cuts", {})
+        self.hidden_end = getattr(dts, "hidden_end", None)
+        if self.hidden_end is not None and self.hidden_end > self.start_time:
+            # (the stream's own duration still counts the hidden frame)
+            self.duration = min(self.duration, self.hidden_end - self.start_time)
 
     @property
     def frame_duration(self) -> float:
@@ -90,7 +103,7 @@ def probe(path: str) -> VideoInfo:
     """Stream info and keyframes. The app calls the two halves separately so the video can be
     shown before the (slower) keyframe scan finishes."""
     info = probe_streams(path)
-    info.keyframes, info.keyframe_dts = scan_keyframes(path)
+    info.set_keyframes(*scan_keyframes(path))
     return info
 
 
@@ -173,12 +186,21 @@ class KeyframeScanCancelled(Exception):
     """scan_keyframes() was stopped by its `cancelled` callback."""
 
 
+class KeyframeTimes(dict):
+    """The pts -> dts map of scan_keyframes(), with what else the same pass found (see VideoInfo)."""
+
+    def __init__(self):
+        super().__init__()
+        self.open_cuts: dict[float, float] = {}
+        self.hidden_end: float | None = None
+
+
 def scan_keyframes(path: str, on_start=None, cancelled=None) -> tuple[list[float], dict[float, float]]:
     """Keyframe timestamps: walk the packets of the first video stream (reads the whole file).
 
-    Returns the sorted keyframe pts and a pts -> dts map. -fflags +genpts fills in pts that the
-    container doesn't store (AVI with B-frames), the same way the decoder labels those frames;
-    files that do store pts give the same list either way.
+    Returns the sorted keyframe pts and a pts -> dts map (a KeyframeTimes). -fflags +genpts fills
+    in pts that the container doesn't store (AVI with B-frames), the same way the decoder labels
+    those frames; files that do store pts give the same list either way.
 
     cancelled() returning True before ffprobe starts raises KeyframeScanCancelled (on_start(proc)
     still lets a caller kill a running ffprobe).
@@ -194,17 +216,51 @@ def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict
         "-show_entries", "packet=pts_time,dts_time,flags",
         "-of", "csv=p=0", path,
     ], on_start)
-    kfs: dict[float, float] = {}
+    kfs = KeyframeTimes()
+    # The keyframe whose leading packets (stored after it, shown before it) are being read, and the
+    # dts of the last one seen. They follow their keyframe directly; the first packet after them
+    # ends the run. A packet without the time needed ends it too, with nothing recorded.
+    lead_key = lead_dts = None
+    # Packets an edit list hides (D flag), as (pts, is a keyframe), until a later packet is shown
+    # after them: what is left at the end of the file lies past the visible end.
+    hidden: list[tuple[float, bool]] = []
+    shown = False
     for line in out.splitlines():
         parts = line.strip().split(",")
         if len(parts) < 3:
             continue
         pts, dts, flags = parts[0], parts[1], parts[2]
-        if "K" not in flags:
+        is_key, is_hidden = "K" in flags, "D" in flags
+        shown = shown or not is_hidden
+        if not (is_key or is_hidden or hidden or lead_key is not None):
             continue
         has_pts, has_dts = pts not in ("", "N/A"), dts not in ("", "N/A")
-        if not (has_pts or has_dts):
+        p = float(pts) if has_pts else None
+        d = float(dts) if has_dts else None
+        if lead_key is not None:
+            if p is not None and p < lead_key and d is not None:
+                lead_dts = lead_dts if is_hidden else d   # (a frame the edit list hides isn't missed)
+            else:
+                if lead_dts is not None and p is not None and p > lead_key and d is not None:
+                    # halfway to this packet, so that rounding can't let it through as well
+                    kfs.open_cuts[lead_key] = (lead_dts + d) / 2
+                lead_key = lead_dts = None
+        if p is not None:
+            if is_hidden:
+                hidden.append((p, is_key))
+            elif hidden:
+                hidden = [h for h in hidden if h[0] > p]
+        if not is_key or (p is None and d is None):
             continue
-        p = float(pts) if has_pts else float(dts)
-        kfs[p] = float(dts) if has_dts else p
-    return sorted(kfs), kfs
+        k = p if p is not None else d
+        kfs[k] = d if d is not None else k
+        if p is not None and d is not None:
+            lead_key = p
+    if lead_dts is not None and lead_dts < lead_key:
+        kfs.open_cuts[lead_key] = lead_key   # nothing follows the leading packets
+    # A keyframe hidden there (the Out keyframe of a lossless cut, see mp4edit.py) is no frame to
+    # go to, so it isn't listed; the maps keep it, for a cut to the end of this video.
+    past_end = {p for p, is_key in hidden if is_key} if shown else set()
+    if len(past_end) == len(hidden) == 1:
+        kfs.hidden_end = hidden[0][0]
+    return sorted(kfs.keys() - past_end), kfs

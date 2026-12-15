@@ -31,7 +31,7 @@ from .timeline import Timeline
 from .cropview import VideoView, even
 from .export import (ExportSettings, ExportJob, NVENC_CODECS, FPS_PRESETS, parse_fps,
                      make_export_job, default_output_path, unique_path, keeps_rotation_flag,
-                     lossless_can_rotate, lossless_end_ok, lossless_start_ok)
+                     lossless_can_rotate, lossless_end_ok, lossless_start_ok, has_extra_frame, can_hide_frame)
 from . import theme
 from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, entry_settings,
                        video_key, DONE, FAILED, PENDING, RUNNING)
@@ -262,6 +262,11 @@ class ExportDialog(QDialog):
             note = QLabel(text)
             note.setObjectName("note")
             lay.addWidget(note)
+        self.extra_note = QLabel("      The clip will end with one extra frame: the frames just before Out can't be\n"
+                                 "      shown without it. Saved as .mp4 or .mov, that frame is hidden.")
+        self.extra_note.setObjectName("note")
+        self.extra_note.setVisible(False)   # (see _update_extra_note)
+        lay.addWidget(self.extra_note)
         lay.addWidget(self.rb_nvenc)
         if repair is not None:
             note = QLabel("      Distortion repair is applied (each frame is corrected, so this export is slower).")
@@ -320,6 +325,7 @@ class ExportDialog(QDialog):
 
         row = QHBoxLayout()
         self.out_path = QLineEdit()
+        self.out_path.textChanged.connect(self._update_extra_note)
         browse = self.browse = QPushButton("Browse…")
         browse.clicked.connect(self._browse)
         row.addWidget(QLabel("Output"))
@@ -356,6 +362,12 @@ class ExportDialog(QDialog):
                                                               output_dir(), cropped=self.crop is not None,
                                                               repaired=self.repair is not None,
                                                               rotation=self.rotation)))
+        self._update_extra_note()
+
+    def _update_extra_note(self):
+        """Whether a lossless cut ends with an extra frame depends on the type of file it is saved as."""
+        self.extra_note.setVisible(self._mode() == "lossless" and has_extra_frame(self.info, self.end)
+                                   and not can_hide_frame(self.out_path.text().strip()))
 
     def _browse(self):
         filt = "MP4 video (*.mp4)" if self._mode() == "nvenc" else "Video (*.*)"
@@ -1381,7 +1393,14 @@ class MainWindow(QMainWindow):
         # (by the video's token, not the newest open's: a file still probing may yet fail)
         if token != self._video_token or not self.info:
             return
-        self.info.keyframes, self.info.keyframe_dts = kfs, dts
+        self.info.set_keyframes(kfs, dts)
+        if self.info.hidden_end is not None:   # (the video ends before that frame: it got shorter)
+            self.timeline.set_range(self.info.start_time, self.info.end_time)
+            if self.mark_out is not None and self._is_last_frame(self.mark_out):
+                self.mark_out = self.info.end_time   # (set while the scan was still running)
+            if self.fixed:
+                self._set_sel_start(self.sel_start, seek=False)
+            self._show_current()
         if self.dec:
             self.dec.keyframes = kfs
         if self.end_dec:
