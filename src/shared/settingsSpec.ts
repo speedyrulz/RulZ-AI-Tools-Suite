@@ -487,8 +487,8 @@ const studioServers: CollectionSpec = {
   fields: [
     auto('url', URL1, 'Address'),
     auto('name', text(80), 'Name'),
-    auto('wslComfyRoot', WSL, 'ComfyUI folder in Linux (WSL)'),
-    auto('wslDistro', text(100), 'Linux (WSL) distribution')
+    ask('wslComfyRoot', WSL, 'ComfyUI folder in Linux (WSL)'),
+    ask('wslDistro', text(100), 'Linux (WSL) distribution')
   ],
   required: [at('url')],
   // Studio connects to every server in the list when it starts, so a new one is a question.
@@ -781,7 +781,7 @@ const codingAgent: AppSpec = {
         auto('commandTimeoutMin', num(1, 120), 'Minutes a command may run'),
         auto('projectsDir', FOLDER, 'Projects folder'),
         ask('serverUrl', URL1, 'Model server address',
-          'Your requests and project text are sent to this address.', { emptyOk: true }),
+          'Your requests, your project text and your access key are sent to this address.', { emptyOk: true }),
         ask('model', text(300), 'Model name', undefined, { emptyOk: true }),
         ask('instructions', lines(4000), 'Standing instructions for the agent',
           'These instructions are given to the agent with every task, so read them first.', { emptyOk: true }),
