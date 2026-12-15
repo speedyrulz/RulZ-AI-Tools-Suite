@@ -138,6 +138,11 @@ export async function readMachines(path: string): Promise<MachineListRead> {
 
 const NOT_LOCKED = 'The vast.ai machine list could not be locked. Nothing was changed.'
 
+/** Windows answers these for a lock that is being deleted at that moment (its name stays until the last handle closes). */
+const PASSING = new Set(['EPERM', 'EACCES', 'EBUSY'])
+/** So often in a row they are waited out; after that the folder really cannot be written. */
+const PASSING_TRIES = 10
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -169,10 +174,12 @@ async function takeLock(lock: string, t: MachineListTimings): Promise<string> {
   }
   const deadline = Date.now() + t.lockWaitMs
   const token = `${process.pid}-${randomBytes(8).toString('hex')}`
+  let refused = 0
   for (let attempt = 1; ; attempt++) {
     if (attempt > 1) {
       // Every retry comes by here, the one after a stale takeover included: it waits, and gives up once the time is over.
       await sleep(t.lockRetryMs)
+      if (Date.now() >= deadline && refused) throw new MachineListError(NOT_LOCKED)
       if (Date.now() >= deadline) throw new MachineListError('The vast.ai machine list is in use by another program. Nothing was changed. Try again in a moment.')
     }
     let created = false
@@ -192,7 +199,10 @@ async function takeLock(lock: string, t: MachineListTimings): Promise<string> {
         await fs.rm(lock, { force: true }).catch(() => undefined)
         throw new MachineListError(NOT_LOCKED)
       }
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new MachineListError(NOT_LOCKED)
+      const code = (e as NodeJS.ErrnoException).code ?? ''
+      if (PASSING.has(code) && ++refused < PASSING_TRIES) continue
+      if (code !== 'EEXIST') throw new MachineListError(NOT_LOCKED)
+      refused = 0
     }
     try {
       const st = await fs.stat(lock)

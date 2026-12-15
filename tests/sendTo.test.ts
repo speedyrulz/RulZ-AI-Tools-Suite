@@ -997,7 +997,8 @@ describe('a quit', () => {
       expect((await inbox('rulz-trainer')).length, `after ${turns} turns`).toBe(started)
       expect(timers).toEqual([])
       expect(problems).toEqual([])
-      for (const n of await waiting()) await rm(join(folder, 'requests', n))
+      // (force: Windows lists a file for a moment after it was deleted)
+      for (const n of await waiting()) await rm(join(folder, 'requests', n), { force: true })
       if (started) return
     }
     throw new Error('no send got to the start')
