@@ -3022,16 +3022,38 @@ def fill_race_select(select, configs, painting: dict) -> None:
             painting["on"] = False
 
 
+RACE_HELD_TITLE = "Held-out subject scores"
+RACE_HELD_HINT = ("How much of the subject's starting error (face, hair and skin together) each configuration has "
+                  "removed on the held-out photos, the ones kept out of training. 0% = as at its first sweep; higher "
+                  "is better. Click a name in the legend to hide or show its line.")
+
+
 def race_sweep_gap_series(configs, job_dir=None, src: dict | None = None, left: dict | None = None):
-    """Compare each racer's subject gap on its own step axis; with src (a status with its clock fields) on its own
-    clock's seconds instead (pick_clock by the configuration's name; one without a usable clock is named in
-    `left`)."""
+    """Compare each racer's subject gap (training minus held-out, in points): _race_sweep_lines."""
+    def gap(row: dict) -> float | None:
+        train, held = (row.get("train") or {}).get("subject"), (row.get("held") or {}).get("subject")
+        return None if train is None or held is None else train - held
+
+    return _race_sweep_lines(configs, gap, job_dir, src, left)
+
+
+def race_sweep_held_series(configs, job_dir=None, src: dict | None = None, left: dict | None = None):
+    """Compare each racer's held-out subject score (the share of its starting error gone on the held-out photos, in
+    percent): _race_sweep_lines. A dropped racer keeps its own colour here, so every racer can be told apart. Empty
+    without held-out photos."""
+    return _race_sweep_lines(configs, lambda row: (row.get("held") or {}).get("subject"), job_dir, src, left,
+                             grey_dropped=False)
+
+
+def _race_sweep_lines(configs, value, job_dir=None, src: dict | None = None, left: dict | None = None,
+                      grey_dropped: bool = True):
+    """(series, legend) with one line per racer: 100 x value(sweep row), a row whose value is None left out, on the
+    racer's own step axis; with src (a status with its clock fields) on its own clock's seconds instead (pick_clock by
+    the configuration's name; one without a usable clock is named in `left`)."""
     series, legend = [], []
     for i, config in enumerate(configs):
         history = sweep_history(config, job_dir)
-        pts = [[int(r["step"]), round(100 * (r["train"]["subject"] - r["held"]["subject"]), 1)]
-               for r in history if (r.get("train") or {}).get("subject") is not None
-               and (r.get("held") or {}).get("subject") is not None]
+        pts = [[int(r["step"]), round(100 * v, 1)] for r in history if (v := value(r)) is not None]
         if pts and src is not None:
             group = str(config.get("config") or "")
             moved = trainclock.remap(pts, pick_clock(src, group))
@@ -3040,7 +3062,8 @@ def race_sweep_gap_series(configs, job_dir=None, src: dict | None = None, left: 
             pts = moved
         if pts:
             name = race_config_label(config)
-            color = "#A1A1AA" if config.get("dropped") else CHART_COLORS[i % len(CHART_COLORS)]
+            grey = grey_dropped and config.get("dropped")
+            color = "#A1A1AA" if grey else CHART_COLORS[i % len(CHART_COLORS)]
             series.append(_line(name, color, data=pts, showSymbol=True, symbolSize=4))
             legend.append(name)
     return series, legend
@@ -19694,6 +19717,16 @@ class RegionBlock:
             self.rs_select = ui.select({}, label="Configuration", on_change=self._pick) \
                 .props("dense outlined").classes("w-64")
             self.ba_label = hint("")
+            with ui.column().classes("w-full gap-1") as self.held_box:
+                ui.label(RACE_HELD_TITLE).classes("text-sm font-medium")
+                hint(RACE_HELD_HINT)
+                self.held_chart = RzChart(chart_options(
+                    _axis("step", min="dataMin"), _axis("held-out subject learned %", scale=True), [], [])) \
+                    .classes("w-full h-72")
+                if self.box:
+                    self.held_chart._rz_box = self.box
+                self.charts.append(self.held_chart)
+                self.own.append(self.held_chart)
             with ui.column().classes("w-full gap-1") as self.rs_box:
                 with ui.column().classes("w-full gap-1") as self.gap_box:
                     hint("Gap between the training pictures and the held-out photos, sweep by sweep: how many "
@@ -19764,6 +19797,12 @@ class RegionBlock:
         if ba:
             self.ba_label.text = f"Block audit at step {ba.get('step')}: {ba.get('line') or ''}"
         self.rs_label.visible = bool(rs)
+        series, legend = race_sweep_held_series(configs, job_dir)
+        self.held_box.visible = bool(series)
+        if series:
+            self.held_chart.options["series"] = series
+            self.held_chart.options["legend"]["data"] = legend
+            self._style(self.held_chart)
         if not rs:
             self.rs_box.visible = False
             return
@@ -25887,6 +25926,14 @@ def build_page(local: bool = True):
                     ], rows=[], row_key="path", pagination=15).props("flat dense").classes("w-full text-xs")
                 lw_exp.visible = False
                 lw_state = {"sig": None}
+                with section(RACE_HELD_TITLE, "The race's configurations compared on the held-out photos only",
+                             "leaderboard") as race_held_exp:
+                    hint(RACE_HELD_HINT)
+                    race_held_chart = RzChart(chart_options(
+                        _axis("step", min="dataMin"), _axis("held-out subject learned %", scale=True), [], [])) \
+                        .classes("w-full h-72")
+                    charts.append(race_held_chart)
+                race_held_exp.visible = False
                 with section("Region watch", "How far each part of the pictures has been learned", "grid_view") as rw_exp:
                     rw_label = hint("")
                     rs_label = hint("").classes("whitespace-pre-line")
@@ -26000,6 +26047,8 @@ def build_page(local: bool = True):
                     configs = sorted((st.get("region_sweep_race") or {}).get("configs") or [],
                                      key=lambda c: c["index"])
                     rs_select.visible = bool(configs)
+                    if not configs:
+                        race_held_exp.visible = False
                     if configs:
                         fill_race_select(rs_select, configs, rs_painting)
                     rs = race_config_pick(configs, rs_select.value) if configs else st.get("region_sweep")
@@ -26056,6 +26105,13 @@ def build_page(local: bool = True):
                     rs_gap_chart.options["legend"]["data"] = legend
                     rs_gap_chart.update()
                     rs_gap_box.visible = any(len(sr["data"]) >= (1 if configs else 2) for sr in series)
+                    if configs:
+                        series, legend = race_sweep_held_series(configs, JOB.job_dir,
+                                                                *((st, left) if mode == "time" else ()))
+                        race_held_chart.options["series"] = series
+                        race_held_chart.options["legend"]["data"] = legend
+                        race_held_chart.update()
+                        race_held_exp.visible = bool(series)
                     drawn = False
                     for region, (cell, chart) in rs_region.items():
                         series, legend = sweep_region_series(history, region, rs.get("best"))
@@ -26087,7 +26143,7 @@ def build_page(local: bool = True):
                 for name, members, empty in (
                         ("overview", (queue_exp, near_dup_label, race_exp, probe_exp, loss_exp), ""),
                         ("images", (probe_img_exp, sample_exp), ""),
-                        ("details", (face_exp, grad_card, lw_exp, rw_exp),
+                        ("details", (race_held_exp, face_exp, grad_card, lw_exp, rw_exp),
                          "Nothing here for this run yet. This view fills in with what the run has switched on: the "
                          "samples' identity similarity, the gradient norm, the per-image loss watch and the region "
                          "watch."),
@@ -26418,7 +26474,7 @@ def build_page(local: bool = True):
                 mode = x_mode.value
                 clk = pick_clock(st) if mode == "time" else None
                 time_left.clear()
-                for chart in (probe_chart, loss_chart, grad_chart, face_chart, rs_gap_chart,
+                for chart in (probe_chart, loss_chart, grad_chart, face_chart, rs_gap_chart, race_held_chart,
                               *(c for _, c in rs_region.values())):
                     apply_x_mode(chart, mode)
 
