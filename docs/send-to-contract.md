@@ -130,6 +130,8 @@ Development, demo and test runs never write into the real `send` folder, so they
    it to `<name>.json.taken`. Create that name exclusively first: on Windows several renames of one file that start
    together can all succeed, and only the caller that created the name may go on. Read it, delete it, and keep it in memory until it can be
    shown. (Taking late would make the launcher open a second window.)
+   Look on a thread of its own, never on the window's thread or an event loop. A look that is stuck on a dead drive must
+   not hold back the next one, and closing the app waits for it about a second at most.
 2. Delete files older than 10 minutes (the launcher deletes what nobody looked at after a day). Check everything again: `version`, `to`, `kind`, the path rule, and that the
    paths exist. The launcher counts a taken file as arrived, so a file that fails the check must show a message.
 3. Show what arrived; never throw away what is open:
