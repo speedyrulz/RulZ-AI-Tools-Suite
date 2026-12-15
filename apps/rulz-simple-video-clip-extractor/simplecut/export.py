@@ -203,7 +203,7 @@ def has_extra_frame(info: VideoInfo, end: float) -> bool:
     A cut to the end of the video is possible before the keyframe scan is done. The source's own
     edit list then tells whether it ends with a hidden frame, which the copy would show."""
     if not info.keyframes and ends_with_video(info, end):
-        return can_hide_frame(info.path) and last_frame_is_hidden(info.path)
+        return "mov" in info.container.split(",") and last_frame_is_hidden(info.path)
     return open_cut(info, end) is not None
 
 

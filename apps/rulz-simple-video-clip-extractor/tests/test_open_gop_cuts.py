@@ -265,7 +265,12 @@ def test_copying_an_exported_mp4_before_its_scan_is_done(source, tmp_path):
     job = run_cut(info, info.start_time, info.end_time, again)
     assert hashes(again) == src.wanted(a, b) and job.warning == ""
     job = run_cut(info, info.start_time, info.end_time, mkv)
-    assert hashes(mkv)[:len(src.wanted(a, b))] == src.wanted(a, b) and job.warning == export.EXTRA_FRAME
+    assert hashes(mkv)[:-1] == src.wanted(a, b) and job.warning == export.EXTRA_FRAME
+    renamed = str(tmp_path / "clip.qt")                 # (known by its contents, not its name)
+    shutil.copy(first, renamed)
+    info = probemod.probe_streams(renamed)
+    run_cut(info, info.start_time, info.end_time, again)
+    assert hashes(again) == src.wanted(a, b)
     plain = probemod.probe_streams(src.path)            # nothing hidden: copied as before
     assert not export.has_extra_frame(plain, plain.end_time)
 
@@ -365,6 +370,11 @@ def test_the_app_opens_an_exported_mp4_at_its_visible_length(source, tmp_path):
         w._keyframes_found(*probemod.scan_keyframes(out), w._video_token)
         assert w.mark_out == w.info.end_time == pytest.approx(visible)
         assert w.sel_end <= visible + 0.5 * w.info.frame_duration
+        w.b_fixed.click()
+        w.info.duration += w.info.frame_duration        # Out set on the last frame shown
+        w.mark_out = visible - w.info.frame_duration
+        w._keyframes_found(*probemod.scan_keyframes(out), w._video_token)
+        assert w.mark_out == w.info.end_time
     finally:
         w.close()
         w.deleteLater()
