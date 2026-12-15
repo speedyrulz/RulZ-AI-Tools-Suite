@@ -5,9 +5,15 @@ import traceback
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .. import clustering, scanner, transfer
+from .. import clustering, export, scanner, transfer, xmp
 from ..db import Database
 from ..faces import FaceEngine
+
+# Jobs that only read the library and the photos and write files elsewhere (or sidecars next to the photos, when the
+# user asks): the user can cancel them, and they report with a title and a summary.
+FILE_JOBS = {"export_training": "Export training set", "export_family": "Export for family tree",
+             "sidecars": "Write XMP sidecars"}
+EXPORT_JOBS = ("export_training", "export_family")
 
 
 class _Thread(QThread):
@@ -16,11 +22,15 @@ class _Thread(QThread):
     rewritten = Signal(list, list)  # photo ids, face ids whose thumbnail / crop file was (re)written
     done = Signal(str)
     transferred = Signal(str, list)  # transfer: summary, [(path, problem)]
+    # an export or sidecar job: title, summary, [(path, problem)], the folder files were saved in ("" if none)
+    reported = Signal(str, str, list, str)
 
     def __init__(self, job: str, arg):
         super().__init__()
         self.job = job
-        self.arg = arg  # regroup: match threshold (or None); remove: folder id; transfer: (ids, dest, keep)
+        # regroup: match threshold (or None); remove: folder id; transfer: (ids, dest, keep, paths);
+        # exports: (person id, dest[, options]); sidecars: None (all), ("photos", ids) or ("person", id)
+        self.arg = arg
         self.stop_requested = False
 
     def run(self):
@@ -62,6 +72,9 @@ class _Thread(QThread):
                 self.done.emit(msg)
                 self.transferred.emit(msg, res.problems)
                 return
+            if self.job in FILE_JOBS:
+                self._run_file_job(db)
+                return
             # A factory: the models only load if old faces still need expressions or poses.
             msg = scanner.full_scan(db, FaceEngine, self.progress.emit, self.changed.emit,
                                     lambda: self.stop_requested, self.rewritten.emit)
@@ -74,11 +87,42 @@ class _Thread(QThread):
             if self.job == "transfer":  # e.g. the library couldn't be opened: nothing was copied or moved
                 self.done.emit(f"Could not copy the photos: {e}")
                 self.transferred.emit(f"Could not copy the photos: {e}", [])
+            elif self.job in FILE_JOBS:
+                self.done.emit(f"Could not finish: {e}")
+                self._report_failure(f"Could not finish: {e}")
             else:
                 self.done.emit(f"Scan failed: {e}")
         finally:
             if db is not None:
                 db.close()
+
+    def _report_failure(self, msg: str) -> None:
+        self.reported.emit(FILE_JOBS[self.job], msg, [], "")
+
+    def _run_file_job(self, db: Database) -> None:
+        """An export or a sidecar job: runs with progress, stops at the next photo when cancelled, and ends with a
+        summary and the list of what was left out."""
+        stop = lambda: self.stop_requested  # noqa: E731
+        try:
+            if self.job == "export_training":
+                person_id, dest, opts = self.arg
+                res = export.export_training_set(db, person_id, dest, opts, self.progress.emit, stop)
+            elif self.job == "export_family":
+                person_id, dest = self.arg
+                res = export.export_family_tree(db, person_id, dest, self.progress.emit, stop)
+            else:
+                res = xmp.write_sidecars(db, self.arg, self.progress.emit, stop)
+        except Exception as e:
+            traceback.print_exc()
+            self.done.emit(f"Could not finish: {e}")
+            self._report_failure(f"Could not finish: {e}")
+            return
+        msg = res.summary()
+        saved = ""
+        if self.job in EXPORT_JOBS and (res.written or res.texts or res.extras):
+            saved = res.dest  # "Saved in" only when something was written there
+        self.done.emit(msg)
+        self.reported.emit(FILE_JOBS[self.job], msg, res.problems, saved)
 
 
 def _clear_undo(db: Database) -> None:
@@ -95,6 +139,8 @@ class ScanController(QObject):
     started = Signal()
     finished = Signal(str)
     transferred = Signal(str, list)  # a copy / move ended: summary, [(path, problem)]
+    # an export or sidecar job ended: title, summary, [(path, problem)], the folder files were saved in ("" if none)
+    reported = Signal(str, str, list, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -152,6 +198,43 @@ class ScanController(QObject):
         if scan_after:
             self._enqueue("scan", None)
 
+    @property
+    def cancelable(self) -> bool:
+        """An export or sidecar job is running: the sidebar's Cancel button stops it."""
+        return self.thread is not None and self.thread.job in FILE_JOBS
+
+    def cancel_job(self):
+        """Stop the running export or sidecar job at its next photo (what is written stays)."""
+        if self.cancelable:
+            self.thread.stop_requested = True
+
+    def export_destinations(self) -> list[str]:
+        """The folders of the exports that are running or waiting: no library folder may be added there."""
+        jobs = list(self.queued) + ([(self.thread.job, self.thread.arg)] if self.thread is not None else [])
+        return [arg[1] for job, arg in jobs if job in EXPORT_JOBS]
+
+    def _file_job(self, job: str, arg):
+        """Queue an export or sidecar job. It takes over from a running scan, which carries on afterwards. An
+        export never lands in a library folder (it is refused), so nothing is scanned because of it."""
+        scan_after = any(q[0] == "scan" for q in self.queued) or (
+            self.thread is not None and self.thread.job == "scan")
+        self.queued = [q for q in self.queued if q[0] != "scan"]
+        if self.thread is not None and self.thread.job == "scan":
+            self.thread.stop_requested = True
+        self._enqueue(job, arg)
+        if scan_after:
+            self._enqueue("scan", None)
+
+    def export_training(self, person_id: int, dest: str, opts: "export.TrainingOptions"):
+        self._file_job("export_training", (person_id, dest, opts))
+
+    def export_family(self, person_id: int, dest: str):
+        self._file_job("export_family", (person_id, dest))
+
+    def write_sidecars(self, scope=None):
+        """Write XMP sidecars: ``scope`` None for the whole library, ("photos", ids) or ("person", person id)."""
+        self._file_job("sidecars", scope)
+
     def stop(self):
         # Pause / close drop queued scans, but a removal or a copy the user confirmed still happens (a running
         # copy finishes its current file and stops there).
@@ -174,6 +257,7 @@ class ScanController(QObject):
         t.changed.connect(self.changed)
         t.rewritten.connect(self.rewritten)
         t.transferred.connect(self.transferred)
+        t.reported.connect(self.reported)
         t.done.connect(self._on_done)
         t.finished.connect(self._on_finished)
         self.thread = t

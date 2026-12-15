@@ -8,7 +8,7 @@ from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QProgressBar,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 
-from .. import config
+from .. import config, transfer
 from . import dialogs, theme
 from .ai_panel import AICard
 from .common import Segmented, button, label, plural
@@ -133,6 +133,21 @@ class LibraryPage(QWidget):
         grp.lay.addLayout(row)
         lay.addWidget(grp)
 
+        # XMP sidecars, written only when asked --------------------------------------
+        xmp_card = Card("Other photo programs",
+                        "Write a small .xmp file next to each photo with the names of the people in it (and 5 stars "
+                        "for favourites), so Lightroom, digiKam and others can read them. Written only when you ask: "
+                        "here for the whole library, or from the selection bar on Photos and a person's page. Your "
+                        "photos are never changed, and RulZ never deletes a sidecar or overwrites one from another "
+                        "program.")
+        row = QHBoxLayout()
+        self.xmp_btn = button("Write XMP sidecars…", "tag")
+        self.xmp_btn.clicked.connect(self._write_sidecars)
+        row.addWidget(self.xmp_btn)
+        row.addStretch(1)
+        xmp_card.lay.addLayout(row)
+        lay.addWidget(xmp_card)
+
         # AI tagging and search ----------------------------------------------------
         self.ai_card = AICard(ctx)
         lay.addWidget(self.ai_card)
@@ -256,6 +271,12 @@ class LibraryPage(QWidget):
         path = QFileDialog.getExistingDirectory(self, "Add a folder with photos", os.path.expanduser("~\\Pictures"))
         if not path:
             return
+        # An export that is running or waiting writes there: the scan would take its files in as new photos.
+        if any(transfer.contains(path, dest) for dest in self.ctx.scanner.export_destinations()):
+            dialogs.info(self, "An export is writing there",
+                         "An export is writing to that folder (or a folder inside it) right now. Add the folder "
+                         "when the export has finished.")
+            return
         err = self.ctx.db.add_folder(path)
         if err:
             dialogs.info(self, "Already added", err)
@@ -303,6 +324,14 @@ class LibraryPage(QWidget):
             self._threshold_dirty = False
             self._save_timer.stop()
             self.ctx.db.set_setting("match_threshold", f"{self.slider.value() / 100:.2f}")
+
+    def _write_sidecars(self):
+        if dialogs.confirm(self, "Write XMP sidecars",
+                           "Write a sidecar for every photo with a named person or a favourite? A sidecar RulZ "
+                           "wrote before is brought up to date; a sidecar from another program, or one another "
+                           "program changed, is left alone. Nothing is deleted.",
+                           ok_text="Write sidecars"):
+            self.ctx.write_sidecars()
 
     def _regroup(self):
         self.flush_settings()

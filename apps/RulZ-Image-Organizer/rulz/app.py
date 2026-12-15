@@ -154,6 +154,24 @@ def _upgrade_library(app) -> str:
     return r
 
 
+def _open_window():
+    """The main window, or None after telling the user that another program keeps the library locked. The first
+    start of a new version adds its tables, so it can't open a library it can't write to."""
+    import sqlite3
+
+    from . import config
+    from .ui.main_window import MainWindow
+
+    try:
+        return MainWindow()
+    except sqlite3.OperationalError as e:
+        if "locked" not in str(e) and "busy" not in str(e):
+            raise
+    _tell(config.APP_NAME, "RulZ couldn't open your library, because another program is using it.\n\nClose other "
+                           "programs that use the library, then start RulZ again.")
+    return None
+
+
 def _tell(title: str, text: str) -> None:
     from PySide6.QtWidgets import QMessageBox
 
@@ -167,7 +185,6 @@ def main() -> int:
 
     from . import config
     from .ui import theme
-    from .ui.main_window import MainWindow
 
     if sys.platform == "win32":
         try:  # own taskbar identity (icon/grouping) instead of python.exe's
@@ -200,9 +217,11 @@ def main() -> int:
         import traceback
 
         traceback.print_exc()
-    win = MainWindow()
-    win.show()
     try:
+        win = _open_window()
+        if win is None:
+            return 1
+        win.show()
         return app.exec()
     finally:
         lock.unlock()

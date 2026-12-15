@@ -440,6 +440,21 @@ def test_an_id_that_names_another_photo_by_now_is_skipped(db, tmp_path):
     assert res.moved == 1 and (out / "x.jpg").exists()
 
 
+def test_a_photo_replaced_since_the_scan_is_not_moved_with_its_old_row(db, tmp_path):
+    src, b, pid, fid, person = _between_two_library_folders(db, tmp_path)
+    before = tuple(db.one("SELECT * FROM photos WHERE id=?", (pid,)))
+    Image.new("RGB", (300, 200), (200, 10, 10)).save(src)  # another picture under the same name
+    data = src.read_bytes()
+    res = _run(db, [pid], b, False)
+    assert (res.moved, res.copied, res.skipped) == (0, 0, 1)
+    assert res.problems == [(str(src), "changed since the last scan; scan first")]
+    assert src.read_bytes() == data and os.listdir(b) == []
+    assert tuple(db.one("SELECT * FROM photos WHERE id=?", (pid,))) == before  # the next scan still sees the change
+    # A copy and a move out of the library keep no row, so an edited photo can still go there.
+    assert _run(db, [pid], b, True).copied == 1 and _run(db, [pid], tmp_path / "out", False).moved == 1
+    assert (tmp_path / "out" / src.name).read_bytes() == data
+
+
 def test_missing_source_and_move_to_the_same_folder_are_skipped_and_reported(db, tmp_path):
     a = tmp_path / "a"
     gone = _photo(a, "gone.jpg", 10)
@@ -492,3 +507,20 @@ def test_a_folder_that_cannot_be_made_skips_everything(db, tmp_path):
     res = _run(db, [_id(db, p)], blocker / "sub", True)
     assert res.skipped == 1 and res.copied == 0 and res.problems
     assert p.exists()
+
+
+def test_a_sidecar_made_while_the_batch_runs_is_noticed(db, tmp_path, monkeypatch):
+    a, out = tmp_path / "a", tmp_path / "out"
+    one, two = _photo(a, "a.jpg", 10), _photo(a, "a.png", 50)
+    db.add_folder(str(a))
+    _sync(db)
+    real = transfer.shutil.copy2
+
+    def copy2(src, dst, *args, **kw):
+        if str(src) == str(two):
+            (out / "a (2).xmp").write_text("theirs")  # another program, after the folder was listed
+        return real(src, dst, *args, **kw)
+
+    monkeypatch.setattr(transfer.shutil, "copy2", copy2)
+    assert _run(db, [_id(db, one), _id(db, two)], out, True).copied == 2
+    assert sorted(os.listdir(out)) == ["a (2).xmp", "a (3).png", "a.jpg"]

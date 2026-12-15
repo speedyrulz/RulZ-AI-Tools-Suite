@@ -9,9 +9,10 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget)
 
+from .. import export, transfer
 from ..db import AlbumNameTaken, Database, Person
 from . import theme
-from .common import button, circle_pixmap, face_image, plural
+from .common import Segmented, button, circle_pixmap, face_image, label, plural
 
 
 class _Base(QDialog):
@@ -161,6 +162,219 @@ class TransferDialog(_Base):
 def ask_transfer(parent, db: Database, count: int) -> tuple[str, bool] | None:
     """Ask where to copy or move ``count`` photos: (folder, keep the originals) or None."""
     dlg = TransferDialog(parent, db, count)
+    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
+
+
+EXPORT_DIR = "export_dir"   # the folder the last export went into (its parent: the next default goes beside it)
+
+
+def _outside_library(db: Database, folder: str) -> bool:
+    try:
+        return not transfer.inside_library(db, folder)
+    except sqlite3.Error:
+        return True
+
+
+def _export_base(db: Database) -> str:
+    """Where a new export folder is made by default: the last one used, else Pictures. Never inside a library
+    folder (the scan would take the exported copies in as new photos): then ``Documents\\RulZ exports``."""
+    last = db.get_setting(EXPORT_DIR, "") or ""
+    if last and os.path.isdir(last) and _outside_library(db, last):
+        return last
+    pics = os.path.expanduser("~\\Pictures")
+    if os.path.isdir(pics) and _outside_library(db, pics):
+        return pics
+    docs = os.path.join(os.path.expanduser("~\\Documents"), "RulZ exports")
+    return docs if _outside_library(db, docs) else ""
+
+
+class _ExportDialog(_Base):
+    """The folder row shared by the two export dialogs; the person's own folder under the last export folder is the
+    default. A folder can be on an unreachable network drive, so it is looked at (is it in the library?) only when
+    the dialog opens (the default, once) and when Export is pressed, never while options change."""
+
+    def __init__(self, parent, db: Database, person: Person, title: str, width: int = 520):
+        super().__init__(parent, title, width)
+        self.db = db
+        self.person = person
+        self.result_value = None
+        self._base = base = _export_base(db)
+        who = export.safe_name(person.name, "Unnamed")
+        self.path = QLineEdit(os.path.normpath(os.path.join(base, who)) if base else "")
+        self.path.setReadOnly(True)
+        self.path.setProperty("plain", True)
+        self.path.setPlaceholderText("Choose a folder…")
+        self.browse_btn = button("Browse…", "open_folder")
+        self.browse_btn.clicked.connect(self._browse)
+        self.path.textChanged.connect(lambda *_: self._path_changed())
+        self.lay.addWidget(label("Save in this folder (made if it isn't there):", "Muted"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.path, 1)
+        row.addWidget(self.browse_btn)
+        self.lay.addLayout(row)
+        self.path_error = label("", "Muted", wrap=True)
+        self.path_error.setStyleSheet(f"color: {theme.C['danger']};")
+        self.path_error.hide()
+        self.lay.addWidget(self.path_error)
+
+    def path_problem(self) -> str:
+        """Why the chosen folder can't be used, or "": exported copies inside a library folder would be scanned in
+        as new photos, so such a folder is refused (checked before anything starts)."""
+        text = self.path.text().strip()
+        if not text:
+            return ""
+        try:
+            inside = transfer.inside_library(self.db, text)
+        except sqlite3.Error:
+            return ""
+        return ("That folder is part of your library: the exported copies would be added to it as new photos. "
+                "Choose a folder outside your library folders.") if inside else ""
+
+    def _has_path(self) -> bool:
+        return bool(self.path.text().strip())
+
+    def _path_changed(self):
+        self.path_error.hide()  # looked at again when Export is pressed
+        self._update()
+
+    def _check_path(self) -> bool:
+        """Export was pressed: the folder must be outside the library. Looked at once, with a wait cursor (a
+        network folder can take a while to answer)."""
+        if not self._has_path():
+            return False
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            problem = self.path_problem()
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.path_error.setText(problem)
+        self.path_error.setVisible(bool(problem))
+        return not problem
+
+    def _browse(self):
+        start = self.path.text().strip() or self._base or os.path.expanduser("~")
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the export", start)
+        if folder:
+            self.path.setText(os.path.normpath(folder))
+            self._update()
+
+    def _update(self):
+        pass
+
+    def _remember(self, dest: str):
+        parent = os.path.dirname(os.path.normpath(dest))
+        try:  # remembered for next time; a busy library only loses the memory
+            if parent:
+                self.db.set_setting(EXPORT_DIR, parent)
+        except sqlite3.OperationalError:
+            pass
+
+
+class TrainingExportDialog(_ExportDialog):
+    """Export training set…: a folder and the options. ``result_value`` is (folder, export.TrainingOptions)."""
+
+    HELP = ("Captioning stays in the Training Captioner: the .txt files only hold the photo's AI tags (from "
+            "Library ▸ AI tagging) and your trigger word.")
+
+    def __init__(self, parent, db: Database, person: Person):
+        super().__init__(parent, db, person, "Export training set")
+        who = person.name or "this person"
+        self.lay.addWidget(label(f"One picture for each face of {who}, saved as JPEG files for LoRA training. "
+                                 "Your photos are never changed.", "Muted", wrap=True))
+        self.lay.addWidget(label("Crop"))
+        self.crop = Segmented(["Face and shoulders", "Whole photo"])
+        self.lay.addWidget(self.crop)
+        self.lay.addWidget(label("Size (longest side, never enlarged)"))
+        self.size = Segmented(["768", "1024", "1536", "Original"])
+        self.size.set_current(1)
+        self.lay.addWidget(self.size)
+        self.only_alone = QCheckBox("Only photos where they are the only person")
+        self.only_confirmed = QCheckBox("Only faces you confirmed or tagged")
+        self.write_txt = QCheckBox("Write a .txt with each image")
+        self.crop.changed.connect(self._update)
+        for box in (self.only_alone, self.only_confirmed, self.write_txt):
+            box.toggled.connect(self._update)
+            self.lay.addWidget(box)
+        self.trigger = QLineEdit()
+        self.trigger.setProperty("plain", True)
+        self.trigger.setPlaceholderText("Trigger word (optional)")
+        self.lay.addWidget(self.trigger)
+        self.help = label(self.HELP, "Muted", wrap=True)
+        self.lay.addWidget(self.help)
+        self.count = label("", "Muted", wrap=True)
+        self.lay.addWidget(self.count)
+        self.ok = self.add_buttons("Export")
+        self.ok.clicked.disconnect()
+        self.ok.clicked.connect(self._accept)
+        self._update()
+
+    def options(self) -> export.TrainingOptions:
+        return export.TrainingOptions(
+            crop="face" if self.crop.current() == 0 else "photo",
+            size=export.SIZES[self.size.current()],
+            only_alone=self.only_alone.isChecked(), only_confirmed=self.only_confirmed.isChecked(),
+            write_txt=self.write_txt.isChecked(), trigger=self.trigger.text().strip())
+
+    def _update(self, *_):
+        self.trigger.setEnabled(self.write_txt.isChecked())
+        try:
+            n = export.count_training_faces(self.db, self.person.id, self.only_alone.isChecked(),
+                                            self.only_confirmed.isChecked(),
+                                            "face" if self.crop.current() == 0 else "photo")
+        except sqlite3.Error:
+            n = 0
+        self.count.setText(f"About {plural(n, 'image')} will be made.")
+        self.ok.setText("Export")
+        self.ok.setEnabled(self._has_path() and n > 0)
+
+    def _accept(self):
+        dest = self.path.text().strip()
+        if not dest or not self._check_path():
+            return
+        self._remember(dest)
+        self.result_value = (dest, self.options())
+        self.accept()
+
+
+def ask_training_export(parent, db: Database, person: Person) -> tuple[str, "export.TrainingOptions"] | None:
+    dlg = TrainingExportDialog(parent, db, person)
+    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
+
+
+class FamilyExportDialog(_ExportDialog):
+    """Export for family tree…: a folder. ``result_value`` is the folder."""
+
+    HELP = ("Copies the person's photos here (the originals stay where they are), with a portrait.jpg and a "
+            "photos.csv. The folder can be added to any family-tree program.")
+
+    def __init__(self, parent, db: Database, person: Person):
+        super().__init__(parent, db, person, "Export for family tree")
+        self.lay.addWidget(label(self.HELP, "Muted", wrap=True))
+        self.count = label("", "Muted")
+        self.lay.addWidget(self.count)
+        self.ok = self.add_buttons("Export")
+        self.ok.clicked.disconnect()
+        self.ok.clicked.connect(self._accept)
+        self._update()
+
+    def _update(self, *_):
+        n = self.person.photo_count
+        self.count.setText(f"{plural(n, 'photo')} will be copied.")
+        self.ok.setText(f"Copy {plural(n, 'photo')}")
+        self.ok.setEnabled(self._has_path() and n > 0)
+
+    def _accept(self):
+        dest = self.path.text().strip()
+        if not dest or not self._check_path():
+            return
+        self._remember(dest)
+        self.result_value = dest
+        self.accept()
+
+
+def ask_family_export(parent, db: Database, person: Person) -> str | None:
+    dlg = FamilyExportDialog(parent, db, person)
     return dlg.result_value if dlg.exec() == QDialog.Accepted else None
 
 

@@ -10,7 +10,7 @@ import pytest
 
 from rulz import config
 from rulz.db import Database
-from old_schemas import ORIGINAL, V1_8_0, V1_9_0
+from old_schemas import ORIGINAL, V1_8_0, V1_9_0, V1_10_0
 
 ID_TABLES = ("photos", "people", "faces", "albums")
 
@@ -577,6 +577,46 @@ def test_a_library_locked_when_it_is_opened_tells_the_user(data_dir, qapp, monke
     monkeypatch.setattr(Database, "__init__", locked)
     assert app_mod._upgrade_library(qapp) == "busy"
     assert told and "another program is using it" in told[0]
+
+
+@pytest.mark.parametrize("extra", ["", "CREATE TABLE xmp_state(photo_id INTEGER PRIMARY KEY, sig TEXT NOT NULL);"],
+                         ids=["1.10", "1.11 test build"])
+def test_the_first_start_on_a_locked_1_10_library_tells_the_user_and_ends(data_dir, qapp, monkeypatch, extra):
+    """1.11.0 adds a table, so the window can't open a 1.10 library while another program is writing to it."""
+    import sys
+
+    from PySide6 import QtWidgets
+
+    from rulz import app as app_mod
+    from rulz.ui import main_window
+
+    class App:  # main() makes the application: the tests already have one
+        setHighDpiScaleFactorRoundingPolicy = staticmethod(lambda policy: None)
+
+        def __new__(cls, argv):
+            return qapp
+
+    make_old_library(V1_10_0, extra)
+    before = full_dump(config.db_path())
+    told = []
+    monkeypatch.setattr(app_mod, "_tell", lambda title, text: told.append(text))
+    monkeypatch.setattr(QtWidgets, "QApplication", App)
+    monkeypatch.setattr(main_window, "UI_DB_TIMEOUT", 0.2)
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)  # main() replaces it: put back after the test
+    monkeypatch.setenv("RULZ_THEME", "dark")
+    holder = sqlite3.connect(str(config.db_path()), isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        assert app_mod.main() == 1
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert len(told) == 1 and "another program is using it" in told[0] and "start RulZ again" in told[0]
+    assert full_dump(config.db_path()) == before
+    db = Database()  # the next start, with the library free
+    assert db.one("SELECT 1 FROM sqlite_master WHERE name='xmp_written'") is not None
+    assert db.one("SELECT 1 FROM sqlite_master WHERE name='xmp_state'") is None
+    db.close()
 
 
 def test_the_undo_button_says_when_undo_isnt_available_for_this_library(data_dir, qapp):
