@@ -1,15 +1,15 @@
-import { MessagesSquare, Plus, Trash2 } from 'lucide-react'
+import { MessagesSquare, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { BibleEntry, BibleKind } from '@shared/novel'
 import { entryPath } from '../lib/outlineOps'
 import { errorMessage } from '../lib/format'
 import { link } from '../lib/remote'
-import { discardDraftFor, useEntry } from '../stores/editor'
+import { discardDraftFor, historyLocked, useEntry } from '../stores/editor'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { BufferTextarea, ConflictSheet, EditorBanners, SaveBadge } from './EditorParts'
-import { Badge, Button, Field, Input, Select, Sheet } from './ui'
+import { Badge, Button, Field, Input, IconButton, Select, Sheet } from './ui'
 
 const KINDS: { value: BibleKind; label: string; plural: string }[] = [
   { value: 'character', label: 'Character', plural: 'Characters' },
@@ -115,6 +115,9 @@ function EntrySheet({ id, onClose }: { id: string | null; onClose: () => void })
   const state = useProject((s) => s.state)
   const entry = state?.bible.find((e) => e.id === id)
   const buffer = useEntry((s) => s.buffer)
+  const canUndo = useEntry((s) => s.canUndo)
+  const canRedo = useEntry((s) => s.canRedo)
+  const historyOff = useEntry(historyLocked)
   const [confirm, setConfirm] = useState(false)
   const setCharacter = useUi((s) => s.setCharacter)
   const setTab = useUi((s) => s.setTab)
@@ -147,6 +150,12 @@ function EntrySheet({ id, onClose }: { id: string | null; onClose: () => void })
           <div className="flex items-center gap-2 px-4 pb-2">
             <SaveBadge store={useEntry} />
             <div className="flex-1" />
+            <IconButton label="Undo" className="size-9" disabled={!canUndo || historyOff} onClick={() => useEntry.getState().undo()}>
+              <Undo2 size={17} />
+            </IconButton>
+            <IconButton label="Redo" className="size-9" disabled={!canRedo || historyOff} onClick={() => useEntry.getState().redo()}>
+              <Redo2 size={17} />
+            </IconButton>
             {entry?.kind === 'character' && (
               <Button
                 size="sm"

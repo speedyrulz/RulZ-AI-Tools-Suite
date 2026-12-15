@@ -1,7 +1,9 @@
 import { CloudOff, FileWarning, History } from 'lucide-react'
 import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { isDirty } from '../lib/autosave'
+import { readingStyle } from '../lib/readingPrefs'
 import { wordDiff } from '../lib/wordDiff'
+import { useApp } from '../stores/app'
 import type { EditorStore } from '../stores/editor'
 import { cn } from '../lib/format'
 import { Badge, Button, Sheet, Spinner, Textarea } from './ui'
@@ -13,7 +15,7 @@ export function SaveBadge({ store }: { store: EditorStore }) {
   if (buffer.readOnly) return <Badge>Read only</Badge>
   if (buffer.conflict) return <Badge tone="danger">Conflict</Badge>
   if (buffer.saving !== null) return <Badge tone="neutral">Saving…</Badge>
-  if (buffer.error) return <Badge tone="warn">Not saved</Badge>
+  if (buffer.error && isDirty(buffer)) return <Badge tone="warn">Not saved</Badge>
   if (isDirty(buffer)) return <Badge tone="neutral">Unsaved</Badge>
   return <Badge tone="ok">Saved</Badge>
 }
@@ -58,7 +60,12 @@ export function EditorBanners({ store }: { store: EditorStore }) {
           </div>
         </Banner>
       )}
-      {buffer.error && !buffer.conflict && (
+      {buffer.error && !buffer.conflict && !isDirty(buffer) && (
+        <Banner icon={<CloudOff size={16} />} tone="warn" title="The last save didn’t go through">
+          <p>{buffer.error} Your text is as it was before, and nothing is waiting to be saved.</p>
+        </Banner>
+      )}
+      {buffer.error && !buffer.conflict && isDirty(buffer) && (
         <Banner icon={<CloudOff size={16} />} tone="warn" title="Your changes aren’t saved yet">
           <p>{buffer.error} They stay here and I try again.</p>
           <div className="mt-2">
@@ -163,9 +170,11 @@ export function BufferTextarea({
   const buffer = store((s) => s.buffer)
   const loading = store((s) => s.loading)
   const pending = store((s) => s.pendingSelection)
-  const locked = store((s) => !!s.offer || s.leaving)
+  const locked = store((s) => !!s.offer || s.leaving || s.applying)
   const own = useRef<HTMLTextAreaElement>(null)
   const ref = taRef ?? own
+  const textSize = useApp((s) => s.textSize)
+  const lineSpacing = useApp((s) => s.lineSpacing)
 
   useEffect(() => {
     const el = ref.current
@@ -182,7 +191,8 @@ export function BufferTextarea({
   return (
     <Textarea
       ref={ref}
-      className={cn('min-h-0 flex-1 resize-none rounded-none border-0 bg-bg px-4 py-3 text-[16px] leading-[1.7] focus:border-0', className)}
+      className={cn('min-h-0 flex-1 resize-none rounded-none border-0 bg-bg px-4 py-3 focus:border-0', className)}
+      style={readingStyle(textSize, lineSpacing)}
       value={buffer.text}
       readOnly={buffer.readOnly || locked}
       placeholder={placeholder}

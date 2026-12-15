@@ -1,15 +1,17 @@
-import { ChevronLeft, ChevronRight, ListTree, Sparkles } from 'lucide-react'
+import { ChevronLeft, ChevronRight, History, ListTree, Redo2, Sparkles, Undo2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { findScene } from '@shared/novelOutline'
 import { wordCount } from '@shared/novelText'
 import { cn, formatNumber } from '../lib/format'
 import { neighbourScene } from '../lib/outlineOps'
 import { actionProblem, findAction, PROSE_ACTIONS, type EditorSnapshot } from '../lib/runs'
 import { startProse } from '../stores/actions'
-import { useScene } from '../stores/editor'
+import { historyLocked, useScene } from '../stores/editor'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { BufferTextarea, EditorBanners } from './EditorParts'
+import { HistorySheet } from './HistorySheet'
 import { JobsPill } from './JobCards'
 import { Button, Field, IconButton, Sheet, Textarea } from './ui'
 
@@ -22,10 +24,14 @@ export function WriteTab() {
   const setScene = useUi((s) => s.setScene)
   const setOutlineOpen = useUi((s) => s.setOutlineOpen)
   const buffer = useScene((s) => s.buffer)
+  const canUndo = useScene((s) => s.canUndo)
+  const canRedo = useScene((s) => s.canRedo)
+  const historyOff = useScene(historyLocked)
   const ta = useRef<HTMLTextAreaElement>(null)
   /** The last selection seen in the text (kept because tapping a button can collapse the live one). */
   const sel = useRef<{ path: string; start: number; end: number } | null>(null)
   const [snap, setSnap] = useState<EditorSnapshot | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
 
   const found = state && sceneId ? findScene(state.outline, sceneId) : null
   if (!state) return null
@@ -69,18 +75,45 @@ export function WriteTab() {
       <EditorBanners store={useScene} />
       <BufferTextarea store={useScene} taRef={ta} onSelection={(start, end) => { const p = useScene.getState().buffer?.path; if (p) sel.current = { path: p, start, end } }} placeholder={scene.beats ? `Beats: ${scene.beats}` : 'Start writing…'} />
       <JobsPill />
-      <div className="flex items-center gap-1 border-t border-border bg-panel px-2 py-2">
-        <IconButton label="Previous scene" disabled={!prev} onClick={() => prev && setScene(prev.id)}>
-          <ChevronLeft size={21} />
+      <div className="flex items-center gap-0.5 border-t border-border bg-panel px-2 py-2">
+        <IconButton className="size-9" label="Previous scene" disabled={!prev} onClick={() => prev && setScene(prev.id)}>
+          <ChevronLeft size={18} />
         </IconButton>
-        <Button variant="primary" className="flex-1" disabled={!buffer || buffer.readOnly} onClick={openActions}>
-          <Sparkles size={17} /> Write with AI
+        <IconButton className="size-9" label="Undo" disabled={!canUndo || historyOff} onClick={() => useScene.getState().undo()}>
+          <Undo2 size={18} />
+        </IconButton>
+        <IconButton className="size-9" label="Redo" disabled={!canRedo || historyOff} onClick={() => useScene.getState().redo()}>
+          <Redo2 size={18} />
+        </IconButton>
+        <IconButton className="size-9" label="Earlier versions" disabled={!buffer} onClick={() => setHistoryOpen(true)}>
+          <History size={18} />
+        </IconButton>
+        <Button variant="primary" className="flex-1" aria-label="Write with AI" disabled={!buffer || buffer.readOnly} onClick={openActions}>
+          <Sparkles size={17} /> <span className="max-[380px]:hidden">Write with AI</span>
         </Button>
-        <IconButton label="Next scene" disabled={!next} onClick={() => next && setScene(next.id)}>
-          <ChevronRight size={21} />
+        <IconButton className="size-9" label="Next scene" disabled={!next} onClick={() => next && setScene(next.id)}>
+          <ChevronRight size={18} />
         </IconButton>
       </div>
       <ActionSheet snap={snap} onClose={() => setSnap(null)} />
+      {buffer && (
+        <HistorySheet
+          open={historyOpen}
+          onOpenChange={setHistoryOpen}
+          folder={buffer.folder}
+          path={buffer.path}
+          title={scene.title}
+          currentText={buffer.text}
+          canRestore={!buffer.readOnly && !buffer.conflict}
+          whyNot={buffer.readOnly ? 'This scene is read-only.' : buffer.conflict ? 'Choose which text to keep first.' : undefined}
+          onRestore={async (text) => {
+            const why = await useScene.getState().restoreVersion(buffer.path, text)
+            if (why) toast.error(why)
+            else toast.success('Restored. The text from before is in the history, and Undo brings it back.')
+            return !why
+          }}
+        />
+      )}
     </div>
   )
 }
