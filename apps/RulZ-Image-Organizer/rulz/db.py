@@ -43,7 +43,10 @@ CREATE TABLE IF NOT EXISTS photos(
     taken_at REAL,
     faces_done INTEGER NOT NULL DEFAULT 0,
     error TEXT,
-    favorite INTEGER NOT NULL DEFAULT 0      -- 1: the user marked it as a favourite
+    favorite INTEGER NOT NULL DEFAULT 0,     -- 1: the user marked it as a favourite
+    phash INTEGER, dhash INTEGER,            -- what the picture looks like (imaging.look_hashes); NULL: too plain
+    lat REAL, lon REAL,                      -- where it was taken, from its EXIF
+    meta_done INTEGER NOT NULL DEFAULT 0     -- 0: the four above weren't read from this file yet
 );
 CREATE TABLE IF NOT EXISTS people(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,6 +132,25 @@ CREATE TABLE IF NOT EXISTS xmp_written(
     sha256 TEXT NOT NULL,
     written_at REAL
 );
+-- Photos on their way to the Recycle Bin (see recycle.py): the second name each one has until it is safely there.
+-- No foreign keys: the row must outlive the photo's.
+CREATE TABLE IF NOT EXISTS recycle_guards(
+    id INTEGER PRIMARY KEY,
+    guard_path TEXT NOT NULL,
+    original_path TEXT NOT NULL,
+    photo_id INTEGER,
+    keeper_id INTEGER,
+    state INTEGER NOT NULL DEFAULT 0,        -- 1: in the bin and the library is updated, only the guard is left
+    at REAL
+);
+-- "Not duplicates": pairs of photos (a < b) that are never shown together again (see duplicates.py).
+CREATE TABLE IF NOT EXISTS dup_dismissed(
+    a INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    b INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    PRIMARY KEY(a, b),
+    CHECK(a < b)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_dup_dismissed_b ON dup_dismissed(b);
 -- Undo history (see undo.py): the user's last 50 steps. Values are untyped, so BLOBs and REALs stay exact.
 CREATE TABLE IF NOT EXISTS undo_steps(
     id INTEGER PRIMARY KEY AUTOINCREMENT,    -- never reused: a step's set-aside crop files are named by it
@@ -164,6 +186,9 @@ COLUMN_MIGRATIONS = [
     ("faces", "pose", "TEXT"), ("faces", "arms_up", "INTEGER"),
     ("faces", "body_done", "INTEGER NOT NULL DEFAULT 0"),
     ("photos", "favorite", "INTEGER NOT NULL DEFAULT 0"),
+    ("photos", "phash", "INTEGER"), ("photos", "dhash", "INTEGER"), ("photos", "lat", "REAL"),
+    ("photos", "lon", "REAL"),
+    ("photos", "meta_done", "INTEGER NOT NULL DEFAULT 0"),  # 0 for existing photos: read once by backfill_meta
     ("undo_changes", "fp", ""),  # 1.10.0 test builds made the undo log without these
     ("undo_changes", "pdone", ""),
 ]
@@ -532,7 +557,9 @@ class Database(UndoMixin):
 
     # ---- photos --------------------------------------------------------------
     def delete_photos(self, photo_ids: list[int]) -> tuple[list[int], list[int]]:
-        """Delete photos with their faces, thumbnails and crops; returns the deleted (photo ids, face ids)."""
+        """Delete photos with their faces, thumbnails and crops; returns the deleted (photo ids, face ids). The files
+        go once the delete is saved: inside a caller's transaction, after that one's commit (a rollback leaves every
+        photo with its files)."""
         if not photo_ids:
             return [], []
         face_ids: list[int] = []
@@ -545,13 +572,17 @@ class Database(UndoMixin):
         # lock for long. SQLite hands the highest deleted ids to the next new rows: a chunk skips ids the other
         # connection has reused (a face tagged in the viewer keeps its new crop), and the lock keeps a new row
         # from taking one between that check and the delete.
-        for table, ids, path_of in (("photos", photo_ids, config.thumb_path), ("faces", face_ids, config.face_crop_path)):
-            for chunk in _chunks(ids, 200):
-                with self.transaction():
-                    reused = self._existing(table, chunk)
-                    for i in chunk:
-                        if i not in reused:
-                            _unlink(path_of(i))
+        def remove_files():
+            for table, ids, path_of in (("photos", photo_ids, config.thumb_path),
+                                        ("faces", face_ids, config.face_crop_path)):
+                for chunk in _chunks(ids, 200):
+                    with self.transaction():
+                        reused = self._existing(table, chunk)
+                        for i in chunk:
+                            if i not in reused:
+                                _unlink(path_of(i))
+
+        self.after_commit(remove_files)  # outside a transaction: now
         return photo_ids, face_ids
 
     def _existing(self, table: str, ids: list[int]) -> set[int]:
@@ -1201,7 +1232,8 @@ def _chunks(seq, n):
 # What refers to the rows of each id table (upgrade_ids seeds the next id above all of them).
 _ID_REFERENCES = {
     "photos": (("faces", "photo_id"), ("album_photos", "photo_id"), ("albums", "cover_photo_id"),
-               ("ai_tags", "photo_id"), ("ai_answers", "photo_id")),
+               ("ai_tags", "photo_id"), ("ai_answers", "photo_id"), ("dup_dismissed", "a"), ("dup_dismissed", "b"),
+               ("recycle_guards", "photo_id"), ("recycle_guards", "keeper_id")),
     "people": (("faces", "person_id"), ("rejections", "person_id")),
     "faces": (("rejections", "face_id"), ("people", "cover_face_id")),
     "albums": (("album_photos", "album_id"),),

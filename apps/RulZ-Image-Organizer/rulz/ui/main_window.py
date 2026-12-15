@@ -20,6 +20,7 @@ from . import dialogs, theme
 from .ai_panel import AIJobDialog
 from .albums_page import AlbumsPage
 from .common import plural
+from .duplicates_page import DuplicatesPage
 from .library_page import LibraryPage
 from .people_page import PeoplePage
 from .photos_page import PhotosPage
@@ -35,7 +36,7 @@ AI_REFRESH_MS = 3_000      # at most this often while AI results come in
 
 
 class MainWindow(QMainWindow):
-    PHOTOS, PEOPLE, ALBUMS, LIBRARY = range(4)
+    PHOTOS, PEOPLE, ALBUMS, LIBRARY, DUPLICATES = range(5)
 
     def __init__(self):
         super().__init__()
@@ -72,7 +73,10 @@ class MainWindow(QMainWindow):
         self.people = PeoplePage(self)
         self.albums = AlbumsPage(self)
         self.library = LibraryPage(self)
-        for p in (self.photos, self.people, self.albums, self.library):  # in the order of the sidebar buttons
+        self.duplicates = DuplicatesPage(self)
+        # In the order of the sidebar buttons; Duplicates has none: it opens from Library.
+        self.all_pages = (self.photos, self.people, self.albums, self.library, self.duplicates)
+        for p in self.all_pages:
             self.pages.addWidget(p)
         shell_lay.addWidget(self.pages, 1)
         self.root.addWidget(shell)
@@ -200,7 +204,7 @@ class MainWindow(QMainWindow):
         crow = QHBoxLayout()
         crow.setContentsMargins(0, 0, 0, 0)
         self.job_cancel_btn = self._side_button("Cancel", self._cancel_job)
-        self.job_cancel_btn.setToolTip("Stop after the photo being worked on; what is written stays")
+        self.job_cancel_btn.setToolTip("Stop after the photo being worked on; what is done stays")
         self.job_cancel_btn.hide()
         crow.addWidget(self.job_cancel_btn)
         crow.addStretch(1)
@@ -255,6 +259,8 @@ class MainWindow(QMainWindow):
             return "Undo is paused while faces are regrouped."
         if t is not None and t.job == "remove":
             return "Undo is paused while a folder is removed."
+        if t is not None and t.job == "duplicates":
+            return "Undo is paused while duplicates are removed."
         return None
 
     def _update_undo_button(self):
@@ -413,7 +419,7 @@ class MainWindow(QMainWindow):
         self.library.update_theme()
         # The timeline's grid paints from the palette, so retheme_widgets() above already repainted it: no
         # rebuild (50,000 photos took about a second). The other pages build colored icons and pictures.
-        for p in (self.people, self.albums, self.library):
+        for p in self.all_pages[1:]:
             p.dirty = True
         if self.root.currentWidget() is self.viewer:
             self.photos.dirty = True
@@ -431,7 +437,7 @@ class MainWindow(QMainWindow):
         """Show a page. ``refresh=False`` leaves the page as it is: the caller is about to fill it itself."""
         if self.root.currentWidget() is self.viewer:
             self.viewer.close_viewer()
-        self.nav_buttons[index].setChecked(True)
+        self.nav_buttons[self.LIBRARY if index == self.DUPLICATES else index].setChecked(True)
         self._update_nav_icons()
         page = self.pages.widget(index)
         if refresh and index == self.PEOPLE and self.pages.currentWidget() is self.people:
@@ -599,13 +605,13 @@ class MainWindow(QMainWindow):
         self.side_status.setText("Cancelling…")
 
     def _reported(self, title: str, summary: str, problems: list, saved_in: str):
-        """An export or sidecar job ended: keep its message next to the library counts, and say what it did, where
+        """A job of ``FILE_JOBS`` ended: keep its message next to the library counts, and say what it did, where
         (``saved_in``: the job's own folder, "" when nothing was written) and what was left out."""
-        self._note = summary
+        self._note = summary.split("\n")[0]
         self._note_timer.start()
         if self._closing:
             return
-        lines = [f"{os.path.basename(p) or p}: {why}" for p, why in problems[:10]]
+        lines = [f"{os.path.basename(p) or p}: {why}" if p else why for p, why in problems[:10]]
         if len(problems) > len(lines):
             lines.append(f"…and {len(problems) - len(lines):,} more")
         text = summary
@@ -726,7 +732,7 @@ class MainWindow(QMainWindow):
 
     def _ai_saved(self):
         self.data_version += 1
-        for p in (self.photos, self.people, self.albums, self.library):
+        for p in self.all_pages:
             p.dirty = True
         if not self._ai_timer.isActive():
             self._ai_timer.start()
@@ -762,7 +768,7 @@ class MainWindow(QMainWindow):
     def data_changed(self, quiet: bool = False):
         """Called after the user edits something. ``quiet`` defers refresh (e.g. while in the viewer)."""
         self.data_version += 1
-        for p in (self.photos, self.people, self.albums, self.library):
+        for p in self.all_pages:
             p.dirty = True
         if not quiet:
             self._refresh_visible()
@@ -805,7 +811,7 @@ class MainWindow(QMainWindow):
         self._refresh_visible()
 
     def _refresh_visible(self):
-        for p in (self.photos, self.people, self.albums, self.library):
+        for p in self.all_pages:
             p.dirty = True
         if not self.scanner.running:
             self._refresh_status()
@@ -854,6 +860,7 @@ class MainWindow(QMainWindow):
         self.library.flush_settings()
         # Stop AI work and the llama-server RulZ started (its threads end with the app; nothing to wait for).
         self.ai.shutdown()
+        self.duplicates.stop_finding()  # the app waits for its pool threads when it ends
         if self.scanner.running:
             # Destroying a running QThread crashes, and cutting a scan off mid-write helps no one: ask it to
             # stop and close once it has (usually within a second or two).

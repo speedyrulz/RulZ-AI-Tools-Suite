@@ -12,6 +12,85 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["RULZ_DATA_DIR"] = tempfile.mkdtemp(prefix="rulz-tests-")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from rulz import recycle  # noqa: E402 - needs the two lines above
+
+# No test reaches the real Recycle Bin by accident, not even from a thread that outlives its test: the function that
+# asks Windows is replaced for the whole run. The one test that wants it takes it from REAL_RECYCLE (marker real_bin).
+REAL_RECYCLE = {name: getattr(recycle, name)
+                for name in ("_shell_recycle", "_load_com", "_volume_root", "_read_volume")}
+
+
+def _no_recycling(path):
+    raise AssertionError(f"a test tried to send {path} to the Recycle Bin")
+
+
+recycle._shell_recycle = _no_recycling
+recycle._load_com = lambda: True
+recycle._volume_root = lambda real: "T:\\"
+recycle._read_volume = lambda root: recycle._Volume(None, 1 << 40, 0)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_bin: sends one test file to the real Recycle Bin of this PC")
+
+
+class FakeBin:
+    """Stands in for Windows: moves the file to a folder on the same drive, as the real bin does. ``mode`` is what
+    Windows does with the next files; ``before``/``after`` are called around it (to stop the test right there)."""
+
+    def __init__(self, make_folder):
+        self._make_folder, self._folder = make_folder, None
+        self.mode = "ok"
+        self.asked: list[str] = []
+        self.before = self.after = None
+
+    @property
+    def folder(self):
+        if self._folder is None:
+            self._folder = self._make_folder("bin")
+        return self._folder
+
+    def files(self) -> list[str]:
+        return sorted(p.name for p in self.folder.iterdir())
+
+    def __call__(self, path):
+        assert os.path.isabs(path)
+        self.asked.append(path)
+        if self.before:
+            self.before(path)
+        mode = self.mode(path) if callable(self.mode) else self.mode
+        item, why = str(self.folder / f"$R{len(self.asked):04d}{os.path.splitext(path)[1]}"), ""
+        if mode == "locked":                     # Windows couldn't: the file stays
+            item, why = None, "The file is in use"
+        elif mode == "permanent":                # deleted for good, and reported as fine
+            os.unlink(path)
+            item = None
+        elif mode == "silent":                   # recycled, but Windows doesn't say where
+            os.rename(path, item)
+            item = None
+        elif mode == "wrong item":               # something else is at the place it names
+            os.unlink(path)
+            Path(item).write_bytes(b"another file")
+        elif mode == "replaced":                 # deleted, and another program took the name at once
+            os.unlink(path)
+            Path(path).write_bytes(b"a new file of another program")
+            item = None
+        else:
+            assert mode == "ok", mode
+            os.rename(path, item)
+        if self.after:
+            self.after(path)
+        return item, why
+
+
+@pytest.fixture(autouse=True)
+def fake_bin(tmp_path_factory):
+    """The Recycle Bin of this test (see FakeBin)."""
+    fake = FakeBin(tmp_path_factory.mktemp)
+    recycle._shell_recycle = fake
+    yield fake
+    recycle._shell_recycle = _no_recycling
+
 
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):

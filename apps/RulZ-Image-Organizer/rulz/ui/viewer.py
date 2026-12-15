@@ -17,17 +17,10 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, 
 from .. import config, imaging, search
 from ..ai import settings as ai_settings
 from ..db import Face
+from ..duplicates import size_text
 from . import dialogs, theme
 from .common import button, circle_pixmap, face_image, show_in_explorer, open_default
 from .thumbs import ThumbLoader
-
-
-def _fmt_size(n: int) -> str:
-    for unit in ("bytes", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
-            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
-        n /= 1024
-    return ""
 
 
 class _LoadSignals(QObject):
@@ -571,7 +564,7 @@ class ViewerPage(QWidget):
         mp = f" · {ph.width * ph.height / 1e6:.1f} MP" if ph.width else ""
         self.details.setText(
             f"<b>{taken}</b><br>"
-            f"<span style='color:{theme.C['muted']}'>{dims}{mp} · {_fmt_size(ph.size)}</span><br><br>"
+            f"<span style='color:{theme.C['muted']}'>{dims}{mp} · {size_text(ph.size)}</span><br><br>"
             f"{os.path.basename(ph.path)}<br>"
             f"<span style='color:{theme.C['muted']}'>{os.path.dirname(ph.path)}</span>")
 

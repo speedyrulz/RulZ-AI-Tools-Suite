@@ -178,7 +178,16 @@ def _tell(title: str, text: str) -> None:
     QMessageBox.information(None, title, text)
 
 
+SELF_TEST = "--self-test-recycle"  # a check of the built app, see recycle.self_test
+
+
 def main() -> int:
+    if SELF_TEST in sys.argv[1:]:  # before any window or library opens
+        from . import recycle
+
+        after = sys.argv[sys.argv.index(SELF_TEST) + 1:]
+        return recycle.self_test(after[0]) if len(after) == 1 else 2
+
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication

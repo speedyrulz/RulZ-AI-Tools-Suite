@@ -54,7 +54,8 @@ class LibraryPage(QWidget):
         lay.setSpacing(16)
         lay.addWidget(label("Library", "PageTitle"))
         lay.addWidget(label("RulZ watches these folders (and everything inside them) for photos. Your files are "
-                            "never moved, renamed or changed.", "Muted", wrap=True))
+                            "never changed, and they only move when you ask: Copy to folder can move photos, and "
+                            "Duplicates sends the ones you tick to the Recycle Bin.", "Muted", wrap=True))
 
         # folders ------------------------------------------------------------
         folders = Card("Folders")
@@ -99,6 +100,17 @@ class LibraryPage(QWidget):
         self.stats = label("", "Muted")
         scan.lay.addWidget(self.stats)
         lay.addWidget(scan)
+
+        # duplicates -----------------------------------------------------------
+        dup = Card("Duplicates", "Find photos you have more than once: identical files, and photos that look alike "
+                                 "(a smaller or edited copy). You choose which ones go to the Recycle Bin.")
+        row = QHBoxLayout()
+        self.dup_btn = button("Find duplicates…", "search")
+        self.dup_btn.clicked.connect(lambda: ctx.navigate(ctx.DUPLICATES))
+        row.addWidget(self.dup_btn)
+        row.addStretch(1)
+        dup.lay.addLayout(row)
+        lay.addWidget(dup)
 
         # grouping -------------------------------------------------------------
         grp = Card("Face grouping",

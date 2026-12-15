@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -25,15 +26,18 @@ _DATETIME_ORIGINAL = 36867
 _DATETIME_DIGITIZED = 36868
 _DATETIME = 306
 _ORIENTATION = 274
+_GPS_IFD = 0x8825
 
 
 class LoadedImage:
     """An image decoded (and EXIF-rotated) at reduced size."""
 
-    def __init__(self, image: Image.Image, full_size: tuple[int, int], taken_at: float | None):
+    def __init__(self, image: Image.Image, full_size: tuple[int, int], taken_at: float | None,
+                 position: tuple[float, float] | None = None):
         self.image = image
         self.full_size = full_size  # oriented size of the original file
         self.taken_at = taken_at
+        self.position = position    # (latitude, longitude) from its EXIF
 
     def bgr(self) -> np.ndarray:
         return np.ascontiguousarray(np.asarray(self.image)[:, :, ::-1])
@@ -80,6 +84,7 @@ def load(path: str, max_side: int, srgb: bool = False) -> LoadedImage:
         if orientation in (5, 6, 7, 8):
             w, h = h, w
         taken = _exif_date(exif)
+        position = _exif_position(exif)
         if getattr(im, "n_frames", 1) > 1:
             im.seek(0)
         if im.format in ("JPEG", "MPO"):  # MPO: JPEG with a second (3D / depth) frame, common from phones
@@ -102,7 +107,7 @@ def load(path: str, max_side: int, srgb: bool = False) -> LoadedImage:
                 im = im.convert("RGB")
         if max(im.size) > max_side:
             im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-        return LoadedImage(im, (w, h), taken)
+        return LoadedImage(im, (w, h), taken, position)
 
 
 _HIGH_DEPTH = ("I;16", "I;16L", "I;16B", "I;16N", "I", "F")
@@ -178,11 +183,82 @@ def _exif_date(exif) -> float | None:
         try:
             s = str(v).strip().replace("\x00", "")[:19]
             dt = datetime.strptime(s, "%Y:%m:%d %H:%M:%S")
-            if dt.year > 1900:
+            if dt.year >= 1800 and not _placeholder(dt):
                 return local_timestamp(dt)
         except (ValueError, OverflowError, OSError):
             continue
     return None
+
+
+def _placeholder(dt: datetime) -> bool:
+    """The "no date" of some programs (day zero of their calendars), which nobody took a photo on."""
+    return (dt.year, dt.month, dt.day) == (1899, 12, 30) or dt == datetime(1900, 1, 1)
+
+
+def _exif_position(exif) -> tuple[float, float] | None:
+    """(latitude, longitude) in degrees from the photo's GPS data; None when there is none or it makes no sense.
+    0, 0 is what cameras write without a fix, not a place."""
+    try:
+        gps = exif.get_ifd(_GPS_IFD)
+        lat = _degrees(gps.get(2), gps.get(1), "S", 90)
+        lon = _degrees(gps.get(4), gps.get(3), "W", 180)
+    except Exception:  # noqa: BLE001 - damaged GPS data: no position
+        return None
+    if lat is None or lon is None or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+        return None
+    return lat, lon
+
+
+def _degrees(value, ref, negative: str, limit: int) -> float | None:
+    if value is None:
+        return None
+    parts = [float(v) for v in value]
+    if not 1 <= len(parts) <= 3 or any(not math.isfinite(p) or p < 0 for p in parts):
+        return None
+    deg = sum(p / 60 ** n for n, p in enumerate(parts))
+    if deg > limit:
+        return None
+    if isinstance(ref, bytes):
+        ref = ref.decode("ascii", "ignore")
+    return -deg if str(ref or "").strip("\x00 ").upper().startswith(negative) else deg
+
+
+# ---- what a picture looks like (for look-alike photos, see duplicates.py) --------------------------------------------
+_HASH_SIDE = 32
+_PLAIN = 8.0  # grey levels left once a smooth gradient is taken away: a clear sky has 0 to 7, photos 11 and up
+
+
+def _hash_tables():
+    n = _HASH_SIDE
+    k = np.arange(n)
+    dct = np.cos(np.pi * (2 * k[None, :] + 1) * k[:, None] / (2 * n))
+    # the 64 slowest waves across the picture, without the flat one (its brightness)
+    waves = sorted(((u, v) for u in range(n) for v in range(n) if u or v),
+                   key=lambda t: (t[0] ** 2 + t[1] ** 2, t))[:64]
+    y, x = np.mgrid[0:n, 0:n]
+    plane, _ = np.linalg.qr(np.stack([np.ones(n * n), x.ravel(), y.ravel()], 1).astype(np.float64))
+    return dct, np.array([w[0] for w in waves]), np.array([w[1] for w in waves]), plane
+
+
+_DCT, _WAVE_U, _WAVE_V, _PLANE = _hash_tables()
+
+
+def look_hashes(img: Image.Image) -> tuple[int | None, int | None]:
+    """Two 64-bit hashes of what the picture looks like, as signed integers (SQLite's): which of its 64 slowest waves
+    are strong (pHash), and where it gets brighter from left to right (dHash). A resized, recompressed or slightly
+    brighter copy differs in a few bits. (None, None) for a picture too plain to compare: a wall, a clear sky."""
+    gray = img.convert("L")
+    small = np.asarray(gray.resize((_HASH_SIDE, _HASH_SIDE), Image.Resampling.BOX), dtype=np.float64)
+    flat = small.ravel()
+    if float((flat - _PLANE @ (_PLANE.T @ flat)).std()) < _PLAIN:
+        return None, None
+    waves = (_DCT @ small @ _DCT.T)[_WAVE_U, _WAVE_V]
+    steps = np.asarray(gray.resize((9, 8), Image.Resampling.BOX), dtype=np.int16)
+    return _signed64(waves > np.median(waves)), _signed64((steps[:, 1:] > steps[:, :-1]).ravel())
+
+
+def _signed64(bits: np.ndarray) -> int:
+    return int.from_bytes(np.packbits(bits).tobytes(), "big", signed=True)
 
 
 def save_thumbnail(img: Image.Image, dest: Path) -> None:
