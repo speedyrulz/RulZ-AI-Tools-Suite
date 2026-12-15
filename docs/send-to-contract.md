@@ -127,7 +127,8 @@ Development, demo and test runs never write into the real `send` folder, so they
 ## Receiving
 
 1. Look in `<send>\inbox\<own id>` after start and every 2 seconds. Take a file **at once**, also while busy, by renaming
-   it to `<name>.json.taken`: only one process can succeed. Read it, delete it, and keep it in memory until it can be
+   it to `<name>.json.taken`. Create that name exclusively first: on Windows several renames of one file that start
+   together can all succeed, and only the caller that created the name may go on. Read it, delete it, and keep it in memory until it can be
    shown. (Taking late would make the launcher open a second window.)
 2. Delete files older than 10 minutes (the launcher deletes what nobody looked at after a day). Check everything again: `version`, `to`, `kind`, the path rule, and that the
    paths exist. The launcher counts a taken file as arrived, so a file that fails the check must show a message.

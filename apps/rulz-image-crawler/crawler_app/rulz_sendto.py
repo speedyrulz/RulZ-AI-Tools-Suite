@@ -327,10 +327,17 @@ def _unlink(path: str) -> None:
 def _take(inbox: Path, name: str, app_id: str, sender: str) -> Arrival:
     path = os.path.join(inbox, name)
     taken = path + ".taken"
+    # The new name is claimed first, by creating it: only one caller can. A rename alone is not enough, because on Windows
+    # several renames of one file that start together can all succeed.
     try:
-        os.rename(path, taken)  # only one process can do this: the others get an error and leave it
+        os.close(os.open(taken, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except OSError:
-        return Arrival(sender)  # not ours: taken by another copy, or gone (an Arrival with nothing in it is dropped)
+        return Arrival(sender)  # not ours: another copy is taking it (an Arrival with nothing in it is dropped)
+    try:
+        os.replace(path, taken)
+    except OSError:
+        _unlink(taken)
+        return Arrival(sender)  # gone: taken already, or withdrawn by the launcher
     who = display_name(sender)
     try:
         with open(taken, "rb") as f:
@@ -364,7 +371,7 @@ def _take(inbox: Path, name: str, app_id: str, sender: str) -> Arrival:
 
 def poll(app_id: str, now_ms: int | None = None) -> list[Arrival]:
     """Take everything waiting for `app_id` at once, even when the app is busy: each file is renamed to <name>.json.taken
-    (one process wins), read and deleted, then checked again (version, receiver, kind, path rule, paths still there).
+    (one caller wins), read and deleted, then checked again (version, receiver, kind, path rule, paths still there).
     Files older than 10 minutes are deleted unread. Returns what arrived, oldest first. Never raises, and does disk
     work: call it off the GUI thread."""
     out: list[Arrival] = []
