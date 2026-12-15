@@ -205,6 +205,16 @@ describe('11. final round: unknown outcomes on screen, Back with more shares wai
     expect(captureBack({ asking: true, phase: 'idle', text: 'Draft', submitted: '', waiting: 1 })).toBe('keep-writing')
   })
 
+  it('3 (review): a shared text identical to the note being added is not cleared, nor dropped by Back, when it came into the box since', async () => {
+    const { draftAfterAdd, captureBack } = await import('../src/lib/capture')
+    // The box holds another draft (the second share) with the same text as the note that was added.
+    expect(draftAfterAdd('Share', 'Share', false)).toBe('Share')
+    expect(draftAfterAdd('Share', 'Share', true)).toBe('')
+    expect(draftAfterAdd('Share', 'Share')).toBe('')
+    expect(captureBack({ asking: false, phase: 'kept', text: 'Share', submitted: 'Share', sameDraft: false, waiting: 0 })).toBe('ask')
+    expect(captureBack({ asking: false, phase: 'kept', text: 'Share', submitted: 'Share', sameDraft: true, waiting: 0 })).toBe('close')
+  })
+
   it('4: the emptied box takes the next shared text once the note being added is kept, without waiting for its delivery', async () => {
     const { takesNextShare } = await import('../src/lib/capture')
     expect(takesNextShare({ phase: 'kept', asking: false, text: '', waiting: 1 })).toBe(true)

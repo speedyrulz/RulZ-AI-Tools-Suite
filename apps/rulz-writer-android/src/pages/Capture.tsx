@@ -101,6 +101,12 @@ export function CaptureBody() {
   const submitting = useRef(false)
   /** The text of the note being added (the box stays editable meanwhile). */
   const submitted = useRef('')
+  /**
+   * Which draft is in the box: a new number each time a shared text comes in, or the box is emptied for the next one or
+   * discarded. An add clears the box only while it still holds its own draft (two shares can have the same text).
+   */
+  const draftGen = useRef(0)
+  const submittedGen = useRef(-1)
   /** The text in the box now, for an add that finishes after more typing. */
   const textRef = useRef(text)
   textRef.current = text
@@ -127,6 +133,7 @@ export function CaptureBody() {
     }
     if (!takesNextShare({ phase, asking, text, waiting: incoming.length })) return
     const next = incoming[0]
+    draftGen.current++
     setText(next.text)
     setError('')
     useCapture.getState().dropIncoming(next.id)
@@ -136,12 +143,20 @@ export function CaptureBody() {
   // when it is showing, and waits only while a note being added is not yet kept on the phone. With another shared text
   // waiting, it comes next instead of the layer closing (as after an add or a discard).
   const requestClose = (): void => {
-    const step = captureBack({ asking, phase, text, submitted: submitted.current, waiting: useCapture.getState().incoming.length })
+    const step = captureBack({
+      asking,
+      phase,
+      text,
+      submitted: submitted.current,
+      waiting: useCapture.getState().incoming.length,
+      sameDraft: draftGen.current === submittedGen.current
+    })
     if (step === 'wait') return
     if (step === 'keep-writing') setAsking(false)
     else if (step === 'ask') setAsking(true)
     else if (step === 'next') {
       // The box empties (the note in it is kept); the next shared text goes in once nothing is being added.
+      draftGen.current++
       setText('')
       setError('')
     } else close()
@@ -230,6 +245,7 @@ export function CaptureBody() {
     submitting.current = true
     const sent = text
     submitted.current = sent
+    submittedGen.current = draftGen.current
     setPhase('saving')
     setError('')
     setOutcome(null)
@@ -261,8 +277,9 @@ export function CaptureBody() {
         setError(result.error)
         return
       }
-      // Text typed while the note was being added stays in the box, as the next note.
-      const left = draftAfterAdd(sent, textRef.current)
+      // Text typed while the note was being added stays in the box, as the next note, and so does a shared text that
+      // came in meanwhile (even with the same text).
+      const left = draftAfterAdd(sent, textRef.current, draftGen.current === submittedGen.current)
       setText(left)
       if (result.status === 'added') {
         toast.success(`Added to ${target}.`)
@@ -304,6 +321,7 @@ export function CaptureBody() {
           className="w-full"
           onClick={() => {
             setAsking(false)
+            draftGen.current++
             setText('')
             setError('')
             // Another shared text waiting comes next; otherwise the layer closes.

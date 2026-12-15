@@ -320,13 +320,21 @@ export const useCapture = create<CaptureStore>((set, get) => {
     // (an Inbox note may find another entry named Inbox by now). More copies there than before: it was written.
     const sentTo = first.sentCount !== undefined ? first.resolvedEntryId : undefined
     if (sentTo !== undefined) {
-      // That entry is gone: nothing can be added twice there.
-      if (!state.bible.some((e) => e.id === sentTo)) throw new EntryGone(goneMessage(first.entryName))
-      const sent = await call(l, folder, () => link.invoke('novel:readFile', folder, entryPath(sentTo)))
+      const sentPath = entryPath(sentTo)
+      // Unsaved typing in the editor for that entry is saved first: a later "Keep mine" there could take the note out
+      // again after it was taken as added.
+      await settleEditor(l, folder, sentPath, first.entryName)
+      // Read by its path, not looked up in the entry list (the computer leaves out entries it could not read). Only an
+      // empty hash says the entry is gone: nothing can be added twice there. A read error keeps the count.
+      const sent = await call(l, folder, () => link.invoke('novel:readFile', folder, sentPath))
       if (sent.hash === '') throw new EntryGone(goneMessage(first.entryName))
       const note = now()
       if (!note) return
-      if (note.sentCount !== undefined && countBlocks(sent.text, note.block) > note.sentCount) return
+      if (note.sentCount !== undefined && countBlocks(sent.text, note.block) > note.sentCount) {
+        // Typing may have started while the entry was read: it waits, and the check runs again.
+        if (entryBusy(folder, sentPath)) throw new Held({ message: waitMessage(first.entryName), folder, path: sentPath })
+        return
+      }
     }
     let entryId = first.entryId ?? ''
     if (isInboxNote(first)) {
@@ -334,8 +342,9 @@ export const useCapture = create<CaptureStore>((set, get) => {
       // note may belong to an entry renamed since), or made when there is none.
       const inbox = findInbox(state.bible)
       entryId = inbox ? inbox.id : (await call(l, folder, () => link.invoke('novel:createEntry', folder, INBOX_NAME, 'other'))).id
-    } else if (!state.bible.some((e) => e.id === entryId)) {
-      // An entry chosen by itself goes by its id.
+    } else if (first.sentCount === undefined && !state.bible.some((e) => e.id === entryId)) {
+      // An entry chosen by itself goes by its id. With a count stored the list is not trusted for this (it leaves out
+      // entries the computer could not read): the read below finds out (an empty hash: gone).
       throw new EntryGone(goneMessage(first.entryName))
     }
     const path = entryPath(entryId)

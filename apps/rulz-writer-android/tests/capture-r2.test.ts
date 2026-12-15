@@ -845,3 +845,72 @@ describe('11. final round: the entry of an unconfirmed save, entry gone, unknown
     expect(blocks(fileOf(INBOX), BLOCK('One'))).toBe(1)
   })
 })
+
+describe('12. review of the final round: the editor and the entry list at the check of an unconfirmed save', () => {
+  it('1: saves the open entry’s unsaved typing before an unconfirmed save is checked there, so Keep mine cannot take the note out', async () => {
+    world().owners.set(FOLDER, new Set(['phone']))
+    h.state.openApp = FOLDER
+    const store = await fresh()
+    const { useEntry, resetDraftCache } = await import('../src/stores/editor')
+    resetDraftCache()
+    expect(await useEntry.getState().open(FOLDER, INBOX)).toBe(true)
+    // The note's save is written on the computer, but its answer is lost.
+    h.state.loseAnswer = true
+    expect((await send(store, 'Quick one')).status).toBe('queued')
+    expect(queued(store)[0]).toMatchObject({ sentCount: 0, resolvedEntryId: 'inbox' })
+    // Typing in the editor, on the text it had before the note was written.
+    useEntry.getState().edit(`${useEntry.getState().buffer!.text}Typed on the phone.\n`)
+    await connect(store)
+    for (let i = 0; i < 5; i++) await tick()
+    // The owner goes on and the editor saves; a conflict, if any, is answered with Keep mine.
+    await useEntry.getState().saveNow()
+    if (useEntry.getState().buffer?.conflict) await useEntry.getState().keepMine()
+    for (let i = 0; i < 10; i++) await tick()
+    await store.getState().flush()
+    const text = fileOf(INBOX)
+    expect(text).toContain('Typed on the phone.')
+    expect(blocks(text, BLOCK('Quick one'))).toBe(1)
+    expect(queued(store)).toEqual([])
+    useEntry.getState().drop()
+  })
+
+  it('2: an entry left out of the project’s entry list (the computer could not read it) is not taken as deleted: its unconfirmed save is found there', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    await send(store, 'Afraid of water?', { entryId: 'mara', entryName: 'Mara' })
+    expect(queued(store)[0].sentCount).toBe(0)
+    // The file is there, but the list leaves the entry out.
+    world().bible = world().bible.filter((e) => e.id !== 'mara')
+    await connect(store)
+    expect(blocks(fileOf(MARA), BLOCK('Afraid of water?'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+
+  it('2: an Inbox note whose entry is left out of the list keeps its count and is not written to another Inbox', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    await send(store, 'Hello')
+    // The old Inbox is left out of the list; another entry is named Inbox.
+    const inbox2 = '---\nname: Inbox\nkind: other\n---\n'
+    world().bible = [
+      { id: 'mara', name: 'Mara', kind: 'character' },
+      { id: 'inbox-2', name: 'Inbox', kind: 'other' }
+    ]
+    world().files.set('bible/inbox-2.md', { text: inbox2, hash: hashOf(inbox2) })
+    await connect(store)
+    expect(blocks(fileOf(INBOX), BLOCK('Hello'))).toBe(1)
+    expect(fileOf('bible/inbox-2.md')).not.toContain('Hello')
+    expect(queued(store)).toEqual([])
+  })
+
+  it('2: a read error at the check keeps the count (only a confirmed absence clears it)', async () => {
+    h.state.loseAnswer = true
+    const store = await fresh()
+    await send(store, 'Hello')
+    h.state.before['novel:readFile'] = once(() => {
+      throw new h.RemoteError('The file could not be read.')
+    })
+    await connect(store)
+    expect(queued(store)[0]).toMatchObject({ error: 'The file could not be read.', sentCount: 0, resolvedEntryId: 'inbox' })
+  })
+})

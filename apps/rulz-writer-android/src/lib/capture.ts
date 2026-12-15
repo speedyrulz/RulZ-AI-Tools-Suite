@@ -248,15 +248,20 @@ export function sanitizeQueue(raw: unknown): CaptureQueue {
   return out
 }
 
-/** The text left in the quick note box after an add: cleared only when it still holds exactly the text that was added. */
-export function draftAfterAdd(submitted: string, current: string): string {
-  return current === submitted ? '' : current
+/**
+ * The text left in the quick note box after an add: cleared only when it still holds exactly the text that was added,
+ * in the same draft (`sameDraft`: no shared text came into the box, and it was not emptied for one, since the add).
+ * Another draft with the same text (two identical shares) stays.
+ */
+export function draftAfterAdd(submitted: string, current: string, sameDraft = true): string {
+  return sameDraft && current === submitted ? '' : current
 }
 
 /**
  * What Back (or Cancel) does on the quick note layer. `phase`: 'saving' while the note being added is not yet kept on
  * the phone, 'kept' once it is (it may still be on its way to the computer), 'idle' otherwise. `waiting`: shared texts
  * not yet in the box; with one waiting, 'next' shows it instead of closing (as after an add or a discard).
+ * `sameDraft`: as for draftAfterAdd.
  */
 export function captureBack(s: {
   asking: boolean
@@ -264,12 +269,13 @@ export function captureBack(s: {
   text: string
   submitted: string
   waiting?: number
+  sameDraft?: boolean
 }): 'keep-writing' | 'wait' | 'ask' | 'close' | 'next' {
   // The "Discard this note?" question is showing: Back closes it, and the writer goes on writing.
   if (s.asking) return 'keep-writing'
   if (s.phase === 'saving') return 'wait'
-  // Once kept, the note's own text is safe; only text typed since then would be lost.
-  const draft = s.phase === 'kept' ? draftAfterAdd(s.submitted, s.text) : s.text
+  // Once kept, the note's own text is safe; only text typed since then (or another draft) would be lost.
+  const draft = s.phase === 'kept' ? draftAfterAdd(s.submitted, s.text, s.sameDraft ?? true) : s.text
   if (cleanNote(draft)) return 'ask'
   return (s.waiting ?? 0) > 0 ? 'next' : 'close'
 }
