@@ -200,6 +200,72 @@ def whatwg_clean(url: str) -> str:
     return url[:cut].replace("\\", "/") + url[cut:]
 
 
+_DOT = re.compile(r"(?:\.|%2e)", re.IGNORECASE)
+
+
+def remove_dot_segments(path: str) -> str:
+    """A path as a browser asks for it: `.` and `..` segments (also written %2e) are worked out, empty ones (`//`) are
+    kept. So `/open/../private/a.jpg` is /private/a.jpg, whatever address it was written as."""
+    out: list[str] = []
+    segments = path.split("/")[1:] if path.startswith("/") else path.split("/")
+    for i, seg in enumerate(segments):
+        dots = _DOT.sub(".", seg)
+        if dots == "..":
+            if out:
+                out.pop()
+        elif dots != ".":
+            out.append(seg)
+            continue
+        if i == len(segments) - 1:
+            out.append("")  # `/a/..` and `/a/.` are folders
+    return "/" + "/".join(out)
+
+
+_HTTP = re.compile(r"(https?):", re.IGNORECASE)
+
+
+def browser_url(url: str, base_scheme: str = "") -> str:
+    """whatwg_clean, plus the slashes of an http(s) address as a browser reads them: however many come before the
+    host (none, `http:/host`, `///host`), they count as two. `http:path` with `base_scheme` http is a relative path."""
+    url = whatwg_clean(url)
+    if m := _HTTP.match(url):
+        rest = url[m.end():]
+        if m.group(1).lower() == base_scheme and not rest.startswith("//"):
+            return rest
+        return f"{m.group(1).lower()}://{rest.lstrip('/')}"
+    return "//" + url.lstrip("/") if url.startswith("//") else url
+
+
+def resolve_url(base: str, ref: str) -> str:
+    """`ref` (a redirect's Location) against `base`, as a browser does it. urljoin drops the empty segments of a
+    relative path (`img//a.jpg`) and leaves `..` in an absolute one. ValueError when it cannot be read."""
+    base = browser_url(base)
+    b = urlsplit(base)
+    ref = browser_url(ref, b.scheme)
+    p, r = urlsplit(urljoin(base, ref)), urlsplit(ref)
+    if p.scheme not in ("http", "https"):
+        return p.geturl()
+    if r.netloc or r.path.startswith("/"):
+        path = r.path
+    elif r.path:
+        path = b.path.rpartition("/")[0] + "/" + r.path
+    else:
+        path = b.path
+    return urlunsplit((p.scheme, p.netloc, remove_dot_segments(path), p.query, p.fragment))
+
+
+def url_origin(url: str) -> str:
+    """scheme://host[:port] with the host in lower case and no default port: one site, one robots.txt."""
+    p = urlsplit(browser_url(url))
+    scheme = p.scheme.lower()
+    user, at, host = p.netloc.rpartition("@")
+    netloc = user + at + host.lower()
+    default = {"http": ":80", "https": ":443"}.get(scheme)
+    if default and netloc.endswith(default):
+        netloc = netloc[: -len(default)]
+    return f"{scheme}://{netloc}"
+
+
 # A file of these kinds is a page's script, style, font, picture or video, not an action: its name may say "logout"
 # (logout-modal.chunk.js, remove-bg.png) and blocking it can break the page. Only its query can make it risky.
 _STATIC_FILE = re.compile(r"\.(?:js|mjs|css|map|woff2?|ttf|otf|png|jpe?g|gif|webp|avif|svg|ico|mp4|webm)$")

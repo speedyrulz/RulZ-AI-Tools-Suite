@@ -5,20 +5,25 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, urlsplit
 
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 
 from .urls import (
     best_from_srcsets,
+    browser_url,
     css_urls,
     looks_like_image_file,
     normalize_image_url,
     normalize_page_url,
     original_candidates,
+    remove_dot_segments,
+    resolve_url,
+    url_origin,
     whatwg_clean,
 )
 
@@ -100,6 +105,14 @@ class RiskyAddress(Exception):
         self.url = url
 
 
+class RobotsBlocked(Exception):
+    """With Respect robots.txt on, a redirect led to an address the robots.txt there rules out. `url` is that address."""
+
+    def __init__(self, url: str):
+        super().__init__(f"it redirects to {url[:200]}, which robots.txt rules out; not downloaded")
+        self.url = url
+
+
 MAX_REDIRECTS = 20  # as Playwright's own default for context.request
 
 
@@ -109,22 +122,41 @@ def redirect_target(url: str, status: int, headers: dict[str, str]) -> str | Non
     loc = headers.get("location")
     if not (300 <= status < 400) or status == 304 or not loc:
         return None
+    try:
+        loc = loc.encode("latin-1").decode("utf-8")  # header bytes arrive as Latin-1; browsers read them as UTF-8
+    except UnicodeError:
+        pass
     loc = whatwg_clean(loc)
     if not loc:  # only spaces or control characters: not a redirect to the same address over and over
         raise ValueError("an empty Location")
-    target = urljoin(whatwg_clean(url), loc)
+    target = resolve_url(url, loc)
     p = urlsplit(target)
     p.port  # noqa: B018 - raises ValueError for a port that is not a number
     return target
 
 
-async def guarded_get(api: Any, url: str, guard: Callable[[str], bool], **kwargs: Any) -> Any:
+async def guarded_get(
+    api: Any, url: str, guard: Callable[[str], bool] | None, allowed: Callable[[str], Awaitable[bool]] | None = None,
+    **kwargs: Any,
+) -> Any:
     """api.get(url) (context.request), with redirects followed here instead of by Playwright, so that no hop goes to
-    an address `guard` refuses (RiskyAddress). Other errors are Playwright's. The caller disposes the answer."""
-    for _ in range(MAX_REDIRECTS + 1):
-        if guard(url):
+    an address `guard` refuses (RiskyAddress), nor is redirected to one `allowed` (robots.txt) says no to
+    (RobotsBlocked; the caller has checked `url` itself). Other errors are Playwright's. The caller disposes the
+    answer. `timeout` (ms) is for all hops together, as Playwright's own is; asking `allowed` doesn't count."""
+    left = kwargs.pop("timeout", None)
+    out_of_time = False
+    for hop in range(MAX_REDIRECTS + 1):
+        if guard is not None and guard(url):
             raise RiskyAddress(url)
+        if hop and allowed is not None and not await allowed(url):
+            raise RobotsBlocked(url)
+        if left:
+            kwargs["timeout"] = left
+        asked_at = time.monotonic()
         resp = await api.get(url, max_redirects=0, **kwargs)
+        if left:
+            left -= (time.monotonic() - asked_at) * 1000
+            out_of_time = left <= 0
         try:
             target = redirect_target(url, resp.status, resp.headers)
         except ValueError:  # a Location nobody can read: a failed fetch, never an exception past the caller
@@ -139,6 +171,8 @@ async def guarded_get(api: Any, url: str, guard: Callable[[str], bool], **kwargs
             raise PlaywrightError("redirected to an address that cannot be read")
         if not target.startswith(("http://", "https://")):
             raise PlaywrightError(f"redirected to an unsupported address: {target[:200]}")
+        if out_of_time:
+            raise PlaywrightError("the redirects took longer than the download timeout")
         url = target
     raise PlaywrightError(f"more than {MAX_REDIRECTS} redirects")
 
@@ -321,7 +355,7 @@ _UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 def _normalize_pct(s: str) -> str:
     """RFC 9309 matching form: non-ASCII characters percent-encoded, %XX in upper case, and %XX of an
     unreserved character turned back into the character (so /%7Efoo and /~foo are one path)."""
-    s = quote(s, safe="%" + "".join(_UNRESERVED) + ":/?#[]@!$&'()*+,;=")
+    s = quote(s, safe="%" + "".join(_UNRESERVED) + ":/?#[]@!$&()*+,;=")  # ' is sent as %27
 
     def one(m: re.Match) -> str:
         ch = chr(int(m.group(1), 16))
@@ -404,8 +438,8 @@ class RobotsRules:
     def can_fetch(self, url: str) -> bool:
         if self.disallow_all:
             return False
-        p = urlsplit(url)
-        target = _normalize_pct((p.path or "/") + ("?" + p.query if p.query else ""))
+        p = urlsplit(browser_url(url))
+        target = _normalize_pct(remove_dot_segments(p.path) + ("?" + p.query if p.query else ""))
         best_len, allow = -1, True
         for is_allow, length, pat in self._rules:
             if (length > best_len or (length == best_len and is_allow)) and _wild_match(pat, target):
@@ -430,10 +464,17 @@ class Robots:
         self._timeout_ms = timeout_s * 1000
         self._on_note = on_note
         self._parsers: dict[str, RobotsRules | None] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
 
     async def _parser(self, url: str) -> RobotsRules | None:
-        p = urlsplit(url)
-        origin = f"{p.scheme}://{p.netloc}"
+        origin = url_origin(url)
+        if origin in self._parsers:
+            return self._parsers[origin]
+        # The crawl and the picture downloads (redirects) ask at the same time: one fetch, one note per site.
+        async with self._locks.setdefault(origin, asyncio.Lock()):
+            return await self._load(origin)
+
+    async def _load(self, origin: str) -> RobotsRules | None:
         if origin not in self._parsers:
             parser: RobotsRules | None = None
             try:
