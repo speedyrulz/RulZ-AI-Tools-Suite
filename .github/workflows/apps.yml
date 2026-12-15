@@ -68,12 +68,14 @@ jobs:
       llm_shard_count: ${{ steps.shards.outputs.llm_count }}
       llm_suite_shards: ${{ steps.shards.outputs.llm_suite_list }}
       llm_suite_shard_count: ${{ steps.shards.outputs.llm_suite_count }}
+      clip_shards: ${{ steps.shards.outputs.clip_list }}
+      clip_shard_count: ${{ steps.shards.outputs.clip_count }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       # How many parallel jobs run each app's tests. The only place the numbers are written: the trainer-tests,
-      # music-tests, llm-tests and llm-suite-tests matrices, .github/scripts/trainer_shard.py and .github/scripts/trainer_already_tested.py
+      # music-tests, llm-tests, llm-suite-tests and clip-tests matrices, .github/scripts/trainer_shard.py and .github/scripts/trainer_already_tested.py
       # all take them from here.
       - id: shards
         shell: bash
@@ -90,6 +92,11 @@ jobs:
           # LLM Suite (3,928 vitest tests, about 7 minutes in one process): three shards, dealt out by vitest itself.
           echo "llm_suite_count=$n" >> "$GITHUB_OUTPUT"
           echo "llm_suite_list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
+          # Clip Extractor (1,100 tests, 5 to 7 minutes in one process on a fast PC): four shards. Three would put its
+          # two slowest files (test_joined_files.py and test_reencode_seek.py) in the same one.
+          n=4
+          echo "clip_count=$n" >> "$GITHUB_OUTPUT"
+          echo "clip_list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
       - id: pick
         shell: bash
         env:
@@ -129,11 +136,11 @@ jobs:
           picked=()
           for id in "${!DIRS[@]}"; do
             # The Trainer's CI helpers (.github/scripts/trainer_*.py) decide which tests run: a change to them runs the
-            # Trainer's tests too. trainer_shard.py also deals out the Music Trainer's and LLM Trainer's test files, so a
-            # change to it runs those two as well (trainer_already_tested.py only concerns the Trainer).
+            # Trainer's tests too. trainer_shard.py also deals out the test files of the Music Trainer, the LLM Trainer and
+            # the Clip Extractor, so a change to it runs those as well (trainer_already_tested.py only concerns the Trainer).
             if grep -q "^\.github/workflows/apps\.yml$" <<< "$changed" || grep -q "^apps/${DIRS[$id]}/" <<< "$changed" \
                || { [[ "$id" == rulz-trainer ]] && grep -q "^\.github/scripts/trainer_" <<< "$changed"; } \
-               || { [[ "$id" == music-trainer || "$id" == llm-trainer ]] && grep -q "^\.github/scripts/trainer_shard\.py$" <<< "$changed"; }; then
+               || { [[ "$id" == music-trainer || "$id" == llm-trainer || "$id" == clip-extractor ]] && grep -q "^\.github/scripts/trainer_shard\.py$" <<< "$changed"; }; then
               picked+=("\"$id\"")
             fi
           done
@@ -423,9 +430,64 @@ jobs:
           npm test -- --project recorder-enabled --shard=${{ matrix.shard }}/${{ needs.plan.outputs.llm_suite_shard_count }}
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+  # RulZ Simple Video Clip Extractor's tests, split over parallel Windows jobs like music-tests above. They run
+  # offscreen on the CPU and cut real clips with ffmpeg, which the runner does not have: one fixed version is
+  # downloaded and checked against its SHA-256. Without ffmpeg the tests skip, so a skip that names ffmpeg fails the
+  # job. The build job does not build or release the app unless every shard passed.
+  clip-tests:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'clip-extractor') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.clip_shards) }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/rulz-simple-video-clip-extractor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: apps/rulz-simple-video-clip-extractor/requirements.txt
+      - name: Install the test requirements
+        run: |
+          python -m pip install --quiet -r requirements.txt pytest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install ffmpeg
+        env:
+          FFMPEG_VERSION: '9.0.2'
+          FFMPEG_SHA256: 4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077
+        run: |
+          $name = "ffmpeg-$env:FFMPEG_VERSION-essentials_build"
+          $archive = "$env:RUNNER_TEMP/$name.7z"
+          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/$name.7z" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 10
+          $sum = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          if ($sum -ne $env:FFMPEG_SHA256) { throw "ffmpeg's SHA-256 is $sum, expected $env:FFMPEG_SHA256" }
+          7z x -y "-o$env:RUNNER_TEMP" $archive | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP/$name/bin" >> $env:GITHUB_PATH
+          & "$env:RUNNER_TEMP/$name/bin/ffmpeg.exe" -version | Select-Object -First 1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run this shard's tests
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $files = @(python ../../.github/scripts/trainer_shard.py --dir . --shard ${{ matrix.shard }} --of ${{ needs.plan.outputs.clip_shard_count }})
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q -rs --durations=15 -p no:cacheprovider @files | Tee-Object -Variable log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $skipped = @($log | Where-Object { $_ -match '^SKIPPED .*ffmpeg' })
+          if ($skipped) { throw "Tests were skipped because of ffmpeg:`n$($skipped -join "`n")" }
+
   build:
-    needs: [plan, trainer-already-tested, trainer-tests, music-tests, llm-tests, llm-suite-tests]
-    # !cancelled(), not success(): trainer-tests, music-tests, llm-tests and llm-suite-tests are skipped for every app but their own, and
+    needs: [plan, trainer-already-tested, trainer-tests, music-tests, llm-tests, llm-suite-tests, clip-tests]
+    # !cancelled(), not success(): trainer-tests, music-tests, llm-tests, llm-suite-tests and clip-tests are skipped for every app but their own, and
     # a skipped need would skip this job. Each app's own gate is the first step below, so a failed shard stops only
     # that app's build.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.apps != '[]' }}
@@ -479,6 +541,13 @@ jobs:
         run: |
           if ($env:TESTS -eq 'success') { 'All LLM Suite test shards passed.'; exit 0 }
           throw "The LLM Suite tests did not pass (llm-suite-tests: '$env:TESTS'). Not building or releasing the LLM Suite."
+      - if: env.APP == 'clip-extractor'
+        name: Check the Clip Extractor tests passed
+        env:
+          TESTS: ${{ needs.clip-tests.result }}
+        run: |
+          if ($env:TESTS -eq 'success') { 'All Clip Extractor test shards passed.'; exit 0 }
+          throw "The Clip Extractor tests did not pass (clip-tests: '$env:TESTS'). Not building or releasing the Clip Extractor."
 
       - uses: actions/checkout@v4
         with:
