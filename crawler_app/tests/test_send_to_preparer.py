@@ -317,6 +317,18 @@ def test_the_button_shows_for_a_finished_search_and_asks_the_launcher(tmp_path, 
             browser.close()
 
 
+def _unlink_when_free(path):
+    """Windows refuses to delete a picture while the server still sends it to the page."""
+    end = time.monotonic() + 10
+    while True:
+        try:
+            return path.unlink()
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.05)
+
+
 def test_the_page_shows_a_refusal_in_plain_words(tmp_path, launcher, live_app):
     from playwright.sync_api import sync_playwright
 
@@ -328,7 +340,7 @@ def test_the_page_shows_a_refusal_in_plain_words(tmp_path, launcher, live_app):
             _open_run(page, live_app)
             page.wait_for_selector("#sendBtn:not(.hidden)", timeout=15000)
             for n in "abc":
-                (folder / f"{n}.png").unlink()
+                _unlink_when_free(folder / f"{n}.png")
             page.click("#sendBtn")
             page.wait_for_function("document.getElementById('sendNote').textContent.startsWith(\"Couldn't send\")")
             assert "None of the kept pictures" in page.inner_text("#sendNote")

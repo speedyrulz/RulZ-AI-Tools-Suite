@@ -309,9 +309,9 @@ def test_poll_leaves_a_file_another_copy_took_first(root, tmp_path, monkeypatch)
     def lost(src, dst):
         raise FileNotFoundError(src)
 
-    monkeypatch.setattr(rs.os, "rename", lost)
+    monkeypatch.setattr(rs.os, "replace", lost)
     assert rs.poll("image-preparer") == []
-    assert file.exists()  # not ours: nothing was shown, nothing was deleted
+    assert list(file.parent.iterdir()) == [file]  # not ours: nothing was shown, deleted or left behind
 
 
 def test_two_polls_at_once_share_one_file(root, tmp_path):
