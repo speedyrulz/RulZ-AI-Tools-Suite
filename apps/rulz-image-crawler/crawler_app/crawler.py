@@ -100,6 +100,14 @@ class RiskyAddress(Exception):
         self.url = url
 
 
+class RobotsBlocked(Exception):
+    """With Respect robots.txt on, a redirect led to an address the robots.txt there rules out. `url` is that address."""
+
+    def __init__(self, url: str):
+        super().__init__(f"it redirects to {url[:200]}, which robots.txt rules out; not downloaded")
+        self.url = url
+
+
 MAX_REDIRECTS = 20  # as Playwright's own default for context.request
 
 
@@ -118,12 +126,19 @@ def redirect_target(url: str, status: int, headers: dict[str, str]) -> str | Non
     return target
 
 
-async def guarded_get(api: Any, url: str, guard: Callable[[str], bool], **kwargs: Any) -> Any:
+async def guarded_get(
+    api: Any, url: str, guard: Callable[[str], bool] | None, allowed: Callable[[str], Awaitable[bool]] | None = None,
+    **kwargs: Any,
+) -> Any:
     """api.get(url) (context.request), with redirects followed here instead of by Playwright, so that no hop goes to
-    an address `guard` refuses (RiskyAddress). Other errors are Playwright's. The caller disposes the answer."""
-    for _ in range(MAX_REDIRECTS + 1):
-        if guard(url):
+    an address `guard` refuses (RiskyAddress), nor is redirected to one `allowed` (robots.txt) says no to
+    (RobotsBlocked; the caller has checked `url` itself). Other errors are Playwright's. The caller disposes the
+    answer."""
+    for hop in range(MAX_REDIRECTS + 1):
+        if guard is not None and guard(url):
             raise RiskyAddress(url)
+        if hop and allowed is not None and not await allowed(url):
+            raise RobotsBlocked(url)
         resp = await api.get(url, max_redirects=0, **kwargs)
         try:
             target = redirect_target(url, resp.status, resp.headers)
@@ -430,10 +445,18 @@ class Robots:
         self._timeout_ms = timeout_s * 1000
         self._on_note = on_note
         self._parsers: dict[str, RobotsRules | None] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
 
     async def _parser(self, url: str) -> RobotsRules | None:
         p = urlsplit(url)
         origin = f"{p.scheme}://{p.netloc}"
+        if origin in self._parsers:
+            return self._parsers[origin]
+        # The crawl and the picture downloads (redirects) ask at the same time: one fetch, one note per site.
+        async with self._locks.setdefault(origin, asyncio.Lock()):
+            return await self._load(origin)
+
+    async def _load(self, origin: str) -> RobotsRules | None:
         if origin not in self._parsers:
             parser: RobotsRules | None = None
             try:

@@ -15,7 +15,7 @@ from conftest import _QuietHandler, _shape
 from playwright.async_api import async_playwright
 
 from crawler_app.config import AppSettings
-from crawler_app.crawler import ImageCandidate
+from crawler_app.crawler import ImageCandidate, RiskyAddress, Robots, RobotsBlocked, guarded_get
 from crawler_app.runs import Run, RunOptions
 
 
@@ -125,3 +125,147 @@ def test_filter_untouched_when_all_allowed_and_none_when_all_blocked():
     bad = ImageCandidate(url="https://a.example/no/1.jpg", page="https://a.example/", fallbacks=("https://a.example/no/2.jpg",))
     assert asyncio.run(run._robots_filter(robots, bad, told)) is None
     assert len(run.errors) == 1  # second blocked address on the same site: no second note
+
+
+# ---- 1.14.1: a redirect is checked too, before the new address is asked for -------------------------
+
+
+@pytest.fixture
+def redirect_site(tmp_path):
+    """A site whose pictures redirect (/go/... -> elsewhere) and a second one (a CDN) with its own robots.txt. The
+    pictures are lazy (data-src), so only the downloads ask for them, never the page in Chromium. Yields the address
+    and the list of (port, path) asked for."""
+    asked: list[tuple[int, str]] = []
+    root, cdn = tmp_path / "site", tmp_path / "cdn"
+    for folder in (root / "img", root / "private", cdn / "open", cdn / "closed"):
+        folder.mkdir(parents=True)
+    _shape(root / "img" / "red-page.jpg", "circle", "red")
+    _shape(root / "private" / "red-secret.jpg", "circle", (230, 10, 10))
+    _shape(cdn / "open" / "red-cdn.jpg", "circle", (210, 0, 0))
+    _shape(cdn / "closed" / "red-no.jpg", "circle", (200, 20, 20))
+    (root / "robots.txt").write_text("User-agent: *\nDisallow: /private/\n")
+    (cdn / "robots.txt").write_text("User-agent: *\nDisallow: /closed/\n")
+    redirects: dict[str, str] = {}
+
+    class Handler(_QuietHandler):
+        def do_GET(self):
+            asked.append((self.server.server_address[1], self.path))
+            if self.path in redirects:
+                self.send_response(302)
+                self.send_header("Location", redirects[self.path])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            super().do_GET()
+
+    servers = []
+    for folder in (root, cdn):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(folder)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+    site_port, cdn_port = (s.server_address[1] for s in servers)
+    redirects.update({
+        "/go/secret.jpg": "/private/red-secret.jpg",
+        "/go/twice.jpg": "/go/no.jpg",
+        "/go/no.jpg": f"http://127.0.0.1:{cdn_port}/closed/red-no.jpg",
+        "/go/cdn.jpg": f"http://127.0.0.1:{cdn_port}/open/red-cdn.jpg",
+    })
+    (root / "index.html").write_text(
+        """<!doctype html><html><body>
+<img data-src="/go/secret.jpg"><img data-src="/go/twice.jpg"><img data-src="/go/cdn.jpg">
+<a href="/go/no.jpg"><img data-src="/img/red-page.jpg"></a>
+</body></html>"""
+    )
+    yield f"http://127.0.0.1:{site_port}/", cdn_port, asked
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_redirect_to_a_disallowed_address_is_not_followed(tmp_path, redirect_site, fake_service):
+    url, cdn_port, asked = redirect_site
+    run = asyncio.run(_run(tmp_path, fake_service, url, respect=True))
+    assert run.status == "done", run.message
+    paths = [p for _, p in asked]
+    assert "/go/secret.jpg" in paths and "/go/twice.jpg" in paths  # the addresses themselves are allowed
+    assert "/private/red-secret.jpg" not in paths and "/closed/red-no.jpg" not in paths
+    # an allowed redirect still works, and a blocked original falls back to the page's own copy
+    assert "/open/red-cdn.jpg" in paths and "/img/red-page.jpg" in paths
+    assert len(run.matches) == 2
+    assert run.stats["images_blocked"] == 2 and run.stats["fetch_errors"] == 0 and run.stats["originals"] == 0
+    notes = [e for e in run.errors if "blocked by robots.txt" in e]
+    assert len(notes) == 2, notes  # one for the site, one for the CDN
+    assert asked.count((cdn_port, "/robots.txt")) == 1  # asked once, however many downloads need it
+    # not recorded as seen: "only new images" without Respect robots.txt still gets them
+    assert not any(u.endswith(("/go/secret.jpg", "/go/twice.jpg")) for u in run.seen.urls)
+    assert any(u.endswith("/go/cdn.jpg") for u in run.seen.urls)
+
+
+def test_redirects_are_followed_when_the_option_is_off(tmp_path, redirect_site, fake_service):
+    url, _, asked = redirect_site
+    run = asyncio.run(_run(tmp_path, fake_service, url, respect=False))
+    assert run.status == "done", run.message
+    paths = [p for _, p in asked]
+    assert "/private/red-secret.jpg" in paths and "/closed/red-no.jpg" in paths
+    assert "/robots.txt" not in paths
+    assert run.stats["images_blocked"] == 0
+
+
+class _Resp:
+    def __init__(self, status: int, location: str | None = None):
+        self.status, self.headers, self.disposed = status, {"location": location} if location else {}, False
+
+    async def dispose(self) -> None:
+        self.disposed = True
+
+
+def test_guarded_get_asks_robots_for_redirects_only_and_the_sign_in_guard_first():
+    log: list[str] = []
+    answers = {"https://a.example/1": _Resp(302, "/2"), "https://a.example/2": _Resp(302, "/no/3"),
+               "https://a.example/risky": _Resp(302, "/no/logout")}
+
+    class Api:
+        async def get(self, url, **kw):
+            assert kw["max_redirects"] == 0
+            log.append(f"get {url}")
+            return answers[url]
+
+    async def allowed(url: str) -> bool:
+        log.append(f"ask {url}")
+        return "/no/" not in url
+
+    with pytest.raises(RobotsBlocked) as e:
+        asyncio.run(guarded_get(Api(), "https://a.example/1", None, allowed))
+    assert e.value.url == "https://a.example/no/3"
+    assert log == ["get https://a.example/1", "ask https://a.example/2", "get https://a.example/2",
+                   "ask https://a.example/no/3"]
+    assert all(answers[f"https://a.example/{n}"].disposed for n in (1, 2))
+    with pytest.raises(RiskyAddress):  # signed in: refused before robots.txt is even asked
+        asyncio.run(guarded_get(Api(), "https://a.example/risky", lambda u: "logout" in u, allowed))
+    assert log[-1] == "get https://a.example/risky"
+
+
+def test_robots_txt_is_fetched_once_when_several_ask_together():
+    calls: list[str] = []
+    notes: list[str] = []
+
+    class Answer:
+        ok, status = False, 503
+
+        async def dispose(self) -> None:
+            pass
+
+    class Context:
+        class request:
+            @staticmethod
+            async def get(url, **kw):
+                calls.append(url)
+                await asyncio.sleep(0.02)
+                return Answer()
+
+    async def go() -> list[bool]:
+        robots = Robots(Context(), 5, notes.append)
+        return await asyncio.gather(*(robots.allowed(f"https://a.example/{n}.jpg") for n in range(5)))
+
+    assert asyncio.run(go()) == [False] * 5
+    assert calls == ["https://a.example/robots.txt"] and len(notes) == 1
