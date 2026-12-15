@@ -106,6 +106,8 @@ export interface CatalogApp {
   webui?: { port: number; settingsDir?: string; trayName: string }
   /** Loads models on this PC's graphics card: the GPU panel lists it while it runs, and its page warns when the card is busy. */
   gpuHeavy?: boolean
+  /** Its own setup installs PyTorch into the Python environment: Check all apps warns when none is found. */
+  needsTorch?: boolean
   /** Works for a long time on one job (training, a render, a transfer): a forced stop can lose the current step. */
   longJob?: boolean
 }

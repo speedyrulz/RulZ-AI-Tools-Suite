@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, protocol, safeStorage, screen, shell } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { cleanAccelerator } from '@shared/accelerator'
 import { findApp } from '@shared/catalog'
 import {
@@ -20,6 +21,7 @@ import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
 import { broadcast, handle } from './ipc'
 import { hasUserDataDir, JumpList, jumpListArgsPrefix, jumpListItem, jumpListMode } from './jumpList'
 import { LaunchRequests } from './launchRequests'
+import { Maintenance } from './maintenance'
 import { latestPhoneApp } from './phoneApp'
 import { nvidiaStatus } from './process'
 import { QuickBox } from './quickBox'
@@ -468,6 +470,29 @@ async function main(): Promise<void> {
   handle('apps:stop', (id, force, confirmId) => apps.stop(id, force === true, typeof confirmId === 'string' ? confirmId : null))
   handle('apps:stopCheck', (id) => apps.stopCheck(id))
   handle('gpu:status', () => nvidiaStatus())
+  // The Maintenance page: health check, disk use and Clean up (see maintenance.ts).
+  const maintenance = new Maintenance({
+    userData,
+    views: () => apps.views(),
+    anyBusy: () => apps.hasActiveJobs(),
+    trash: (path) => shell.trashItem(path),
+    open: (path) => shell.openPath(path),
+    setLock: (on) => apps.setCleanupLock(on),
+    env: process.env,
+    home: homedir(),
+    emitRow: (row) => broadcast('maintenance:row', row),
+    emitProgress: (p) => broadcast('maintenance:diskProgress', p)
+  })
+  handle('maintenance:check', () => maintenance.check())
+  handle('maintenance:report', (rows) => maintenance.report(rows))
+  handle('maintenance:diskCached', () => maintenance.cachedDisk())
+  handle('maintenance:diskMeasure', () => maintenance.measureDisk())
+  handle('maintenance:diskCancel', () => maintenance.cancelDisk())
+  handle('maintenance:diskStatus', () => maintenance.diskStatus())
+  handle('maintenance:diskAttach', () => maintenance.attachDisk())
+  handle('maintenance:cleanupList', () => maintenance.cleanupList())
+  handle('maintenance:cleanup', (confirmId, ids) => maintenance.cleanup(confirmId, ids))
+  handle('maintenance:openFolder', (path) => maintenance.openKept(path))
   handle('apps:log', (id) => apps.getLog(id))
 
   handle('phone:latest', (id) => latestPhoneApp(id))

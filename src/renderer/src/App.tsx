@@ -15,6 +15,7 @@ import { SettingsDialog } from './components/SettingsDialog'
 import { TopBar } from './components/TopBar'
 import { AppPage } from './pages/AppPage'
 import { HomePage } from './pages/HomePage'
+import { MaintenancePage } from './pages/MaintenancePage'
 import { act, useApps } from './stores/apps'
 
 /** True while a dialog or menu is open: its own keys (Esc closes it) come first. */
@@ -40,6 +41,10 @@ export function App() {
   const [installId, setInstallId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [gpuOpen, setGpuOpen] = useState(false)
+  /** The Maintenance page is showing (reached from the top bar; Back and Esc return to the home page). */
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false)
+  const maintenanceNow = useRef(false)
+  maintenanceNow.current = maintenanceOpen
   /** Whether the search box has the keyboard focus, and which result Up / Down last moved to (by app id). */
   const [searchFocused, setSearchFocused] = useState(false)
   const [picked, setPicked] = useState<{ id: string; query: string } | null>(null)
@@ -70,11 +75,22 @@ export function App() {
       opened.current = id
       openedFromStep.current = fromStep
       arrow.current = null
+      setMaintenanceOpen(false)
       select(id)
     },
     [select]
   )
-  const back = useCallback((): void => select(null), [select])
+  const back = useCallback((): void => {
+    setMaintenanceOpen(false)
+    select(null)
+  }, [select])
+  const openMaintenance = useCallback((): void => {
+    if (!useApps.getState().selectedId && !maintenanceNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+    opened.current = null
+    openedFromStep.current = false
+    select(null)
+    setMaintenanceOpen(true)
+  }, [select])
 
   // A start from the taskbar's jump list that the launcher refused: that app's page, with the same toast as a failed
   // Launch button. Those refused before this page loaded are pulled once (a toast each, the last one's page); later
@@ -108,6 +124,7 @@ export function App() {
       homeScroll.current = 0
       opened.current = null
       openedFromStep.current = false
+      setMaintenanceOpen(false)
       select(null)
       scroller.current?.scrollTo({ top: 0 })
     },
@@ -121,8 +138,8 @@ export function App() {
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el) return
-    el.scrollTo({ top: showing ? 0 : homeScroll.current })
-    if (showing || !opened.current) return
+    el.scrollTo({ top: showing || maintenanceOpen ? 0 : homeScroll.current })
+    if (showing || maintenanceOpen || !opened.current) return
     // A step of the Start here panel first (the panel may be gone by now: then the card).
     const id = CSS.escape(opened.current)
     const target =
@@ -131,7 +148,7 @@ export function App() {
     target?.focus({ preventScroll: true })
     opened.current = null
     openedFromStep.current = false
-  }, [showing])
+  }, [showing, maintenanceOpen])
 
   // The recent order is held still: a launch sends the app list again with a new time, and if the tiles followed it at
   // once, the app just started would jump to first place between the two clicks of a double-click and the second click
@@ -262,7 +279,7 @@ export function App() {
       } else if (e.key === 'Escape') {
         // On an app's page: back to the list, search results included. On the list: clear the search, wherever
         // the cursor is; with nothing to clear, leave the search box.
-        if (useApps.getState().selectedId) {
+        if (useApps.getState().selectedId || maintenanceNow.current) {
           e.preventDefault()
           back()
         } else if (queryNow.current) {
@@ -271,14 +288,14 @@ export function App() {
         } else if (e.target === search.current) {
           search.current?.blur()
         }
-      } else if (e.altKey && e.key === 'ArrowLeft' && useApps.getState().selectedId) {
+      } else if (e.altKey && e.key === 'ArrowLeft' && (useApps.getState().selectedId || maintenanceNow.current)) {
         e.preventDefault()
         back()
       }
     }
     // The mouse's Back button (button 3) leaves an app's page.
     const onMouse = (e: MouseEvent): void => {
-      if (e.button !== 3 || overlayOpen() || !useApps.getState().selectedId) return
+      if (e.button !== 3 || overlayOpen() || !(useApps.getState().selectedId || maintenanceNow.current)) return
       e.preventDefault()
       back()
     }
@@ -298,6 +315,7 @@ export function App() {
         onHome={back}
         onSettings={() => setSettingsOpen(true)}
         onGpu={() => setGpuOpen(true)}
+        onMaintenance={openMaintenance}
         searchRef={search}
         onSearchKeyDown={onSearchKey}
         onSearchFocus={() => setSearchFocused(true)}
@@ -323,6 +341,8 @@ export function App() {
             next={neighbor('next')}
             focusArrow={arrow.current}
           />
+        ) : maintenanceOpen ? (
+          <MaintenancePage onBack={back} onOpenApp={open} />
         ) : (
           <HomePage
             apps={apps}

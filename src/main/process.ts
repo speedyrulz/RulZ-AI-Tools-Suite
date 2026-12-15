@@ -143,6 +143,82 @@ export function capture(file: string, args: string[], timeoutMs = 8000, env?: Re
   })
 }
 
+/**
+ * Ends a process tree and waits for taskkill to finish. Resolves true when the process is gone afterwards (checked by
+ * asking the system, up to `waitMs`), false when it is still there or taskkill failed.
+ */
+/** The process ids below `pid` (children, grandchildren...), read before the tree is ended; null when they could not be listed. */
+export function descendantPids(pid: number): Promise<number[] | null> {
+  const script =
+    "$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId; $out = @(); $todo = @(" +
+    pid +
+    "); while ($todo.Count) { $next = @(); foreach ($p in $todo) { foreach ($c in ($all | Where-Object { $_.ParentProcessId -eq $p })) { $out += $c.ProcessId; $next += $c.ProcessId } }; $todo = $next }; $out -join ','"
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
+      if (err) return resolve(null)
+      resolve(
+        String(stdout)
+          .split(',')
+          .map((x) => Number(x.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0 && n !== pid)
+      )
+    })
+  })
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+export async function killTreeAndWait(pid: number | undefined, waitMs = 2000): Promise<boolean> {
+  if (!pid) return true
+  // Read the tree first: afterwards the links between a child and its parent are gone. A tree that can't be listed is not
+  // proven gone, so it counts as not ended when anything of it could still be running.
+  const kids = await descendantPids(pid)
+  const tree = await killOne(pid, waitMs)
+  if (!tree) return false
+  if (kids === null) return false
+  const start = Date.now()
+  for (;;) {
+    if (!kids.some(pidAlive)) return true
+    if (Date.now() - start >= waitMs) return false
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
+function killOne(pid: number, waitMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 5000 }, (err, stdout, stderr) => {
+      // taskkill says which processes of the tree it could not end ("ERROR: ..."), and fails with 128 when the process is
+      // already gone; any other failure, or an ERROR line, means something of the tree may still be running.
+      const code = (err as (Error & { code?: unknown }) | null)?.code
+      const reported = /ERROR/i.test(String(stdout) + String(stderr))
+      const failed = (err !== null && code !== 128) || (reported && code !== 128)
+      const alive = (): boolean => {
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch (e) {
+          return (e as NodeJS.ErrnoException).code === 'EPERM'
+        }
+      }
+      const start = Date.now()
+      const look = (): void => {
+        if (failed) return resolve(false)
+        if (!alive()) return resolve(true)
+        if (Date.now() - start >= waitMs) return resolve(false)
+        setTimeout(look, 50)
+      }
+      look()
+    })
+  })
+}
+
 export function killTree(pid: number | undefined): void {
   if (!pid) return
   execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true }, () => undefined)
@@ -487,26 +563,41 @@ export function nvidiaStatus(): Promise<GpuStatus> {
 
 let nvidiaRead: Promise<GpuStatus> | null = null
 
-function readNvidia(): Promise<GpuStatus> {
-  const args = ['--query-gpu=index,name,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits']
-  const run = (file: string): Promise<{ out: string; err: string; missing: boolean; ok: boolean }> =>
+interface NvidiaRun {
+  out: string
+  err: string
+  missing: boolean
+  ok: boolean
+}
+
+/** Runs nvidia-smi with these arguments: from PATH, else from the driver's own folder (where older drivers keep it). */
+async function runNvidia(args: string[]): Promise<NvidiaRun> {
+  const run = (file: string): Promise<NvidiaRun> =>
     new Promise((resolve) => {
       execFile(file, args, { timeout: 3000, windowsHide: true }, (e, stdout, stderr) => {
         const code = (e as (Error & { code?: unknown }) | null)?.code
         resolve({ out: String(stdout), err: String(stderr || (e ? e.message : '')), missing: code === 'ENOENT', ok: !e })
       })
     })
-  return (async () => {
-    let r = await run('nvidia-smi')
-    if (r.missing) {
-      // Not on PATH: the driver's own folder, where older drivers keep it.
-      const fallback = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')
-      if (existsSync(fallback)) r = await run(fallback)
-    }
-    if (r.ok) {
-      const gpus = parseNvidiaCsv(r.out)
-      return gpus.length ? { gpus, error: null } : { gpus: [], error: 'No NVIDIA GPU found' }
-    }
-    return { gpus: [], error: gpuErrorText(r.missing, r.err) }
-  })()
+  let r = await run('nvidia-smi')
+  if (r.missing) {
+    const fallback = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')
+    if (existsSync(fallback)) r = await run(fallback)
+  }
+  return r
+}
+
+/** The plain `nvidia-smi` text, whose header names the driver's CUDA version; null when there is no working nvidia-smi. */
+export async function nvidiaSmiText(): Promise<string | null> {
+  const r = await runNvidia([])
+  return r.ok ? r.out : null
+}
+
+async function readNvidia(): Promise<GpuStatus> {
+  const r = await runNvidia(['--query-gpu=index,name,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'])
+  if (r.ok) {
+    const gpus = parseNvidiaCsv(r.out)
+    return gpus.length ? { gpus, error: null } : { gpus: [], error: 'No NVIDIA GPU found' }
+  }
+  return { gpus: [], error: gpuErrorText(r.missing, r.err) }
 }

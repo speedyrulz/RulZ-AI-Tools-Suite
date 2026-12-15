@@ -168,7 +168,8 @@ export function Dialog({
   description,
   children,
   footer,
-  className
+  className,
+  onOpenAutoFocus
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -177,12 +178,15 @@ export function Dialog({
   children?: ReactNode
   footer?: ReactNode
   className?: string
+  /** Where the keyboard focus goes when the dialog opens: call preventDefault and focus the button that is the safe answer. */
+  onOpenAutoFocus?: (event: Event) => void
 }) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
         <RDialog.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <RDialog.Content
+          onOpenAutoFocus={onOpenAutoFocus}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[86vh] w-[520px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 flex-col',
             'rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)]',

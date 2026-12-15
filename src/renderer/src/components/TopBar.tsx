@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Cpu, Loader2, Moon, RefreshCw, Search, Settings, Sun, X } from 'lucide-react'
+import { ArrowUpCircle, Cpu, Loader2, Moon, RefreshCw, Search, Settings, Stethoscope, Sun, X } from 'lucide-react'
 import type { KeyboardEvent, RefObject } from 'react'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
@@ -13,6 +13,7 @@ export function TopBar({
   onHome,
   onSettings,
   onGpu,
+  onMaintenance,
   searchRef,
   onSearchKeyDown,
   onSearchFocus,
@@ -24,6 +25,8 @@ export function TopBar({
   onSettings: () => void
   /** Opens the GPU panel. */
   onGpu: () => void
+  /** Opens the Maintenance page. */
+  onMaintenance: () => void
   /** The search box, so Ctrl+K can put the cursor in it. */
   searchRef: RefObject<HTMLInputElement | null>
   /** Up / Down / Enter in the search box walk through the results. */
@@ -106,6 +109,9 @@ export function TopBar({
         </IconButton>
         <IconButton label="Graphics cards (GPU)" onClick={onGpu}>
           <Cpu className="size-4" />
+        </IconButton>
+        <IconButton label="Maintenance" onClick={onMaintenance}>
+          <Stethoscope className="size-4" />
         </IconButton>
         <IconButton label="Settings" onClick={onSettings}>
           <Settings className="size-4" />

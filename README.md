@@ -110,6 +110,30 @@ while the panel is open) and which of the suite's GPU apps are running. Windows 
 On the page of a GPU app (trainers, LLM Suite, Training Captioner, Image Crawler, ComfyUI Launcher, Model Merger), a
 line under the buttons says when a card is more than half full and which apps are running; it never stops a start.
 
+The **Maintenance** button (the stethoscope) in the top bar opens a page with three parts:
+
+- **Check all apps** looks at every installed app, three at a time, and starts none of them. Each row lists what passed
+  and what did not, each with an icon and a word: the install folder and program file are there, setup finished, the
+  Python environment's `python.exe` runs, the installed PyTorch's CUDA is not newer than your NVIDIA driver's (read from
+  the package's `METADATA` and the header of `nvidia-smi`, never by importing torch), `onnxruntime` and `onnxruntime-gpu`
+  are not both installed, WSL has `Ubuntu-24.04` for the ComfyUI apps (it only lists the distros), and the install drive
+  has room (a warning below 20 GB, a problem below 5 GB). When setup is unfinished or an environment's Python does not
+  run, the row has a **Repair** button, the same one as on the app's page; nothing else is fixed for you. **Copy report**
+  puts the rows on the clipboard as text, with your home folder written as `%USERPROFILE%`.
+- **Disk use** measures each installed app (program, Python environment, models, outputs, other) and the shared Hugging
+  Face, pip and PyTorch caches. It walks the folders in the background with a **Cancel** button, never follows links
+  or junctions, and keeps the sizes with the time they were measured until you measure again. Model files are not
+  deleted here: Model Library's delete checks what uses them.
+- **Clean up** sends only two kinds of folder to the Recycle Bin, after a question that lists each one with its size and
+  has Cancel selected: the `.rulz-new` folder the launcher leaves next to an app it installed (a half-unpacked update),
+  and the pip cache. Nothing moves while any install, update or repair runs, and none can start while the folders are
+  being moved. The question's list is the list that is moved: a folder that changed since, or a list older than 10
+  minutes, is left alone, and so is a folder that is a link, lies behind one, or is or holds an installed app. The
+  folders go to the Recycle Bin when their drive has one; if it is off or the folder is too big for it, Windows
+  deletes them for good. A `.rulz-old` folder (the previous version kept during an update) is only listed, with an
+  **Open folder** button: it can be the only copy of the app or hold its old models, so you check it and delete it
+  yourself.
+
 The launcher asks GitHub for updates, READMEs and its own new versions. Without a token GitHub allows 60 of those
 requests an hour from your internet connection; paste a **GitHub token** in Settings to raise that to 5,000. A
 fine-grained token with read-only access to public repositories is enough. The launcher keeps it encrypted on this PC

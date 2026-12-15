@@ -69,6 +69,7 @@ export const CATALOG: CatalogApp[] = [
     folderName: 'RulzTrainer',
     webui: { port: 7870, trayName: 'RulZ AI Trainer' },
     gpuHeavy: true,
+    needsTorch: true,
     longJob: true,
     notes: [
       'Setup downloads CUDA PyTorch and the training libraries (about 4 GB).',
@@ -130,6 +131,7 @@ export const CATALOG: CatalogApp[] = [
     folderName: 'RulzMusicTrainer',
     webui: { port: 7880, trayName: 'RulZ Music Trainer' },
     gpuHeavy: true,
+    needsTorch: true,
     longJob: true,
     notes: [
       'Setup downloads CUDA PyTorch and libraries (about 4 GB).',
@@ -173,6 +175,7 @@ export const CATALOG: CatalogApp[] = [
     folderName: 'RulzLlmTrainer',
     webui: { port: 7890, trayName: 'RulZ LLM Trainer' },
     gpuHeavy: true,
+    needsTorch: true,
     longJob: true,
     notes: [
       'Setup downloads CUDA PyTorch and libraries (about 4 GB).',
@@ -696,6 +699,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Pose and Body Match',
+    needsTorch: true,
     notes: [
       'Setup downloads CUDA PyTorch and the app’s libraries, about 3 GB.',
       'Before the first analysis, run “Setup models.bat” in the app folder once. It shows the license notes of the model files, asks, and then downloads about 1.01 GB.',
