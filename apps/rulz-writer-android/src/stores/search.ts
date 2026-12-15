@@ -1163,13 +1163,13 @@ export const useSearch = create<SearchStore>((set, get) => {
               note = `Nothing was undone: ${head.sceneTitle} couldn’t be looked for (${errorMessage(e)}).`
             }
             if (!live(lease)) note = MESSAGES.connection
-            if (note) break
+            if (note || me.stop) break
             if (!found) continue
             delete head.gone
             if (!back.length) recordId = r.id
             back.push(`“${head.sceneTitle}”`)
           }
-          if (back.length) break
+          if (back.length || me.stop) break
         }
         if (!note && back.length) note = `${back.join(', ')} ${back.length === 1 ? 'is' : 'are'} on the computer again, so the later replace is undone first. Nothing was undone yet: undo again.`
         if (note) {

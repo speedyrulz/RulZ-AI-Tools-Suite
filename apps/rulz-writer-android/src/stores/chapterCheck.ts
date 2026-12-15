@@ -138,8 +138,9 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
     const say = (): void => void toast.success(`${s.title}. ${s.body}`)
     if (!sink) return say()
     const mark = resumes
-    // A failed delivery is toasted at once when the app came back meanwhile; else when it next does.
-    const keep = (): void => (resumes !== mark ? say() : void (pendingSummary = s))
+    // A failed delivery is toasted at once when the app came back meanwhile and is still open; else when it next does.
+    const shown = (): boolean => typeof document === 'undefined' || document.visibilityState === 'visible'
+    const keep = (): void => (resumes !== mark && shown() ? say() : void (pendingSummary = s))
     void sink(s).then((how) => {
       if (how === 'foreground') say()
       else if (how === 'failed') keep()
@@ -225,7 +226,9 @@ export const useChapterCheck = create<ChapterCheckStore>((set, get) => {
       const state = jobState(useJobs.getState().jobs, run.jobId)
       if (state.kind === 'waiting') {
         // Events can be missed, so ask now and then: the deadline holds across wake-ups from other jobs.
-        if ((await sleepUntilChange(Math.max(0, deadline - Date.now()))) === 'timeout') {
+        // A deadline already past asks at once, so a stream of other updates can't keep putting it off.
+        const left = deadline - Date.now()
+        if (left <= 0 || (await sleepUntilChange(left)) === 'timeout') {
           deadline = Date.now() + chapterTiming.pollMs
           if (link.connected) {
             await list(run)

@@ -318,7 +318,7 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
               {interrupted
                 ? 'The last replace or undo was interrupted when the app closed. Nothing more is changed by itself.'
                 : offer.gone.length
-                  ? 'The replace before the last one can still be undone.'
+                  ? 'An earlier replace can still be undone.'
                   : 'The last replace can still be undone.'}{' '}
               <span className="text-muted">
                 {replaceName(offer.record)}, {count(offer.record.entries.filter((e) => e.state !== 'undone' && e.state !== 'kept').length, 'scene')}.
