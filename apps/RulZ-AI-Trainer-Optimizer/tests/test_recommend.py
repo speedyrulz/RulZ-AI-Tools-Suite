@@ -197,6 +197,26 @@ def test_wan22_14b_i2v():
     assert all(choice.confidence != 'MEAS' for choice in rec.choices.values())
 
 
+def test_minimax_h3_clips(dataset):
+    from pathlib import Path
+    from rulz_optimizer.knowledge import load
+    knowledge = load()
+    stills = scan([dataset])
+    mixed = scan([dataset])
+    mixed.videos = [Path('clip.mp4')]
+
+    def clip_settings(data, vram=None):
+        config = recommend(knowledge, 'minimax_h3', data, Goals(vram_gb=vram)).config()
+        return config.get('train_frames', 1), config.get('video_resolution')
+
+    assert clip_settings(stills)[0] == 1  # no clips in the set: stills only
+    assert clip_settings(mixed) == (73, 512)
+    assert clip_settings(mixed, 32) == (73, 512)
+    assert clip_settings(mixed, 24) == (39, 384)
+    for frames in (73, 39):
+        assert frames % 17 == 5  # a length H3 takes as it is
+
+
 def test_variant(knowledge):
     rec = recommend(knowledge, 'minimax_h3', None, Goals(variant='ref2va'))
     assert rec.config()['model_path'].endswith('#ref2va')
