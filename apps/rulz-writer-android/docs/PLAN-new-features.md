@@ -55,3 +55,18 @@ recommended picks on 2026-12-14. Each release takes the next free version number
 ## Checks for every release
 
 Unit tests, type check and a debug APK build (no GPU). Nothing is tried on a phone unless the owner does it.
+
+## Follow-ups from the Release 1 reviews (older than 0.16.0, nothing lost in normal use)
+
+Release 1 took four review rounds on the save code. What remains is older or only shows stale text:
+
+- Opening a scene the computer can't save from (not plain UTF-8) deletes its unsaved draft; keep it and offer it once
+  the file is writable again.
+- Accept does not save unsent typing first (Restore does), so that typing lives only in Undo until the next save.
+- Stale text marked as saved (no text lost): a change event during a save that is refused or fails; an automatic re-read
+  that fails and is not retried; "Use the computer's text" after the file changed twice during a conflict; and
+  "Use the computer's text" while an ordinary save is in flight does nothing.
+- Keep my text on a draft of a changed file: typing back to the computer's text reads as saved on an old base.
+- Draft writes are debounced 500 ms: a kill during continuous typing loses typing since the last write.
+- The random-sequence test (tests/save-fuzz.test.ts) gives plain typing a 500 ms grace before a kill and counts a
+  snapshot taken before a rollback as keeping the rolled-back text; directed tests cover both cases.
