@@ -216,13 +216,53 @@ def can_hide_frame(out_path: str) -> bool:
 
 
 def seek_keyframe(info: VideoInfo, start: float) -> float:
-    """Where a re-encode seeks the input: the keyframe at or before the clip start."""
+    """Output time 0 of a re-encode: the keyframe at or before the clip start. The output -ss trims
+    from there to the start exactly."""
     k = info.keyframe_at(start)
     if k is None:
         k = info.prev_keyframe(start)
     if k is None:
         k = info.start_time
     return min(k, start)
+
+
+def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: bool = False) -> list[str]:
+    """The options in front of a re-encode's `-i <source>`: the input seek, and a clock shift when
+    ffmpeg wouldn't count from the keyframe. video, audio: what the command reads from this input.
+
+    The output side (-ss start - seek_keyframe, -t) trims exactly, so aiming early is harmless, but
+    aiming late loses a whole GOP: decoding then starts at the next keyframe. Output time 0 has to
+    stay on the keyframe (the fps filter lays its frames on a grid counted from there), so
+    -itsoffset makes up for an aim that moved. Two kinds of file need an earlier one:
+    - FLV and AVI can land on the second keyframe when the clip is in the first GOP. Read those
+      clips from the start of the file, with no seek.
+    - MPEG-TS lands on the last packet whose dts is not past the aim. With a lot of reordering (HEVC
+      from x265, open-GOP H.264, at 30 fps or less) the keyframe's dts is further before its pts
+      than ffmpeg's own early aim, so the seek lands just after the keyframe. Aim a frame before
+      its dts. ffmpeg counts an MPEG-TS from -ss or from the first packet of the tracks the command
+      reads, whichever is later; sound and picture can start seconds apart (a lossless cut)."""
+    k = info.keyframe_at(start)
+    if k is None:
+        k = seek_keyframe(info, start)
+    # (k is the value info.keyframes holds, the key of keyframe_dts: a frame's own time differs from
+    # it in the last decimals.)
+    container = info.container.split(",")
+    fmt0 = info.fmt_start_time
+    zero = max(seek_keyframe(info, start) - fmt0, 0.0)    # output time 0, on -ss's clock
+    if "flv" in container or "avi" in container:
+        first = info.keyframes[0] if info.keyframes else info.start_time
+        if k <= max(first, info.start_time) + 1e-4:
+            return ["-itsoffset", f"{-zero:.6f}"] if zero > 1e-6 else []
+    ss = counts_from = zero
+    if "mpegts" in container:
+        late = k - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
+        ss = max(zero - max(late + info.frame_duration, 0.0), 0.0)
+        starts = [info.start_time] if video else []
+        if audio:
+            starts.append(fmt0 if info.audio_start_time is None else info.audio_start_time)
+        counts_from = max(ss, min(starts) - fmt0)
+    shift = counts_from - zero
+    return [*(["-itsoffset", f"{shift:.6f}"] if abs(shift) > 1e-6 else []), "-ss", f"{ss:.6f}"]
 
 
 def build_command(info: VideoInfo, start: float, end: float,
@@ -277,7 +317,7 @@ def build_command(info: VideoInfo, start: float, end: float,
             nudge = lossless_seek_nudge(info) - ts_seek_shift(info, start)
             cmd += ["-ss", f"{ss + nudge:.6f}", "-i", src, "-t", f"{duration - nudge:.6f}"]
     else:
-        # Seek the input only to the keyframe at/before the start (fast), then trim
+        # Seek the input only to the keyframe at/before the start (fast; see reencode_input), then trim
         # precisely on the output side. Trimming on the output side also drops
         # stream-copied audio packets before the start; an input-only seek would
         # keep every audio packet from the keyframe onward and hide them with an
@@ -285,7 +325,8 @@ def build_command(info: VideoInfo, start: float, end: float,
         k = seek_keyframe(info, start)
         if hwaccel:
             cmd += ["-hwaccel", "cuda"]
-        cmd += ["-ss", f"{max(k - fmt0, 0.0):.6f}", "-i", src,
+        sound = s.audio != "none" and info.has_audio
+        cmd += [*reencode_input(info, start, audio=sound), "-i", src,
                 "-ss", f"{max(start - k, 0.0):.6f}", "-t", f"{duration:.6f}"]
 
     if s.mode == "lossless":
@@ -302,7 +343,7 @@ def build_command(info: VideoInfo, start: float, end: float,
         filters = video_filters(info, s)
         if filters:
             cmd += ["-vf", ",".join(filters)]
-        if s.audio == "none" or not info.has_audio:
+        if not sound:
             cmd += ["-an"]
         else:
             cmd += ["-map", "0:a:0?"]
@@ -426,11 +467,10 @@ def build_frames_command(info: VideoInfo, start: float, end: float, out_dir: str
     s = frames_settings(s)
     src = os.path.abspath(info.path)
     k = seek_keyframe(info, start)
-    fmt0 = info.fmt_start_time
     duration = max(end - start, 0.0)
     filters = frames_filters(info, s)
     return ["ffmpeg", "-y", "-hide_banner", "-nostats", "-progress", "pipe:1",
-            "-ss", f"{max(k - fmt0, 0.0):.6f}", "-i", src,
+            *reencode_input(info, start), "-i", src,
             "-ss", f"{max(start - k, 0.0):.6f}", "-t", f"{duration:.6f}",
             "-map", "0:v:0", "-an", "-vf", ",".join(filters),
             "-fps_mode", "passthrough", "-start_number", str(frames_start_number(info, start)),
@@ -595,7 +635,6 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     out_path = out_path if frames else os.path.abspath(out_path)   # (a frames pattern is made absolute already)
     duration = max(end - start, 0.0)
     k = seek_keyframe(info, start)
-    fmt0 = info.fmt_start_time
     offset = max(start - k, 0.0)
     rate = output_rate(info, s)
     matrix = colour_matrix(info)
@@ -624,7 +663,7 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
         cmd = ["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "error"]
         if hwaccel:
             cmd += ["-hwaccel", "cuda"]
-        cmd += ["-ss", f"{max(k - fmt0, 0.0):.6f}", "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}",
+        cmd += [*reencode_input(info, start), "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}",
                 "-map", "0:v:0", "-vf", ",".join(dec_filters), "-fps_mode", "passthrough",
                 "-f", "rawvideo", "-pix_fmt", raw_fmt, "pipe:1"]
         return cmd
@@ -645,14 +684,14 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     enc = ["ffmpeg", "-y", "-hide_banner", "-nostats", "-loglevel", "error",
            "-f", "rawvideo", "-pix_fmt", raw_fmt, "-s", f"{ow}x{oh}", "-framerate", rate]
     if audio:
-        # The source's audio is seeked to the decoder's keyframe and trimmed on the output side,
-        # like build_command does (so copied audio holds only the clip). The video already starts
+        # The source's audio counts from the same keyframe (reencode_input) and is trimmed on the
+        # output side, like build_command does (so copied audio holds only the clip). The video already starts
         # exactly at the clip start, so it is shifted to begin where that trim begins; the extra
         # half millisecond keeps its first frame from rounding to just before the trim point.
         enc += ["-itsoffset", f"{offset + 0.0005:.6f}"]
     enc += ["-i", "pipe:0"]
     if audio:
-        enc += ["-ss", f"{max(k - fmt0, 0.0):.6f}", "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}"]
+        enc += [*reencode_input(info, start, video=False, audio=True), "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}"]
     enc += ["-map", "0:v:0", "-c:v", s.codec, "-preset", s.preset,
             "-rc", "vbr", "-cq", str(s.cq), "-b:v", "0", "-pix_fmt", "yuv420p",
             "-g", str(gop_frames(info, s))]
