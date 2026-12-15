@@ -29,6 +29,7 @@ def main():
         theme.apply(app, s["theme"])
     w = MainWindow()
     w.show()
+    w.start_receiving()  # folders other RulZ apps hand over (Send to); only here, once the window is up
     sys.exit(app.exec())
 
 
