@@ -1,4 +1,4 @@
 """RulZ AI Trainer Optimizer: starting settings, run analysis and an AI advisor for character LoRAs."""
 
-__version__ = "0.33.1"
+__version__ = "0.33.2"
 APP_NAME = "RulZ AI Trainer Optimizer"

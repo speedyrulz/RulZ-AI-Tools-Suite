@@ -416,7 +416,8 @@ def open_webui(inst: TrainerInstall) -> str      # starts run_webui.bat / run_we
 # advisor.py
 PROVIDERS = ("claude", "codex", "grok", "agy")
 @dataclass class AdvisorResult: provider: str; ok: bool; text: str; command: list[str]; seconds: float
-def available() -> dict[str, Path | None]        # shutil.which per CLI (claude, codex, grok, agy)
+def available() -> dict[str, Path | None]        # shutil.which per CLI (claude, codex, grok, agy); remembered for
+    # 30 s while PATH stays the same (ask() looks for itself); forget_available() makes it look again
 def build_context(k, model_id, *, scan=None, rec=None, run=None, findings=None, proposals=None, question="") -> str
     # Markdown: the model's knowledge (summary, facts, base, flaws, open questions with confidence), dataset summary,
     # recommendation table, run analysis; no file paths outside the run/dataset, no personal details
@@ -573,7 +574,15 @@ def run_roots(extra: str = "") -> list[Path]
     # where runs are searched: the trainer's default roots, the settings' run_roots and, when given, one more folder;
     # used by the Runs tab and by the estimate on the Recommend tab
 def probe_url(run_path: Path, image: Path) -> str | None      # /run-file/{token}/{rel}, images inside the folder only
+def thumb_url(url: str) -> str                                # the same URL with ?thumb=1: the grids' small copy
 def resolve_run_file(token: str, rel: str) -> Path | None     # an existing image file inside the token's folder, else None
+# build_main_page builds the Knowledge tab when it is first opened; the other tabs are built with the page
+
+# thumbs.py   (small copies of run images, in memory only, never written to disk)
+def thumbnail(path: Path) -> bytes | None
+    # a WebP at most 300 px high, keyed by path, mtime and size, the newest 256 kept, 2 made at a time; None (the
+    # route then sends the original) for a small, animated, 16-bit grey or unreadable image. Enlarging an image and
+    # sending it to an AI always use the original file.
 
 # race.py   (race a disputed setting; nothing here writes a file)
 # The owner's race practice, not the trainer's defaults: every row trains all the steps (no drops), a row counts only

@@ -6,6 +6,7 @@ history is faked by monkeypatching bridge.history_runs; marks go to the temporar
 import asyncio
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -162,7 +163,9 @@ def test_reading_line_then_best_run_with_its_reason(env):
         assert 'elena_b: won 2 of 2 blind comparisons' in labels
         assert 'elena_a' in labels and 'elena_c' in labels
         assert '1 run of this model is of another subject; it is not compared.' in labels
-        assert not any('maria' in t or '99' in t for t in labels), 'no score or name of another subject'
+        # the number 99, not the digits inside a temp folder's name (pytest-9939)
+        score = re.compile(r'(?<![\d-])99(?!\d)')
+        assert not any('maria' in t or score.search(t) for t in labels), 'no score or name of another subject'
         order = [e.text for e in h.els(ui.label, None, 'recommend')]
         assert order.index('Recommended settings') < order.index('Your runs')
         icons = [e.props.get('name') for e in h.els(ui.icon, None, 'recommend')]
