@@ -2121,6 +2121,8 @@ class Trainer(RaceParallelMixin):
             for _, row_cfg, _ in race_mod.variant_configs(cfg) if cfg.race else [("", cfg, {})]:
                 for msg in capabilities.violations(self.arch.name, row_cfg).values():
                     raise ValueError(msg)
+        if cfg.sample_model_path and not cfg.finetune:  # (a fine-tune renders itself)
+            self.arch.check_sample_model(cfg, cfg.sample_model_path)
         # background_kept again, for the family found: validate() guesses MOSS-Image for a folder that names no family,
         # and MOSS-Image takes it, so a model without token_keep would fail at its first step (nothing runs with all)
         cfg.validate_background_kept()

@@ -315,3 +315,47 @@ def test_a_tokenizer_without_the_image_token_is_refused(file, tokenizer_folder):
         LD.get_tokenizer(config(transformer_file=str(file)))
     with pytest.raises(FileNotFoundError, match="holds no tokenizer"):
         LD.get_tokenizer(config(tokenizer_path=str(file.parent / "nowhere")))
+
+
+# ---------------------------------------------------------------- another release of the checkpoint
+
+
+def _config(path, tmp_path, **kw):
+    from rulztrainer.config import TrainConfig
+
+    return TrainConfig(model_arch="ostris_mgit", model_source="files", transformer_file=str(path),
+                       dataset_dir=str(tmp_path), models_dir=str(tmp_path / "models"), **kw)
+
+
+def test_prompts_cached_with_another_word_table_are_not_read(file, tmp_path):
+    from rulztrainer.dataset import text_cache_path
+
+    other = broken(file, tmp_path, lambda s: s.update({LD.EMBED_KEY: s[LD.EMBED_KEY] + 0.5}))
+    same = tmp_path / "a_copy.safetensors"
+    same.write_bytes(Path(file).read_bytes())
+    mine = text_cache_path(_config(file, tmp_path), "a cat")
+    assert mine != text_cache_path(_config(other, tmp_path), "a cat")
+    assert mine == text_cache_path(_config(same, tmp_path), "a cat")  # the table counts, not the file's name
+    gone = text_cache_path(_config(tmp_path / "not_here.safetensors", tmp_path), "a cat")
+    assert "ostris_mgit_wo_r" in gone.name and gone != mine
+
+
+def test_a_sampling_model_of_another_release_is_refused(file, tmp_path):
+    from rulztrainer.archs import get_arch
+
+    cfg = _config(file, tmp_path)
+    arch = get_arch(cfg)
+    blocks = broken(file, tmp_path, lambda s: s.update({k: v + 0.1 for k, v in s.items() if ".layers.0.mlp." in k}))
+    arch.check_sample_model(cfg, str(blocks))  # other blocks alone: the same words and the same codes
+    arch.check_sample_model(cfg, "ostris/not_downloaded")
+    words = broken(file, tmp_path, lambda s: s.update({LD.EMBED_KEY: s[LD.EMBED_KEY] + 0.5}))
+    with pytest.raises(ValueError, match="another word table"):
+        arch.check_sample_model(cfg, str(words))
+    with pytest.raises(ValueError, match="another word table"):  # the route every sampling model is loaded by
+        from rulztrainer import lora_merge
+
+        lora_merge.load_sample(arch, cfg, str(words), "cpu", "none", cfg.models_dir)
+    codes = broken(file, tmp_path, lambda s: s.update(
+        {k: v + 0.1 for k, v in s.items() if k.startswith("tokenizer_di.encoder.") and v.is_floating_point()}))
+    with pytest.raises(ValueError, match="another image tokenizer"):
+        arch.check_sample_model(cfg, str(codes))

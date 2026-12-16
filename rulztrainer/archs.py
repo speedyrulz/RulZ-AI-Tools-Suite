@@ -226,6 +226,10 @@ class Arch:
         """Make local whatever text_cache_path reads to name a cache file, so a path taken now is the one the renderer
         reads once its model has loaded (Anima: the DiT files whose LLM adapter tags the cache). Default: nothing."""
 
+    def check_sample_model(self, cfg: TrainConfig, path: str) -> None:
+        """Refuse a sampling model (sample_model_path) that cannot render with the training model's cached prompts and
+        VAE: raises ValueError. Asked at the start of a run and once the model has loaded. Default: nothing."""
+
     def distilled_sample_model(self, path: str) -> bool:
         """Does sample_model_path name a distilled (few-step, no guidance) model? By name: a turbo model."""
         return "turbo" in (path or "").lower()
@@ -3133,6 +3137,14 @@ class MgitArch(Arch):
 
         with torch.random.fork_rng(devices=[]):  # (see get_vae)
             return FeatureLoss(device).features
+
+    def fetch_for_text_cache(self, cfg):
+        """The checkpoint, whose word table tags the text cache, when it is not here yet."""
+        if self._loading.local_weights_path(cfg) is None and cfg.model_path:
+            self._loading.resolve_for_config(cfg)
+
+    def check_sample_model(self, cfg, path):
+        self._loading.check_sample_model(cfg, path)
 
     def latent_fingerprint(self, cfg, model_dir):
         return self._loading.tokenizer_fingerprint(self._loading.weights_path(cfg, model_dir))
