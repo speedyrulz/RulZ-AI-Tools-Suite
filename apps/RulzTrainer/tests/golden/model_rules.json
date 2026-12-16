@@ -770,7 +770,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "notices": [["info", "Fine-tune: learning rate set to 1e-5 and optimizer to adafactor (Fizgig's measured settings)"]],
     "snapshot": {
@@ -790,7 +790,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "turbo_mode": "none",
@@ -1305,7 +1305,7 @@
      "learning_rate": 1e-05,
      "optimizer": "adafactor"
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "notices": [["info", "Fine-tune: learning rate set to 1e-5 and optimizer to adafactor (Fizgig's measured settings)"]],
     "snapshot": {
@@ -1319,7 +1319,7 @@
      "learning_rate": 0.0002,
      "optimizer": "adafactor"
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1332,7 +1332,7 @@
      "learning_rate": 0.0002,
      "optimizer": "adamw"
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1345,7 +1345,7 @@
      "learning_rate": 0.0002,
      "optimizer": "adamw"
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1373,7 +1373,7 @@
      "model_path": "krea/Krea-2-Raw",
      "optimizer": "adamw"
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "options": {
      "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
@@ -1446,7 +1446,7 @@
      "model_path": "krea/Krea-2-Raw",
      "optimizer": "prodigyplus"
     },
-    "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "module_dropout", "warmup_fraction", "warmup_steps", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "options": {
      "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
@@ -1470,7 +1470,7 @@
      "model_path": "krea/Krea-2-Raw",
      "optimizer": "adamw"
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "options": {
      "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
@@ -2311,7 +2311,7 @@
      "model_path": "Qwen/Qwen-Image-2.1",
      "optimizer": "adamw"
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "model_preset": "Qwen-Image-2.1",
@@ -4696,7 +4696,7 @@
      "sample_steps": 6,
      "text_encoder_file_quant": "fp8_scaled"
     },
-    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "disabled": ["module_dropout", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "notices": [["info", "Fine-tune: learning rate set to 1e-5 and optimizer to adafactor (Fizgig's measured settings)"]],
     "options": {

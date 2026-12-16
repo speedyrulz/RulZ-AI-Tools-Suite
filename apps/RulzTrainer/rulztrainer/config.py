@@ -210,6 +210,13 @@ def weight_noise_reason(cfg) -> str:
     return ""
 
 
+def module_dropout_reason(cfg) -> str:
+    """Why module_dropout does nothing for this config (the WebUI greys its control with it), "" when it applies."""
+    if cfg.finetune:
+        return "A fine-tune trains the model's own weights, not a LoRA, so there are no LoRA modules to skip."
+    return ""
+
+
 def alpha_lr_warning(equivalent: float, recommended: float | None) -> str | None:
     """A sentence when the alpha = rank equivalent is more than 3x above or below the recommended rate, else None."""
     if not recommended or recommended <= 0 or equivalent <= 0:
@@ -1386,6 +1393,12 @@ class TrainConfig:
     lora_rank: int = 16
     lora_alpha: float = 16.0
     lora_dropout: float = 0.0
+    module_dropout: float = 0.0  # Drop-LoRA-Path (Samar Khanna, Nov 2026; a language-model result, not yet measured
+    #                              here): at each training batch every LoRA module is skipped as a whole with this
+    #                              probability, and the modules kept have their output multiplied by 1 / (1 - p).
+    #                              0 = off (the trainer then behaves as before), 0 to 0.9; 0.1 to 0.3 to try. One draw
+    #                              per batch (the paper's is per example). Not lora_dropout, which drops the adapter's
+    #                              input values. No effect on a fine-tune (config.module_dropout_reason)
     lora_targets: list[str] = field(default_factory=list)  # target groups; [] = the family's (ARCH_DEFAULT_TARGETS)
     lora_blocks: str = ""  # DiT blocks to train, e.g. "0-41" (all), "21-41", "10-31,40", "even"; empty = all
     # a video model's mixed dataset (clips and stills): the LoRA layer groups and blocks a batch of stills trains. The
@@ -2805,6 +2818,8 @@ class TrainConfig:
             raise ValueError(f"weight_noise must be 0 (off) to 0.1, got {self.weight_noise!r}")
         if self.weight_noise_mode not in ("relative", "absolute"):
             raise ValueError(f"weight_noise_mode must be relative or absolute, got {self.weight_noise_mode!r}")
+        if not 0.0 <= self.module_dropout <= 0.9:
+            raise ValueError(f"module_dropout must be 0 (off) to 0.9, got {self.module_dropout!r}")
         if self.dp_balance not in ("off", "auto", "grow"):
             raise ValueError(f"dp_balance must be off, auto or grow, got {self.dp_balance!r}")
         if self.multi_gpu not in ("off", "data_parallel", "model_split"):

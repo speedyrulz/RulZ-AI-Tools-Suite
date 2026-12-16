@@ -297,6 +297,7 @@
    "model_path": "OpenMOSS-Team/MOSS-Image-Base",
    "model_preset": "MOSS-Image-Base",
    "model_source": "Single safetensors files (ComfyUI)",
+   "module_dropout": 0.0,
    "multi_gpu": "off",
    "network_type": "lora",
    "nlf_model": "",

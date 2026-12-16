@@ -1741,6 +1741,44 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
   body horror) before the run settles, and that the best checkpoint often sits in a narrow window. Keep the held-out
   best marker or frequent saves on.
 
+## Module dropout (`module_dropout`, off by default)
+
+Each training batch, every LoRA module is skipped as a whole with probability p: that layer then gives the base
+model's own output and takes no part in the batch's gradient. The modules that are kept have their output multiplied
+by 1 / (1 - p), so on average the LoRA keeps its strength. This is Drop-LoRA-Path
+([Samar Khanna, November 2026](https://www.samarkhanna.com/blog/2026/lora-regularization/), code MIT). The author
+measured it on language models only: **not measured in RulZ AI Trainer yet**, so race it against off before relying
+on it.
+
+```yaml
+module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to try
+```
+
+- **When it might help.** On a small set that is seen many times, where a LoRA can overfit. Try 0.1 to 0.3.
+- **Not `lora_dropout`.** That setting drops values at the adapter's input inside a layer. This one skips whole layers.
+- **One draw per batch.** The paper draws per example; at batch size 1 the two are the same. At least one module always
+  stays on, so a batch always has a gradient.
+- **Off is off.** At 0 the run is exactly the run without the setting: no random number is drawn and no layer is
+  touched.
+- **Randomness.** The draw has its own generator, seeded from the run's seed, the step, the model copy and the batch's
+  place in the step. No other random stream moves, and an out-of-memory retry or a resumed run repeats the draw. Rows of
+  a race with the same seed share it: a module skipped at 0.1 is also skipped at 0.3.
+- **Only training sees it.** Likeness probes, samples, saves, region sweeps, training maps, block audits and the LoRA-off
+  passes (the region prior, LoRA Isolation) use the whole LoRA or the frozen model as before.
+- **Gradients.** A skipped module that no batch of the step used ends the step with no gradient at all (not a zero), as
+  a layer left out of a mixed run's batch of stills does, so no optimizer moves it. With data parallel, the copies may
+  skip different modules; their gradients are summed.
+- **torch.compile.** A run (or a race with any such row) that uses it trains without torch.compile, and the log says
+  so: the modules' strengths change every batch, which a compiled block would recompile each time.
+- **Where it applies.** Every adapter kind (LoRA, LoKr, OFT, BOFT, LoHa, GLoRA, DeLoRA, PSOFT, HRA, the combined kinds
+  and DoRA), also with `fused_lora`. It does nothing on a full fine-tune (no LoRA modules), and the WebUI greys the
+  control there with the reason.
+- **Racing.** `module_dropout` can vary per configuration, for example the rows `module_dropout=0`,
+  `module_dropout=0.1` and `module_dropout=0.3`. It does not change a row's shape, so it is allowed in a relay race
+  (`race_follow`) as `lora_dropout` is.
+- **The log.** At the start of training, one line per configuration that uses it: the rate, the number of modules, the
+  1 / (1 - p) factor and how many modules the first batch skipped.
+
 ## Samples and monitoring
 
 `sample_seed` is the seed of the first prompt; with `sample_walk_seed` each further prompt uses seed + 1. A prompt line
@@ -3967,7 +4005,7 @@ steps (`steps` must be a multiple of `probe_every`): N configurations cost N run
 run's LoRA (`<job>.safetensors`, its settings `<job>_winner.yaml`), the others are saved as
 `<job>_<name>_final.safetensors`, and since they share one lineage, the best checkpoint any of them reached is
 `<job>_best.safetensors`. Rows must share the LoRA's shape (no `lora_rank`, `lora_alpha`, targets, blocks, text
-embedder, network type, LoKr factor, OFT or DoRA rows; `lora_dropout` is fine), the drop and patience rules are
+embedder, network type, LoKr factor, OFT or DoRA rows; `lora_dropout` and `module_dropout` are fine), the drop and patience rules are
 ignored, `race_drop_drift` must be 0, and it does not run with `race_parallel`. A configuration on another kind of optimizer than the winner's starts its optimizer state over (the
 log says so; Automagic 3 and 4 count as different kinds). With 4 seeds the round's best of 4 probes is somewhat lucky: the probe noise (a few points) is part of
 what picks the winner, so more probe seeds (`probe_seeds`) make the choice steadier.
@@ -4030,7 +4068,7 @@ race_configs:
 ```
 
 A configuration may change the learning rate and optimizer settings, the timestep sampling and loss settings
-(including region weights, the identity loss and the curriculum), the LoRA rank, alpha, targets, blocks and dropout,
+(including region weights, the identity loss and the curriculum), the LoRA rank, alpha, targets, blocks, dropout and module dropout,
 caption dropout, flips and crop augmentation, and LoRA Isolation's DOP weight and interval when the run has isolation
 on (the full list is `race.RACE_KEYS`, also under *What a configuration may change* in the WebUI); the model,
 quantization, GPUs, dataset, resolutions, probes, batch size and the training adapter are shared: they are set up once

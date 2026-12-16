@@ -34,7 +34,7 @@ from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAM
                                 AUTOMAGIC, KEEL, KEEL_FB, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
-                                weight_noise_reason)
+                                module_dropout_reason, weight_noise_reason)
 
 # ---------------------------------------------------------------- controls
 
@@ -440,6 +440,16 @@ def sync_weight_noise(cfg, boxes, why) -> None:
     reason = weight_noise_reason(cfg)
     if not reason and cfg.network_type == "hra":
         reason = "HRA trains Householder vectors, not plain weights, so noise is not added to them."
+    for box in boxes:
+        (box.disable if reason else box.enable)()
+    why.text = reason
+    why.visible = bool(reason)
+
+
+def sync_module_dropout(cfg, boxes, why) -> None:
+    """Grey out the Module dropout control where it does nothing (a fine-tune has no LoRA modules) and say why in `why`
+    (a hint)."""
+    reason = module_dropout_reason(cfg)
     for box in boxes:
         (box.disable if reason else box.enable)()
     why.text = reason
@@ -1266,6 +1276,7 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
     "alpha_scale": "Scale LR to alpha = rank: greyed out where it does nothing",
     "start_lr": "learning_rate and the Automagic / Keel Start lr box: each follows the other",
     "weight_noise": "the weight noise controls: greyed out where it does nothing",
+    "module_dropout": "the module dropout control: greyed out on a fine-tune",
     "schedule": "the schedule, warm-up and final share: greyed out where they do nothing",
     "prodigyplus": "the optimizer: prodigyplus locks learning rate, weight average and grad clip, and gives them back",
     "turbo_mode": "the turbo mode: the sample steps / CFG follow it",
@@ -1813,6 +1824,11 @@ class RulesEngine:
                           [w["weight_noise"], w["weight_noise_mode"], w["weight_noise_bound_norm"]],
                           self.label("weight_noise"))
 
+    def sync_module_dropout(self, _=None) -> None:
+        w = self.w
+        sync_module_dropout(SimpleNamespace(finetune=bool(w["finetune"].value)), [w["module_dropout"]],
+                            self.label("module_dropout"))
+
     def sync_schedule(self, _=None) -> None:
         w = self.w
         try:
@@ -2093,6 +2109,8 @@ class RulesEngine:
                 self.start_lr.on_value_change(lambda e, lr=ctl: self.sync_start_lr(lr, e))
             elif role == "weight_noise":
                 ctl.on_value_change(self.sync_weight_noise)
+            elif role == "module_dropout":
+                ctl.on_value_change(self.sync_module_dropout)
             elif role == "schedule":
                 ctl.on_value_change(self.sync_schedule)
             elif role == "prodigyplus":

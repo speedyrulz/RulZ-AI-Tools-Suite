@@ -435,6 +435,16 @@ def test_weight_noise_goes_to_the_page_and_back():
     assert f.to_config().weight_noise == 0.0
 
 
+def test_module_dropout_goes_to_the_page_and_back():
+    loaded = TrainConfig(module_dropout=0.3, datasets=[{"path": "a"}])
+    f = _filled_form(loaded)
+    assert f.w["module_dropout"].value == 0.3
+    f.w["datasets"].value = loaded.datasets
+    assert f.to_config().module_dropout == 0.3
+    f.w["module_dropout"].value = None  # an emptied box is the default (off), not 0.3
+    assert f.to_config().module_dropout == 0.0
+
+
 def test_automagic_lr_reset_goes_to_the_page_and_back():
     loaded = TrainConfig(optimizer="keel", automagic_lr_reset=True, automagic_lr_reset_to=5e-5,
                          datasets=[{"path": "a"}])

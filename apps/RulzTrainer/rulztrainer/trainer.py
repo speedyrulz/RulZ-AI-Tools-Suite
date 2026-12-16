@@ -13,6 +13,7 @@ import pickle
 import random
 import re
 import sys
+import threading
 import time
 import weakref
 from dataclasses import dataclass
@@ -47,7 +48,7 @@ from .ema import LoraEMA, ema_placement
 from . import quant as Q
 from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCHEDULE_FREE, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
     alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
-    keel_band_weights, keel_consensus_mode, weight_noise_reason
+    keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
 from .config import side_to_mp, training_adapter_in_finetune
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, dropout_text_path,
@@ -64,6 +65,7 @@ from .slowwatch import SlowWatch, counts_step, message as slow_message
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
 log = logging.getLogger("rulztrainer")
+_MD_LOCK = threading.Lock()  # (data-parallel threads reach module_dropout's first log line together)
 DP_COMPILE_QUIET_STEPS = 3  # data parallel + compile: serial steps without a new graph before going parallel
 TEXT_TIMING_PROMPTS = 3 * TEXT_BATCH  # prompts (three batches) timed on the first copy before deciding on a second
 NEAR_DUPLICATES_SHOWN = 20  # pairs of near-identical training photos named in the log and on the Monitor
@@ -1266,6 +1268,7 @@ class Trainer(RaceParallelMixin):
         self.resumed_controller = None  # the likeness controller's, from a resumed training state
         self.crash_save = None  # while training: saves the LoRA as it stands (run() calls it after an error)
         self._wn_logged: set[int] = set()  # configurations weight_noise has said its piece about
+        self._md_logged: set[int] = set()  # the same for module_dropout
         self.bad_steps = 0  # steps in a row left out for non-finite gradients (a parallel race: per configuration)
         self.skipped_steps = 0  # in the whole run
         self.vaes: dict[str, object] = {}  # VAE copies on the other GPUs (sampling / caching side jobs)
@@ -2405,6 +2408,10 @@ class Trainer(RaceParallelMixin):
         if do_compile and any(c.wants_parts() for c in
                               ([r[1] for r in self.race_rows] if self.race_rows is not None else [cfg])):
             do_compile, why = False, "Hull's region gains run a custom backward in the LoRA layers (hull_regions)"
+        if do_compile and any(c.module_dropout > 0 and not module_dropout_reason(c) for c in
+                              ([r[1] for r in self.race_rows] if self.race_rows is not None else [cfg])):
+            do_compile, why = False, ("module dropout sets a different strength on each LoRA layer every batch, which a "
+                                      "compiled block guards on and would recompile each step (module_dropout)")
         if do_compile and cfg.block_audit_every > 0:
             do_compile, why = False, ("the block audit switches LoRA layers off by their multiplier, which a compiled "
                                       "block guards on (block_audit_every)")
@@ -2531,10 +2538,12 @@ class Trainer(RaceParallelMixin):
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
         peak_ram = profiling.PeakRam().start()
 
-        def work(job):
-            """Forward + backward for one model copy on its device (a mixed run's batch of stills inside _still_mask).
-            Returns (loss value, per-image multipliers, (identity loss value, samples, seconds) or None)."""
-            with self._still_mask(job[0][1], job[1], sound=len(job) > 12):
+        def work(job, k=0):
+            """Forward + backward for one model copy on its device (a mixed run's batch of stills inside _still_mask,
+            module dropout's draw around the forward and the backward both: k is the batch's place among its copy's
+            batches of the step). Returns (loss value, per-image multipliers, (identity loss value, samples, seconds)
+            or None)."""
+            with self._still_mask(job[0][1], job[1], sound=len(job) > 12), self._module_drop(cfg, job, k):
                 return work_batch(job)
 
         def work_batch(job):
@@ -2721,9 +2730,9 @@ class Trainer(RaceParallelMixin):
         def work_list(entry):
             """One model copy's batches of a step, one after another: [(work result, seconds, image tokens)]."""
             out = []
-            for job in entry[1]:
+            for k, job in enumerate(entry[1]):
                 t0 = time.perf_counter()
-                res = work(job)  # its .item() waits for the GPU, so this is the batch's own time
+                res = work(job, k)  # its .item() waits for the GPU, so this is the batch's own time
                 keep = getattr(job[7], "keep", None) if job[7] is not None else None
                 # latent cells (all frames); background_kept: the cells that ran
                 out.append((res, time.perf_counter() - t0, job[2][0, 0].numel() if keep is None else keep.numel()))
@@ -3664,6 +3673,41 @@ class Trainer(RaceParallelMixin):
                     self.status.data["states"].remove(str(old))
         self.status.write()
         return state_dir
+
+    @contextlib.contextmanager
+    def _module_drop(self, cfg, job, k: int = 0, copy: int | None = None, silent: bool = False):
+        """module_dropout around one batch's forward and backward of the configuration `cfg` (lora.module_dropped): the
+        job's own model copy's LoRA modules, drawn from (the configuration's seed, the step, the copy, k). Nothing
+        at module_dropout 0. The first batch of each configuration says in the log what is on (or why nothing is: a
+        fine-tune) and how many modules it skipped. silent: a batch without sound outside _still_mask (a parallel race):
+        the audio layers do not run, so none of them can be the module that always stays on."""
+        p = float(getattr(cfg, "module_dropout", 0.0) or 0.0)
+        if p <= 0:
+            yield None
+            return
+        with _MD_LOCK:
+            first = id(cfg) not in self._md_logged
+            self._md_logged.add(id(cfg))
+        why = module_dropout_reason(cfg)
+        if why or self.ft is not None:
+            if first:
+                log.warning("module_dropout %g does nothing here: %s", p, why or "a fine-tune has no LoRA modules")
+            yield None
+            return
+        rmodel, rinj, rdev = job[0]
+        if copy is None:
+            copy = next((i for i, r in enumerate(self.replicas) if r is job[0]), 0)
+        if getattr(self, "pair", None) is not None:  # Wan 2.2 A14B: the idle expert's modules are not in this step
+            idle = set(self._idle_names())
+            rinj = {n: m for n, m in rinj.items() if n not in idle}
+        unused = (getattr(self, "audio_gradless_names", None) or ()) if silent else ()
+        with lora_mod.module_dropped(rinj, p, cfg.seed, int(job[8]), copy, k, unused) as drawn:
+            if first and drawn is not None:
+                log.info("Module dropout on: rate %g over %d LoRA modules, each skipped as a whole per batch; the "
+                         "kept ones' output is multiplied by %.4g. The first batch skipped %d of %d. Drop-LoRA-Path "
+                         "(Khanna, 2026); one draw per batch; not yet measured in RulZ AI Trainer",
+                         p, drawn[1], 1.0 / (1.0 - p), drawn[0], drawn[1])
+            yield drawn
 
     def _apply_weight_noise(self, cfg, injected, step: int, want_stats: bool, skip=()) -> dict | None:
         """weight_noise after one optimizer step of the configuration `cfg` (never called for a skipped bad step):

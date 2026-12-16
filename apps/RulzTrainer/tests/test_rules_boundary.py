@@ -716,6 +716,8 @@ VISIBILITY_SITES = {
         (),
     'train tab | weight_noise_why.visible = False':
         (),
+    'train tab | module_dropout_why.visible = False':
+        (),
     "train tab | w['sample_start_images'].bind_visibility_from(model_view, 'state', show_start_images)":
         ('sample_start_images',),
     "train tab | w['sample_start_images'].bind_visibility_from(w[vis_key], 'value', show_start_images)":

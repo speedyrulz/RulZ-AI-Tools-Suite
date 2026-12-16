@@ -602,6 +602,10 @@ class LoRALinear(nn.Module):
         for p in self.adapter_params().values():
             p.requires_grad_(trainable)
         self.multiplier = 1.0
+        # module dropout (module_dropped): a plain attribute, never saved, 1.0 outside the context; the forward's
+        # strength is multiplier x drop_scale (0: the frozen layer alone, 1/(1-p): a kept module). Separate from
+        # multiplier, which training code sets to 0 and back (set_multiplier, switched_off)
+        self.drop_scale = 1.0
         # extras: ("lora", down [r,in], up [out,r], scale) or ("lokr", w1, w2, scale) (3-tuples: a LoRA), applied
         # only when extras_enabled; extra_biases: (bias offset [out], scale), a file's diff_b entries, likewise
         self.extras: list[tuple] = []
@@ -918,10 +922,10 @@ class LoRALinear(nn.Module):
             self._tap_face(h, u)
         return u * self.scale if self.scale != 1.0 else u
 
-    def _glora_out(self, x):
+    def _glora_out(self, x, m: float | None = None):
         """GLoRA: the frozen layer on x + s a1 a2 x, plus s b1 b2 x (lycoris_kinds.glora_output), s = scale x the
         multiplier: a multiplier m is W + m delta, which is the same with s multiplied by m."""
-        s = self.scale * self.multiplier
+        s = self.scale * (self.multiplier * self.drop_scale if m is None else m)
         return LY.glora_output(self.base, x, *(getattr(self, p) for p in LY.PARTS["glora"]), s)
 
     def _tap_face(self, h: torch.Tensor, u: torch.Tensor) -> None:
@@ -1049,7 +1053,7 @@ class LoRALinear(nn.Module):
                 and getattr(self.base, "fmt", None) in ("int8", "int8_convrot")
                 and bool(getattr(self.base, "int8_matmul", False)))
 
-    def _fused(self, x):
+    def _fused(self, x, m: float | None = None):
         """forward's base + LoRA sum with the LoRA folded into the frozen layer's W8A8 kernels (fused_lora), or None
         where the plain path must run: anything but a plain LoRA, a layer not running W8A8 on this input (CPU,
         nvfp4 / bf16 weights, int8 matmul off, a shape it refuses), an input that is not bf16 / fp16, and while
@@ -1060,41 +1064,42 @@ class LoRALinear(nn.Module):
             return None
         h = self.dropout(x) if isinstance(self.dropout, nn.Dropout) and self.dropout.training else None
         return self.base.forward_lora(x, h, self.lora_down.weight, self.lora_up.weight,
-                                      self.scale * self.multiplier)
+                                      self.scale * (self.multiplier * self.drop_scale if m is None else m))
 
     def forward(self, x):
-        if self.multiplier == 0.0 or not self.trainable:
+        m = self.multiplier * self.drop_scale  # the strength of this forward (module dropout folds into it)
+        if m == 0.0 or not self.trainable:
             out = self.base(x)
         elif self.kind == "oft":
-            out = self._rotated(self.base(x), self.multiplier)
+            out = self._rotated(self.base(x), m)
         elif self.kind == "boft":
-            out = self._butterfly(self.base(x), self.multiplier)
+            out = self._butterfly(self.base(x), m)
         elif CB.is_combined(self.kind):  # y + m (R - I)^T (y - b) + m s up(down(x)) + m kron(w1, w2) x, each part when the
             out = self.base(x)  # kind has it: nothing added is rotated, and the fused LoRA path (base + LoRA together) is
             if CB.has_part(self.kind, "oft"):  # not used
-                out = self._rotated(out, self.multiplier)
+                out = self._rotated(out, m)
             added = self._added(x)
-            out = out + (added * self.multiplier if self.multiplier != 1.0 else added)
+            out = out + (added * m if m != 1.0 else added)
         elif self.kind == "hra":  # W' x with W' = W + s (W H - W): the input rotated by H^T, one frozen call
             shift = hra.input_delta(x, self.hra_u)
-            out = self.base(x - (shift * self.multiplier if self.multiplier != 1.0 else shift))
+            out = self.base(x - (shift * m if m != 1.0 else shift))
         elif self.kind == "glora" and not self.dora:
-            out = self._glora_out(x)
+            out = self._glora_out(x, m)
         elif self.dora:  # W' x = (W + delta)(g x): the frozen layer and the delta both see the scaled input
             h = x * self.dora_input_scale().to(x.dtype)
             if self.kind == "glora":  # (W + delta)(g x), with the strength applied below, so s here is the scale alone
                 out = LY.glora_output(self.base, h, *(getattr(self, p) for p in LY.PARTS["glora"]), self.scale)
             else:
                 out = self.base(h) + self._added(h)
-            if self.multiplier != 1.0:  # ComfyUI's strength: W + s (W' - W)
+            if m != 1.0:  # ComfyUI's strength: W + s (W' - W)
                 plain = self.base(x)
-                out = plain + (out - plain) * self.multiplier
+                out = plain + (out - plain) * m
         elif self.kind in ("lora", "lokr", "loha", "delora", "psoft"):  # (GLoRA without DoRA took its own branch above)
-            out = self._fused(x) if self.fused_lora else None
+            out = self._fused(x, m) if self.fused_lora else None
             if out is None:
                 out = self.base(x)
                 added = self._added(x)
-                out = out + (added * self.multiplier if self.multiplier != 1.0 else added)
+                out = out + (added * m if m != 1.0 else added)
         else:
             raise _unknown_kind(self.kind)
         if self.extras_enabled:
@@ -1516,6 +1521,70 @@ def switched_off(injecteds: Iterable[dict[str, LoRALinear]], names: Iterable[str
     finally:
         for m, value in saved:
             m.multiplier = value
+
+
+def module_drop_seed(seed: int, step: int, copy: int = 0, batch: int = 0) -> int:
+    """The module-dropout generator's seed for one batch: the run's seed, the optimizer step, the model copy (data
+    parallel) and the batch's place among that copy's batches of the step. Own constant, like weightnoise.noise_seed."""
+    x = int(seed)
+    for v in (int(step), int(copy), int(batch)):
+        x = x * 1_000_003 + v
+    return (x * 7_919 + 0xD20F5) % (2 ** 63 - 1)
+
+
+def module_drop_draw(names: list[str], p: float, seed: int, step: int, copy: int = 0, batch: int = 0,
+                     eligible: Iterable[str] | None = None) -> set[str]:
+    """The names of `names` that module dropout skips for one batch. One uniform number per name (sorted order, a
+    CPU generator of its own seeded by module_drop_seed: the global torch RNG never moves), skipped when it is below
+    p: the same arguments give the same draw, and a draw at 0.1 is inside the draw at 0.3. At least one module in
+    `eligible` (the ones that take a gradient; default all) always stays on, the one with the highest number, so
+    the backward always has a graph."""
+    order = sorted(names)
+    if not order or p <= 0:
+        return set()
+    gen = torch.Generator(device="cpu").manual_seed(module_drop_seed(seed, step, copy, batch))
+    u = torch.rand(len(order), generator=gen, dtype=torch.float64).tolist()
+    num = dict(zip(order, u))
+    skipped = {n for n, v in num.items() if v < p}
+    pool = set(order) if eligible is None else set(order) & set(eligible)
+    if not pool:
+        pool = set(order)
+    if pool <= skipped:
+        skipped.discard(max(pool, key=lambda n: (num[n], n)))
+    return skipped
+
+
+@contextmanager
+def module_dropped(injected: dict[str, LoRALinear], p: float, seed: int = 0, step: int = 0, copy: int = 0,
+                   batch: int = 0, unused: Iterable[str] = ()):
+    """Module dropout (Drop-LoRA-Path): inside the block every module of `injected` is skipped as a whole with
+    probability p (its strength 0: the frozen layer's own output), and the ones kept have theirs multiplied by
+    1 / (1 - p), so the expected output is the LoRA's own. Set through LoRALinear.drop_scale, a plain attribute that
+    multiplier (0 in the LoRA-off passes) does not touch, and put back to 1.0 on the way out whatever fails. Wrap the
+    forward and the backward both: a checkpointed block's recompute runs in the backward and must see the same draw.
+    Yields (skipped, total) module counts, or None at p 0, which touches nothing and makes no generator. A skipped
+    module takes no part in the graph, so its .grad stays None unless another batch of the step used it. Call it
+    inside gradless: the modules that still take a gradient there are the ones one of which always stays on. unused:
+    modules the batch does not run though no gradless says so (a silent batch's audio layers); they are drawn like
+    the others but are never the one that has to stay on."""
+    if not p or p <= 0 or not injected:
+        yield None
+        return
+    if p >= 1:
+        raise ValueError(f"module dropout rate must be below 1, got {p!r}")
+    # a switched-off layer (trainable False) is the frozen one already
+    mods = {n: m for n, m in injected.items() if getattr(m, "trainable", True)}
+    unused = set(unused)
+    live = [n for n, m in mods.items() if n not in unused and any(q.requires_grad for q in m.adapter_params().values())]
+    skipped = module_drop_draw(list(mods), p, seed, step, copy, batch, live)
+    keep_scale = 1.0 / (1.0 - p)
+    try:
+        for n, m in mods.items():
+            m.drop_scale = 0.0 if n in skipped else keep_scale
+        yield len(skipped), len(mods)
+    finally:
+        for m in mods.values():
+            m.drop_scale = 1.0
 
 
 def _hra_view(m) -> SimpleNamespace:

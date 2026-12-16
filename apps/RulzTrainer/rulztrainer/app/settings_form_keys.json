@@ -82,6 +82,7 @@
   "lora_rank": ["lora_rank"],
   "lora_alpha": ["lora_alpha"],
   "lora_dropout": [],
+  "module_dropout": ["module_dropout"],
   "lora_targets": ["target_q", "target_k", "target_v", "target_o", "target_ffn_up_gate", "target_ffn_down", "target_cross_attn", "target_adaln", "target_refiner", "target_perceiver", "target_attn_gate", "target_text_fusion", "target_text_in", "target_embed", "target_mode_blocks", "target_modulation", "target_token_refiner", "target_audio_q", "target_audio_k", "target_audio_v", "target_audio_o", "target_audio_ffn_up", "target_audio_ffn_down", "target_av_q", "target_av_k", "target_av_v", "target_av_o", "target_gate", "target_proj"],
   "lora_blocks": ["lora_blocks"],
   "still_lora_targets": ["still_lora_targets"],
