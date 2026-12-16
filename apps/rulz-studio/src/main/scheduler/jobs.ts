@@ -25,6 +25,28 @@ export interface Persisted {
   /** Workflow jobs on a server that must be the only Studio job on their machine. Missing while there are such jobs (a
    *  file an older Studio wrote): every workflow job on a server counts as one. */
   exclusive?: string[]
+  /** What the rental's manager must still know after a restart; left out while there is nothing to say. */
+  rental?: PersistedRental
+}
+
+export interface PersistedRental {
+  /** Failed jobs that were rendered on a rental, but whose result never reached this PC. */
+  missing: string[]
+  /** Per rental (server id): the jobs of it that were cleared from the list. */
+  cleared: Record<string, { done: number; missing: number }>
+}
+
+/** Undefined when there is nothing in it (also what a file of an older Studio gives). */
+function rentalOf(x: unknown): PersistedRental | undefined {
+  const r = x as Partial<PersistedRental> | null | undefined
+  if (!r || typeof r !== 'object') return undefined
+  const missing = Array.isArray(r.missing) ? r.missing.filter((id) => typeof id === 'string') : []
+  const count = (n: unknown): number => (typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : 0)
+  const cleared: PersistedRental['cleared'] = {}
+  for (const [id, c] of Object.entries(r.cleared && typeof r.cleared === 'object' ? r.cleared : {})) {
+    cleared[id] = { done: count(c?.done), missing: count(c?.missing) }
+  }
+  return missing.length > 0 || Object.keys(cleared).length > 0 ? { missing, cleared } : undefined
 }
 
 export interface PersistedReserve {
@@ -116,6 +138,7 @@ export function loadState(file: string): Persisted {
   try {
     const raw = JSON.parse(text) as Partial<Persisted>
     if (!raw || !Array.isArray(raw.jobs)) throw new Error('no jobs list')
+    const rental = rentalOf(raw.rental)
     const jobs = raw.jobs.filter((j) => j && typeof j.id === 'string' && typeof j.state === 'string' && j.settings)
     return {
       version: 1,
@@ -136,7 +159,8 @@ export function loadState(file: string): Persisted {
               !!x && typeof (x as PersistedReserve).jobId === 'string' && Number.isFinite((x as PersistedReserve).gib)
           )
         : [],
-      ...(Array.isArray(raw.exclusive) ? { exclusive: raw.exclusive.filter((x) => typeof x === 'string') } : {})
+      ...(Array.isArray(raw.exclusive) ? { exclusive: raw.exclusive.filter((x) => typeof x === 'string') } : {}),
+      ...(rental ? { rental } : {})
     }
   } catch {
     // keep the unreadable file for a look, and start empty

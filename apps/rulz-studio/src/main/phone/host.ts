@@ -30,6 +30,7 @@ import type { InputInfo, Job, JobSettings, LibraryItem, LibraryQuery, ServerConf
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import type { InputStore, Library, Scheduler } from '../contracts'
 import type { Handler } from '../ipc'
+import { isRentalServerId } from '../rental/contract'
 import { id, int, isRecord, text } from '../validate'
 import type { PhoneHost } from './server'
 
@@ -95,6 +96,14 @@ export interface PhoneServerView {
 }
 const PLAIN_VIEW: PhoneServerView = { serverId: (id) => id, text: (s) => scrubPaths(scrubAddresses(s)) }
 
+/** A rented card costs money by the hour, so it is the computer's alone: the phone neither sees nor uses it. What ran on
+ *  it is an ordinary job or picture there, with this as its server: no label, no price, no card to choose. */
+export const PHONE_RENTAL = 'Rental'
+const NO_RENTAL = 'A rented card can only be used on the computer.'
+/** A rental by its real id, or by what the phone got in its place. Loose on purpose: nothing else looks like this. */
+const namesRental = (v: unknown): boolean => typeof v === 'string' && /^\s*rental\s*(?::|$)/i.test(v)
+const scrubRentals = (s: string): string => s.replace(/rental:[A-Za-z0-9._-]+/gi, PHONE_RENTAL)
+
 const SOME_SERVER = 'a server'
 /** Addresses of machines on this network (a server removed from the list since): http(s) URLs whose host is an IP
  *  address, localhost, a Tailscale (.ts.net) name or a single-label name, and bare <IPv4>:<port>, become "a server".
@@ -110,8 +119,9 @@ export function scrubAddresses(s: string): string {
     .replace(/(^|[^\w.:/-])\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b/g, (_m, pre: string) => pre + SOME_SERVER)
 }
 
-/** 'manual:<url>' -> 'manual:<first 12 hex of sha256(url)>'; every other id as it is. */
+/** 'manual:<url>' -> 'manual:<first 12 hex of sha256(url)>'; a rental -> 'Rental'; every other id as it is. */
 export function opaqueServerId(id: string): string {
+  if (isRentalServerId(id)) return PHONE_RENTAL
   return id.startsWith('manual:') ? `manual:${createHash('sha256').update(id.slice('manual:'.length)).digest('hex').slice(0, 12)}` : id
 }
 
@@ -119,10 +129,11 @@ export function serverView(servers: ServerConfig[]): PhoneServerView {
   // longest first, so 'http://h:1' inside 'http://h:10' never wins
   const swaps = servers
     .flatMap((c) => {
-      const out: [string, string][] = [[c.url, c.name]]
-      if (c.id !== c.url) out.push([c.id, c.name])
+      const name = c.source === 'rental' ? PHONE_RENTAL : c.name
+      const out: [string, string][] = [[c.url, name]]
+      if (c.id !== c.url) out.push([c.id, name])
       const bare = c.url.replace(/^https?:\/\//i, '')
-      if (bare && bare !== c.url) out.push([bare, c.name])
+      if (bare && bare !== c.url) out.push([bare, name])
       return out
     })
     .filter(([from]) => from.length > 0)
@@ -132,7 +143,7 @@ export function serverView(servers: ServerConfig[]): PhoneServerView {
     text: (s) => {
       let out = s
       for (const [from, to] of swaps) out = out.split(from).join(to)
-      return scrubPaths(scrubAddresses(out))
+      return scrubPaths(scrubAddresses(scrubRentals(out)))
     }
   }
 }
@@ -152,6 +163,7 @@ const bareWorkflow = (s: JobSettings): JobSettings => ({
 
 export function phoneJob(j: Job, view: PhoneServerView = PLAIN_VIEW): PhoneJob {
   const hidden = isWorkflow(j.settings)
+  const rented = isRentalServerId(j.pinnedServerId) || isRentalServerId(j.serverId)
   const out: PhoneJob = {
     id: j.id,
     batchId: j.batchId,
@@ -166,14 +178,22 @@ export function phoneJob(j: Job, view: PhoneServerView = PLAIN_VIEW): PhoneJob {
   }
   const seed = j.settings.values.seed
   if (typeof seed === 'number' && !hidden) out.seed = seed
-  if (j.serverId) out.serverId = view.serverId(j.serverId)
+  if (rented) out.serverId = PHONE_RENTAL
+  else if (j.serverId) out.serverId = view.serverId(j.serverId)
   // a wait reason can quote the server too (a fetch that failed), so a workflow's says only where to look
-  if (j.waitReason) out.waitReason = hidden ? 'Waiting. The reason is in the queue on the computer.' : view.text(j.waitReason)
+  // (a rental's reasons can name its label, its card or its price)
+  if (j.waitReason) out.waitReason = hidden || rented ? 'Waiting. The reason is in the queue on the computer.' : view.text(j.waitReason)
   if (j.startedAt !== undefined) out.startedAt = j.startedAt
   if (j.finishedAt !== undefined) out.finishedAt = j.finishedAt
   if (j.progress) out.progress = { value: j.progress.value, max: j.progress.max }
   // the server's own error can quote a value (a model file it does not have, say)
-  if (j.error) out.error = hidden ? 'The workflow failed. The reason is in the queue on the computer.' : view.text(j.error)
+  if (j.error) {
+    out.error = hidden
+      ? 'The workflow failed. The reason is in the queue on the computer.'
+      : rented
+        ? 'This failed on the rented card. The reason is in the queue on the computer.'
+        : view.text(j.error)
+  }
   return out
 }
 
@@ -207,6 +227,7 @@ export function mimeOf(file: string): string {
 
 export function phoneItem(item: LibraryItem, bytes: number): PhoneItem {
   const hidden = isWorkflow(item.settings)
+  const rented = isRentalServerId(item.server.id)
   const out: PhoneItem = {
     id: item.id,
     kind: item.kind,
@@ -220,13 +241,13 @@ export function phoneItem(item: LibraryItem, bytes: number): PhoneItem {
     settings: hidden ? bareWorkflow(item.settings) : structuredClone(item.settings),
     sentPrompt: hidden ? '' : item.sentPrompt,
     serverId: opaqueServerId(item.server.id),
-    serverName: item.server.name,
+    serverName: rented ? PHONE_RENTAL : item.server.name,
     rating: item.rating,
     tags: [...item.tags],
     bytes,
     mime: mimeOf(item.file)
   }
-  if (item.server.gpuName) out.gpuName = item.server.gpuName
+  if (item.server.gpuName && !rented) out.gpuName = item.server.gpuName
   if (item.sourceItemId) out.sourceItemId = item.sourceItemId
   if (typeof item.timings.execS === 'number') out.execS = item.timings.execS
   if (item.video) out.video = { fps: item.video.fps, frames: item.video.frames, durationS: item.video.durationS }
@@ -248,6 +269,11 @@ export function scrubPaths(s: string): string {
     .replace(/(^|[\s'"(=:])\/[^/\s'"<>|:]+\/[^\r\n'"<>|]*/g, (_m, pre: string) => pre + FILE)
 }
 
+/** What names servers one by one (statuses, checks), without the rented card. */
+function withoutRental<T>(list: T[], idOf: (x: T) => unknown): T[] {
+  return list.filter((x) => !isRentalServerId(idOf(x)))
+}
+
 /** A ServerStatus for the phone: an opaque id for a hand-added server, its error without paths or addresses. */
 function scrubStatus(s: ServerStatus, view: PhoneServerView = PLAIN_VIEW): ServerStatus {
   const out = { ...s, id: view.serverId(s.id) }
@@ -258,7 +284,7 @@ function scrubStatus(s: ServerStatus, view: PhoneServerView = PLAIN_VIEW): Serve
 /** recipes.check answers: opaque server ids, bad values and messages without paths or addresses. */
 function scrubChecks(v: unknown, view: PhoneServerView = PLAIN_VIEW): unknown {
   if (!Array.isArray(v)) return v
-  return v.map((c) => {
+  return withoutRental(v, (c) => (isRecord(c) ? c.serverId : undefined)).map((c) => {
     if (!isRecord(c)) return c
     const out: Record<string, unknown> = { ...c }
     if (typeof out.serverId === 'string') out.serverId = view.serverId(out.serverId)
@@ -651,8 +677,10 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
 
   // ---- the channels ----------------------------------------------------------------------------------------------------
   const view = (): PhoneServerView => serverView(d.servers.list())
-  /** A server id from the phone: its opaque 'manual:<hash>' back to the real id; any other as it is. */
+  /** A server id from the phone: its opaque 'manual:<hash>' back to the real id; any other as it is. Every channel that
+   *  takes a server id goes through here, so a rental is refused here, however it is written. */
   const realServerId = (v: unknown): unknown => {
+    if (namesRental(v)) throw new Error(NO_RENTAL)
     if (typeof v !== 'string' || !/^manual:[0-9a-f]{12}$/.test(v)) return v
     const c = d.servers.list().find((s) => opaqueServerId(s.id) === v)
     if (!c) throw new Error('That server is not in the list.')
@@ -669,8 +697,11 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
 
   type PhoneHandler = (owner: string, args: unknown[]) => unknown
   const own: Record<string, PhoneHandler> = {
-    'phone.settings': (): PhoneSettings => ({ defaultGpu: opaqueServerId(d.settings.get().defaultGpu) }),
-    'phone.servers': (): PhoneServer[] => d.servers.list().map((s) => ({ id: opaqueServerId(s.id), name: s.name, enabled: s.enabled })),
+    'phone.settings': (): PhoneSettings => {
+      const { defaultGpu } = d.settings.get()
+      return { defaultGpu: isRentalServerId(defaultGpu) ? 'both' : opaqueServerId(defaultGpu) }
+    },
+    'phone.servers': (): PhoneServer[] => withoutRental(d.servers.list(), (s) => s.id).map((s) => ({ id: opaqueServerId(s.id), name: s.name, enabled: s.enabled })),
     'phone.jobs': (): PhoneJob[] => phoneJobs(d.scheduler.list(), view()),
     'phone.query': async (_o, [q]): Promise<PhoneItemPage> => {
       const page = d.library.query(parsePhoneQuery(q), { hideWorkflowText: true })
@@ -713,7 +744,7 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     if (channel === 'library.setRating') return mapItem(value as LibraryItem)
     if (channel === 'servers.status') {
       const v = view()
-      return Array.isArray(value) ? (value as ServerStatus[]).map((s) => scrubStatus(s, v)) : value
+      return Array.isArray(value) ? withoutRental(value as ServerStatus[], (s) => s.id).map((s) => scrubStatus(s, v)) : value
     }
     if (channel === 'recipes.check') return scrubChecks(value, view())
     return value
@@ -779,7 +810,7 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     serversChanged(status) {
       if (disposed || !wanted()) return
       const v = view()
-      emit('servers', status.map((st) => scrubStatus(st, v)))
+      emit('servers', withoutRental(status, (s) => s.id).map((st) => scrubStatus(st, v)))
     },
     libraryAdded(items) {
       if (disposed || !wanted() || !items.length) return

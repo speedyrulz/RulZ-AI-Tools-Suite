@@ -4,6 +4,7 @@
 import type { LikenessApi, LikenessRecord } from './likeness'
 import type { Look, LookInput } from './looks'
 import type { PhonePairing, PhoneStatus } from './phone'
+import type { RentalApi, RentalState } from './rental'
 import type { SendArrival } from './sendTo'
 import type { WildcardList } from './wildcards'
 import type { WorkflowsApi } from './workflows'
@@ -191,6 +192,8 @@ export interface StudioApi {
     /** The LoRAs of a server (the first online one when none is given), read again: not from the 30 s cache. */
     loras(serverId?: string): Promise<LoraInfo[]>
   }
+  /** The rented vast.ai card (src/shared/rental.ts). Window only: none of these is open to the phone. */
+  rental: RentalApi
   on: {
     jobs(cb: (jobs: Job[]) => void): () => void // full list, throttled to at most 5 per second
     preview(cb: (frame: PreviewFrame) => void): () => void
@@ -204,6 +207,8 @@ export interface StudioApi {
     phoneStatus(cb: (status: PhoneStatus) => void): () => void
     /** Something new may be waiting in sendTo.pending(); the window also came forward. */
     sendTo(cb: () => void): () => void
+    /** The rental changed (sent every few seconds while there is one: its cost goes on). */
+    rental(cb: (state: RentalState) => void): () => void
   }
 }
 
