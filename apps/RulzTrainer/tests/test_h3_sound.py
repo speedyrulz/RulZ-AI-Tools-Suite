@@ -510,6 +510,29 @@ def test_race_step_audio_sigma_and_no_video_loss(frames):
                for n in video_out)
 
 
+def test_a_parallel_race_watches_the_video_loss_and_skips_recordings():
+    from rulztrainer.race_parallel import forward_backward
+
+    model = tiny_model()
+    seen = []
+    watch = SimpleNamespace(observe=lambda step, key, loss, sigma: seen.append((key, loss)), multiplier=lambda key: 0.5)
+    losses = {}
+    for weight in (1.0, 1000.0):
+        ctx, arch = _race_ctx(weight)
+        ctx.loss_watch = watch
+        inj = {}
+        job, audio, anoise = _race_job(model, inj, ctx, 22, None)
+        for p in model.parameters():
+            p.requires_grad_(True)
+        assert forward_backward(job + ((audio, anoise),))[1] == [1.0] and not seen  # a recording
+        job[1][0].audio_only, job[1][0].key = False, "c.mp4"  # the same rows as a clip with sound
+        job[1][0].loss_mask_path = None
+        assert forward_backward(job + ((audio, anoise),))[1] == [0.5]
+        (_, losses[weight]), = seen
+        seen.clear()
+    assert losses[1.0] == pytest.approx(losses[1000.0])  # the sound's weight does not reach the watch
+
+
 def test_race_row_at_weight_zero_gets_a_zero_contribution_without_a_forward(monkeypatch):
     from rulztrainer.race_parallel import forward_backward
 
@@ -529,6 +552,16 @@ def test_race_row_at_weight_zero_gets_a_zero_contribution_without_a_forward(monk
     job1 = job[:10] + (ctx1,)
     loss, _, _ = forward_backward(job1 + ((audio, anoise),))
     assert loss > 0 and calls
+
+
+@pytest.mark.parametrize("optimizer", ["adamw", "keel", "automagic4", "came"])
+def test_a_step_of_silent_recordings_alone_does_not_stop_the_run(rig, monkeypatch, optimizer):
+    """A race row at audio_loss_weight 0 can meet a step whose batches are all recordings: no gradient anywhere."""
+    pytest.importorskip("av")
+    cfg = rig(["a.png"], [("v1.wav", 0.5), ("v2.wav", 0.5)], train_frames=1, steps=6, optimizer=optimizer)
+    monkeypatch.setattr(T, "audio_trains", lambda c: False)  # (as the row's own weight 0, with the recordings scanned)
+    tr = run(cfg)
+    assert tr._silent_rec_warned and CALLS and not any(CALLS)  # the picture trained, no recording ran
 
 
 def test_mixed_batches_of_two_and_recording_buckets(rig):

@@ -96,7 +96,7 @@ Train only your own voice or a voice you have permission to use.
 
 ### Mixing with pictures
 
-Recordings, clips and pictures can share a folder. Pictures plus recordings train blocks 20 to 49 by default, as pictures alone do. Video clips train all blocks.
+Recordings, clips and pictures can share a folder. Pictures plus recordings train blocks 20 to 49 by default, as pictures alone do. Video clips train all blocks. If you set the photo layers or blocks yourself (*Photos in a video dataset*), they apply to pictures only: recordings train every layer the LoRA has, as clips do.
 
 ### The weight
 
