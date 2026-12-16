@@ -60,13 +60,19 @@ ${ROOT}
 r=$(cd "$R" 2>/dev/null && pwd -P) && [ -n "$r" ] && R=$r
 `
 
-/** A variable from the environment, /etc/environment or /proc/1/environ (vast writes the container's variables to all three). */
+/**
+ * ev: a variable from the environment, /etc/environment or /proc/1/environ (vast writes the container's variables to all
+ * three). vapi: asks vast.ai, and up to 6 times when it refuses: seen live on 2026-12-16, it answered 401 to 3 of 4 equal
+ * requests with the rental's own valid key.
+ */
 const ENV_FN = bash`
 ev(){ local v=@{!1:-}; [ -n "$v" ] || v=$(sed -n "s/^\(export \)\{0,1\}$1=//p" /etc/environment 2>/dev/null | head -1 | tr -d "\"'"); [ -n "$v" ] || v=$(tr '\0' '\n' </proc/1/environ 2>/dev/null | sed -n "s/^$1=//p" | head -1); printf '%s' "$v"; }
 vid(){ local i; i=$(ev CONTAINER_ID); i=@{i#C.}; case "$i" in ''|*[!0-9]*) i=$(ev VAST_CONTAINERLABEL); i=@{i#C.};; esac; case "$i" in ''|*[!0-9]*) return 1;; esac; printf '%s' "$i"; }
-vapi(){ local k i x=(); k=$(ev CONTAINER_API_KEY); i=$(vid) || { echo none; return; }; [ -n "$k" ] || { echo nokey; return; }
+vapi(){ local k i c t x=(); k=$(ev CONTAINER_API_KEY); i=$(vid) || { echo none; return; }; [ -n "$k" ] || { echo nokey; return; }
 [ "$1" = PUT ] && x=(-X PUT -H 'Content-Type: application/json' -d '{"state":"stopped"}')
-printf 'header = "Authorization: Bearer %s"\n' "$k" | curl -sS -m 30 --config - "@{x[@]}" -o /dev/null -w '%{http_code}' "https://console.vast.ai/api/v0/instances/$i/" 2>/dev/null; }
+for t in 1 2 3 4 5 6; do [ $t = 1 ] || sleep "@{RZ_PAUSE:-3}"
+c=$(printf 'header = "Authorization: Bearer %s"\n' "$k" | curl -sS -m 30 --config - "@{x[@]}" -o /dev/null -w '%{http_code}' "https://console.vast.ai/api/v0/instances/$i/" 2>/dev/null)
+case "$c" in 401|403|429|5??) ;; *) break;; esac; done; printf '%s' "$c"; }
 `
 
 /**

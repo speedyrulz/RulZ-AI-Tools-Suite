@@ -71,7 +71,7 @@ case "$url" in
 http://127.0.0.1:8188/queue) [ -f "$T/queue" ] || exit 7; cat "$T/queue";;
 https://console.vast.ai/*) printf '%s\n' "$@" >>"$T/vast.argv"; cat >>"$T/vast.stdin"
 case "$*" in *"-X PUT"*) date +%s >>"$T/puts";; esac
-printf '%s' "@{CURL_CODE:-200}";;
+if [ "$(grep -c '^https' "$T/vast.argv")" -le "@{CURL_REFUSALS:-0}" ]; then printf 401; else printf '%s' "@{CURL_CODE:-200}"; fi;;
 *) echo "$url" >>"$T/unexpected"; exit 9;;
 esac
 `
@@ -123,7 +123,7 @@ class Sandbox {
     rawRun(this.clock())
   }
   run(script: string, opts: { env?: Record<string, string>; data?: string } = {}): Out {
-    const env = { T: this.T, RZ_ROOT: `${this.T}/rulz-studio`, CONTAINER_ID: 'C.4242', CONTAINER_API_KEY: 'sekret-key-123', RZ_GRACE: '0', ...opts.env }
+    const env = { T: this.T, RZ_ROOT: `${this.T}/rulz-studio`, CONTAINER_ID: 'C.4242', CONTAINER_API_KEY: 'sekret-key-123', RZ_GRACE: '0', RZ_PAUSE: '0', ...opts.env }
     const exports = Object.entries(env)
       .map(([k, v]) => `${k}=${shq(v)}`)
       .join(' ')
@@ -402,9 +402,23 @@ describe.skipIf(!hasBash)('bash: watchdog', () => {
   it('asks again once a minute while vast.ai refuses, and logs no key', () =>
     inBox((box) => {
       const r = watch(box, { looks: 7, capIn: 0, env: { CURL_CODE: '401' } })
-      expect(r.puts).toEqual([0, 60, 120, 180])
+      expect([...new Set(r.puts)]).toEqual([0, 60, 120, 180])
+      expect(r.puts).toHaveLength(4 * 6)
       expect(r.log.match(/stop request: http 401/g)).toHaveLength(4)
       expect(r.log).not.toContain('sekret')
+    }))
+
+  it('a valid key that vast.ai refuses now and then: tried again within seconds', () =>
+    inBox((box) => {
+      const r = watch(box, { looks: 1, capIn: 0, env: { CURL_REFUSALS: '4', RZ_PAUSE: '3' } })
+      expect(r.puts).toEqual([0, 3, 6, 9, 12])
+      expect(r.log).toContain('stop request: http 200')
+    }))
+
+  it('a refused check of the key is made again before the rental counts as unable to stop itself', () =>
+    inBox((box) => {
+      expect(parseArm(box.run(armScript({ idleMinutes: 20, capAt: CAP }), { env: { RZ_TICK: '1', CURL_REFUSALS: '3' } }).stdout)).toMatchObject({ armed: true, error: null })
+      box.run('kill "$(cat "$RZ_ROOT/watchdog.pid")"')
     }))
 
   it('reads the instance number from CONTAINER_ID or the label', () =>
