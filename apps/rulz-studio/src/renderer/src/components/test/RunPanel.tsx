@@ -2,8 +2,9 @@ import type { GpuChoice, Job, LoraInfo, PromptSet, RecipeSummary } from '@shared
 import { FlaskConical, Loader2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
-import { gpuOptions, onlineServerIds } from '../../lib/create'
+import { cardView, onlineServerIds } from '../../lib/create'
 import { likenessBlocker } from '../../lib/likeness'
+import { isRentalId } from '../../lib/rental'
 import { errorMessage } from '../../lib/notify'
 import {
   buildSpec,
@@ -24,8 +25,10 @@ import {
 import { useCatalog } from '../../stores/catalog'
 import { useJobs } from '../../stores/jobs'
 import { useLikeness } from '../../stores/likeness'
+import { useRental } from '../../stores/rental'
 import { useServers } from '../../stores/servers'
 import { useTests } from '../../stores/tests'
+import { RentalCardLine } from '../rental/CardLine'
 import { Button, Card, ConfirmDialog, Field, Input, Select } from '../ui'
 
 /** What the spec is built from; the same values (by identity) give the same spec, so it is built once. */
@@ -111,7 +114,7 @@ export function measuredSpeedCached(jobs: Job[]): number | null {
 }
 
 /** The spec the page's choices make, and its picture count from the main process (asked a moment after the last change). */
-export function useTestSpec(): { input: SpecInput; result: SpecResult; preview: PreviewState; gpu: string; onlineCount: number } {
+export function useTestSpec(): { input: SpecInput; result: SpecResult; preview: PreviewState; gpu: string; onlineCount: number; hasTarget: boolean } {
   // one field at a time: grid drawing and test progress change the tests store often and must not redraw this panel
   const mode = useTests((s) => s.mode)
   const base = useTests((s) => s.base)
@@ -131,8 +134,11 @@ export function useTestSpec(): { input: SpecInput; result: SpecResult; preview: 
   const loras = useCatalog((s) => s.loras)
   const servers = useServers((s) => s.servers)
   const statuses = useServers((s) => s.statuses)
-  const gpu = effectiveCard(card, servers, statuses)
+  const rental = useRental((s) => s.state?.rental ?? null)
+  const gpu = effectiveCard(card, servers, statuses, rental)
+  // the user's own cards: a rental is never counted in "Both" nor in the parallel count
   const onlineCount = onlineServerIds(servers, statuses).length
+  const hasTarget = onlineCount > 0 || isRentalId(gpu)
 
   const { input, result } = buildSpecCached({
     mode, base, strengthSlot, strengthValues, ckptSlot, ckptFiles, ckptNone, x, y, promptSets, promptSetId, seeds, gpu, name, loras, recipes,
@@ -167,7 +173,7 @@ export function useTestSpec(): { input: SpecInput; result: SpecResult; preview: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
-  return { input, result, preview, gpu, onlineCount }
+  return { input, result, preview, gpu, onlineCount, hasTarget }
 }
 
 function CountLine({ preview }: { preview: PreviewState }) {
@@ -207,17 +213,18 @@ export function RunPanel() {
     setName: useTests((s) => s.setName),
     run: useTests((s) => s.run)
   }
-  const { input, result, preview, gpu, onlineCount } = useTestSpec()
+  const { input, result, preview, gpu, onlineCount, hasTarget } = useTestSpec()
   const servers = useServers((s) => s.servers)
   const statuses = useServers((s) => s.statuses)
+  const rental = useRental((s) => s.state?.rental ?? null)
   // a number: a job event that does not change the speed does not draw this panel again
   const secondsPerPicture = useJobs((s) => measuredSpeedCached(s.jobs))
   // scoring is asked for only when the switch is on and the scorer can run
   const scoring = useLikeness((s) => s.enabled && s.scorer?.state === 'ready')
   const person = useLikeness((s) => s.people.find((p) => p.id === s.personId) ?? null)
   const [confirm, setConfirm] = useState(false)
-  const options = useMemo(() => gpuOptions(servers, statuses), [servers, statuses])
-  const blocker = runBlocker({ result, preview, onlineServers: onlineCount, running: t.running }) ?? likenessBlocker({ on: scoring, person })
+  const options = useMemo(() => cardView(servers, statuses, gpu, rental).options, [servers, statuses, gpu, rental])
+  const blocker = runBlocker({ result, preview, onlineServers: hasTarget ? Math.max(1, onlineCount) : 0, running: t.running }) ?? likenessBlocker({ on: scoring, person })
   const cells = preview.status === 'ok' ? preview.cells : 0
   const parallel = gpu === 'both' ? Math.max(1, onlineCount) : 1
   const estimate = formatEstimate(estimateSeconds(cells, secondsPerPicture, parallel))
@@ -233,16 +240,14 @@ export function RunPanel() {
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="Card" hint="Default: the RTX 50 card when it is online.">
             <Select aria-label="Card" value={gpu} onChange={(e) => t.setCard(e.target.value)}>
-              {onlineCount === 0 ? (
-                <option value="both">No server is online</option>
-              ) : (
-                options.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))
-              )}
+              {options.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {/* a rental can still be chosen when no own card is online */}
+                  {o.value === 'both' && !hasTarget ? 'No server is online' : o.label}
+                </option>
+              ))}
             </Select>
+            <RentalCardLine gpu={gpu} />
           </Field>
           <Field
             label="Test name"

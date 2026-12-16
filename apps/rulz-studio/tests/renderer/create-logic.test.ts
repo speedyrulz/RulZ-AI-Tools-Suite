@@ -186,6 +186,25 @@ describe('servers and the card choice', () => {
   })
 })
 
+describe('a rental among the servers', () => {
+  const fake = createFakeStudio().fake.state
+  const rentalServer = { id: 'rental:abc', name: 'Rental RTX 5080', url: 'http://127.0.0.1:50123', source: 'rental' as const, enabled: true, machineId: 'rental:abc' }
+  const servers = [...fake.servers, rentalServer]
+  const online = (rentalUp: boolean) => [...fake.statuses, { ...fake.statuses[0], id: 'rental:abc', online: rentalUp, gpuName: undefined }]
+  it('is its own option after the own cards, also while it connects, and never in Both', () => {
+    expect(gpuOptions(servers, online(true)).map((o) => o.value)).toEqual(['both', fake.servers[0].id, fake.servers[1].id, 'rental:abc'])
+    expect(gpuOptions(servers, online(false)).at(-1)).toEqual({ value: 'rental:abc', label: 'Rental RTX 5080 (connecting)' })
+    expect(gpuOptions(servers, online(true), false).map((o) => o.value)).not.toContain('rental:abc')
+  })
+  it('does not count in the summary of the own cards', () => {
+    expect(serverSummary(servers, online(true)).text).toBe('2 of 2 servers running')
+  })
+  it('a rental choice is never turned into an own card by the helper', () => {
+    expect(effectiveGpu('rental:abc', [fake.servers[0].id])).toBe('both')
+    expect(effectiveGpu('rental:abc', [fake.servers[0].id], ['rental:abc'])).toBe('rental:abc')
+  })
+})
+
 describe('checks and the Generate button', () => {
   const ok = (serverId: string): RecipeCheck => ({ serverId, ok: true, missingNodes: [], missingModels: [], badValues: [] })
   const bad = (serverId: string): RecipeCheck => ({

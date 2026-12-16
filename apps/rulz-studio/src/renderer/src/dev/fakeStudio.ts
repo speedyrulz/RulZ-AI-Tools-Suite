@@ -1,6 +1,8 @@
 import type { StudioApi } from '@shared/ipc'
 import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
 import type { LikenessRecord, Person, ScorerState } from '@shared/likeness'
+import type { RentalState } from '@shared/rental'
+import { createFakeRental, type FakeRentalControls, type RentalScenario } from './fakeRental'
 import type { Look } from '@shared/looks'
 import type { SendArrival } from '@shared/sendTo'
 import { cleanLines, wildcardLinesProblem, wildcardNameProblem, type WildcardList } from '@shared/wildcards'
@@ -577,6 +579,8 @@ export interface FakeWorkflowsState {
 
 export interface FakeControls {
   state: FakeState
+  /** The rental: its state, what the page sent, and a switch for its phase (also reflected in the server list). */
+  rental: FakeRentalControls
   setOnline(serverId: string, online: boolean): void
   setMissing(serverId: string, files: { folder: string; file: string }[]): void
   emitJobs(): void
@@ -850,7 +854,7 @@ export function makeWorkflowItem(i = 9, form: WorkflowForm = harbourForm(1)): Li
 }
 
 /** `withVideo` adds the two video LoRA files and one finished clip (the tests of the other pages leave it off). */
-export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio {
+export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalScenario } = {}): FakeStudio {
   const state: FakeState = {
     servers: structuredClone(SERVERS),
     statuses: [
@@ -924,6 +928,24 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     state.items.unshift(makeVideoItem())
   }
 
+  let built = false
+  const rentalFake = createFakeRental(
+    {
+      syncServer(server, online) {
+        // the rental's server comes and goes with the rental, with its status; the servers event follows
+        state.servers = state.servers.filter((s) => s.source !== 'rental')
+        state.statuses = state.statuses.filter((s) => !s.id.startsWith('rental:'))
+        if (server) {
+          state.servers.push(structuredClone(server))
+          state.statuses.push(statusFor(server.id, 'RTX 5070 Ti', 16303, 15100, { online, ramTotalGiB: 129.7, ramFreeGiB: 100 }))
+        }
+        emitServersLater()
+      }
+    },
+    opts.rental ?? 'none'
+  )
+  const rentalCbs = new Set<Listener<RentalState>>()
+  rentalFake.subscribe((s) => rentalCbs.forEach((cb) => cb(s)))
   const jobsCbs = new Set<Listener<Job[]>>()
   const previewCbs = new Set<Listener<PreviewFrame>>()
   const serverCbs = new Set<Listener<ServerStatus[]>>()
@@ -940,6 +962,11 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
   }
   const emitJobs = (): void => jobsCbs.forEach((cb) => cb(structuredClone(state.jobs)))
   const emitServers = (): void => serverCbs.forEach((cb) => cb(structuredClone(state.statuses)))
+  function emitServersLater(): void {
+    // the first sync runs while the fake is being built, before emitServers exists
+    if (built) emitServers()
+    else queueMicrotask(() => emitServers())
+  }
   const emitAdded = (items: LibraryItem[]): void => addedCbs.forEach((cb) => cb(structuredClone(items)))
   const emitTests = (): void => testsCbs.forEach((cb) => cb(structuredClone(state.tests)))
   const emitLikeness = (): void => likenessCbs.forEach((cb) => cb(structuredClone(state.likeness.records)))
@@ -1064,6 +1091,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         call(`servers.openPage:${id}`)
       }
     },
+    rental: rentalFake.api,
     recipes: {
       async list() {
         return structuredClone(state.recipes)
@@ -1692,12 +1720,17 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       phoneStatus(cb) {
         phoneCbs.add(cb)
         return () => phoneCbs.delete(cb)
+      },
+      rental(cb) {
+        rentalCbs.add(cb)
+        return () => rentalCbs.delete(cb)
       }
     }
   }
 
   const fake: FakeControls = {
     state,
+    rental: rentalFake.controls,
     setOnline(serverId, online) {
       const s = state.statuses.find((x) => x.id === serverId)
       if (s) s.online = online
@@ -1733,5 +1766,6 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     }
   }
 
+  built = true
   return Object.assign(api, { fake }) as FakeStudio
 }

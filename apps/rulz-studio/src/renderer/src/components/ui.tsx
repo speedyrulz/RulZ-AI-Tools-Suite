@@ -242,17 +242,20 @@ export function Switch({
 export function Checkbox({
   checked,
   onChange,
-  children
+  children,
+  disabled
 }: {
   checked: boolean
   onChange: (v: boolean) => void
   children: ReactNode
+  disabled?: boolean
 }) {
   return (
-    <label className="flex cursor-pointer items-center gap-2 text-[13px] select-none">
+    <label className={cn('flex items-center gap-2 text-[13px] select-none', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
         className="size-[18px] shrink-0 rounded-[4px] accent-accent"
       />
@@ -265,15 +268,18 @@ export function Segmented<T extends string>({
   value,
   options,
   onChange,
-  label
+  label,
+  stack = false
 }: {
   value: T
   options: { value: T; label: string; icon?: ReactNode }[]
   onChange: (v: T) => void
   label: string
+  /** One below the other, for choices too long for a row. */
+  stack?: boolean
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex gap-1 rounded-lg border border-border bg-panel p-1">
+    <div role="radiogroup" aria-label={label} className={cn('gap-1 rounded-lg border border-border bg-panel p-1', stack ? 'flex flex-col' : 'inline-flex')}>
       {options.map((o) => (
         <button
           key={o.value}

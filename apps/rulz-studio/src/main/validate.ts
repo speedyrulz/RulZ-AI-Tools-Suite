@@ -68,10 +68,10 @@ export function id(v: unknown, what = 'id'): string {
   return s
 }
 
-/** A server id: 'launcher:<profile name>' or 'manual:<url>'. */
+/** A server id: 'launcher:<profile name>', 'manual:<url>' or 'rental:<label>'. */
 export function serverId(v: unknown): string {
   const s = text(v, 'The server id', 400)
-  if (!/^(launcher|manual):/.test(s)) throw new Error('The server id is not valid.')
+  if (!/^(?:(?:launcher|manual):|rental:[A-Za-z0-9._-]+$)/.test(s)) throw new Error('The server id is not valid.')
   return s
 }
 

@@ -18,15 +18,17 @@ export type ApiGraph = Record<string, ApiNode>
 // Servers
 // ---------------------------------------------------------------------------------------------
 export interface ServerConfig {
-  id: string // stable: 'launcher:<profile name>' or 'manual:<url>'
+  id: string // stable: 'launcher:<profile name>', 'manual:<url>' or 'rental:<label>'
   name: string // shown in the UI, e.g. "5060 Ti (:8188)"
   url: string // http://127.0.0.1:8188, no trailing slash
-  source: 'launcher' | 'manual'
+  source: 'launcher' | 'manual' | 'rental'
   enabled: boolean
   /** Linux path of the ComfyUI folder when the server runs in this PC's WSL (e.g. /home/<user>/ComfyUI);
    *  lets Studio read LoRA headers over \\wsl.localhost. Undefined for remote servers. */
   wslComfyRoot?: string
   wslDistro?: string // e.g. 'Ubuntu-24.04'
+  /** A rental: the computer it stands on, as a key for what is shared per machine (its address is a tunnel on 127.0.0.1). */
+  machineId?: string
 }
 
 export interface ServerStatus {

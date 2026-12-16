@@ -19,6 +19,7 @@ import { errorMessage } from '../lib/notify'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
 import { currentRecipe, useCreate } from './create'
+import { isRentalId } from '../lib/rental'
 import { selectOnlineIds, useServers } from './servers'
 
 export interface SendNotice {
@@ -107,7 +108,8 @@ export const useSendTo = create<SendToState>()((set, get) => {
       for (let changes = 0; list === null; ) {
         const online = selectOnlineIds(useServers.getState())
         const chosen = useCreate.getState().gpu
-        const serverId = chosen !== 'both' ? chosen : undefined
+        // a rental has no folder of this PC's servers a LoRA could land in: the own cards are read, as for Both
+        const serverId = chosen !== 'both' && !isRentalId(chosen) ? chosen : undefined
         if (online.length === 0 || (serverId && !online.includes(serverId))) {
           show({
             id: a.id,

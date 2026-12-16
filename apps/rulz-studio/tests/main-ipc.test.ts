@@ -190,6 +190,29 @@ describe('ipc validation', () => {
     await expect(h['handoff.openInComfy']('zzz')).rejects.toThrow()
   })
 
+  it('opens ComfyUI on a rental only for a picture of that rental, and never at the address of one that is gone', async () => {
+    const { deps, calls } = makeDeps()
+    const rentalUrl = 'http://127.0.0.1:50123'
+    const status = [{ id: 'rental:rulz-studio-00000001', online: true }]
+    const configs: Record<string, { url: string }> = { 'rental:rulz-studio-00000001': { url: rentalUrl } }
+    let serverId = 'manual:http://gone:1'
+    const d = {
+      ...deps,
+      library: { ...deps.library, get: () => ({ id: 'j-1', server: { id: serverId, url: 'http://127.0.0.1:9' } }) },
+      scheduler: { ...deps.scheduler, status: () => status },
+      servers: { ...deps.servers, config: (id: string) => configs[id] }
+    }
+    const h = createHandlers(d as unknown as IpcDeps)
+    await h['handoff.openInComfy']('j-1')
+    expect(calls.openInComfy[0][1]).toBe('http://127.0.0.1:9')
+    serverId = 'rental:rulz-studio-00000001'
+    await h['handoff.openInComfy']('j-1')
+    expect(calls.openInComfy[1][1]).toBe(rentalUrl)
+    serverId = 'rental:rulz-studio-00000002'
+    await expect(h['handoff.openInComfy']('j-1')).rejects.toThrow(/rental that is gone/)
+    expect(calls.openInComfy).toHaveLength(2)
+  })
+
   it('checks the input calls', async () => {
     const { h, deps, calls } = makeDeps()
     const bytes = new Uint8Array([1, 2, 3])

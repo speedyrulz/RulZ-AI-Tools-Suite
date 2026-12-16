@@ -1,11 +1,13 @@
 // The server list: the RulZ ComfyUI Launcher's profiles plus the servers the user added by hand, minus the ones
-// switched off. Hands out one ComfyUI client per server (kept while its address stays the same).
+// switched off, plus the rented card while there is one. Hands out one ComfyUI client per server (kept while its address
+// stays the same).
 import { execFile } from 'node:child_process'
 import type { ServerConfig, StudioSettings } from '@shared/types'
 import { createComfyClient } from './comfy/client'
 import { normalizeServerUrl } from './comfy/parse'
 import type { ComfyClient, ServerHandle } from './contracts'
 import { readLauncherServers } from './integrations/launcher'
+import { isRentalServerId, type RentalService } from './rental/contract'
 import type { SettingsStore } from './settings'
 import { text } from './validate'
 
@@ -65,6 +67,8 @@ export interface ServerRegistryDeps {
   wsl?: WslInfo
   readLauncher?: typeof readLauncherServers
   makeClient?: (url: string, clientId: string) => ComfyClient
+  /** The rented card (RentalService.server): in the list while it can be used, and only its manager changes that. */
+  rental?: () => ServerConfig | undefined
   /** STUDIO_NO_SERVERS=1: the list is empty, so nothing ever contacts a server. */
   noServers?: boolean
   now?: () => number
@@ -83,6 +87,34 @@ export interface ServerRegistry {
   seedDefaults(): void
   /** WSL defaults found after start; launcher profiles with an empty distro or user pick them up. */
   setWsl(info: WslInfo): void
+}
+
+/**
+ * Takes a rental that is gone out of the settings that remember a card: the default card becomes 'both', the last used
+ * one the default. A rental that is only away is kept. Returns whether anything was changed.
+ */
+export function forgetGoneRental(settings: Pick<SettingsStore, 'get' | 'set'>, unavailable: RentalService['unavailable']): boolean {
+  const s = settings.get()
+  const gone = (gpu: string): boolean => isRentalServerId(gpu) && unavailable(gpu)?.state === 'gone'
+  const defaultGpu = gone(s.defaultGpu) ? 'both' : s.defaultGpu
+  const last = s.last && gone(s.last.gpu) ? { ...s.last, gpu: defaultGpu } : undefined
+  if (defaultGpu === s.defaultGpu && !last) return false
+  settings.set({ defaultGpu, ...(last ? { last } : {}) })
+  return true
+}
+
+/** Whether two addresses lead to the same port of this PC (localhost, 127.x and ::1 are one), or are the same. */
+function sameAddress(a: string, b: string): boolean {
+  const key = (url: string): string => {
+    try {
+      const u = new URL(url)
+      const host = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/i.test(u.hostname) ? 'this-pc' : u.hostname.toLowerCase()
+      return `${host}:${u.port || (u.protocol === 'https:' ? '443' : '80')}`
+    } catch {
+      return url
+    }
+  }
+  return key(a) === key(b)
 }
 
 const LAUNCHER_CACHE_MS = 5000
@@ -122,7 +154,12 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
     }
     const off = new Set(s.disabledServerIds)
     for (const c of out) c.enabled = !off.has(c.id)
-    return out
+    // last, so it is never the first server of the list while there is another
+    const rented = deps.rental?.()
+    if (!rented) return out
+    // An own entry at the rental's address would be the rental under another name: "Both" and the phone could use it.
+    const own = out.filter((c) => !sameAddress(c.url, rented.url))
+    return [...own, { ...rented, source: 'rental', enabled: true }]
   }
 
   function clientFor(c: ServerConfig, clientId: string): ComfyClient {
@@ -147,6 +184,8 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
     addManual(name, url) {
       const clean = text(name, 'The server name', 80).trim()
       const normalized = normalizeServerUrl(url)
+      const rented = deps.rental?.()
+      if (rented && sameAddress(normalized, rented.url)) throw new Error('That address leads to your rental, which is in the list already.')
       if (list().some((c) => c.url === normalized)) throw new Error('That server is already in the list.')
       const s = deps.settings.get()
       deps.settings.set({ manualServers: [...s.manualServers, { name: clean, url: normalized }] })
@@ -164,6 +203,7 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
       return list()
     },
     setEnabled(id, enabled) {
+      if (isRentalServerId(id)) throw new Error('A rented card cannot be switched off here. Stop or destroy it on the Rental page.')
       if (!list().some((c) => c.id === id)) throw new Error('That server is not in the list.')
       const s = deps.settings.get()
       const rest = s.disabledServerIds.filter((d) => d !== id)

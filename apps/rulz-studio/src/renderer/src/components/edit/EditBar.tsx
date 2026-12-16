@@ -1,9 +1,10 @@
 import { AlertTriangle, Loader2, Wand2 } from 'lucide-react'
 import { useMemo } from 'react'
-import { canGenerate, effectiveGpu, missingLines, serverLabel } from '../../lib/create'
+import { canGenerate, missingLines, serverLabel, visibleChecks } from '../../lib/create'
 import { EMPTY_MASK_MESSAGE, NO_SOURCE_MESSAGE, TAB_ACTIONS } from '../../lib/edit'
+import { useCardView } from '../../stores/cards'
 import { useEdit } from '../../stores/edit'
-import { selectOnlineIds, useServers } from '../../stores/servers'
+import { useServers } from '../../stores/servers'
 import { Button } from '../ui'
 
 /** The one red button of the page, with what stops a server from running the recipe. */
@@ -18,15 +19,15 @@ export function EditBar() {
   const start = useEdit((s) => s.start)
   const servers = useServers((s) => s.servers)
   const statuses = useServers((s) => s.statuses)
-  const online = selectOnlineIds({ servers, statuses })
-  const effective = effectiveGpu(gpu, online)
+  const view = useCardView(gpu)
+  const { effective, hasTarget } = view
   const names = useMemo(() => {
     const byId = new Map(statuses.map((s) => [s.id, s]))
     return Object.fromEntries(servers.map((s) => [s.id, serverLabel(s, byId.get(s.id))]))
   }, [servers, statuses])
-  const lines = checks ? missingLines(checks, names) : []
+  const lines = checks ? missingLines(visibleChecks(checks, effective), names) : []
   const hint = !source ? NO_SOURCE_MESSAGE : tab === 'inpaint' && !maskPainted ? EMPTY_MASK_MESSAGE : null
-  const allowed = canGenerate(checks, effective) && online.length > 0 && !!recipeId && !!source && !(tab === 'inpaint' && !maskPainted)
+  const allowed = canGenerate(checks, effective) && hasTarget && !!recipeId && !!source && !(tab === 'inpaint' && !maskPainted)
 
   return (
     <div className="space-y-2 border-t border-border bg-panel p-4">
@@ -38,10 +39,14 @@ export function EditBar() {
               {l}
             </p>
           ))}
-          <p className="text-faint">Install missing files with RulZFlow&apos;s Missing models window.</p>
+          <p className="text-faint">
+            {view.onRental
+              ? 'The rental can only get the models Studio knows. Choose another card or model.'
+              : "Install missing files with RulZFlow's Missing models window."}
+          </p>
         </div>
       )}
-      {online.length === 0 && (
+      {!hasTarget && (
         <p className="flex items-center gap-1.5 text-xs text-danger-text">
           <AlertTriangle size={14} />
           No server is running. Start one with RulZ ComfyUI Launcher.
