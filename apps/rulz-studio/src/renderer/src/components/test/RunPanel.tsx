@@ -240,15 +240,12 @@ export function RunPanel() {
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="Card" hint="Default: the RTX 50 card when it is online.">
             <Select aria-label="Card" value={gpu} onChange={(e) => t.setCard(e.target.value)}>
-              {!hasTarget ? (
-                <option value="both">No server is online</option>
-              ) : (
-                options.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))
-              )}
+              {options.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {/* a rental can still be chosen when no own card is online */}
+                  {o.value === 'both' && !hasTarget ? 'No server is online' : o.label}
+                </option>
+              ))}
             </Select>
             <RentalCardLine gpu={gpu} />
           </Field>

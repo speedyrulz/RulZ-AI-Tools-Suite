@@ -143,9 +143,15 @@ export function createLocalLoras(deps: LocalLorasDeps): LocalLoras {
       for (const r of rows) {
         if (typeof r.path !== 'string') continue
         const paths = r.side === 'wsl' ? [...new Set(here.map((o) => o.distro))].map((d) => unc(d, r.path as string)) : r.side === 'win' ? [r.path] : []
-        for (const p of paths) if (await isFile(p)) return p
+        for (const p of paths) {
+          if (!(await isFile(p))) continue
+          if (rows.every((x) => typeof x.sha256 === 'string' && x.sha256)) return p
+          // the index does not know every file's checksum: the files themselves are compared
+          if (found && !(await sameContent(found, p).catch(() => false))) return null
+          found ??= p
+        }
       }
-      return null
+      return found
     },
 
     async folders() {

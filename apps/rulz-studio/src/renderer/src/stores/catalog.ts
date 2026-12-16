@@ -32,13 +32,20 @@ function listServer(): string | undefined {
   return onlineRentalIds(servers, statuses)[0]
 }
 
+/** Asks for a list; an answer of a server the lists are no longer read from is dropped (the change asks again). */
+async function ask<T>(call: (serverId: string | undefined) => Promise<T>): Promise<T | undefined> {
+  const from = listServer()
+  const list = await guard(() => call(from))
+  return listServer() === from ? list : undefined
+}
+
 export const useCatalog = create<CatalogState>()((set, get) => ({
   recipes: [],
   loras: [],
   files: {},
   loaded: false,
   load: async () => {
-    const [recipes, loras] = await Promise.all([guard(() => api().recipes.list()), guard(() => api().models.loras(listServer()))])
+    const [recipes, loras] = await Promise.all([guard(() => api().recipes.list()), ask((id) => api().models.loras(id))])
     // An empty answer (no server up yet) never replaces a list that a server coming online filled meanwhile.
     set((s) => ({ recipes: recipes ?? s.recipes, loras: loras?.length ? loras : s.loras, loaded: true }))
   },
@@ -46,16 +53,16 @@ export const useCatalog = create<CatalogState>()((set, get) => ({
     // An empty list means no server answered yet: it is not cached, the next call asks again.
     if (get().files[folder]?.length) return
     asked.add(folder)
-    const list = await guard(() => api().models.list(folder, listServer()))
+    const list = await ask((id) => api().models.list(folder, id))
     if (list?.length) set((s) => ({ files: { ...s.files, [folder]: list } }))
   },
   refreshLoras: async () => {
-    const loras = await guard(() => api().models.loras(listServer()))
+    const loras = await ask((id) => api().models.loras(id))
     if (loras) set({ loras })
   },
   reloadForServers: async () => {
     await Promise.all([get().refreshLoras(), ...[...asked].map(async (folder) => {
-      const list = await guard(() => api().models.list(folder, listServer()))
+      const list = await ask((id) => api().models.list(folder, id))
       if (list?.length) set((s) => ({ files: { ...s.files, [folder]: list } }))
     })])
   },

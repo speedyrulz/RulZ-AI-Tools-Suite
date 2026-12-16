@@ -28,7 +28,7 @@ function SecretField({ label, placeholder, busy, disabled, onSave }: { label: st
           disabled={disabled}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') save()
+            if (e.key === 'Enter' && !busy) save()
           }}
         />
       </div>

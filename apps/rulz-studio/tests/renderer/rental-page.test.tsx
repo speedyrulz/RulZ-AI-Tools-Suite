@@ -16,6 +16,8 @@ import { RentalPage } from '@renderer/pages/RentalPage'
 import { SettingsPage } from '@renderer/pages/SettingsPage'
 import { useCreate } from '@renderer/stores/create'
 import { useRental } from '@renderer/stores/rental'
+import { RunPanel } from '@renderer/components/test/RunPanel'
+import { useServers } from '@renderer/stores/servers'
 import { boot, teardown } from './helpers'
 
 // Same trick as smoke.test.tsx: renderToString reads each store's current state.
@@ -38,6 +40,15 @@ const html = (el: () => ReturnType<typeof createElement> | null): string =>
 afterEach(teardown)
 
 const noop = (): void => {}
+
+it('the Test page offers the rental when no own card is online', async () => {
+  await boot({ rental: 'ready' })
+  useServers.setState((s) => ({ statuses: s.statuses.map((x) => (x.id === FAKE_RENTAL_SERVER_ID ? x : { ...x, online: false })) }))
+  const page = html(() => createElement(RunPanel))
+  expect(page).toContain('No server is online')
+  expect(page).toContain(`value="${FAKE_RENTAL_SERVER_ID}"`)
+})
+
 const handlers: StatusHandlers = {
   stop: noop, destroy: noop, start: noop, retry: noop, forget: noop, limits: noop, models: noop, ignore: noop, openVast: noop, log: noop, checkAgain: noop, dismiss: noop
 }
