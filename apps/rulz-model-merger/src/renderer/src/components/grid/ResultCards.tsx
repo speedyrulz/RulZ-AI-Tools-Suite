@@ -1,22 +1,23 @@
 import { FolderOpen, Image as ImageIcon, Images, Loader2, RefreshCw, Save } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { toast } from 'sonner'
-import { axisLabel, gridRowLabel, recipeForValue, type GridCell, type GridJob } from '@shared/grid'
-import { call, errText, invoke } from '../../lib/api'
+import { axisLabel, gridRowLabel, recipeForCell, recipeForValue, type GridCell, type GridCellRef, type GridJob } from '@shared/grid'
+import { call } from '../../lib/api'
 import { cn } from '../../lib/format'
-import { GRID_STATUS, cellAt, columnValueUnavailable, cellListText, doneCellsMissing, cellFraction, cellsDone, formatDate, gridDims, gridImageName, hasFailedImages, imageKey, missingImages, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
+import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
+import { pageRows, yRowLabel } from '../../lib/results'
+import { saveGridImage } from '../results/actions'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { Button, CancelButton, Card, StatusChip, Tooltip } from '../ui'
-import { composeGridPng } from './compose'
+import { PageSwitch } from './PageSwitch'
 
 function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
   const url = useGrid((s) => (cell?.file ? s.images[imageKey(job.id, cell.file)] : undefined))
   if (!cell) return <span className="text-xs text-faint">No data</span>
   if (cell.status === 'done') {
     return url ? (
-      <img src={url} alt={`Cell ${cell.col + 1}, ${cell.row + 1}`} className="block h-auto w-full rounded-md" />
+      <img src={url} alt={`Image at ${cellPlaceText(job.request, cell)}`} className="block h-auto w-full rounded-md" />
     ) : (
       <span className="inline-flex items-center gap-1.5 text-xs text-muted">
         <Loader2 size={14} className="animate-spin" />
@@ -52,22 +53,9 @@ function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
   return <StatusChip tone="idle" label="Pending" />
 }
 
-async function saveGridImage(job: GridJob): Promise<void> {
-  try {
-    // Images load in the background; fetch any done cell that is not cached before drawing.
-    const missing = doneCellsMissing(job, useGrid.getState().images)
-    const results = await Promise.all(missing.map((m) => useGrid.getState().fetchImageNow(job.id, m.file)))
-    const failed = missing.filter((_, i) => !results[i])
-    if (failed.length > 0) {
-      toast.error(`Not saved. These images could not be loaded: ${cellListText(failed)}. Try again.`)
-      return
-    }
-    const dataUrl = await composeGridPng(job, useGrid.getState().images)
-    const path = await invoke('grid:saveImage', dataUrl, gridImageName(job))
-    if (path) toast.success('Grid image saved')
-  } catch (e) {
-    toast.error(errText(e))
-  }
+/** Files of the page shown that are done and not yet cached (what Retry images asks for again). */
+function missingFiles(job: GridJob, page: number): string[] {
+  return missingImages(job, useGrid.getState().images, pageCells(job.request, page))
 }
 
 export function GridResultCard() {
@@ -80,13 +68,22 @@ export function GridResultCard() {
   const retryImages = useGrid((s) => s.retryImages)
   const setPage = useApp((s) => s.setPage)
   const [saving, setSaving] = useState(false)
+  // The page belongs to the grid it was picked for: another sweep starts on its first page from the first draw.
+  const [pageWanted, setPageWanted] = useState<{ id: string | null; page: number }>({ id: null, page: 0 })
   const job = pickShownGrid(grids, selectedId)
+  const jobId = job?.id
+  const page = job ? clampPage(job.request, pageForGrid(pageWanted, jobId)) : 0
 
-  // Fetch the images of finished cells as they appear.
+  // Fetch the images of the page shown as they appear (the other pages are fetched when they are opened). Images still
+  // waiting for a turn when the page or the sweep changes are dropped, and asked for again when their page is shown again.
   useEffect(() => {
     if (!job) return
-    for (const f of missingImages(job, images)) void ensureImage(job.id, f)
-  }, [job, images, ensureImage])
+    let live = true
+    for (const f of missingImages(job, images, cellsToFetch(job.request, { page }))) void ensureImage(job.id, f, () => live)
+    return () => {
+      live = false
+    }
+  }, [job, images, ensureImage, page])
 
   if (!job) {
     return (
@@ -99,23 +96,32 @@ export function GridResultCard() {
     )
   }
 
-  const { cols, rows } = gridDims(job)
+  const { cols } = gridDims(job)
+  const rowNumbers = pageRows(job, page)
+  const twoSettings = !!job.request.axisY
   const st = GRID_STATUS[job.status]
   const running = job.status === 'running'
   const total = job.cells.length
 
   const noUse = columnValueUnavailable(job)
-  const use = (value: number): void => {
+  // One setting: the button under a column sets the merge to that column. Two settings: a column alone is not a merge, so
+  // each cell has its own button, which sends both of its values.
+  const applyValue = (value: number): void => {
     const current = useMerge.getState().recipe
     const next = { ...recipeForValue(job.request.recipe, job.request.axis, value), outputName: current.outputName }
     useMerge.getState().replaceRecipe(next)
+    setPage('merge')
+  }
+  const applyCell = (cell: GridCellRef): void => {
+    const current = useMerge.getState().recipe
+    useMerge.getState().replaceRecipe({ ...recipeForCell(job.request, cell), outputName: current.outputName })
     setPage('merge')
   }
 
   return (
     <Card
       title="Result"
-      description={`${job.templateName}, ${formatDate(job.createdAt)}, ${seedText(job.request)}`}
+      description={`${job.templateName}, ${formatDate(job.createdAt)}, ${seedText(job.request)}${twoSettings ? `, ${gridDimsText(job.request)}` : ''}`}
       actions={
         <div className="flex flex-wrap items-center justify-end gap-2">
           <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
@@ -126,7 +132,7 @@ export function GridResultCard() {
             <CancelButton onCancel={() => cancel(job.id)} />
           )}
           {hasFailedImages(failedImages, job.id) && (
-            <Button size="sm" onClick={() => retryImages(job.id)}>
+            <Button size="sm" onClick={() => retryImages(job.id, missingFiles(job, page))}>
               <RefreshCw size={14} />
               Retry images
             </Button>
@@ -136,7 +142,7 @@ export function GridResultCard() {
             disabled={saving || cellsDone(job) === 0}
             onClick={() => {
               setSaving(true)
-              void saveGridImage(job).finally(() => setSaving(false))
+              void saveGridImage(job, page).finally(() => setSaving(false))
             }}
           >
             {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
@@ -165,6 +171,7 @@ export function GridResultCard() {
       }
     >
       {job.error && <p className="mb-3 text-[13px] break-words text-danger-text">{job.error}</p>}
+      <PageSwitch job={job} page={page} onPage={(p) => setPageWanted({ id: job.id, page: p })} />
       <div className="overflow-x-auto">
         <table className="w-full table-fixed border-separate border-spacing-2 text-[13px]" style={{ minWidth: 150 + cols * 170 }}>
           <colgroup>
@@ -179,8 +186,8 @@ export function GridResultCard() {
               {job.request.axis.values.map((v, c) => (
                 <th key={c} className="px-1 pb-1 text-left align-bottom font-medium">
                   <div className="tabular-nums">{axisLabel(job.request.axis, job.request.recipe, v)}</div>
-                  {!noUse && (
-                    <Button size="sm" className="mt-1.5" onClick={() => use(v)}>
+                  {!noUse && !twoSettings && (
+                    <Button size="sm" className="mt-1.5" onClick={() => applyValue(v)}>
                       Use this value
                     </Button>
                   )}
@@ -189,23 +196,37 @@ export function GridResultCard() {
             </tr>
           </thead>
           <tbody>
-            {Array.from({ length: rows }, (_, r) => (
-              <tr key={r}>
-                <th className="pr-2 text-left align-top text-xs font-normal text-muted" title={gridRowLabel(job.request, r)}>
-                  {promptHeader(gridRowLabel(job.request, r))}
-                </th>
-                {Array.from({ length: cols }, (_, c) => (
-                  <td key={c} className="rounded-lg border border-border bg-panel-2 p-1.5 align-top">
-                    <CellView job={job} cell={cellAt(job, c, r)} />
-                  </td>
-                ))}
-              </tr>
-            ))}
+            {rowNumbers.map((r) => {
+              const rowText = twoSettings ? yRowLabel(job, r) : gridRowLabel(job.request, r)
+              return (
+                <tr key={r}>
+                  <th className="pr-2 text-left align-top text-xs font-normal text-muted" title={rowText}>
+                    {promptHeader(rowText)}
+                  </th>
+                  {Array.from({ length: cols }, (_, c) => {
+                    const cell = cellAt(job, c, r)
+                    return (
+                      <td key={c} className="rounded-lg border border-border bg-panel-2 p-1.5 align-top">
+                        <CellView job={job} cell={cell} />
+                        {twoSettings && !noUse && cell?.status === 'done' && (
+                          <Button size="sm" className="mt-1.5" title={`Use the merge of ${cellPlaceText(job.request, { col: c, row: r })}`} onClick={() => applyCell({ col: c, row: r })}>
+                            Use this mix
+                          </Button>
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
       <p className="mt-3 text-xs text-faint">
-        {noUse ?? 'Use this value sets the merge on the Merge page to that column. Nothing is saved until you merge there.'}
+        {noUse ??
+          (twoSettings
+            ? 'Use this mix sets the merge on the Merge page to that image, with both of its settings. Nothing is saved until you merge there.'
+            : 'Use this value sets the merge on the Merge page to that column. Nothing is saved until you merge there.')}
       </p>
     </Card>
   )

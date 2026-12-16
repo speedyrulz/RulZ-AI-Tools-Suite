@@ -1,7 +1,7 @@
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cellAt } from '../../lib/grid'
 import { cn } from '../../lib/format'
-import { cellTitle, columnLabel, gridDimensions, rowLabel, slotOf, starredCells } from '../../lib/results'
+import { cellTitle, columnLabel, gridDimensions, pageRows, rowLabel, slotOf, starredCells, yRowLabel } from '../../lib/results'
 import { useFavourites, useResults } from '../../stores/results'
 import { CellImage, StarButton } from './parts'
 
@@ -47,9 +47,14 @@ function Tile({ job, cell, label }: { job: GridJob; cell: GridCellRef; label?: s
   )
 }
 
-/** All cells with column and row labels, or only the starred ones as a flat list. */
-export function ResultsGrid({ job, starredOnly }: { job: GridJob; starredOnly: boolean }) {
-  const { cols, rows } = gridDimensions(job)
+/**
+ * All cells with column and row labels, or only the starred ones as a flat list (over every page, with full labels).
+ * With a second setting the table shows one page: X across, Y down.
+ */
+export function ResultsGrid({ job, starredOnly, page = 0 }: { job: GridJob; starredOnly: boolean; page?: number }) {
+  const { cols } = gridDimensions(job)
+  const rowNumbers = pageRows(job, page)
+  const twoSettings = !!job.request.axisY
   const favs = useFavourites(job)
 
   if (starredOnly) {
@@ -86,10 +91,10 @@ export function ResultsGrid({ job, starredOnly }: { job: GridJob; starredOnly: b
           </tr>
         </thead>
         <tbody>
-          {Array.from({ length: rows }, (_, r) => (
+          {rowNumbers.map((r) => (
             <tr key={r}>
               <th scope="row" className="pr-2 text-left align-top text-xs font-normal break-words text-muted">
-                {rowLabel(job, r)}
+                {twoSettings ? yRowLabel(job, r) : rowLabel(job, r)}
               </th>
               {Array.from({ length: cols }, (_, c) => (
                 <td key={c} className="align-top">

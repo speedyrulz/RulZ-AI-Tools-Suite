@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import type { MergeCheck, MergeRecipe, UnetDtype } from '@shared/merge'
 import type { ServerCapabilities } from '@shared/types'
 import { cn } from '../../lib/format'
-import { blockValue, formulaText, groupAverage, groupBlockInputs, validOutputName } from '../../lib/merge'
+import { BLOCK_NODE_FIT, PER_BLOCK_UNAVAILABLE_TEXT, blockValue, formulaText, groupAverage, groupBlockInputs, perBlockState, validOutputName } from '../../lib/merge'
 import { useApp } from '../../stores/app'
 import { useMerge } from '../../stores/merge'
 import { Badge, Button, Card, DebouncedInput, Field, Segmented } from '../ui'
@@ -122,16 +122,16 @@ function BlockControls({ check, recipe }: { check: MergeCheck | null; recipe: Me
   const nodes = check?.blockNodes ?? []
   const node = nodes.find((n) => n.node === recipe.blockNode) ?? null
   const groups = useMemo(() => (node ? groupBlockInputs(node.activeInputs) : []), [node])
-  const fits = nodes.filter((n) => n.match !== null && n.match >= 0.9)
+  const state = perBlockState(check)
 
   if (!check) return <p className="text-[13px] text-muted">Choose A and B to see the blocks of this model.</p>
-  if (check.a && !check.a.readable && nodes.length === 0) {
+  if (state === 'unreadable') {
     return <p className="text-[13px] text-muted">Per block needs to read the header of A, which this server does not allow. Use Weighted instead.</p>
   }
-  if (nodes.length === 0 || (check.a?.readable && fits.length === 0)) {
+  if (state === 'unavailable') {
     return (
       <div className="rounded-lg border border-warn/25 bg-warn/10 px-3 py-2 text-[13px] text-warn-text">
-        Per block is not available for this model: no block node on the server fits it well enough. Use Weighted instead.
+        {PER_BLOCK_UNAVAILABLE_TEXT}
       </div>
     )
   }
@@ -157,7 +157,7 @@ function BlockControls({ check, recipe }: { check: MergeCheck | null; recipe: Me
       {node && (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={node.match !== null && node.match >= 0.9 ? 'ok' : 'warn'}>
+            <Badge tone={node.match !== null && node.match >= BLOCK_NODE_FIT ? 'ok' : 'warn'}>
               {node.match === null ? 'Fit with A unknown' : `Fits A: ${Math.round(node.match * 100)}%`}
             </Badge>
             <span className="text-xs text-faint">{node.activeInputs.length} blocks in this model. A block you do not touch uses the share of A below.</span>

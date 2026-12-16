@@ -1,5 +1,6 @@
-import { axisLabel, gridRowLabel, type GridJob } from '@shared/grid'
-import { cellAt, gridDims, imageKey, layoutGrid, promptHeader } from '../../lib/grid'
+import { axisLabel, gridPageLabel, gridRowLabel, type GridJob } from '@shared/grid'
+import { cellAt, clampPage, imageKey, layoutGrid, pageRowSpan, promptHeader } from '../../lib/grid'
+import { pageTotal, yRowLabel } from '../../lib/results'
 
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -38,13 +39,20 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number, maxLine
   return lines
 }
 
-/** Draws the grid (headers, row labels, cell images) on an offscreen canvas and returns it as a PNG data: URL. */
-export async function composeGridPng(job: GridJob, images: Record<string, string>): Promise<string> {
-  const { cols, rows } = gridDims(job)
+/**
+ * Draws the grid (headers, row labels, cell images) on an offscreen canvas and returns it as a PNG data: URL. With a
+ * second setting it draws one page: X across, Y down, and the page's prompt or seed as a title line.
+ */
+export async function composeGridPng(job: GridJob, images: Record<string, string>, pageWanted = 0): Promise<string> {
+  const req = job.request
+  const cols = req.axis.values.length
+  const page = clampPage(req, pageWanted)
+  const { first, count: rows } = pageRowSpan(req, page)
   const loaded = new Map<string, HTMLImageElement>()
   let natW = 0
   let natH = 0
   for (const c of job.cells) {
+    if (c.row < first || c.row >= first + rows) continue
     if (c.status !== 'done' || !c.file) continue
     const url = images[imageKey(job.id, c.file)]
     if (!url) continue
@@ -56,7 +64,9 @@ export async function composeGridPng(job: GridJob, images: Record<string, string
     }
   }
   if (!natW) throw new Error('There are no finished images to save yet.')
-  const L = layoutGrid(cols, rows, natW, natH)
+  const titled = !!req.axisY
+  const titleH = titled ? 70 : 0
+  const L = layoutGrid(cols, rows, natW, natH, undefined, titleH)
   const canvas = document.createElement('canvas')
   canvas.width = L.width
   canvas.height = L.height
@@ -66,7 +76,17 @@ export async function composeGridPng(job: GridJob, images: Record<string, string
   ctx.fillRect(0, 0, L.width, L.height)
   ctx.textBaseline = 'middle'
   const x0 = L.pad + L.labelW + L.gap
-  const y0 = L.pad + L.headerH
+  const y0 = L.pad + L.titleH + L.headerH
+
+  // Title line of a two-setting page: its prompt or seed, with the page number.
+  if (titled) {
+    ctx.fillStyle = '#E8E8EC'
+    ctx.font = '600 22px sans-serif'
+    ctx.textAlign = 'left'
+    const pageText = pageTotal(job) > 1 ? `Page ${page + 1} of ${pageTotal(job)}: ` : ''
+    const lines = wrap(ctx, `${pageText}${gridPageLabel(req, page)}`, L.width - L.pad * 2, 2)
+    lines.forEach((ln, i) => ctx.fillText(ln, L.pad, L.pad + 14 + i * 28))
+  }
 
   // Column headers.
   ctx.fillStyle = '#E8E8EC'
@@ -76,17 +96,20 @@ export async function composeGridPng(job: GridJob, images: Record<string, string
     const text = axisLabel(job.request.axis, job.request.recipe, v)
     const lines = wrap(ctx, text, L.cellW - 8, 2)
     const lh = 26
-    const top = L.pad + L.headerH / 2 - ((lines.length - 1) * lh) / 2
+    const top = L.pad + L.titleH + L.headerH / 2 - ((lines.length - 1) * lh) / 2
     lines.forEach((ln, i) => ctx.fillText(ln, x0 + c * (L.cellW + L.gap) + L.cellW / 2, top + i * lh))
   })
 
   // Row labels and cells.
   ctx.textAlign = 'left'
   ctx.font = '400 20px sans-serif'
-  for (let r = 0; r < rows; r++) {
-    const y = y0 + r * (L.cellH + L.gap)
+  for (let i = 0; i < rows; i++) {
+    const r = first + i
+    const y = y0 + i * (L.cellH + L.gap)
     ctx.fillStyle = '#B4B4BC'
-    const lines = wrap(ctx, promptHeader(gridRowLabel(job.request, r), 140), L.labelW - 12, Math.max(1, Math.floor(L.cellH / 26)))
+    // With a second setting the row names the Y value (the page is in the title).
+    const rowText = req.axisY ? yRowLabel(job, r) : gridRowLabel(req, r)
+    const lines = wrap(ctx, promptHeader(rowText, 140), L.labelW - 12, Math.max(1, Math.floor(L.cellH / 26)))
     const top = y + L.cellH / 2 - ((lines.length - 1) * 26) / 2
     lines.forEach((ln, i) => ctx.fillText(ln, L.pad, top + i * 26))
     for (let c = 0; c < cols; c++) {

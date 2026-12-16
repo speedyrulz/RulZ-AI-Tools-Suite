@@ -1,10 +1,11 @@
 import { FolderOpen, Image as ImageIcon, Loader2, RefreshCw, Save, Star } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { call } from '../lib/api'
-import { GRID_STATUS, cellsDone, columnValueUnavailable, formatDate, hasFailedImages, missingImages, seedText } from '../lib/grid'
+import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, formatDate, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
-import { defaultGridId, gridDimensions, pickerLabel, starredCells, validSelection, viewableGrids } from '../lib/results'
+import { defaultGridId, gridDimensions, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
+import { PageSwitch } from '../components/grid/PageSwitch'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
@@ -61,11 +62,17 @@ function GridResults() {
   const selection = useResults((s) => s.selection)
   const starredOnly = useResults((s) => s.starredOnly)
   const setStarredOnly = useResults((s) => s.setStarredOnly)
+  const open = useResults((s) => s.open)
+  const setGridPage = useResults((s) => s.setGridPage)
   const pendingStars = usePendingStars((s) => s.pending)
   const [saving, setSaving] = useState(false)
 
   const shownId = defaultGridId(grids, selectedId)
+  // The page belongs to the grid it was picked for: another grid starts on its first page from the first draw.
+  const gridPage = useResults((s) => pageForGrid({ id: s.gridPageId, page: s.gridPage }, shownId))
   const job = grids.find((g) => g.id === shownId) ?? null
+  const page = job ? clampPage(job.request, gridPage) : 0
+  const starCells = job ? starredCells(job, pendingStars[job.id] ?? job.favourites) : []
 
   // The list may not have been loaded yet when this page is the first one opened.
   useEffect(() => {
@@ -77,11 +84,20 @@ function GridResults() {
     useResults.getState().reset()
   }, [shownId])
 
-  // Fetch the images of finished cells.
+  // Fetch the images the screen shows: the page (or the starred cells), the picked cells and the open one. A sweep can
+  // have 256 full-size images, kept in memory: the other pages are fetched when they are opened.
   useEffect(() => {
     if (!job) return
-    for (const f of missingImages(job, images)) void useGrid.getState().ensureImage(job.id, f)
-  }, [job, images])
+    const stars = starredCells(job, pendingStars[job.id] ?? job.favourites)
+    const want = cellsToFetch(job.request, { page, starredOnly, stars, picks: selection, open })
+    // Images still waiting for a turn when this screen changes (another page or grid) are dropped, and asked for again when
+    // their page is shown again.
+    let live = true
+    for (const f of missingImages(job, images, want)) void useGrid.getState().ensureImage(job.id, f, () => live)
+    return () => {
+      live = false
+    }
+  }, [job, images, page, starredOnly, selection, open, pendingStars])
 
   if (!job) {
     return (
@@ -103,10 +119,11 @@ function GridResults() {
   const { cols, rows } = gridDimensions(job)
   const st = GRID_STATUS[job.status]
   const picks = validSelection(selection, cols, rows)
-  const stars = starredCells(job, pendingStars[job.id] ?? job.favourites).length
+  const stars = starCells.length
   const done = cellsDone(job)
   const list = viewableGrids(grids)
   const noMix = columnValueUnavailable(job)
+  const noSave = saveGridImageReason(job, starredOnly)
 
   return (
     <div className="space-y-5">
@@ -114,7 +131,7 @@ function GridResults() {
 
       <Card
         title={job.templateName}
-        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${cols} x ${rows} = ${job.cells.length} cells`}
+        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${gridDimsText(job.request)} = ${job.cells.length} cells`}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
@@ -122,17 +139,26 @@ function GridResults() {
               {done} / {job.cells.length} images
             </span>
             {hasFailedImages(failedImages, job.id) && (
-              <Button size="sm" onClick={() => retryImages(job.id)}>
+              <Button
+                size="sm"
+                onClick={() =>
+                  retryImages(
+                    job.id,
+                    missingImages(job, images, cellsToFetch(job.request, { page, starredOnly, stars: starCells, picks: selection, open }))
+                  )
+                }
+              >
                 <RefreshCw size={14} />
                 Retry images
               </Button>
             )}
             <Button
               size="sm"
-              disabled={saving || done === 0}
+              disabled={saving || done === 0 || noSave !== null}
+              title={noSave ?? undefined}
               onClick={() => {
                 setSaving(true)
-                void saveGridImage(job).finally(() => setSaving(false))
+                void saveGridImage(job, page).finally(() => setSaving(false))
               }}
             >
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
@@ -187,7 +213,8 @@ function GridResults() {
         title="Cells"
         description="Click a cell for full size. Use the A/B button (or Ctrl+click) on two cells to compare them. The star keeps a cell as a favourite."
       >
-        <ResultsGrid job={job} starredOnly={starredOnly} />
+        {!starredOnly && <PageSwitch job={job} page={page} onPage={(p) => setGridPage(p, job.id)} />}
+        <ResultsGrid job={job} starredOnly={starredOnly} page={page} />
       </Card>
 
       {picks.length === 2 ? (

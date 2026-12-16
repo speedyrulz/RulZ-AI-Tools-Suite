@@ -281,3 +281,51 @@ describe('quantize kind', () => {
     expect(HISTORY_FILTERS.find((f) => f.value === 'quantize')?.label).toBe('Quantize')
   })
 })
+
+describe('grid entries with two settings and block sweeps', () => {
+  const twoGrid = (over: Partial<GridJob['request']> = {}): HistoryEntry => {
+    const base = gridJob('two')
+    return g({
+      ...base,
+      request: {
+        recipe: recipe({ mode: 'blocks', blockNode: 'N', ratio: 0.4, blocks: { 'double_blocks.0.': 1, 'single_blocks.0.': 0 }, loras: [{ name: 'x/my_lora.safetensors', strength: 0.7, clipStrength: 0.7 }] }),
+        axis: { kind: 'blockRatio', loraIndex: null, values: [0, 1], blockKeys: ['double_blocks.0.', 'double_blocks.1.', 'double_blocks.2.'] },
+        axisY: { kind: 'loraStrength', loraIndex: 0, values: [0.2, 0.5, 0.8] },
+        rowKind: 'prompts',
+        prompts: ['a', 'b'],
+        seed: 1,
+        templatePath: 'T',
+        ...over
+      },
+      cells: [{ col: 0, row: 0, status: 'done', file: 'a.png', error: null, seconds: 1 }]
+    })
+  }
+  it('names both settings with their ranges and does not print a swept value as fixed', () => {
+    const s = entrySummary(twoGrid())
+    expect(s).toContain('double_blocks 0-2 ratio 0 to 1 (2 values) by my_lora strength 0.2 to 0.8 (3 values), 2 prompt pages')
+    // The swept LoRA strength (0.7) and the swept blocks are not shown as fixed; the other changed block is.
+    expect(s).not.toContain('0.7')
+    expect(s).toContain('(1 changed, the rest 0.4)')
+    expect(s).toContain('LoRAs: my_lora')
+  })
+  it('does not print the ratio when the ratio is the swept setting, even next to a second one', () => {
+    const s = entrySummary(twoGrid({ axis: { kind: 'ratio', loraIndex: null, values: [0, 1] } }))
+    expect(s).not.toContain('the rest')
+    expect(s).toContain('(2 changed)')
+  })
+  it('gives the size as columns x rows x pages', () => {
+    expect(entryOutput(twoGrid())).toBe('2 x 3 x 2 grid, 1 image')
+    expect(entryOutput(g(gridJob('one')))).toBe('3 x 2 grid, 1 image')
+  })
+  it('survives damaged entries', () => {
+    const bad = twoGrid({ axis: { kind: 'blockRatio' } as never, axisY: { kind: 5, values: 'x', blockKeys: [1, null] } as never })
+    expect(() => entrySummary(bad)).not.toThrow()
+    expect(() => entryOutput(bad)).not.toThrow()
+    expect(typeof entrySummary(bad)).toBe('string')
+    expect(() => entrySummary(twoGrid({ axisY: {} as never, prompts: undefined as never }))).not.toThrow()
+  })
+  it('leaves one-setting summaries as they were', () => {
+    expect(entrySummary(g(gridJob('c')))).toContain('Ratio 0 to 1 (3 values), 2 seed rows')
+    expect(mergeRecipeSummary(recipe({ ratio: 0.25 }), { kind: 'ratio', loraIndex: null })).toBe('alpha + beta')
+  })
+})

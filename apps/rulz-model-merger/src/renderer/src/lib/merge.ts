@@ -1,5 +1,5 @@
 // Pure helpers for the Merge page (no React, no IPC).
-import { MAX_LORAS, type LoraEntry, type MergeJob, type MergeJobStatus, type MergeRecipe, type MergeVerify } from '@shared/merge'
+import { MAX_LORAS, type LoraEntry, type MergeCheck, type MergeJob, type MergeJobStatus, type MergeRecipe, type MergeVerify } from '@shared/merge'
 
 const GIB = 1024 ** 3
 
@@ -63,6 +63,32 @@ export function groupBlockInputs(inputs: string[]): BlockGroup[] {
   }
   if (other.length > 0) groups.push({ name: 'other', inputs: other })
   return groups
+}
+
+/** A block node whose blocks fit model A at least this well is a good choice for Per block. */
+export const BLOCK_NODE_FIT = 0.9
+
+/** What the Merge page and the Sweep page say when no block node fits the model. */
+export const PER_BLOCK_UNAVAILABLE_TEXT = 'Per block is not available for this model: no block node on the server fits it well enough. Use Weighted instead.'
+
+export type PerBlockState =
+  /** The files were not checked yet. */
+  | 'unchecked'
+  /** A's header could not be read (a URL server) and the server named no block node: nothing to say about the fit. */
+  | 'unreadable'
+  /** A's header was read (or there is no node at all) and no block node fits it well enough. */
+  | 'unavailable'
+  | 'ok'
+
+/** Whether per-block mixing is available for the checked model. The Merge page and the Sweep page both use this, so they
+ *  cannot disagree. A node the user picks that fits badly is still allowed when another one fits ('ok'). */
+export function perBlockState(check: { a?: MergeCheck['a']; blockNodes?: MergeCheck['blockNodes'] } | null | undefined): PerBlockState {
+  if (!check) return 'unchecked'
+  const nodes = check.blockNodes ?? []
+  if (check.a && !check.a.readable && nodes.length === 0) return 'unreadable'
+  const fits = nodes.filter((n) => n.match !== null && n.match >= BLOCK_NODE_FIT)
+  if (nodes.length === 0 || (check.a?.readable && fits.length === 0)) return 'unavailable'
+  return 'ok'
 }
 
 /** Share of A per input, falling back to the recipe's ratio. */

@@ -8,6 +8,13 @@ import {
   cellImageName,
   clampView,
   cellTitle,
+  cellWhereText,
+  neighbourOnPage,
+  pageButtonLabel,
+  pageRows,
+  pageTotal,
+  pickerLabel,
+  yRowLabel,
   defaultGridId,
   keyDirection,
   neighbour,
@@ -217,5 +224,69 @@ describe('labels', () => {
   it('names a cell and its image file', () => {
     expect(cellTitle(prompts, { col: 1, row: 0 })).toBe('Ratio 0.5, a red fox in the snow')
     expect(cellImageName(prompts, { col: 1, row: 0 })).toMatch(/^Ratio_col2_row1_\d{4}-\d{2}-\d{2}\.png$/)
+  })
+})
+
+describe('two-setting grids (X across, Y down, a page per prompt or seed)', () => {
+  const twoJob = (over: Partial<GridJob['request']> = {}): GridJob => {
+    const base = job('t', 'done', 1)
+    return {
+      ...base,
+      request: {
+        recipe: { loras: [{ name: 'x/my_lora.safetensors', strength: 1, clipStrength: 1 }] } as never,
+        axis: { kind: 'ratio', loraIndex: null, values: [0, 0.5, 1] },
+        axisY: { kind: 'loraStrength', loraIndex: 0, values: [0.2, 0.8] },
+        prompts: ['red fox', 'blue bird'],
+        seed: 7,
+        templatePath: 'x.json',
+        ...over
+      }
+    }
+  }
+  it('has pages and rows per page', () => {
+    const j = twoJob()
+    expect(pageTotal(j)).toBe(2)
+    expect(pageTotal(job('o', 'done', 1))).toBe(1)
+    expect(pageRows(j, 1)).toEqual([2, 3])
+    expect(pageRows(job('o', 'done', 1), 0)).toEqual([0, 1])
+    expect(pageButtonLabel(j, 1)).toBe('Prompt 2')
+    expect(pageButtonLabel(twoJob({ rowKind: 'seeds', prompts: ['p'], seeds: [4, 9] }), 1)).toBe('Seed 9')
+    expect(yRowLabel(j, 3)).toBe('my_lora strength 0.8')
+    expect(yRowLabel(job('o', 'done', 1), 1)).toBe('a blue bird')
+  })
+  it('labels cells in full, page included, and the picker names both settings', () => {
+    const j = twoJob()
+    expect(cellTitle(j, { col: 1, row: 3 })).toBe('Ratio 0.5, my_lora strength 0.8, blue bird')
+    expect(pickerLabel(j)).toContain('Ratio and my_lora strength')
+    expect(pickerLabel(j)).toContain('3 x 2 x 2')
+    expect(cellImageName(j, { col: 0, row: 2 })).not.toBe(cellImageName(j, { col: 0, row: 0 }))
+    expect(cellImageName(j, { col: 0, row: 2 })).toMatch(/_page2_col1_row1_/)
+    expect(cellImageName(job('o', 'done', 1), { col: 1, row: 0 })).toMatch(/^Ratio_col2_row1_/)
+  })
+  it('keeps the arrow keys on the page', () => {
+    const j = twoJob()
+    // Page 2 holds rows 2 and 3.
+    expect(neighbourOnPage(j, { col: 1, row: 2 }, 'up')).toEqual({ col: 1, row: 2 })
+    expect(neighbourOnPage(j, { col: 1, row: 2 }, 'down')).toEqual({ col: 1, row: 3 })
+    expect(neighbourOnPage(j, { col: 1, row: 3 }, 'down')).toEqual({ col: 1, row: 3 })
+    expect(neighbourOnPage(j, { col: 2, row: 3 }, 'right')).toEqual({ col: 2, row: 3 })
+    expect(neighbourOnPage(j, { col: 2, row: 3 }, 'left')).toEqual({ col: 1, row: 3 })
+    expect(neighbourOnPage(j, { col: 0, row: 1 }, 'down')).toEqual({ col: 0, row: 1 })
+    // One setting: as before, over every row.
+    const old = job('o', 'done', 1)
+    expect(neighbourOnPage(old, { col: 0, row: 0 }, 'down')).toEqual({ col: 0, row: 1 })
+  })
+  it('says where a cell is', () => {
+    expect(cellWhereText(twoJob(), { col: 2, row: 3 })).toBe('Page 2 of 2, column 3 of 3, row 2 of 2')
+    expect(cellWhereText(job('o', 'done', 1), { col: 2, row: 1 })).toBe('Column 3 of 3, row 2 of 2')
+  })
+  it('lists stars of every page as one flat list, and counts only cells of the grid', () => {
+    const j = twoJob({})
+    const favs = [{ col: 2, row: 3 }, { col: 0, row: 0 }, { col: 0, row: 9 }]
+    expect(starredCells(j, favs)).toEqual([{ col: 0, row: 0 }, { col: 2, row: 3 }])
+    expect(starredCells(j, favs).map((c) => cellTitle(j, c))).toEqual(['Ratio 0, my_lora strength 0.2, red fox', 'Ratio 1, my_lora strength 0.8, blue bird'])
+  })
+  it('keeps picks on different pages valid', () => {
+    expect(validSelection([{ col: 0, row: 0 }, { col: 2, row: 3 }], 3, 4)).toHaveLength(2)
   })
 })

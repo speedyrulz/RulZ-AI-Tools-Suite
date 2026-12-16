@@ -14,10 +14,16 @@ import {
   GRID_MAX_VALUES,
   GRID_MIN_VALUES,
   GRID_PROMPT_MAX,
+  GRID_VERSION,
+  axisPairProblem,
   gridCellPrompt,
   gridCellSeed,
+  gridRecordVersion,
   gridRowCount,
-  recipeForValue,
+  gridRowParts,
+  ratioHasEffect,
+  recipeForCell,
+  type GridAxis,
   type GridCell,
   type GridCellRef,
   type GridJob,
@@ -283,30 +289,68 @@ export class GridService extends EventEmitter {
 
   // ---------------------------------------------------------------- start
 
-  private validateRequest(req: GridRequest): string[] {
-    const problems: string[] = []
-    const { axis, recipe } = req
-    const n = Array.isArray(axis?.values) ? axis.values.length : 0
-    if (n < GRID_MIN_VALUES || n > GRID_MAX_VALUES) problems.push(`Use ${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} values.`)
-    else if (!axis.values.every((v) => typeof v === 'number' && Number.isFinite(v))) problems.push('Every value must be a number.')
-    else if (axis.kind === 'modelFile') problems.push(...modelFileProblems(axis.models, axis.values))
-    else {
+  /** Problems with one swept setting. `who` ('Across setting', 'Down setting') prefixes each message when there are two. */
+  private axisProblems(axis: GridAxis | undefined, recipe: MergeRecipe, who: string, isY: boolean): string[] {
+    const out: string[] = []
+    const add = (m: string): void => {
+      out.push(who ? `${who}: ${m}` : m)
+    }
+    const n = Array.isArray(axis?.values) ? (axis as GridAxis).values.length : 0
+    if (!axis || typeof axis !== 'object') {
+      add(`Use ${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} values.`)
+      return out
+    }
+    if (n < GRID_MIN_VALUES || n > GRID_MAX_VALUES) add(`Use ${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} values.`)
+    else if (!axis.values.every((v) => typeof v === 'number' && Number.isFinite(v))) add('Every value must be a number.')
+    else if (axis.kind === 'modelFile') {
+      if (isY) add('A Model file sweep cannot vary a second setting.')
+      else out.push(...modelFileProblems(axis.models, axis.values).map((m) => (who ? `${who}: ${m}` : m)))
+    } else {
       const [lo, hi, what] =
         axis.kind === 'ratio'
           ? [0, 1, 'The ratio']
           : axis.kind === 'multiplier'
             ? [0, 2, 'The multiplier']
-            : [-10, 10, 'A LoRA strength']
-      if (axis.kind !== 'ratio' && axis.kind !== 'multiplier' && axis.kind !== 'loraStrength') problems.push('Unknown setting to vary.')
-      else if (axis.values.some((v) => v < lo || v > hi)) problems.push(`${what} must be between ${lo} and ${hi}.`)
+            : axis.kind === 'blockRatio'
+              ? [0, 1, 'A block ratio']
+              : [-10, 10, 'A LoRA strength']
+      if (axis.kind !== 'ratio' && axis.kind !== 'multiplier' && axis.kind !== 'loraStrength' && axis.kind !== 'blockRatio') add('Unknown setting to vary.')
+      else if (axis.values.some((v) => v < lo || v > hi)) add(`${what} must be between ${lo} and ${hi}.`)
     }
-    if (axis?.kind === 'ratio' && recipe.mode !== 'weighted' && recipe.mode !== 'blocks') {
-      problems.push('The ratio can only vary in weighted or blocks mode.')
-    }
-    if (axis?.kind === 'multiplier' && recipe.mode !== 'addDifference') problems.push('The multiplier can only vary in add difference mode.')
-    if (axis?.kind === 'loraStrength') {
+    if (axis.kind === 'ratio' && recipe.mode !== 'weighted' && recipe.mode !== 'blocks') add('The ratio can only vary in weighted or blocks mode.')
+    if (axis.kind === 'multiplier' && recipe.mode !== 'addDifference') add('The multiplier can only vary in add difference mode.')
+    if (axis.kind === 'loraStrength') {
       const i = axis.loraIndex
-      if (i === null || !Number.isInteger(i) || i < 0 || i >= (recipe.loras ?? []).length) problems.push('Choose which LoRA to vary.')
+      if (i === null || !Number.isInteger(i) || i < 0 || i >= (recipe.loras ?? []).length) add('Choose which LoRA to vary.')
+    }
+    if (axis.kind === 'blockRatio') {
+      if (recipe.mode !== 'blocks') add('A block ratio can only vary in blocks mode.')
+      const keys: unknown = axis.blockKeys
+      if (!Array.isArray(keys) || keys.length === 0) add('Choose which blocks to vary.')
+      else if (!keys.every((k) => typeof k === 'string' && k.trim() !== '' && k !== '__proto__')) add('Every block needs a name.')
+      else if (new Set(keys).size !== keys.length) add('The blocks must all be different.')
+    }
+    return out
+  }
+
+  private validateRequest(req: GridRequest): string[] {
+    const problems: string[] = []
+    const { axis, recipe } = req
+    const hasY = req.axisY !== undefined
+    problems.push(...this.axisProblems(axis, recipe, hasY ? 'Across setting' : '', false))
+    if (hasY) {
+      const y: unknown = req.axisY
+      if (y === null || typeof y !== 'object' || Array.isArray(y)) problems.push('The second setting is not valid.')
+      else {
+        const yAxis = y as GridAxis
+        const own = this.axisProblems(yAxis, recipe, 'Down setting', true)
+        problems.push(...own)
+        // The pair rules read blockKeys and loraIndex, so they run once each setting is sound.
+        // (A Model file setting down the page already has its message from axisProblems.)
+        const pair =
+          axis?.kind === 'modelFile' && yAxis.kind !== 'modelFile' ? axisPairProblem(axis, yAxis) : problems.length === 0 ? axisPairProblem(axis, yAxis) : null
+        if (pair) problems.push(pair)
+      }
     }
     const kind: unknown = req.rowKind === undefined ? 'prompts' : req.rowKind
     if (kind !== 'prompts' && kind !== 'seeds') {
@@ -351,6 +395,7 @@ export class GridService extends EventEmitter {
     const early = this.validateRequest(req)
     if (early.length) throw new Error(early.join(' '))
     req.axis.values = req.axis.values.map(round4)
+    if (req.axisY) req.axisY.values = req.axisY.values.map(round4)
     const modelFile = req.axis.kind === 'modelFile'
     if (modelFile) req.axis.models = (req.axis.models as string[]).map(normalizeModelName)
     if (typeof req.templatePath !== 'string' || req.templatePath === '') throw new Error('Choose a template workflow first.')
@@ -371,6 +416,7 @@ export class GridService extends EventEmitter {
     const url = conn.url
     const client = this.d.client(url)
     const wasCached = this.infoCached(url)
+    const axes: GridAxis[] = req.axisY ? [req.axis, req.axisY] : [req.axis]
     // A grid saves no model file, so the output name does not matter.
     const checked: MergeRecipe = { ...req.recipe, outputName: req.recipe.outputName?.trim() ? req.recipe.outputName : 'grid' }
     const check = async (objectInfo: Record<string, unknown>): Promise<{ blockInputs: string[] | null; error: string | null; onlyMissingFiles: boolean }> => {
@@ -387,11 +433,22 @@ export class GridService extends EventEmitter {
         !modelFile && req.recipe.mode === 'blocks' && req.recipe.blockNode
           ? (blockNodeOptions(objectInfo, null).find((o) => o.node === req.recipe.blockNode)?.inputs ?? null)
           : null
-      // Block inputs without their own value take the ratio; when every one has a value the ratio axis changes nothing.
-      if (req.axis.kind === 'ratio' && req.recipe.mode === 'blocks' && blockInputs && blockInputs.length > 0 && blockInputs.every((k) => k in (req.recipe.blocks ?? {}))) {
+      // A block ratio can only write to inputs the block node has (this also turns away names such as __proto__).
+      if (blockInputs && blockInputs.length > 0) {
+        const have = new Set(blockInputs)
+        const unknown = axes.flatMap((a) => (a.kind === 'blockRatio' ? (a.blockKeys ?? []) : [])).filter((k) => !have.has(k))
+        if (unknown.length > 0) {
+          const shown = unknown.slice(0, 5).join(', ')
+          const more = unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''
+          return { blockInputs, error: `These blocks are not inputs of ${req.recipe.blockNode}: ${shown}${more}.`, onlyMissingFiles: false }
+        }
+      }
+      // Block inputs without their own value take the ratio; when every one has a value (on the Merge page or from a block
+      // ratio setting) the ratio setting changes nothing.
+      if (axes.some((a) => a.kind === 'ratio') && blockInputs && !ratioHasEffect(req.recipe, axes, blockInputs)) {
         return {
           blockInputs,
-          error: 'Every block has its own value on the Merge page, so changing the ratio changes nothing. Clear some block values or sweep a LoRA strength.',
+          error: 'Every block has its own value (on the Merge page, or set by the other setting), so changing the ratio changes nothing. Clear some block values or sweep a LoRA strength.',
           onlyMissingFiles: false
         }
       }
@@ -422,6 +479,7 @@ export class GridService extends EventEmitter {
     // The same text that was parsed and checked above.
     await writeFile(join(dir, 'template.json'), templateText, 'utf8')
 
+    // Row-major: row 0 first, with every page's Y rows in order (see gridRowParts).
     const cells: GridCell[] = []
     for (let row = 0; row < gridRowCount(req); row++) {
       for (let col = 0; col < req.axis.values.length; col++) {
@@ -473,7 +531,8 @@ export class GridService extends EventEmitter {
   // ---------------------------------------------------------------- running
 
   private persist(ctx: Ctx, job: GridJob = ctx.job): Promise<void> {
-    const record: GridRecord = { app: 'RulZ Model Merger', appVersion: this.d.appVersion, serverVersion: ctx.serverVersion, job: structuredClone(job) }
+    const version = gridRecordVersion(job.request)
+    const record: GridRecord = { ...(version !== undefined ? { version } : {}), app: 'RulZ Model Merger', appVersion: this.d.appVersion, serverVersion: ctx.serverVersion, job: structuredClone(job) }
     const text = `${JSON.stringify(record, null, 2)}\n`
     const file = join(ctx.dir, 'grid.json')
     const tmp = `${file}.tmp`
@@ -546,9 +605,17 @@ export class GridService extends EventEmitter {
     this.emitJob(ctx)
   }
 
-  /** Cells in run order: column by column, all prompts of a value first. */
+  /**
+   * Cells in run order: column by column, then Y value, then page, so every prompt or seed of one merge runs one after the
+   * other and ComfyUI keeps the merged model. Without a second setting that is column, then row.
+   */
   private order(job: GridJob): GridCell[] {
-    return [...job.cells].sort((a, b) => a.col - b.col || a.row - b.row)
+    const key = (c: GridCell): { yi: number; page: number } => gridRowParts(job.request, c.row)
+    return [...job.cells].sort((a, b) => {
+      const ka = key(a)
+      const kb = key(b)
+      return a.col - b.col || ka.yi - kb.yi || ka.page - kb.page
+    })
   }
 
   private async run(ctx: Ctx): Promise<void> {
@@ -621,7 +688,11 @@ export class GridService extends EventEmitter {
           gridCellSeed(job.request, cell.row)
         )
       } else {
-        let recipe = recipeForValue(job.request.recipe, axis, axis.values[cell.col])
+        const yi = gridRowParts(job.request, cell.row).yi
+        const missing = (v: unknown): boolean => typeof v !== 'number' || !Number.isFinite(v)
+        if (missing(axis.values[cell.col])) throw new Error('This column has no value.')
+        if (job.request.axisY && missing(job.request.axisY.values[yi])) throw new Error('This row has no value.')
+        let recipe = recipeForCell(job.request, cell)
         if (recipe.mode === 'blocks' && ctx.blockInputs) recipe = completeBlocks(recipe, ctx.blockInputs)
         prompt = this.tpl().buildGridPrompt(ctx.template, ctx.info, recipe, gridCellPrompt(job.request, cell.row), gridCellSeed(job.request, cell.row))
       }
@@ -870,9 +941,51 @@ export class GridService extends EventEmitter {
     return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt)
   }
 
+  /**
+   * Fields decide, not the version. A grid with a second setting must have what the pages rely on (known settings with 2 to 8
+   * values, a pair that works, one cell for every column and row); one without it only needs block names where a block ratio is.
+   */
+  private settingsReadable(request: Record<string, unknown>, cells: unknown[]): boolean {
+    const blockKeysOk = (a: Record<string, unknown>): boolean => a.kind !== 'blockRatio' || (Array.isArray(a.blockKeys) && a.blockKeys.length > 0 && a.blockKeys.every((k) => typeof k === 'string' && k !== ''))
+    const x = recOf(request.axis)
+    if (!blockKeysOk(x)) return false
+    if (request.axisY === undefined) return true
+    const KINDS = ['ratio', 'multiplier', 'loraStrength', 'blockRatio']
+    const sound = (a: Record<string, unknown>): boolean =>
+      typeof a.kind === 'string' &&
+      KINDS.includes(a.kind) &&
+      Array.isArray(a.values) &&
+      a.values.length >= GRID_MIN_VALUES &&
+      a.values.length <= GRID_MAX_VALUES &&
+      a.values.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
+      blockKeysOk(a)
+    const y = recOf(request.axisY)
+    if (!sound(x) || !sound(y)) return false
+    // A LoRA strength down the page needs a LoRA of the recipe to act on (the first setting is not checked: older records stay listed).
+    if (y.kind === 'loraStrength') {
+      const loras = recOf(request.recipe).loras
+      if (typeof y.loraIndex !== 'number' || !Number.isInteger(y.loraIndex) || y.loraIndex < 0 || !Array.isArray(loras) || y.loraIndex >= loras.length) return false
+    }
+    if (axisPairProblem(x as unknown as GridAxis, y as unknown as GridAxis) !== null) return false
+    const cols = (x.values as unknown[]).length
+    const rows = gridRowCount(request as unknown as GridRequest)
+    if (cells.length !== cols * rows) return false
+    const seen = new Set<string>()
+    for (const c of cells) {
+      const { col, row } = recOf(c)
+      if (typeof col !== 'number' || typeof row !== 'number' || !Number.isInteger(col) || !Number.isInteger(row)) return false
+      if (col < 0 || col >= cols || row < 0 || row >= rows) return false
+      seen.add(`${row}:${col}`)
+    }
+    return seen.size === cells.length
+  }
+
   private async readRecord(folder: string): Promise<GridJob | null> {
     try {
       const raw = JSON.parse(await readFile(join(this.d.gridsDir, folder, 'grid.json'), 'utf8')) as unknown
+      // A grid written by a newer app (or with a version that is no number) is not shown: it may hold things this app cannot read.
+      const version = recOf(raw).version
+      if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_VERSION))) return null
       const job = recOf(recOf(raw).job) as unknown as GridJob
       if (typeof job.id !== 'string' || job.id !== folder || !Array.isArray(job.cells) || typeof job.status !== 'string') return null
       // The shape the pages rely on; a record that lacks it is skipped rather than shown broken.
@@ -889,6 +1002,7 @@ export class GridService extends EventEmitter {
       ) {
         return null
       }
+      if (!this.settingsReadable(request, job.cells)) return null
       if (job.status === 'running') {
         job.status = 'cancelled'
         cancelUnfinished(job)

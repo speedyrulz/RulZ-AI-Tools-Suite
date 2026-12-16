@@ -5,7 +5,7 @@ import { call, errText, invoke } from '../lib/api'
 import { mergeMovedIn } from '../lib/capabilities'
 import { carryRowKeys } from '../lib/rowKeys'
 import { loraNames, suggestOutputName, upsertJob } from '../lib/merge'
-import { refreshModelLists } from './app'
+import { refreshModelLists, useApp } from './app'
 import { useExtract } from './extract'
 
 interface MergeStore {
@@ -183,6 +183,28 @@ export const useMerge = create<MergeStore>((set, get) => ({
       for (const j of jobs) next = upsertJob(next, j)
       set({ jobs: next })
     })()
-    return off
+    // The file check answers for the server it was made on. When the connection becomes reachable or moves to another
+    // address, that answer is stale (the block nodes are the server's): drop it and check again. While disconnected it is
+    // dropped too, so no block list is offered from it. Other status events change nothing.
+    let seen = useApp.getState().status
+    const offApp = useApp.subscribe((st) => {
+      const was = seen
+      const now = st.status
+      if (now === was) return
+      seen = now
+      const reachable = !!now?.reachable
+      if (reachable && (!was?.reachable || was.url !== now?.url)) {
+        set({ check: null, checkError: null })
+        get().runCheck()
+      } else if (!reachable && was?.reachable) {
+        checkSeq++
+        window.clearTimeout(checkTimer)
+        set({ check: null, checking: false, checkError: null })
+      }
+    })
+    return () => {
+      off()
+      offApp()
+    }
   }
 }))
