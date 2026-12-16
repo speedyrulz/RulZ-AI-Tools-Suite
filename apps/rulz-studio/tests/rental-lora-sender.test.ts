@@ -30,5 +30,19 @@ describe('a LoRA for the rental', () => {
     await Promise.all(running)
     expect(running).toHaveLength(2)
     expect(s.ask('a.safetensors')).toMatchObject({ state: 'refuse', reason: expect.stringContaining('is not on this PC') })
+
+    // one that stays unreadable ends the job after 5 minutes: the rental costs money meanwhile
+    answer = async () => {
+      throw new Error('unknown error')
+    }
+    const states: string[] = []
+    for (let i = 0; i < 22; i++) {
+      t += 16_000
+      s.ask('a.safetensors')
+      await Promise.all(running)
+      states.push(s.ask('a.safetensors').state)
+    }
+    expect(states.slice(0, 18)).toEqual(Array(18).fill('wait'))
+    expect(states).toContain('refuse')
   })
 })

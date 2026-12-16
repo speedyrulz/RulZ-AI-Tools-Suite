@@ -40,6 +40,8 @@ interface Entry {
   reason: string
   fails: number
   nextAt: number
+  /** Since when this PC could not read it; 0 = it could. */
+  unreadSince: number
   done: number
   total: number
 }
@@ -48,6 +50,8 @@ interface Entry {
 const FRESH_MS = 15_000
 const MISSING_MS = 10_000
 const REFUSED_MS = 60_000
+/** A file this PC cannot read for this long ends the job: a rental costs money while it waits. */
+const UNREAD_MS = 5 * 60_000
 const PAUSES_MS = [15_000, 30_000, 60_000, 120_000, 300_000]
 /** Reasons of transfer.ts that waiting does not change. */
 const FOR_GOOD = /reads differently each time|is empty on this PC|does not fit on the rental/
@@ -74,7 +78,7 @@ export class LoraSender {
     if (name === null) return refuse(`The LoRA name ${file.slice(0, 120)} cannot be used on a rental.`)
     const now = this.deps.now()
     const e = this.entries.get(name)
-    if (!e) return this.look(name, { file, state: 'looking', at: now, path: '', reason: '', fails: 0, nextAt: 0, done: 0, total: 0 })
+    if (!e) return this.look(name, { file, state: 'looking', at: now, path: '', reason: '', fails: 0, nextAt: 0, unreadSince: 0, done: 0, total: 0 })
     const age = now - e.at
     switch (e.state) {
       case 'here':
@@ -107,11 +111,17 @@ export class LoraSender {
       } catch (err) {
         if (this.entries.get(name) !== e) return
         // a file that cannot be read now (its WSL is starting, a program holds it) is not a file that is not there
+        e.unreadSince ||= this.deps.now()
+        if (this.deps.now() - e.unreadSince >= UNREAD_MS) {
+          Object.assign(e, { state: 'refused', at: this.deps.now(), unreadSince: 0, reason: `${name} could not be read on this PC for ${UNREAD_MS / 60_000} minutes: ${this.deps.say(err)}` })
+          return
+        }
         Object.assign(e, { state: 'failed', at: this.deps.now(), nextAt: this.deps.now() + FRESH_MS, reason: `${name} could not be read on this PC and is tried again: ${this.deps.say(err)}` })
         return
       }
       if (this.entries.get(name) !== e) return
       e.at = this.deps.now()
+      e.unreadSince = 0
       if (path === null || stat === null) {
         e.state = 'missing'
         return

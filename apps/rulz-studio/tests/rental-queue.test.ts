@@ -990,6 +990,12 @@ describe('LoRA files of this PC', () => {
       uncPath: (distro, p) => `${join(root, distro, ...p.split('/'))}${String.fromCharCode(0)}` // stat refuses it, not with "not found"
     })
     await expect(loras.path('krea2/a_b.safetensors')).rejects.toThrow()
+    // and it does not hide the copy another server has
+    const both = createLocalLoras({
+      servers: () => ['gone', 'D'].map((d) => ({ id: d, name: d, url: `http://${d}`, source: 'launcher', enabled: true, wslDistro: d, wslComfyRoot: '/c' })),
+      uncPath: (distro, p) => `${join(root, distro, ...p.split('/'))}${distro === 'gone' ? String.fromCharCode(0) : ''}`
+    })
+    expect(await both.path('krea2/a_b.safetensors')).toBe(join(root, 'D', 'c', 'models', 'loras', 'krea2', 'a_b.safetensors'))
   })
 
   it('finds them in the ComfyUI folder and in the index of Model Library', async () => {

@@ -139,17 +139,24 @@ export function createLocalLoras(deps: LocalLorasDeps): LocalLoras {
       if (!name) return null
       const here = installs()
       let found: string | null = null
+      // a place that does not answer (a WSL that was removed says "unknown error") does not hide a copy found elsewhere
+      const unread: unknown[] = []
+      const there = (p: string): Promise<boolean> => isFile(p).catch((e: unknown) => (unread.push(e), false))
       for (const { dir } of here) {
         const full = join(dir, name)
         const rel = relative(dir, full)
         if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) continue
-        if (!(await isFile(full))) continue
+        if (!(await there(full))) continue
         // two different files of that name: sending the wrong one would go unnoticed, so neither is taken
         if (found && !(await sameContent(found, full))) return null
         found ??= full
       }
       if (found) return found
-      if (!deps.modelLibraryIndexPath) return null
+      const none = (): null => {
+        if (unread.length) throw unread[0]
+        return null
+      }
+      if (!deps.modelLibraryIndexPath) return none()
       const rows = indexed(deps.modelLibraryIndexPath, name)
       const same = new Set(rows.map((r) => (typeof r.sha256 === 'string' && r.sha256 ? r.sha256 : `${String(r.size)} bytes`)))
       if (same.size > 1) return null
@@ -157,14 +164,14 @@ export function createLocalLoras(deps: LocalLorasDeps): LocalLoras {
         if (typeof r.path !== 'string') continue
         const paths = r.side === 'wsl' ? [...new Set(here.map((o) => o.distro))].map((d) => unc(d, r.path as string)) : r.side === 'win' ? [r.path] : []
         for (const p of paths) {
-          if (!(await isFile(p))) continue
+          if (!(await there(p))) continue
           if (rows.every((x) => typeof x.sha256 === 'string' && x.sha256)) return p
           // the index does not know every file's checksum: the files themselves are compared
           if (found && !(await sameContent(found, p))) return null
           found ??= p
         }
       }
-      return found
+      return found ?? none()
     },
 
     async folders() {
