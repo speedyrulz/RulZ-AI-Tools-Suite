@@ -7,7 +7,7 @@ RulZ AI Tools family.
 **It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, extracts a LoRA from the
 difference between two models, quantizes diffusion models to int8, nvfp4 or a measured mix of both (measured on your
 own GPU or a GPU rented on vast.ai) and checks the result against the original, renders sweeps of a merge (or of
-several model files) with your own ComfyUI workflow, shows them on a Results page made for comparing, and keeps a history of everything you merged, quantized, verified or
+several model files) over one setting or two at once with your own ComfyUI workflow, shows them on a Results page made for comparing, and keeps a history of everything you merged, quantized, verified or
 rendered.**
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **ComfyUI**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger)**
@@ -341,14 +341,25 @@ of sample images, so you can compare the values side by side. No model file is s
 inside its own ComfyUI job.
 
 The rows are either **prompts** (1 to 4 prompts, the same seed in every image) or **seeds** (one prompt, 1 to 4 seeds,
-to see whether a difference holds for other seeds).
+to see whether a difference holds for other seeds). With a **second setting** they become pages instead (below).
 
 | Setting to vary | Mode on the Merge page |
 | --- | --- |
 | Ratio (share of A) | Weighted, or Per block for the blocks that have no value of their own |
+| Block ratio | Per block: the blocks you choose take the value, the others keep theirs |
 | Multiplier | Add difference |
 | Strength of one LoRA | Any mode with LoRAs, including Bake LoRAs |
 | Model file | None: 2 to 8 diffusion-model files, one per column, for example a model and its quantized copies |
+
+- **Block ratio** shows what a group of blocks does. Choose the blocks one by one, as a range or a whole group; only the
+  blocks your model has are listed. It needs a model that fits one of ComfyUI's block merge nodes, as Per block on the
+  Merge page does. On a server whose files the app cannot read, the list holds every block the node knows, and the page
+  says so.
+- **Second setting (down)** varies two settings at once: the first goes across, the second goes down, and each prompt or
+  seed is its own page. Both can be Block ratio, with different blocks. It is off until you choose one, and it does not
+  work with Model file.
+- **Big sweeps ask first.** Above 64 images the app shows the number of images, and a time estimate from your latest
+  finished sweep, before it starts. The most is 8 x 8 values on 4 pages (256 images).
 
 - **Your own workflow renders the images.** Pick a ComfyUI workflow saved in API format (in ComfyUI: Workflow >
   Export (API)). The app replaces its model loader with the merge, writes your prompt into its positive prompt node
@@ -370,6 +381,9 @@ to see whether a difference holds for other seeds).
   finishes and its image is dropped).
 - Each sweep is kept in the app's data folder with its images, the workflow it used and a `grid.json` with the recipe,
   values and starred cells. **Use this value** sets the Merge page to that column's value, keeping your output name.
+  With two settings it is **Use this mix**, under each image, and sets both.
+- An app older than 0.22.0 cannot show a sweep of two settings correctly. Do not star cells of one there: stars can be
+  lost.
 - **Model file** sweeps point the workflow's own Load Diffusion Model node at each file and use no merge; the Merge
   page's settings are not used, and **Use this value** and **Save this mix** are not offered for them.
 - A two-column Model file sweep (Qwen-Image 2.1 Turbo bf16 and a 5.5 GB mix, RTX 5060 Ti, own server) took 77 s for
@@ -389,8 +403,10 @@ speed and VRAM table above.
 - **Compare two cells:** pick them with their **A/B** button (or Ctrl+click). **Flip** shows one at a time and swaps on
   Space or a click; **Side by side** shows both, and the mouse wheel zooms and dragging pans both pictures together.
 - **Stars** mark the cells you like; they are saved with the sweep. **Starred only** shows just those.
-- **Save this mix** sends the picked cell's value to the Merge page. **Save grid image** saves one labelled PNG of the
-  whole grid; **Save image** in the full-size view saves one cell.
+- **Pages:** a sweep of two settings shows one prompt or seed at a time; switch pages above the grid. Arrow keys in the
+  full-size view stay on the page.
+- **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
+  labelled PNG of the whole grid, or of the page shown; **Save image** in the full-size view saves one cell.
 
 | Dark | Light |
 | --- | --- |
