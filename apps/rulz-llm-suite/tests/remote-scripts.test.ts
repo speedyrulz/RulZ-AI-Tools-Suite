@@ -424,12 +424,98 @@ describe.skipIf(!hasBash)('bash: watchdog', () => {
     run((box) => {
       box.put('bin/nvidia-smi', FAKE_NVIDIA, true)
       box.put('bin/curl', FAKE_VAST_CURL, true)
-      box.put('watchdog.sh', WATCHDOG_PROGRAM)
+      box.put('root/watchdog.sh', WATCHDOG_PROGRAM)
       const r = box.run(
-        'mkdir -p "$RZ_ROOT"; printf "idle=0\\ncap=0\\n" >"$RZ_ROOT/limits"; (RZ_TICK=1 bash $T/watchdog.sh &) ; sleep 1.5; a=$(cat "$RZ_ROOT/watchdog.pid"); bash $T/watchdog.sh; echo "second exited $?"; b=$(cat "$RZ_ROOT/watchdog.pid"); [ "$a" = "$b" ] && echo same-pid; kill "$a"'
+        'mkdir -p "$RZ_ROOT"; printf "idle=0\\ncap=0\\n" >"$RZ_ROOT/limits"; (RZ_TICK=1 bash "$RZ_ROOT/watchdog.sh" &) ; sleep 1.5; a=$(cat "$RZ_ROOT/watchdog.pid"); bash "$RZ_ROOT/watchdog.sh"; echo "second exited $?"; b=$(cat "$RZ_ROOT/watchdog.pid"); [ "$a" = "$b" ] && echo same-pid; kill "$a"'
       )
       expect(r.stdout).toContain('second exited 0')
       expect(r.stdout).toContain('same-pid')
+    })
+  )
+
+  // The pid file stays on the disk after a stop and start, and pids repeat from boot to boot.
+  const stalePid = (fn: (box: Sandbox) => void): void =>
+    run((box) => {
+      box.put('bin/nvidia-smi', FAKE_NVIDIA, true)
+      box.put('bin/curl', FAKE_VAST_CURL, true)
+      fn(box)
+    })
+  const vastEnv = { CONTAINER_ID: '12', CONTAINER_API_KEY: 'k' }
+  /** Another shell that only mentions this folder's program, as the onstart shell does; its pid is in the pid file. No child process is left behind when it ends. */
+  const mention = `bash -c 'exec 3<> <(:); read -rt 300 <&3; :' "$RZ_ROOT/watchdog.sh" >/dev/null 2>&1 </dev/null & s=$!; echo $s >"$RZ_ROOT/watchdog.pid"; sleep 0.3`
+  const onstartIn = (root: string): string => onstartScript({ idleMinutes: 45, capHours: 6 }).replace('R=/workspace/rulz-llm; [ -d /workspace ] || R=/root/rulz-llm', `R=${root}`)
+
+  bashIt('a pid file left by the last boot that holds the own pid of the new watchdog does not end it', () =>
+    stalePid((box) => {
+      box.put('root/watchdog.sh', WATCHDOG_PROGRAM)
+      box.sh(`printf 'idle=0\\ncap=1\\norg=app\\n' >"$RZ_ROOT/limits"`)
+      box.run(`bash -c 'echo $$ >"$RZ_ROOT/watchdog.pid"; exec bash "$RZ_ROOT/watchdog.sh"'`, { env: { ...vastEnv, RZ_TICK: '0', RZ_N: '1' } })
+      expect(box.sh('cat "$RZ_ROOT/watchdog.log"')).toContain('stopping the instance (cap limit)')
+    })
+  )
+
+  bashIt('a pid file left by the last boot that holds a shell which only mentions watchdog.sh does not end the new watchdog', () =>
+    stalePid((box) => {
+      box.put('root/watchdog.sh', WATCHDOG_PROGRAM)
+      box.sh(`printf 'idle=0\\ncap=1\\norg=app\\n' >"$RZ_ROOT/limits"`)
+      const r = box.run(`${mention}\nbash "$RZ_ROOT/watchdog.sh"; kill -0 $s && echo STRANGER-ALIVE; kill $s`, { env: { ...vastEnv, RZ_TICK: '0', RZ_N: '1' } })
+      expect(r.stdout).toContain('STRANGER-ALIVE')
+      expect(box.sh('cat "$RZ_ROOT/watchdog.log"')).toContain('stopping the instance (cap limit)')
+    })
+  )
+
+  bashIt('onstart, the probe and arm do not take a shell that only mentions watchdog.sh for the watchdog, and leave it alone', () => {
+    const left = '; kill -0 $s && echo STRANGER-ALIVE; kill $s; n=$(cat "$RZ_ROOT/watchdog.pid"); [ "$n" != $s ] && kill "$n" && echo NEW-WATCHDOG'
+    stalePid((box) => {
+      const r = box.run(`${mention}\n( ${onstartIn('$RZ_ROOT')} )\nsleep 2${left}`, { env: { ...vastEnv, RZ_TICK: '1' } })
+      expect(r.stdout).toContain('STRANGER-ALIVE')
+      expect(r.stdout).toContain('NEW-WATCHDOG')
+    })
+    stalePid((box) => {
+      const r = box.run(`${mention}\n( ${probeScript()} )\nkill $s`)
+      expect(parseProbe(r.stdout).watchdogRunning).toBe(false)
+    })
+    const arm = armScript({ idleMinutes: 20, capAt: 1900000000, origin: 'app', capHours: 12 })
+    // With a new program text (it replaces the old one) and with the same text.
+    for (const program of ['echo old', WATCHDOG_PROGRAM]) {
+      stalePid((box) => {
+        box.put('root/watchdog.sh', program)
+        const r = box.run(`${mention}\n( ${arm} )\n:${left}`, { env: { ...vastEnv, RZ_TICK: '1' } })
+        expect(marker(r.stdout, 'ARMED')).toBe('1')
+        expect(r.stdout).toContain('STRANGER-ALIVE')
+        expect(r.stdout).toContain('NEW-WATCHDOG')
+      })
+    }
+  })
+
+  bashIt('a watchdog that onstart started through a symlinked folder is recognised: the probe sees it, arm keeps it, a new program text replaces it', () =>
+    stalePid((box) => {
+      box.sh('ln -s "$T" "$T/link"')
+      const env = { ...vastEnv, RZ_TICK: '1' }
+      box.run(`( ${onstartIn('$T/link/root')} )\nsleep 1`, { env })
+      const a = box.sh('cat "$RZ_ROOT/watchdog.pid"')
+      expect(a).toMatch(/^\d+$/)
+      expect(box.sh(`tr '\\0' ' ' </proc/${a}/cmdline`)).toContain('/link/root/watchdog.sh')
+      expect(parseProbe(box.run(probeScript()).stdout).watchdogRunning).toBe(true)
+      const arm = armScript({ idleMinutes: 5, capAt: null, origin: 'app', capHours: 12 })
+      expect(marker(box.run(arm, { env }).stdout, 'ARMED')).toBe('1')
+      expect(box.sh('cat "$RZ_ROOT/watchdog.pid"')).toBe(a)
+      box.sh('echo "# older" >>"$RZ_ROOT/watchdog.sh"')
+      expect(marker(box.run(arm, { env }).stdout, 'ARMED')).toBe('1')
+      const b = box.sh('cat "$RZ_ROOT/watchdog.pid"')
+      expect(b).not.toBe(a)
+      expect(box.sh(`kill -0 ${a} 2>/dev/null && echo alive`)).toBe('')
+      box.sh(`kill ${b}`)
+    })
+  )
+
+  bashIt('a time limit that passed before a restart does not stop the rental again: onstart counts it from this boot', () =>
+    stalePid((box) => {
+      box.sh(`printf 'idle=0\\ncap=1\\norg=app\\n' >"$RZ_ROOT/limits"; printf 'bi=0\\nbh=3\\n' >"$RZ_ROOT/boot"; touch -d '2 days ago' "$RZ_ROOT/keepalive"`)
+      const r = box.run(`( ${onstartIn('$RZ_ROOT')} )\nsleep 3; n=$(cat "$RZ_ROOT/watchdog.pid"); kill "$n" && echo RAN`, { env: { ...vastEnv, RZ_TICK: '0.2', RZ_RETRY: '0' } })
+      expect(r.stdout).toContain('RAN')
+      expect(box.sh('cat "$RZ_ROOT/watchdog.log"')).not.toContain('stopping')
+      expect(box.sh('cat "$T/vast.argv" 2>/dev/null')).toBe('')
     })
   )
 
