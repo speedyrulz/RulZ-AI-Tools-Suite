@@ -90,6 +90,7 @@ the prompt (other clothes, extra jewellery).
   Results go to the gallery tagged `edit` and `edit: <kind>`, linked to the picture they came from. The Edit page has its own LoRA stack,
   seed, picture count and card choice; it starts on the card that made the picture.
 - **Video:** make a clip with MiniMax H3. See [Video](#video) below.
+- **Workflows:** run a workflow you saved in ComfyUI as a form. See [Workflows](#workflows) below.
 - **Test:** try a LoRA in a grid. Four kinds:
   - **Strength sweep:** one LoRA at several strengths (0, 0.25, 0.5, 0.75, 1.0, 1.25 by default), same seeds.
   - **Checkpoint compare:** the files a training run saved (grouped by the step number at the end of the name), or
@@ -195,6 +196,36 @@ remembers the pattern it came from: **Use the pattern** in the gallery puts it b
 the same seed and count, while **Use these settings** puts back the picture's own words. The Test page takes the joined
 prompt, or with wildcards on the first picture's picks. Wildcards work on the Create page only.
 
+## Workflows
+
+The **Workflows** page lists the workflows saved in a running ComfyUI server and turns one into a form: its prompts,
+pictures, sizes, models, LoRAs and seeds at the top, everything else under **More settings**. **Generate** runs exactly
+the job ComfyUI itself would run, with your values in it. Subgraphs, bypassed and muted nodes and reroutes work.
+
+- **Arrange the form** renames a field, hides it, moves it, or sends it between the top part and More settings. This is
+  Studio's own arrangement: the workflow in ComfyUI is never changed. Nodes with the same title carry the number
+  ComfyUI shows on them (`Load LoRA #12`).
+- **Pictures** come from a file, the clipboard, the Gallery or ComfyUI's own input folder. Videos and sounds a workflow
+  reads have to be in ComfyUI's input folder already.
+- **Seeds** are Random, Fixed or One higher, each on its own, and **Runs** (1 to 64) queues the workflow that many times.
+- **Results.** Every file the workflow's save nodes write lands in the Gallery, tagged `workflow`. **Use these
+  settings** opens the form again with that picture's values, also after the workflow was changed or deleted in
+  ComfyUI: Studio keeps the version each picture was made with in the library folder, under `Workflows`.
+- **Changed in ComfyUI.** When the saved workflow is newer than the form, the page says so, and **Update the form**
+  brings the new version in. What you set yourself stays.
+- **Memory.** Studio adds up the model files a workflow names. When it cannot tell (a node that loads a model of its
+  own, a file whose size is unknown), the workflow waits until no other Studio job is on that machine and runs alone.
+
+What does not work:
+
+- **A workflow with an API key or password in it is refused**, with the name of the node and field. Studio never stores
+  keys. Take the key out of the workflow; the RulZ vision nodes can read it from a file or an environment variable
+  instead, and the message names them.
+- A workflow has to be saved in ComfyUI, and it needs at least one node that saves a picture or a video.
+- Values that come from an old primitive node are used as saved and have no field.
+- The phone can neither open nor start a workflow. It shows the pictures without their prompt or settings. **Share**
+  on the phone sends the file as ComfyUI wrote it, which can hold the workflow.
+
 ## Video
 
 The **Video** page (between Edit and Test) makes a clip with MiniMax H3, using the Pika H3 Flex adapter and six
@@ -291,7 +322,8 @@ It cannot:
 - open files or folders on this PC
 - run LoRA tests or the prompt helper
 
-Nothing Studio sends the phone contains a file path on this PC or a workflow. Servers are sent by name and id; the
+Studio's answers to the phone contain no file path on this PC and no workflow (the original file you share from the
+phone can hold the workflow ComfyUI wrote into it). Servers are sent by name and id; the
 id of a server you added by hand contains its address.
 
 **The tray.** While phone access is on, closing the window hides Studio to the tray. Renders keep going and phones
