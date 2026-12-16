@@ -1736,16 +1736,27 @@ export class NovelStore {
     })
   }
 
-  /** Moves the whole project folder to the Recycle Bin; on failure nothing is deleted and the project stays open. */
-  async deleteProject(folder: string): Promise<void> {
+  /**
+   * Moves the whole project folder to the Recycle Bin; on failure nothing is deleted and the project stays open.
+   * `onDeleting` gets the project's id (null when project.json cannot be read) before the folder is moved, so that what is
+   * kept of it elsewhere is gone first, also when the app stops in between.
+   */
+  async deleteProject(folder: string, onDeleting?: (projectId: string | null) => Promise<void>): Promise<void> {
     if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('The project folder must be a full path.')
     const dir = resolve(folder)
     const root = resolve(await this.root())
     if (projectKey(dir) === projectKey(root) || (!isInside(root, dir) && !this.projects.has(projectKey(dir)))) {
       throw new Error('Only a project folder can be deleted here.')
     }
-    if (!(await readBytes(dir, join(dir, 'project.json')).catch(() => null))) throw new Error('That folder is not a RulZ novel project.')
+    const pj = await readBytes(dir, join(dir, 'project.json')).catch(() => null)
+    if (!pj) throw new Error('That folder is not a RulZ novel project.')
     const open = this.projects.get(projectKey(dir))
+    let id = open?.project.id || null
+    try {
+      id ??= normalizeProject(parseJsonBytes(pj, 'project.json'), basename(dir)).id || null
+    } catch {
+      // A broken project.json: still deleted, with no id to pass on.
+    }
     // The watcher holds the folder open; Windows can refuse to move a folder that is being watched.
     open?.watcher?.stop()
     try {
@@ -1756,6 +1767,7 @@ export class NovelStore {
         while (open.recordHold) await open.recordHold
         await Promise.allSettled([...open.records])
       }
+      await onDeleting?.(id)
       await open?.chain.catch(() => undefined)
       // Saves in flight (scene saves, journals, snapshots) run on per-path queues, not the chain, and recreate
       // missing folders: wait for them before the folder is moved.

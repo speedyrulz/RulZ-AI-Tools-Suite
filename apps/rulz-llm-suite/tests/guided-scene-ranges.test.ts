@@ -520,6 +520,7 @@ describe('Plan scenes with a range', () => {
     expect(done.status).toBe('done')
     expect(done.warnings).toEqual([])
     const req = t.requests[0]
+    expect(req.resumeKey).toMatch(/^writing:./)
     expect(String(req.messages[1].content)).toContain('Plan between 3 and 6 scenes for this chapter: choose the number that best suits its synopsis and events.')
     expect(JSON.parse(req.sampling.jsonSchema).properties.scenes).toMatchObject({ minItems: 3, maxItems: 6 })
     expect(bodyScenes(req)).toMatchObject({ minItems: 3, maxItems: 6 })

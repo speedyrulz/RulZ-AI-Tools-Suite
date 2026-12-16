@@ -2,8 +2,11 @@
 import { handle } from '../ipc'
 import { runAs, WINDOW_OWNER, type NovelStore } from './store'
 
-/** `onFlushDone` is called when the renderer answers the close-time 'novel:flush' event. */
-export function registerNovelIpc(store: NovelStore, onFlushDone: () => void): void {
+/**
+ * `onFlushDone` is called when the renderer answers the close-time 'novel:flush' event; `onProjectDeleting` with the id of
+ * a project about to be deleted (null when its project.json could not be read), so what is kept of it elsewhere goes first.
+ */
+export function registerNovelIpc(store: NovelStore, onFlushDone: () => void, onProjectDeleting?: (projectId: string | null) => Promise<void>): void {
   // Everything the window asks is the window's request: the store counts it as the 'window' owner, and the
   // changes it causes are announced with that origin (the window already has them from the reply).
   const win = <T>(fn: () => T): T => runAs(WINDOW_OWNER, fn)
@@ -27,7 +30,7 @@ export function registerNovelIpc(store: NovelStore, onFlushDone: () => void): vo
   handle('novel:trash', (folder) => store.trash(folder))
   handle('novel:restoreTrash', (folder, id) => win(() => store.restoreTrash(folder, id)))
   handle('novel:emptyTrash', (folder) => store.emptyTrash(folder))
-  handle('novel:deleteProject', (folder) => store.deleteProject(folder))
+  handle('novel:deleteProject', (folder) => store.deleteProject(folder, onProjectDeleting))
   handle('novel:statePatch', (folder, ops) => win(() => store.statePatch(folder, ops)))
   handle('novel:dismissFinding', (folder, sceneId, key, dismissed) => win(() => store.dismissFinding(folder, sceneId, key, dismissed)))
   handle('novel:record', (folder, line) => store.record(folder, line))

@@ -241,6 +241,8 @@ describe('BenchmarkRunner', () => {
     expect(run.results[0].loadMs).toBe(0)
     expect(run.results[0].draftAcceptance).toBeNull()
     expect(h.instances.unload.mock.calls.map((c) => c[0])).toEqual(['inst-1', 'inst-2', 'inst-3', 'inst-4'])
+    // A benchmark's prompts are not kept on disk (fast resume).
+    expect(h.instances.load.mock.calls.map((c) => c[4])).toEqual(Array(4).fill({ noDiskCache: true }))
     expect(h.released).toBe(4)
     expect(h.instances.unloadAllLocal).toHaveBeenCalledTimes(2)
     expect(h.saved[h.saved.length - 1].status).toBe('done')

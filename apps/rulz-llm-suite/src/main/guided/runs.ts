@@ -637,6 +637,7 @@ export class GuidedRuns {
       ] as GenInput['messages'],
       sampling,
       adapters: ownAdapters ? null : project.adapters,
+      resumeKey: `writing:${project.id}`,
       action: 'interview',
       prose: true,
       seed: seedsFor(base.seed, 1)[0],

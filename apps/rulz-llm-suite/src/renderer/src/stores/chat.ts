@@ -862,6 +862,7 @@ export const useChat = create<ChatState>((set, get) => {
         requestId,
         modelId,
         sessionKey: conv.id,
+        resumeKey: `chat:${conv.id}`,
         messages: toWire(history, conv.systemPrompt, inst.hasVision, undefined, !!conv.re),
         sampling: conv.sampling,
         adapters: conv.adapters ?? null,
@@ -1498,6 +1499,7 @@ export const useChat = create<ChatState>((set, get) => {
         await invoke('chat:start', {
           requestId,
           modelId,
+          resumeKey: `chat:${conv.id}`,
           messages: [...toWire(conv.messages, conv.systemPrompt, inst.hasVision), { role: 'user', content: HANDOFF_PROMPT }],
           sampling: { ...conv.sampling, temperature: Math.min(conv.sampling.temperature, 0.5), maxTokens: null, jsonSchema: '' },
           adapters: conv.adapters ?? null,

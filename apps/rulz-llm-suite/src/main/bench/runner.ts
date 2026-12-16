@@ -25,7 +25,7 @@ const FILLER =
   'and the villagers talk about weather, harvests, music and the long road to the distant harbour town. '
 
 export interface BenchInstances {
-  load(modelId: string, config: LoadConfig | null): Promise<LoadedInstance>
+  load(modelId: string, config: LoadConfig | null, host?: undefined, refuse?: undefined, opts?: { noDiskCache?: boolean }): Promise<LoadedInstance>
   getLog?(instanceId: string): string[]
   unload(instanceId: string): Promise<void>
   /** Only what runs on this PC: a benchmark must never unload a model on a rental. */
@@ -345,7 +345,8 @@ export class BenchmarkRunner {
       this.checkStop()
       const loadStart = this.now()
       try {
-        instance = await this.deps.instances.load(run.modelId, cfg)
+        // Its long prompts are never asked again: saving them would only fill the disk (fast resume).
+        instance = await this.deps.instances.load(run.modelId, cfg, undefined, undefined, { noDiskCache: true })
       } catch (err) {
         this.checkStop()
         throw new Error(`Load failed: ${errText(err)}`)
