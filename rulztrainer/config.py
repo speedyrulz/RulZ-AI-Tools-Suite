@@ -1198,6 +1198,9 @@ LR_SCHEDULERS = ("constant", "cosine", "linear", "rex", "cosine_restarts")
 TIMESTEP_SAMPLINGS = ("logit_normal", "sigmoid", "uniform", "identity", "content", "style", "logsnr", "reference",
                       "shift")
 LOSS_WEIGHTINGS = ("none", "min_snr", "sigma_sqrt")
+# what the classic page's Timestep sampling offers, and so what keel_lookahead_switch1 / 2 offer ("shift" is the legacy
+# alias, accepted in a file but not offered)
+KEEL_SWITCH_SAMPLINGS = ("logit_normal", "sigmoid", "uniform", "identity", "content", "style", "logsnr", "reference")
 
 
 
@@ -1522,6 +1525,13 @@ class TrainConfig:
     keel_lookahead_lr_to: float = 0.0  # keel: an absolute lr for every pull, 0 = multiply by keel_lookahead_lr
     keel_lookahead_lock: bool = False  # keel: after a pull, lower each group's max_lr to the pulled lr for the rest of the run
     keel_lookahead_grace: int = 2  # keel: probes without a gain before a pull (the count starts over after one)
+    keel_lookahead_holdout: bool = False  # keel: the lookahead follows the held-out photos' subject score (a sweep's,
+    #                               mean over four noise levels) instead of the probes' likeness; needs holdout_images
+    keel_lookahead_switch1: str = ""  # keel: at the 1st pull, timestep sampling changes to this ("" = no switch; one
+    #                               of TIMESTEP_SAMPLINGS, taken exactly as named on every family)
+    keel_lookahead_switch1_lr: float = 0.0  # keel: the 1st switch's pull lr (0 = the normal pull setting)
+    keel_lookahead_switch2: str = ""  # keel: at the 2nd pull, timestep sampling changes to this (needs switch 1)
+    keel_lookahead_switch2_lr: float = 0.0  # keel: the 2nd switch's pull lr (0 = the normal pull setting)
     keel_face_gain: float = 0.0  # keel: face-token gain: a LoRA pair's step is scaled by (the share of its gradient
     #                              from the face's tokens / the median pair's share) ** this; needs region maps with
     #                              faces (face detection); 0 = off
@@ -2535,7 +2545,9 @@ class TrainConfig:
             raise ValueError(f"sdxl_zero_terminal_snr must be true or false, got {self.sdxl_zero_terminal_snr!r}")
         if str(self.zimage_variant).lower() not in ZIMAGE_VARIANTS:
             raise ValueError(f"zimage_variant must be one of {', '.join(ZIMAGE_VARIANTS)}, got {self.zimage_variant!r}")
-        for msg in _capabilities.violations(self.family(), self).values():
+        for key, msg in _capabilities.violations(self.family(), self).items():
+            if key in _capabilities.LOOKAHEAD_STAGE_KEYS and not self.lookahead_acts():
+                continue  # (the lookahead's held-out and switch settings are ignored, never refused, when it is off)
             raise ValueError(msg)  # every family's table (capabilities.py), the same one the WebUI greys out
         self.validate_background_kept()
         if self.family() == "zimage":
@@ -2838,6 +2850,7 @@ class TrainConfig:
             raise ValueError("keel_lookahead_lr_to must be below automagic_max_lr")
         if self.keel_lookahead_grace < 0:
             raise ValueError("keel_lookahead_grace must be 0 or more")
+        self.validate_lookahead_stages()
         if self.keel_face_gain < 0:
             raise ValueError("keel_face_gain must be 0 (off) or above")
         if self.keel_face_gain_max < 1:
@@ -3322,6 +3335,57 @@ class TrainConfig:
     def wants_region_sweep(self) -> bool:
         """Fixed-noise sweeps run: asked for, or needed by held-out pictures."""
         return self.region_sweep_every > 0 or self.holdout_images > 0
+
+    def lookahead_acts(self) -> bool:
+        """Keel's probe-gated lookahead runs: the effective optimizer is a Keel and keel_lookahead is on. The held-out
+        and timestep-switch settings act only then; otherwise they are ignored (never refused)."""
+        return bool(self.keel_lookahead) and effective_optimizer(self)[0] in KEEL
+
+    def lookahead_holdout_on(self) -> bool:
+        """The lookahead follows the held-out photos' subject score (keel_lookahead_holdout) and acts."""
+        return self.lookahead_acts() and bool(self.keel_lookahead_holdout)
+
+    def lookahead_switches(self) -> list[tuple[str, float]]:
+        """The timestep-sampling switches at the lookahead's pulls, [(sampling, pull lr)] for the 1st and the 2nd pull
+        (an lr of 0 = the normal pull setting); empty unless the lookahead acts. A 2nd switch without a 1st is
+        refused by validate, and counts as none here."""
+        if not self.lookahead_acts() or not self.keel_lookahead_switch1:
+            return []
+        out = [(str(self.keel_lookahead_switch1), float(self.keel_lookahead_switch1_lr))]
+        if self.keel_lookahead_switch2:
+            out.append((str(self.keel_lookahead_switch2), float(self.keel_lookahead_switch2_lr)))
+        return out
+
+    def validate_lookahead_stages(self) -> None:
+        """keel_lookahead_holdout and the timestep switches (keel_lookahead_switch1 / 2): raises ValueError naming the
+        setting. They act only with a Keel optimizer and keel_lookahead on; otherwise nothing here is checked. The
+        families that cannot take a switch are the table in capabilities.py."""
+        if not self.lookahead_acts():
+            return
+        for key in ("keel_lookahead_switch1", "keel_lookahead_switch2"):
+            if getattr(self, key) and getattr(self, key) not in TIMESTEP_SAMPLINGS:
+                raise ValueError(f"{key} must be one of {', '.join(TIMESTEP_SAMPLINGS)} (or empty for no switch), "
+                                 f"got {getattr(self, key)!r}")
+        for key in ("keel_lookahead_switch1_lr", "keel_lookahead_switch2_lr"):
+            if getattr(self, key) < 0:
+                raise ValueError(f"{key} must be 0 or above")
+            if getattr(self, key) > 0 and getattr(self, key) >= self.automagic_max_lr:
+                raise ValueError(f"{key} must be below automagic_max_lr")
+        if self.keel_lookahead_switch2 and not self.keel_lookahead_switch1:
+            raise ValueError("keel_lookahead_switch2 needs keel_lookahead_switch1: the 2nd switch follows the 1st")
+        if self.keel_lookahead_holdout and self.holdout_images <= 0:
+            raise ValueError("keel_lookahead_holdout follows the held-out photos' score: set holdout_images above 0")
+        staged = self.keel_lookahead_holdout or self.keel_lookahead_switch1
+        if staged and self.race:
+            raise ValueError("keel_lookahead_holdout and keel_lookahead_switch1 / 2 are not supported in a race "
+                             "in this version")
+        if self.keel_lookahead_switch1:
+            if self.clean_share:
+                raise ValueError("keel_lookahead_switch1 / 2 change the timestep sampling, which clean_share also "
+                                 "moves: not together")
+            if self.finetune:
+                raise ValueError("keel_lookahead_switch1 / 2 are not supported with a full fine-tune: its resume does "
+                                 "not keep the stage")
 
     def sweep_every_epochs(self) -> int:
         return max(1, int(self.region_sweep_every))

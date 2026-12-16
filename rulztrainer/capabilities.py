@@ -29,6 +29,12 @@ BACKGROUND_KEPT = {"krea2": 1, "moss_image": 1, "fibo2": 1, "qwen_image21": 1, "
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
 
 
+# Keel's lookahead on the held-out photos' score and its timestep-sampling switches at the pulls (config.py,
+# TrainConfig.validate_lookahead_stages). A rule on these applies only while keel_lookahead is on, and config.validate
+# skips it unless the optimizer is a Keel as well (the settings are ignored, never refused, otherwise).
+LOOKAHEAD_STAGE_KEYS = ("keel_lookahead_holdout", "keel_lookahead_switch1", "keel_lookahead_switch2")
+
+
 def background_kept_names() -> str:
     """The background_kept families as a readable list: "Krea 2", "A and B", "A, B and C"."""
     names = [display_name(f) for f in BACKGROUND_KEPT]
@@ -204,6 +210,8 @@ _LTX2 = [
     _only("region_steer", _LTX_CELLS, False),
     _only("region_sweep_every", f"the region sweeps read the parts maps: {_LTX_CELLS}", 0),
     _only("holdout_images", f"held-out pictures are read by the region sweeps: {_LTX_CELLS}", 0),
+    _only("keel_lookahead_holdout", f"the lookahead's held-out score is read by the region sweeps: {_LTX_CELLS}", False,
+          when=("keel_lookahead", (True,))),
     _only("reward_steps", "reward fine-tuning renders on a 16 px latent grid; LTX-2.3's is 32 px", 0),
     _only("train_text_embedder", "LTX-2.3's text projection (its connectors) runs while the captions are cached, "
                                  "outside the transformer", False),
@@ -224,6 +232,8 @@ _LTX25 = [dataclasses.replace(rule, reason=rule.reason.replace("LTX-2.3", "LTX-2
 _WAN14_CELLS = "Wan 2.2 A14B's latent cells are 8 px and the region maps are cut in 16 px cells"
 _WAN14_TAPS = "it reads the attention taps' token layout, which Wan 2.2 A14B does not set"
 _WAN14_PAIR = "Wan 2.2 A14B trains two experts that swap through the GPU: "
+# (its experts draw their noise levels inside their own ranges, without timestep_sampling: a switch would change nothing)
+_WAN14_SWITCH = "Wan 2.2 A14B's experts draw their noise levels without timestep_sampling, so a switch would change nothing"
 _WAN22_14B = [
     _only("attn_localize", _WAN14_TAPS, False),
     _only("id_align", _WAN14_TAPS, False),
@@ -243,6 +253,10 @@ _WAN22_14B = [
     _only("region_steer", _WAN14_CELLS, False),
     _only("region_sweep_every", f"the region sweeps read the parts maps: {_WAN14_CELLS}", 0),
     _only("holdout_images", f"held-out pictures are read by the region sweeps: {_WAN14_CELLS}", 0),
+    _only("keel_lookahead_holdout", f"the lookahead's held-out score is read by the region sweeps: {_WAN14_CELLS}",
+          False, when=("keel_lookahead", (True,))),
+    _only("keel_lookahead_switch1", _WAN14_SWITCH, "", when=("keel_lookahead", (True,))),
+    _only("keel_lookahead_switch2", _WAN14_SWITCH, "", when=("keel_lookahead", (True,))),
     _only("reward_steps", "reward fine-tuning renders through one model; the expert pair swaps", 0),
     _only("train_text_embedder", "the text projection is inside each expert; it is not trained here", False),
     _only("block_swap", _WAN14_PAIR + "the experts are the swap (a 14B expert is moved in and out whole)", 0),
@@ -296,11 +310,17 @@ _ANIMA = [
     _only("dora", "Anima's LoRA file is kohya's plain lora_down / lora_up layout; keep DoRA off", False),
 ]
 
+# (a step-distilled model trains on its own exact noise levels, which no timestep sampling changes)
+_H3IMAGE_SWITCH = ("MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, so a timestep-sampling switch "
+                   "would change nothing")
+
 _TABLES: dict[str, list[Rule]] = {
     "anima": _ANIMA,
     "sdxl": _SDXL,
     "minimax_h3_image": [_only("resolution_shift", "MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, "
-                                                   "which no shift moves", False, ignored=True)],
+                                                   "which no shift moves", False, ignored=True),
+                         _only("keel_lookahead_switch1", _H3IMAGE_SWITCH, "", when=("keel_lookahead", (True,))),
+                         _only("keel_lookahead_switch2", _H3IMAGE_SWITCH, "", when=("keel_lookahead", (True,)))],
     "wan22_5b": _WAN22,
     "ltx2": _LTX2,
     "ltx25": _LTX25,

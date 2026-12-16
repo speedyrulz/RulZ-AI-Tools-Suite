@@ -116,6 +116,13 @@ keel_lookahead_lr_to when > 0, clamped to the rails); the second moments and the
 the score rose since the previous probe (a slow climb is never pulled; an oscillating run is damped to its best),
 and a pull starts the miss count over. One fp32 copy of the LoRA; off by default until raced.
 
+The scores may come from the held-out photos' subject score instead of the probes (the trainer's choice, keel_
+lookahead_holdout), and the trainer may change the timestep sampling at a pull (keel_lookahead_switch1 / 2). A change
+of stage calls start_stage(): the progress mark (the anchor's own score unless a stage cleared it), the misses and the
+last score start over, the next score sets the mark and a score above mark + band is progress (no miss) even when it
+is below the anchor's. The anchor stays the pull target and is replaced only by a score above anchor + band. on_probe's
+lr_to gives one pull its own lr, and rise_band widens what "rising" means; drop_anchor() forgets the anchor.
+
 Face-token gain (keel_face_gain, keel_face_gain_max, keel_face_gain_beta)
 -------------------------------------------------------------------------
 Weights whose gradient mostly flows through the face's tokens take a larger step, weights serving the background a
@@ -375,6 +382,8 @@ class _KeelMixin:
         self.lookahead_grace = int(lookahead_grace)
         self._misses = 0  # probes since the last accept or pull that did not beat the anchor
         self._last_score: Optional[float] = None  # the previous probe's score (no pull while it rises)
+        self._mark: Optional[float] = None  # the progress mark; None = the anchor's own score (see on_probe)
+        self._mark_pending = False  # start_stage() cleared the mark: the next score sets it
         self.face_gain = float(face_gain)
         self.face_gain_max = float(face_gain_max)
         self.face_gain_beta = float(face_gain_beta)
@@ -902,15 +911,61 @@ class _KeelMixin:
                 return float(s)
         return None
 
+    @property
+    def mark(self) -> Optional[float]:
+        """The progress mark (None: it is the anchor's own score, as it is unless a stage change cleared it)."""
+        return self._mark
+
+    @mark.setter
+    def mark(self, value: Optional[float]) -> None:
+        self._mark = None if value is None else float(value)
+
+    @property
+    def mark_pending(self) -> bool:
+        """True after start_stage() until the next score has set the mark."""
+        return self._mark_pending
+
+    @mark_pending.setter
+    def mark_pending(self, value: bool) -> None:
+        self._mark_pending = bool(value)
+
+    def start_stage(self) -> None:
+        """A new stage begins (the trainer changed the timestep sampling): the mark, the misses and the last score are
+        cleared; the next score sets the mark, and a score above mark + band counts as progress (no miss) even when
+        it is below the anchor's. The anchor is kept: it stays the pull target and is replaced only by a score above
+        anchor + band."""
+        self._mark = None
+        self._mark_pending = True
+        self._misses = 0
+        self._last_score = None
+
     @torch.no_grad()
-    def on_probe(self, score, band: float, ema=None, weights: Optional[dict] = None) -> Optional[str]:
+    def drop_anchor(self) -> None:
+        """Forget the anchor (its tensors, score, the mark and the misses): the next score sets a new one. The
+        trainer calls it when the scores come from another source, or a new scale starts."""
+        for st in self.state.values():
+            st.pop("anchor", None)
+            st.pop("anchor_score", None)
+        self._mark = None
+        self._mark_pending = False
+        self._misses = 0
+        self._last_score = None
+
+    @torch.no_grad()
+    def on_probe(self, score, band: float, ema=None, weights: Optional[dict] = None, rise_band: float = 0.0,
+                 lr_to: Optional[float] = None) -> Optional[str]:
         """After a likeness probe's decision: `score` the controller's smoothed decision score (None: the probe found
         no face, and nothing happens), `band` its noise band, `ema` the weight average the probe scored (a LoraEMA:
         its shadow is the weights that scored and follows a pull; None for the raw weights), `weights` the weights
         that scored when they are neither ({param: tensor}: a probe rendered elsewhere from an older copy, which a
-        pull leaves alone). Returns what happened:
-        "anchor" (the first), "accept" (a new anchor), "rising" (no gain over the anchor, but up since the previous
-        probe: no pull), "hold" (a miss within the grace), "pull", or None with the lookahead off."""
+        pull leaves alone). `rise_band`: "rising" needs the score above the last one by more than this (0: any
+        rise). `lr_to`: an absolute lr for this pull, if it happens, instead of keel_lookahead_lr_to /
+        keel_lookahead_lr (same clamping and lock handling); None or 0 keeps the settings. Returns what happened:
+        "anchor" (the first), "accept" (a new anchor), "mark" (the first score after start_stage(): it sets the
+        progress mark), "progress" (below the anchor's, but above the mark by more than the band: the mark rises, the
+        misses start over, no pull), "rising" (no gain, but up since the previous probe: no pull), "hold" (a miss
+        within the grace), "pull", or None with the lookahead off. The mark is the anchor's own score unless a stage
+        change cleared it, so without start_stage() "progress" and "mark" never happen."""
         if not self.lookahead or score is None:
             return None
         score, band = float(score), float(band)
@@ -918,21 +973,36 @@ class _KeelMixin:
         anchored = self.anchor_score
         if anchored is None:
             self._set_anchor(score, ema, weights)
+            self._mark, self._mark_pending = None, False
             log.info("Keel lookahead: anchor set at %.1f%% (optimizer step %d)", score, self._steps)
             return "anchor"
         if score > anchored + band:
             self._set_anchor(score, ema, weights)
+            self._mark, self._mark_pending = None, False
             self._misses = 0
             log.info("Keel lookahead: accept, anchor %.1f%% -> %.1f%% (optimizer step %d)", anchored, score,
                      self._steps)
             return "accept"
+        if self._mark_pending:
+            self._mark, self._mark_pending = score, False
+            self._misses = 0
+            log.info("Keel lookahead: progress mark set at %.1f%% (anchor %.1f%%, optimizer step %d)", score,
+                     anchored, self._steps)
+            return "mark"
+        if self._mark is not None and score > self._mark + band:
+            log.info("Keel lookahead: progress, mark %.1f%% -> %.1f%% (anchor %.1f%%, optimizer step %d)",
+                     self._mark, score, anchored, self._steps)
+            self._mark = score
+            self._misses = 0
+            return "progress"
         self._misses += 1
-        if last is not None and score > last:
+        if last is not None and score > last + float(rise_band):
             return "rising"
         if self._misses <= self.lookahead_grace:
             return "hold"
-        locked = self._pull(ema)
-        lr_desc = f"lr to {self.lookahead_lr_to:g}" if self.lookahead_lr_to > 0.0 else f"lr x{self.lookahead_lr:g}"
+        to = float(lr_to) if lr_to is not None and float(lr_to) > 0.0 else self.lookahead_lr_to
+        locked = self._pull(ema, to)
+        lr_desc = f"lr to {to:g}" if to > 0.0 else f"lr x{self.lookahead_lr:g}"
         if locked:
             val_str = f"{locked[0]:g}" if len(set(locked)) == 1 else "/".join(f"{v:g}" for v in locked)
             lr_desc = f"{lr_desc}, Max lr now {val_str}"
@@ -940,6 +1010,7 @@ class _KeelMixin:
                  "weights %.0f%% of the way back, %s (optimizer step %d)", anchored, self._misses, score,
                  100.0 * self.lookahead_pullback, lr_desc, self._steps)
         self._misses = 0
+        self._mark = None  # after a pull the anchor's score is the reference again
         return "pull"
 
     @torch.no_grad()
@@ -962,13 +1033,14 @@ class _KeelMixin:
                 st["anchor_score"] = torch.tensor(score, dtype=torch.float32, device=p.device)
 
     @torch.no_grad()
-    def _pull(self, ema) -> List[float]:
+    def _pull(self, ema, lr_to: Optional[float] = None) -> List[float]:
         pull = self.lookahead_pullback
+        lr_to = self.lookahead_lr_to if lr_to is None else float(lr_to)
         shadow = dict(zip(ema.params, ema.shadow)) if ema is not None else {}
         locked_vals: List[float] = []
         for group in self.param_groups:
             lo, hi = float(group["min_lr"]), float(group["max_lr"])
-            target = min(max(self.lookahead_lr_to, lo), hi) if self.lookahead_lr_to > 0.0 else 0.0
+            target = min(max(lr_to, lo), hi) if lr_to > 0.0 else 0.0
             first_lr: Optional[torch.Tensor] = None
             for p in group["params"]:
                 st = self.state.get(p)
@@ -981,14 +1053,14 @@ class _KeelMixin:
                     s.lerp_(a.to(s.device), pull)  # (the average may be in system memory: LoraEMA ema_on_cpu)
                 lr = st.get("lr")
                 if isinstance(lr, torch.Tensor):
-                    if self.lookahead_lr_to > 0.0:
+                    if lr_to > 0.0:
                         lr.fill_(target)
                     else:
                         lr.mul_(self.lookahead_lr).clamp_(min=lo, max=hi)
                     if first_lr is None:
                         first_lr = lr
             if self.lookahead_lock and first_lr is not None:
-                locked = min(target if self.lookahead_lr_to > 0.0 else float(first_lr), hi)
+                locked = min(target if lr_to > 0.0 else float(first_lr), hi)
                 group["max_lr"] = locked
                 locked_vals.append(locked)
                 for p in group["params"]:
@@ -1109,6 +1181,7 @@ class _KeelMixin:
         super().load_state_dict(state_dict)
         self._misses = 0
         self._last_score = None
+        self._mark, self._mark_pending = None, False  # the trainer restores them from its own state key
         self._face_e.clear()
         for group in self.param_groups:
             for p in group["params"]:

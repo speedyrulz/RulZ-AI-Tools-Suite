@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import gc
 import json
@@ -810,6 +811,11 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                 log.warning("keel_lookahead_lr_to: pull value %g is below the floor (Min lr %g); pulls will land "
                             "on %g (lower automagic_min_lr to allow a lower value)",
                             cfg.keel_lookahead_lr_to, floor, floor)
+            for n_sw, (_, sw_lr) in enumerate(cfg.lookahead_switches(), 1):
+                if 0 < sw_lr < floor:
+                    log.warning("keel_lookahead_switch%d_lr: pull value %g is below the floor (Min lr %g); that pull "
+                                "will land on %g (lower automagic_min_lr to allow a lower value)", n_sw, sw_lr, floor,
+                                floor)
             opt = (Keel3 if on_a3 else Keel)(params, pairs=pairs, gauge=cfg.keel_gauge, gauge_eps=cfg.keel_gauge_eps,
                        cautious=cfg.keel_cautious, bands=cfg.keel_bands,
                        band_weights=keel_band_weights(cfg.keel_band_weights, cfg.keel_bands),
@@ -1215,6 +1221,15 @@ class Trainer(RaceParallelMixin):
     # empty: text-only clips as before
     reference_jobs: dict = {}
     _reference_snapshot: dict = {}
+    # Keel's lookahead on the held-out score and its timestep switches: the values of a run without them (a trainer
+    # built without __init__, as the tests do, reads these)
+    la_source = "probes"
+    la_closed = False
+    la_scored_step = None
+    la_last_switch = -1
+    la_now = 0
+    ts_stage = 0
+    ts_draw_cfg = None
 
     def __init__(self, cfg: TrainConfig):
         self.cfg = cfg
@@ -1280,6 +1295,17 @@ class Trainer(RaceParallelMixin):
         self.block_audit = None  # blockaudit.BlockAudit when block_audit_every is on
         self.holdout_items: list = []  # the photos kept out of training (holdout_images)
         self.holdout_stop = False  # the held-out subject score went holdout_patience sweeps without a new best
+        # Keel's lookahead on the held-out score and its timestep switches (config.lookahead_*; _la_* methods)
+        self.ts_stage = 0  # 0 = cfg.timestep_sampling, 1 / 2 = after the 1st / 2nd pull's switch (cfg itself never changes)
+        self.ts_draw_cfg = None  # the config sigmas are drawn with: a copy at the stage's sampling (None: cfg)
+        self.ts_cfgs: dict[int, TrainConfig] = {}  # those copies by stage, made once
+        self.ts_starts: list[int] = [0]  # the step each stage began at
+        self.la_source = "probes"  # what the lookahead follows: "probes", "holdout" (the held-out sweeps) or "none"
+        self.la_queue: list = []  # held-out sweeps waiting for the loop: (scored step, the sweep's row, its LoRA state)
+        self.la_now = 0  # the training step the loop is at (a result scored earlier may come in later)
+        self.la_last_switch = -1  # the step of the latest timestep switch: results scored before it are not used
+        self.la_closed = False  # the training loop has ended
+        self.resumed_la = None  # the lookahead_stage entry of a resumed training state
         self.region_watch_off = ""  # why it cannot run (no parser), when it cannot
         self.boost_per_step = 1  # batches in one optimizer step (accumulation x copies): Fizgig counts batches
         self.boost_bpe: dict = {}  # configuration -> batches in an epoch, fixed once for Element boost's schedule
@@ -2462,6 +2488,7 @@ class Trainer(RaceParallelMixin):
         self._setup_remote_render()
         self._setup_maps(cfg, step)
         self._setup_sweep(cfg, step)
+        self._la_setup(cfg, optimizer, step)
         self._setup_probe_worker()  # (after the maps and the sweep: maps_async / sweep_async send it their pictures)
         if self.maps is not None and self.maps.due(step):  # the baseline (or a resumed run's starting point)
             self._side_job(f"Training maps at step {step}", lambda: self._capture_maps(model, injected, step))
@@ -2807,8 +2834,9 @@ class Trainer(RaceParallelMixin):
                     tok = latents.shape[-2] * latents.shape[-1]  # one frame's cells (the shifts are per picture)
                     shift = self.ts_logit_shift + self._clean_offset(
                         cfg, step, tok, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev)
-                    sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], gen, shift, sigma_tokens(self.arch, latents),
-                                                    self.arch, step_sigma, self.ts_strata,
+                    sigma, step_sigma = draw_sigmas(self.ts_draw_cfg or cfg, latents.shape[0], gen, shift,
+                                                    sigma_tokens(self.arch, latents), self.arch, step_sigma,
+                                                    self.ts_strata,
                                                     expert=(self.pair.active, self.pair.boundary)
                                                     if self.pair is not None else None)
                     noise = torch.randn(latents.shape, generator=gen)
@@ -2819,7 +2847,8 @@ class Trainer(RaceParallelMixin):
                     sound = (audio, torch.randn(audio.shape, generator=gen)) if audio is not None else None
                     if not audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch (the noise is still
                         sound = None  # drawn, so the video noise of later batches stays the same at any weight)
-                    dop = self._dop_job(cfg, batch, latents, step + 1, gen, shift, tok, step_sigma)  # LoRA Isolation
+                    dop = self._dop_job(self.ts_draw_cfg or cfg, batch, latents, step + 1, gen, shift, tok,
+                                        step_sigma)  # LoRA Isolation
                     job = (self.replicas[r], batch, latents, embeds, mask, sigma, noise, regions, step + 1, n_total,
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
@@ -2966,6 +2995,7 @@ class Trainer(RaceParallelMixin):
             if self.dp is not None:
                 self.dp.sync_weights()
             step += 1
+            self.la_now = step
             phase = None
             compute_done += 1
             if self.act_offload and compute_done in (1, 3):  # step 1 may include the checkpoint calibration
@@ -3111,6 +3141,7 @@ class Trainer(RaceParallelMixin):
             if self.sweep is not None and self.sweep.due(step, last=step >= cfg.steps):
                 self._side_job(f"Region sweep at step {step}", lambda: self._run_sweep(model, injected, step))
                 model.train()
+            self._la_tick(step, optimizer)  # (Keel's lookahead on the held-out score: the sweeps that are in)
             racing = self._race_running()
             final_too = self.race is not None and self.race.schedule.keeps_all  # scored at the end like the others
             last = step >= cfg.steps and not racing  # the final LoRA's own score, whatever probe_every
@@ -3172,6 +3203,7 @@ class Trainer(RaceParallelMixin):
             if self.stop_file.exists():
                 log.info("Stop requested at step %d", step)
                 break
+        self.la_closed = True  # (the loop is over: a result still out is recorded, but no switch is made)
         if self.probe_worker is not None:  # a probe still rendering when training stopped: its score still counts
             probe_safely(lambda: self._probe_async_take(step, optimizer, scheduler, wait=True))
         if self.sample_worker is not None:  # a sample round still out: its pictures are in before the final samples
@@ -3191,6 +3223,7 @@ class Trainer(RaceParallelMixin):
                         "and their _dropped files)", self.race.active.name)
         if self.ft is not None:
             self.ft.deactivate()  # the last window's update into the deltas before the final extraction
+        self._la_finish_note()
         path = self.save(injected, step, final=True)
         self.crash_save = None
         if self.skipped_steps:
@@ -3602,6 +3635,7 @@ class Trainer(RaceParallelMixin):
                 "id_loss": id_loss_state,
                 "clock": self.clock.to_dict() if getattr(self, "clock", None) is not None else None,
                 "experts": self._experts_state(step),
+                "lookahead_stage": self._la_state(optimizer),  # Keel's timestep stage, source and progress mark
             }, tmp)
         log.info("Saved training state %s", state_dir)
         self.status.data["states"].append(str(state_dir))
@@ -3955,6 +3989,7 @@ class Trainer(RaceParallelMixin):
             for g, base, fn in zip(optimizer.param_groups, scheduler.base_lrs, scheduler.lr_lambdas):
                 g["lr"] = base * fn(fresh_at)
         gen.set_state(st["torch_gen"])
+        self._la_resume(st.get("lookahead_stage"), optimizer)  # (a state without it: stage 0, followed the probes)
         if getattr(self, "ts_strata", None) is not None:  # (a state saved without buckets: a fresh deck)
             self.ts_strata.load_state_dict(st.get("ts_strata"))
         rng.setstate(st["py_rng"])
@@ -5949,15 +5984,16 @@ class Trainer(RaceParallelMixin):
             probes = [probe(it, False) for it in train] + [probe(it, True) for it in held]
             every = cfg.sweep_every_epochs() * self._maps_epoch_steps(copies)[0]
             # (a race's sweeps are report only: no patience, so none of them ever asks to stop)
+            levels = regionsweep.LOOKAHEAD_SIGMAS if not tag and cfg.lookahead_holdout_on() else regionsweep.SIGMAS
             sweep = regionsweep.RegionSweep(self.job_dir, probes, every, rotate=max(0, cfg.region_sweep_pictures),
                                             resume=resume, patience=0 if tag else cfg.holdout_patience, tag=tag,
-                                            extra=extra)
+                                            extra=extra, sigmas=levels)
             missing = len(probes) - len(sweep.probes)
             log.info("Region sweep on%s: %d training pictures%s and %d held-out, every %d steps%s at %d fixed noise "
                      "levels%s%s", f" for {label}" if label else "", len([p for p in sweep.probes if not p["held"]]),
                      f" ({cfg.region_sweep_pictures} in turn per sweep)" if cfg.region_sweep_pictures > 0 else "",
                      len([p for p in sweep.probes if p["held"]]), every, " of its own" if label else "",
-                     len(regionsweep.SIGMAS), f"; {missing} without a parts map left out" if missing else "",
+                     len(sweep.sigmas), f"; {missing} without a parts map left out" if missing else "",
                      "; no saved state for this resume, so it counts from here" if sweep.late else "")
             return sweep if sweep.probes else None
         except Exception as e:  # noqa: BLE001
@@ -6231,6 +6267,8 @@ class Trainer(RaceParallelMixin):
                     lora_mod.mirror_lora(lora_mod.lora_snapshots(live), injected)
         if row["stop"]:
             self.holdout_stop = True
+        if getattr(self, "la_source", "probes") == "holdout":  # Keel's lookahead follows this: the loop acts on it
+            self.la_queue.append((step, row, state))  # (with the live weights in place, not here)
 
     def _save_holdout_best(self, injected, step: int, score: float, averaged: bool = True) -> None:
         """Write the held-out best LoRA: the weight average of `injected`, or with averaged=False its weights as they
@@ -8194,22 +8232,260 @@ class Trainer(RaceParallelMixin):
         """Keel's probe-gated lookahead (keel_lookahead): the controller's smoothed decision score and its noise band
         to the optimizer, which anchors the weights that scored or pulls the weights back toward the anchor. The
         weights that scored are the average's shadow (`ema`, the trainer's own when None) or the raw weights, or
-        `scored`: a lora_state of them (an async probe's, sent to the probe GPU up to probe_every steps earlier)."""
+        `scored`: a lora_state of them (an async probe's, sent to the probe GPU up to probe_every steps earlier; the
+        step it scored at is la_scored_step, set by _probe_act). With keel_lookahead_holdout the held-out sweeps decide
+        instead (_la_tick) and the probes do nothing here."""
         on_probe = getattr(optimizer, "on_probe", None)
-        if on_probe is None or self.controller is None:
+        if on_probe is None or self.controller is None or getattr(self, "la_source", "probes") != "probes":
             return
         if getattr(self, "person_likeness", None) is not None and getattr(self, "likeness_stale", False):
             log.info("Keel lookahead: no decision at this probe (a person has no usable likeness score), so the "
                      "weights are neither anchored nor pulled back")
+            return
+        Trainer._la_decide(self, optimizer, self.controller.combined_ema, self.cfg.likeness_noise_band, 0.0, ema,
+                           sync_replicas, scored, getattr(self, "la_scored_step", None), "probe")
+
+    # ------------------------------------------------------------ Keel's lookahead: held-out score, timestep switches
+    def _la_switches(self) -> list[tuple[str, float]]:
+        """The timestep switches at the lookahead's pulls, [(sampling, pull lr)] (config.lookahead_switches); none in
+        a race (which refuses them)."""
+        cfg = getattr(self, "cfg", None)
+        return [] if cfg is None or self.race is not None else cfg.lookahead_switches()
+
+    def _la_alive(self) -> bool:
+        """Whether what the lookahead follows can still speak: the held-out sweeps (a sweep that has not failed, with
+        held-out pictures) or the probes' controller."""
+        if self.la_source == "holdout":
+            return self.sweep is not None and not self.sweep.failed and any(p["held"] for p in self.sweep.probes)
+        return self.la_source == "probes" and self.controller is not None
+
+    def _la_pending(self) -> bool:
+        """A timestep switch is still to come."""
+        return len(self._la_switches()) > self.ts_stage
+
+    def _la_hold_refresh(self) -> None:
+        """The early stops (likeness_patience, step_up_stop_patience, holdout_patience) cannot end the run while a
+        switch is pending and the source is alive: they wait for the last timestep type."""
+        hold = self._la_pending() and self._la_alive()
+        if self.controller is not None:
+            self.controller.hold_stops = hold
+        if self.sweep is not None:
+            self.sweep.hold_stop = hold
+
+    def _ts_stage_cfg(self, stage: int):
+        """The config sigmas are drawn with at `stage`: cfg itself at 0, else a copy at the switch's sampling (made
+        once). cfg.timestep_sampling is never changed: cfg goes into states, LoRA metadata and reports."""
+        if stage <= 0:
+            return None
+        c = self.ts_cfgs.get(stage)
+        if c is None:
+            c = copy.copy(self.cfg)
+            c.timestep_sampling = self._la_switches()[stage - 1][0]
+            self.ts_cfgs[stage] = c
+        return c
+
+    def _ts_enter(self, stage: int) -> None:
+        """Draw at `stage` from now on: its config, and the bucket deck made for its sampling."""
+        n = len(self._la_switches())
+        self.ts_stage = max(0, min(int(stage), n))
+        self.ts_draw_cfg = self._ts_stage_cfg(self.ts_stage)
+        self.ts_strata = make_strata(self.ts_draw_cfg or self.cfg)
+
+    def _ts_name(self, stage: int | None = None) -> str:
+        stage = self.ts_stage if stage is None else stage
+        sw = self._la_switches()
+        return sw[stage - 1][0] if 0 < stage <= len(sw) else self.cfg.timestep_sampling
+
+    def _ts_status(self) -> dict | None:
+        """status.json's timestep_stage: the stage (1-based), how many there are, its sampling, the step it began at and
+        what the lookahead follows; None when neither the switches nor the held-out source are on."""
+        n = len(self._la_switches()) + 1
+        if self.race is not None or not self.cfg.lookahead_acts() or (n == 1 and not self.cfg.lookahead_holdout_on()):
+            return None
+        return {"stage": self.ts_stage + 1, "count": n, "sampling": self._ts_name(),
+                "since": self.ts_starts[self.ts_stage] if self.ts_stage < len(self.ts_starts) else 0,
+                "starts": list(self.ts_starts),
+                "source": {"holdout": "held-out", "probes": "probes"}.get(self.la_source, "none")}
+
+    def _la_setup(self, cfg, optimizer, step: int) -> None:
+        """At the start of the loop: what the lookahead follows (the held-out sweeps when asked for and they can run,
+        else the probes), the stop holds, the status line, and the warnings for a source that is not there."""
+        self.la_queue = []
+        self.la_now = step
+        if self.race is not None or not cfg.lookahead_acts() or getattr(optimizer, "on_probe", None) is None:
+            self.la_source = "probes"
+            return
+        asked = cfg.lookahead_holdout_on()
+        self.la_source = "holdout" if asked else "probes"
+        staged = asked or bool(cfg.lookahead_switches())
+        if asked and not self._la_alive():
+            self._la_fallback(optimizer, "no held-out sweep is running: it could not start or has no held-out "
+                                         "pictures")
+        elif self.la_source == "probes" and self.controller is None and staged:
+            log.warning("Keel lookahead: there are no likeness probes to follow (probe_every, probe prompts, the "
+                        "references), so pulling back%s is OFF in this run",
+                        " and the timestep switches" if cfg.lookahead_switches() else "")
+        sw = self._la_switches()
+        if sw:
+            log.info("Keel lookahead timestep switches: %s", self._ts_chain())
+        if asked and self.la_source == "holdout":
+            log.info("Keel lookahead follows the held-out photos' subject score (a sweep's mean over %d noise levels, "
+                     "%s); scores are not comparable with runs on three levels",
+                     len(self.sweep.sigmas), ", ".join(f"{x:g}" for x in self.sweep.sigmas))
+        self._la_hold_refresh()
+        status = self._ts_status()
+        if status is not None:
+            self.status.update(timestep_stage=status)
+
+    def _ts_chain(self) -> str:
+        """The noise-level chain as text: "style -> logit_normal (lr 1e-05 at the pull) -> identity"."""
+        parts = [self.cfg.timestep_sampling]
+        for name, lr in self._la_switches():
+            parts.append(f"{name}" + (f" (pull lr {lr:g})" if lr > 0 else ""))
+        return " -> ".join(parts)
+
+    def _la_fallback(self, optimizer, why: str) -> None:
+        """The held-out sweeps cannot speak (any more): the probes take over when there are some (the anchor starts
+        over, its score was another scale), else the lookahead has nothing to follow."""
+        self.la_queue = []
+        if self.controller is not None:
+            log.warning("Keel lookahead: the held-out photos' score is not available (%s), so it follows the probes' "
+                        "likeness from here (the anchor starts over)", why)
+            self.la_source = "probes"
+            if hasattr(optimizer, "drop_anchor"):
+                optimizer.drop_anchor()
+        else:
+            log.warning("Keel lookahead: the held-out photos' score is not available (%s) and there are no likeness "
+                        "probes: pulling back%s is OFF for the rest of this run", why,
+                        " and the timestep switches" if self._la_switches() else "")
+            self.la_source = "none"
+        self._la_hold_refresh()
+        status = self._ts_status()
+        if status is not None:
+            self.status.update(timestep_stage=status)
+
+    def _la_tick(self, step: int, optimizer) -> None:
+        """Once a step, after the sweep section: a held-out source that died hands over to the probes, and the held-out
+        sweeps that are in are acted on, with the live weights in place. Nothing at or after the last step, nor once
+        the run is stopping."""
+        if self.la_source != "holdout":
+            return
+        if not self._la_alive():
+            self._la_fallback(optimizer, "the sweeps failed")
+            return
+        queue, self.la_queue = self.la_queue, []
+        if not queue or step >= self.cfg.steps or self.holdout_stop or getattr(optimizer, "on_probe", None) is None:
+            return
+        from .regionwatch import SUBJECT
+
+        for sstep, row, state in queue:
+            if row.get("first"):  # a scale starts here (the first sweep, or one taken after a resume): the anchor was
+                optimizer.drop_anchor()  # set on another one
+                log.info("Keel lookahead: a new held-out scale starts at step %d; the anchor starts over", sstep)
+                continue
+            score = (row.get("held") or {}).get(SUBJECT)
+            if score is None:
+                continue
+            band = 100.0 * regionsweep.STALL
+            self._la_decide(optimizer, 100.0 * float(score), band, band, None, True, state, sstep, "held-out sweep")
+
+    def _la_decide(self, optimizer, score, band: float, rise_band: float, ema, sync_replicas: bool, scored: dict | None,
+                   step: int | None, what: str) -> None:
+        """One decision of the lookahead, from either source: skip a result scored before the last timestep switch,
+        hand the score to the optimizer (with the next switch's pull lr when one is pending), and on a pull sync the
+        copies and make the switch. scored: a lora_state of the weights that scored (None: the average's shadow or the
+        raw weights); step: the step it scored at."""
+        switches = self.cfg.lookahead_switches() if getattr(self, "race", None) is None else []
+        last_switch = getattr(self, "la_last_switch", -1)
+        if switches and step is not None and step <= last_switch:
+            log.info("Keel lookahead: the %s scored at step %d is from before the timesteps changed (step %d): not "
+                     "used", what, step, last_switch)
             return
         weights = None
         if scored is not None:
             weights = {p: d["params"][part] for name, d in scored.items()
                        for part, p in self.injected[name].adapter_params().items()}
         ema = self.ema if ema is None else ema
-        if on_probe(self.controller.combined_ema, self.cfg.likeness_noise_band, ema, weights) == "pull":
+        stage = getattr(self, "ts_stage", 0)
+        pending = len(switches) > stage
+        kw = {}
+        if rise_band:
+            kw["rise_band"] = rise_band
+        if pending and switches[stage][1] > 0:
+            kw["lr_to"] = switches[stage][1]
+        if optimizer.on_probe(score, band, ema, weights, **kw) == "pull":
             if sync_replicas and self.dp is not None:
                 self.dp.sync_weights()
+            if pending and not getattr(self, "la_closed", False) and getattr(self, "la_now", 0) < self.cfg.steps:
+                self._ts_switch(optimizer)
+
+    def _ts_switch(self, optimizer) -> None:
+        """A pull happened with a switch pending: the next timestep sampling from now on, with its bucket deck, a new
+        stage for the optimizer's progress mark, and the early stops counted from here once it is the last one."""
+        switches = self._la_switches()
+        frm = self._ts_name()
+        self._ts_enter(self.ts_stage + 1)
+        self.la_last_switch = self.la_now
+        del self.ts_starts[self.ts_stage:]
+        self.ts_starts.append(self.la_now)
+        to, lr = switches[self.ts_stage - 1]
+        if hasattr(optimizer, "start_stage"):
+            optimizer.start_stage()
+        log.info("Keel lookahead: timestep sampling %s -> %s at step %d (stage %d of %d, pull lr %s)", frm, to,
+                 self.la_now, self.ts_stage + 1, len(switches) + 1, f"{lr:g}" if lr > 0 else "as set")
+        if not self._la_pending():  # the last type: the early stops count from here
+            if self.controller is not None:
+                self.controller.since_improve = 0
+                self.controller.stage_since_improve = 0
+            if self.sweep is not None:
+                self.sweep.since_best = 0
+        self._la_hold_refresh()
+        self.status.update(timestep_stage=self._ts_status())
+
+    def _la_finish_note(self) -> None:
+        """A run that ended before the last timestep type says in which one it finished."""
+        n = len(self._la_switches()) + 1
+        if n > 1 and self.ts_stage < n - 1:
+            log.info("Keel lookahead: finished in stage %d of %d (%s): the timestep switches did not all happen",
+                     self.ts_stage + 1, n, self._ts_name())
+
+    def _la_state(self, optimizer) -> dict | None:
+        """The lookahead's stage for a training state (None when the lookahead is not acting)."""
+        if self.race is not None or not self.cfg.lookahead_acts():
+            return None
+        return {"stage": self.ts_stage, "starts": list(self.ts_starts), "last_switch": self.la_last_switch,
+                "source": self.la_source, "mark": getattr(optimizer, "mark", None),
+                "mark_pending": bool(getattr(optimizer, "mark_pending", False))}
+
+    def _la_resume(self, saved: dict | None, optimizer) -> None:
+        """A resumed state's stage (called in load_state, the optimizer loaded, before the bucket deck's state): the
+        stage is clamped to the configured switches and its draws and deck rebuilt; the anchor is dropped when the
+        saved scores came from another source than this run's; else the progress mark comes back."""
+        cfg = self.cfg
+        saved = saved or {}
+        want = "holdout" if cfg.lookahead_holdout_on() else "probes"
+        n = len(self._la_switches())
+        stage = min(int(saved.get("stage", 0) or 0), n)
+        if stage > 0:  # (stage 0 is what the run was made with)
+            self._ts_enter(stage)
+        self.ts_starts = [int(x) for x in (saved.get("starts") or [0])][:n + 1] or [0]
+        while len(self.ts_starts) < self.ts_stage + 1:
+            self.ts_starts.append(0)
+        self.la_last_switch = int(saved.get("last_switch", -1)) if n else -1
+        if getattr(optimizer, "on_probe", None) is None or not cfg.lookahead_acts():
+            return
+        if str(saved.get("source") or "probes") != want:
+            if hasattr(optimizer, "drop_anchor"):
+                optimizer.drop_anchor()
+            log.info("Keel lookahead: the saved state followed %s, this run follows %s: the anchor starts over",
+                     "the held-out photos" if saved.get("source") == "holdout" else "the probes",
+                     "the held-out photos" if want == "holdout" else "the probes")
+        else:
+            optimizer.mark = saved.get("mark")
+            optimizer.mark_pending = bool(saved.get("mark_pending", False))
+        if n and self.ts_stage > 0:
+            log.info("Keel lookahead: resumed in stage %d of %d (timestep sampling %s, since step %d)",
+                     self.ts_stage + 1, n + 1, self._ts_name(), self.ts_starts[self.ts_stage])
 
     def _run_probe(self, model, step, optimizer, scheduler, injected) -> bool:
         t0 = time.time()
@@ -8574,7 +8850,11 @@ class Trainer(RaceParallelMixin):
                                 "mask": self._cpu(pr["mask"]), "trigger": dict(pr.get("trigger") or {}),
                                 "off": off(pr.get("off"))} for pr in self.maps.probes],
                     "sigmas": list(self.maps.sigmas), "seed": self.maps.seed}
-        return {"sweep": sweep, "maps": maps}
+        data = {"sweep": sweep, "maps": maps}
+        levels = tuple(getattr(self.sweep, "sigmas", None) or regionsweep.SIGMAS)
+        if sweep is not None and levels != tuple(regionsweep.SIGMAS):  # (only when they are not the usual three)
+            data["sweep_sigmas"] = list(levels)
+        return data
 
     @torch.no_grad()
     def _probe_async_start(self, step: int, injected) -> bool:
@@ -8631,7 +8911,11 @@ class Trainer(RaceParallelMixin):
                                       now=now)
         finally:
             lora_mod.mirror_lora(lora_mod.lora_snapshots(live), self.injected)
-        self._keel_probe(optimizer, scored=state)  # the lookahead anchors the weights that scored, pulls the live ones
+        self.la_scored_step = step  # (the step the lookahead's decision is about: a late probe may be from before a switch)
+        try:
+            self._keel_probe(optimizer, scored=state)  # the lookahead anchors the weights that scored, pulls the live ones
+        finally:
+            self.la_scored_step = None
         return stop
 
     def _close_probe_worker(self, redo: bool = False) -> None:

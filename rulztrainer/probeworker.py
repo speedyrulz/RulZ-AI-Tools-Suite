@@ -436,6 +436,7 @@ class Renderer:
         self.extras = None  # whether the shared model's sampling LoRAs are on
         self.analysis_error: str | None = None
         self.sweep_pictures: dict[str, dict] = {}
+        self.sweep_sigmas: tuple | None = None  # the noise levels the trainer's sweep reads at (None: the three)
         self.maps = None
         t0 = time.time()
         if probes:
@@ -469,6 +470,7 @@ class Renderer:
                 self.analysis_error = traceback.format_exc()
                 self.model = self.train_injected = self.maps = None
                 self.sweep_pictures = {}
+                self.sweep_sigmas = None
                 import gc
 
                 gc.collect()
@@ -517,6 +519,7 @@ class Renderer:
             return {"key": d["key"], "held": d["held"], "parts": d["parts"], "load": load}
 
         self.sweep_pictures = {d["key"]: sweep_probe(d) for d in (analysis.get("sweep") or [])}
+        self.sweep_sigmas = tuple(float(x) for x in analysis["sweep_sigmas"]) if analysis.get("sweep_sigmas") else None
         mp = analysis.get("maps")
         if mp:
             self.maps = trainmaps.TrainingMaps(".", mp["probes"], 1, sigmas=mp["sigmas"], seed=mp["seed"])
@@ -575,7 +578,8 @@ class Renderer:
             lora_mod.mirror_lora(lora_mod.lora_snapshots(state), self.train_injected)
             self.model.eval()  # mirror_lora may have handed it a new dropout module
             if kind == "sweep":
-                result = regionsweep.forward_readings(self.model, self.device, [self.sweep_pictures[k] for k in arg])
+                result = regionsweep.forward_readings(self.model, self.device, [self.sweep_pictures[k] for k in arg],
+                                                      sigmas=getattr(self, "sweep_sigmas", None) or regionsweep.SIGMAS)
             else:
                 result = self.maps._run(self.model, self.train_injected, self.device, None, bool(arg))
         except torch.cuda.OutOfMemoryError:
@@ -624,7 +628,8 @@ def _sweep_picture(r, picture) -> dict:
     so reading a sweep picture by picture, or splitting it between GPUs, gives the same numbers as one pass."""
     from . import regionsweep
 
-    return regionsweep.forward_readings(r.model, r.device, [picture])
+    return regionsweep.forward_readings(r.model, r.device, [picture],
+                                        sigmas=getattr(r, "sweep_sigmas", None) or regionsweep.SIGMAS)
 
 
 def _serve(conn, r) -> None:

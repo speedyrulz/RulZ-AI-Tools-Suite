@@ -20,6 +20,11 @@ settings:
 - keel_lookahead_lr_to
 - keel_lookahead_lock
 - keel_lookahead_grace
+- keel_lookahead_holdout
+- keel_lookahead_switch1
+- keel_lookahead_switch1_lr
+- keel_lookahead_switch2
+- keel_lookahead_switch2_lr
 - keel_face_gain
 - keel_face_gain_max
 - keel_face_gain_beta
@@ -83,6 +88,11 @@ LoKr, OFT and BOFT have no LoRA pairs, so there Keel is Automagic 4. The same ho
 - **Pull lr factor** (`keel_lookahead_lr`, 0.7, range 0.1 to 1): the learning-rate multiplier at each pull, within the Automagic limits.
 - **Pull to lr** (`keel_lookahead_lr_to`, 0): sets the rate to this value at each pull instead of multiplying. 0 uses the factor. Can be below the start rate; below Min lr lands on Min lr; must be below Max lr.
 - **Pull lowers Max lr** (`keel_lookahead_lock`, off): after a pull, Max lr becomes the pulled rate for the rest of the run, so the rate can only drop or hold: start high, then finish low once likeness stops improving. Kept across a resume.
+- **Use held-out photos** (`keel_lookahead_holdout`, off): the lookahead follows the held-out photos' subject score from the region sweeps instead of the likeness probes. Needs **Hold out N photos** (`holdout_images` above 0) and the region sweeps; it is refused with a race, and on LTX-2 and Wan 2.2 A14B. Grace probes then count held-out sweeps. The sweeps read four noise levels (0.25, 0.5, 0.75 and 0.9; the first three are drawn exactly as before), so the held-out best, `holdout_patience` and `region_steer_holdout` read a mean over four levels: their scores are not comparable with runs on three. Turn on **Pull lowers Max lr** so the rate cannot climb back after a pull.
+- **After 1st pull: timesteps** (`keel_lookahead_switch1`, none) and **1st switch lr** (`keel_lookahead_switch1_lr`, 0): at the first pull the timestep sampling changes to this type (logit_normal, sigmoid, uniform, identity, content, style, logsnr or reference), and the rate is set to the switch lr (0 keeps the normal pull setting; below Min lr lands on Min lr; must be below Max lr).
+- **After 2nd pull: timesteps** (`keel_lookahead_switch2`, none) and **2nd switch lr** (`keel_lookahead_switch2_lr`, 0): the same at the second pull; needs the first switch. Later pulls work as they do without switches. Example: style, then logit_normal, then identity, with a falling learning rate.
+
+The switches act only with a Keel optimizer and Lookahead on; otherwise they are ignored. They are refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. A switch is not undone by a later pull. Only a resume from a training state keeps the stage: a new run started from a LoRA file begins at the first type. On SDXL and LTX a switch target means exactly what it names (logit_normal does not become the family's reference curve). If the held-out sweeps stop working, the lookahead falls back to the probes and says so in the log. Monitor and the run report show the type in use, and since which step.
 
 ## Face gain and keel_fb
 

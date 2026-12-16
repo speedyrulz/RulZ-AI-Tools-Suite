@@ -1061,6 +1061,31 @@ def header(page: Page, run: Run, title_size=24, band_h=1.9, tiles=True):
         page.text(tx + 0.14, 0.82, v, size=15, color=BAND_INK, weight="bold")
 
 
+def noise_chain(run: Run) -> str:
+    """The run's noise levels as a chain when Keel's lookahead switched them at its pulls ("style -> logit_normal (from
+    step 4200) -> identity (from step 7000)"), "" otherwise. The steps are the ones the trainer recorded in status.json
+    (timestep_stage.starts); a switch that never happened is marked as such."""
+    c = run.cfg
+    if not c.get("keel_lookahead") or not str(c.get("optimizer") or "").lower().startswith("keel"):
+        return ""
+    first, second = str(c.get("keel_lookahead_switch1") or ""), str(c.get("keel_lookahead_switch2") or "")
+    if not first:
+        return ""
+    names = [str(c.get("timestep_sampling") or ""), first] + ([second] if second else [])
+    info = run.status.get("timestep_stage") or {}
+    starts = info.get("starts") or []
+    reached = int(info.get("stage") or 0)
+    parts = [names[0]]
+    for i, name in enumerate(names[1:], 1):
+        if reached and i >= reached:
+            parts.append(f"{name} (never reached)")
+        elif i < len(starts):
+            parts.append(f"{name} (from step {starts[i]})")
+        else:
+            parts.append(name)
+    return " -> ".join(parts)
+
+
 def settings_rows(run: Run) -> list[tuple[str, str]]:
     c = run.cfg
     rows = [("Model", model_name(run))]
@@ -1071,6 +1096,9 @@ def settings_rows(run: Run) -> list[tuple[str, str]]:
             value = None
         if value not in (None, ""):
             rows.append((label, _value(value) if not isinstance(value, str) else value))
+    chain = noise_chain(run)
+    if chain:
+        rows = [(k, chain if k == "Noise levels" else v) for k, v in rows]
     n = len(run.dataset)
     names = ", ".join(Path(str(d.get("path") if isinstance(d, dict) else d)).name for d in c.get("datasets") or [])
     rows.insert(1, ("Dataset", f"{names} ({n} images)" if n else names or "n/a"))

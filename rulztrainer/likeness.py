@@ -271,6 +271,8 @@ class LikenessController:
         self.lr_factor = 1.0
         self.face_bias = 0.0
         self.stopped = False
+        self.hold_stops = False  # the trainer holds the early stops back (Keel's lookahead has a timestep switch to
+        #                          come): the counts go on, but they end nothing; nothing else here changes
         self.n_probes = 0
         self.last_step: int | None = None  # the step of the latest probe (the configuration's own, in a race)
         self.last_clarity: dict | None = None  # the latest probe's clarity fields and step (clarity.py; logged only)
@@ -556,7 +558,8 @@ class LikenessController:
                 self.progress, self.since_improve = comb, 0
             else:
                 self.since_improve += 1
-                if not self.step_up and cfg.likeness_patience > 0 and self.since_improve >= cfg.likeness_patience:
+                if (not self.step_up and cfg.likeness_patience > 0 and self.since_improve >= cfg.likeness_patience
+                        and not self.hold_stops):
                     self.stopped = True
                     actions["stop"] = True
             if self.step_up:
@@ -566,7 +569,8 @@ class LikenessController:
                     self.stage_since_improve += 1
                     if not self.last_stage and self.stage_since_improve >= cfg.step_up_patience:
                         actions["step_up"] = self.stage + 1
-                    elif self.last_stage and self.stage_since_improve >= cfg.step_up_stop_patience:
+                    elif (self.last_stage and self.stage_since_improve >= cfg.step_up_stop_patience
+                          and not self.hold_stops):
                         self.stopped = True
                         actions["stop"] = True
         if arc_comb is not None:  # the lr control reads ArcFace's combined score, gold or not
