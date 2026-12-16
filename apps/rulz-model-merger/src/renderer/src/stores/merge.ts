@@ -18,6 +18,8 @@ interface MergeStore {
   starting: boolean
   /** True once the user typed an output name; until then the name follows A and the LoRAs. */
   nameTouched: boolean
+  /** Raised by every edit of the form (setRecipe, replaceRecipe, setBlock, resetBlocks), never by the check's own update of the node. */
+  revision: number
   /** Changes the recipe; a change to kind, mode, A, B or C re-runs the check after a short pause. */
   setRecipe: (patch: Partial<MergeRecipe>) => void
   /** Sets a whole recipe from outside (a value picked on the Sweep or Results page, or a History entry reopened); the output name stays as it is in that recipe. */
@@ -47,6 +49,7 @@ export const useMerge = create<MergeStore>((set, get) => ({
   jobs: [],
   starting: false,
   nameTouched: false,
+  revision: 0,
 
   setRecipe: (patch) => {
     const before = get().recipe
@@ -69,7 +72,7 @@ export const useMerge = create<MergeStore>((set, get) => ({
     let touched = get().nameTouched
     if (patch.outputName !== undefined) touched = patch.outputName.trim() !== ''
     else if (!touched && (before.a !== next.a || !sameLoras(before, next) || patch.kind)) next = { ...next, outputName: suggestOutputName(next) }
-    set({ recipe: next, nameTouched: touched })
+    set({ recipe: next, nameTouched: touched, revision: get().revision + 1 })
     if (CHECK_KEYS.some((k) => before[k] !== next[k]) || !sameLoras(before, next)) {
       // A new question makes the shown answer stale.
       set({ check: null, checkError: null })
@@ -80,7 +83,7 @@ export const useMerge = create<MergeStore>((set, get) => ({
   replaceRecipe: (recipe) => {
     // The Merge page may still show its Extract half.
     useExtract.getState().setMode('merge')
-    set({ recipe, nameTouched: true, check: null, checkError: null })
+    set({ recipe, nameTouched: true, check: null, checkError: null, revision: get().revision + 1 })
     get().runCheck()
   },
 
@@ -96,10 +99,10 @@ export const useMerge = create<MergeStore>((set, get) => ({
   setBlock: (inputs, value) => {
     const blocks = { ...get().recipe.blocks }
     for (const i of inputs) blocks[i] = value
-    set({ recipe: { ...get().recipe, blocks } })
+    set({ recipe: { ...get().recipe, blocks }, revision: get().revision + 1 })
   },
 
-  resetBlocks: () => set({ recipe: { ...get().recipe, blocks: {} } }),
+  resetBlocks: () => set({ recipe: { ...get().recipe, blocks: {} }, revision: get().revision + 1 }),
 
   runCheck: () => {
     window.clearTimeout(checkTimer)
