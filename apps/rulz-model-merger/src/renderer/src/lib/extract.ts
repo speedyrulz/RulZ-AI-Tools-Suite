@@ -17,7 +17,7 @@ import { splitName, validOutputName } from './merge'
 export const EXTRACT_NAME_MAX = 120
 
 /** Which half of the Merge page is showing. */
-export type MergePageMode = 'merge' | 'extract'
+export type MergePageMode = 'merge' | 'extract' | 'compare'
 
 /** Only names the main process saves unchanged: it removes leading dots and refuses a name without a letter or digit. */
 export function validExtractName(name: string): boolean {

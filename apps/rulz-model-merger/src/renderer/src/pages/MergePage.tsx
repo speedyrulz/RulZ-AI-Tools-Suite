@@ -1,5 +1,6 @@
 import { GitMerge, RefreshCw } from 'lucide-react'
 import { useEffect } from 'react'
+import { DiffSection } from '../components/diffmap/DiffSection'
 import { ExtractSection } from '../components/extract/ExtractSection'
 import { CheckPanel } from '../components/merge/CheckPanel'
 import { JobsCard } from '../components/merge/JobsCard'
@@ -112,7 +113,9 @@ export function MergePage() {
       <PageTitle title="Merge">
         {mode === 'extract'
           ? 'Saves what one model changed from another as a LoRA. It runs in the app on the CPU; ComfyUI is not needed.'
-          : 'Mix two or three models into one new file, or bake LoRAs into one. ComfyUI does the work and saves it in its output folder.'}
+          : mode === 'compare'
+            ? 'Shows how much two models differ, block by block. It runs in the app on the CPU; ComfyUI is not needed and nothing is changed.'
+            : 'Mix two or three models into one new file, or bake LoRAs into one. ComfyUI does the work and saves it in its output folder.'}
       </PageTitle>
       <Segmented<MergePageMode>
         label="What to do"
@@ -120,10 +123,11 @@ export function MergePage() {
         onChange={setMode}
         options={[
           { value: 'merge', label: 'Merge models' },
-          { value: 'extract', label: 'Extract a LoRA' }
+          { value: 'extract', label: 'Extract a LoRA' },
+          { value: 'compare', label: 'Compare models' }
         ]}
       />
-      {mode === 'extract' ? <ExtractSection /> : <MergeSection />}
+      {mode === 'extract' ? <ExtractSection /> : mode === 'compare' ? <DiffSection /> : <MergeSection />}
     </div>
   )
 }

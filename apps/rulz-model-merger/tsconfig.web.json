@@ -20,5 +20,5 @@
       "@renderer/*": ["src/renderer/src/*"]
     }
   },
-  "include": ["src/renderer/src/**/*", "src/shared/**/*", "src/preload/*.d.ts", "tests/quant-store.test.ts", "tests/extract-ui-store.test.ts", "tests/scores-ui-store.test.ts"]
+  "include": ["src/renderer/src/**/*", "src/shared/**/*", "src/preload/*.d.ts", "tests/quant-store.test.ts", "tests/extract-ui-store.test.ts", "tests/scores-ui-store.test.ts", "tests/diffmap-ui-store.test.ts"]
 }

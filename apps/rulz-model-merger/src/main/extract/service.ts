@@ -6,7 +6,6 @@
 // `<models>/loras/extracted/`. The service only ever deletes its own named files in that folder, then the empty folder.
 import { EventEmitter } from 'node:events'
 import { mkdir, rmdir, unlink, writeFile } from 'node:fs/promises'
-import { StringDecoder } from 'node:string_decoder'
 import {
   EXTRACT_SUBFOLDER,
   type ExtractCheck,
@@ -22,8 +21,8 @@ import { sanitizeOutputName } from '../merge/graph'
 import { describeModelFile } from '../merge/inspect'
 import { freeMemoryBytes, MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
-import { LineSplitter } from '../quant/logic'
-import { buildQuantStopScript, parseListModels } from '../quant/scripts'
+import { runChild, stopChild, type ChildContext, type Proc } from '../proc/childRun'
+import { parseListModels } from '../quant/scripts'
 import type { WslRunner } from '../server/wsl'
 import { checkExtract, isExtractRank, RANK_PROBLEM, type ExtractSource } from './check'
 import pythonScript from './extract_lora.py?raw'
@@ -42,6 +41,8 @@ export interface ExtractServiceDeps {
   disposeWaitMs?: number
   /** Minimum milliseconds between progress events (default 200). */
   progressMs?: number
+  /** True while another heavy job (Compare models) runs: an extract does not start then. */
+  otherRunning?: () => boolean
   /** Test hooks. */
   readHeader?: (uncPath: string) => Promise<SafetensorsHeader>
   newId?: () => string
@@ -51,16 +52,6 @@ export interface ExtractServiceDeps {
   unlinkFile?: (uncPath: string) => Promise<void>
   removeDir?: (uncPath: string) => Promise<void>
   makeDir?: (uncPath: string) => Promise<void>
-}
-
-/** The running Python process. A signal goes only to this pid with this start time. */
-interface Proc {
-  pid: number | null
-  start: string | null
-  exited: boolean
-  stopping: boolean
-  /** Ends the wait when the process cannot be reached any more. */
-  giveUp: () => void
 }
 
 interface Active {
@@ -114,6 +105,11 @@ export class ExtractService extends EventEmitter {
     return (this.d.toUnc ?? toUncPath)(distro, p)
   }
 
+  /** An extract is starting or running. */
+  get isBusy(): boolean {
+    return this.busy
+  }
+
   jobs(): ExtractJob[] {
     return this.jobs_.map((j) => ({ ...j })).sort((x, y) => y.createdAt - x.createdAt)
   }
@@ -156,6 +152,7 @@ export class ExtractService extends EventEmitter {
   async start(raw: ExtractRecipe): Promise<ExtractJob> {
     if (this.disposed) throw new Error('The app is closing.')
     if (this.busy) throw new Error('An extract is already running.')
+    if (this.d.otherRunning?.()) throw new Error('A comparison is running. Wait for it or cancel it.')
     this.busy = true
     try {
       if (!isExtractRank(raw?.rank)) throw new Error(RANK_PROBLEM)
@@ -292,67 +289,30 @@ export class ExtractService extends EventEmitter {
     }
   }
 
+  private ctx(a: Active): ChildContext {
+    return { wsl: this.d.wsl, distro: a.s.distro, killMs: this.d.killMs ?? 5000 }
+  }
+
   /** Runs the Python process to its end. Resolves with its result, or null when it was cancelled. */
   private async compute(a: Active, script: string): Promise<ExtractSummary | null> {
     const { job } = a
     let error: string | null = null
     let result: { summary: ExtractSummary | null } | null = null
-    let lastErrLine = ''
     let lastEmit = 0
-    let lost = false
-    const code = await new Promise<number | null>((resolve, reject) => {
-      const child = this.d.wsl.spawn(a.s.distro, script)
-      const proc: Proc = { pid: null, start: null, exited: false, stopping: false, giveUp: () => undefined }
-      a.proc = proc
-      const onOut = (line: string): void => {
-        const l = parseExtractLine(line)
-        if (l?.type === 'pid') proc.pid = l.pid
-        else if (l?.type === 'start') {
-          proc.start = l.start
-          // Cancelled before the process could be named.
-          if (a.cancelled) void this.stop(a)
-        } else if (l?.type === 'error') error = l.message
-        else if (l?.type === 'result') result = l
-        else if (l?.type === 'progress' && !a.cancelled) {
-          job.progress = { done: l.done, total: l.total }
-          const t = this.now()
-          if (l.done === 0 || l.done >= l.total || t - lastEmit >= (this.d.progressMs ?? 200)) {
-            lastEmit = t
-            this.emitJob(job)
-          }
+    const onOut = (line: string): void => {
+      const l = parseExtractLine(line)
+      if (l?.type === 'error') error = l.message
+      else if (l?.type === 'result') result = l
+      else if (l?.type === 'progress' && !a.cancelled) {
+        job.progress = { done: l.done, total: l.total }
+        const t = this.now()
+        if (l.done === 0 || l.done >= l.total || t - lastEmit >= (this.d.progressMs ?? 200)) {
+          lastEmit = t
+          this.emitJob(job)
         }
       }
-      const onErr = (line: string): void => {
-        if (line.trim()) lastErrLine = line.trim()
-      }
-      const streams = [
-        { from: child.stdout, dec: new StringDecoder('utf8'), split: new LineSplitter(), handle: onOut },
-        { from: child.stderr, dec: new StringDecoder('utf8'), split: new LineSplitter(), handle: onErr }
-      ]
-      for (const st of streams) {
-        st.from?.on('data', (c: Buffer | string) => {
-          for (const l of st.split.push(typeof c === 'string' ? c : st.dec.write(c))) st.handle(l.replace(/\0/g, ''))
-        })
-      }
-      const finish = (exit: number | null): void => {
-        if (proc.exited) return
-        for (const st of streams) for (const l of [...st.split.push(st.dec.end()), ...st.split.flush()]) st.handle(l.replace(/\0/g, ''))
-        proc.exited = true
-        a.proc = null
-        resolve(exit)
-      }
-      proc.giveUp = () => {
-        lost = true
-        child.kill()
-        finish(null)
-      }
-      child.on('error', (e) => {
-        proc.exited = true
-        a.proc = null
-        reject(new Error(`WSL could not be started: ${e.message}`))
-      })
-      child.on('close', finish)
-    })
+    }
+    const { code, lost, lastErrLine } = await runChild(a, this.ctx(a), script, onOut)
     if (lost) throw new StopUnconfirmedError()
     if (a.cancelled) return null
     if (error) throw new Error(error)
@@ -365,25 +325,8 @@ export class ExtractService extends EventEmitter {
   }
 
   /** SIGINT to this job's process, SIGKILL when it is still there after killMs; then stop waiting for it. */
-  private async stop(a: Active): Promise<void> {
-    const p = a.proc
-    if (!p || p.exited || p.stopping) return
-    // Not named yet: the start line calls this again. Without one, stop waiting after a while.
-    const named = p.pid !== null && p.start !== null
-    const wait = (): Promise<void> => new Promise((r) => setTimeout(r, this.d.killMs ?? 5000))
-    if (!named) {
-      await wait()
-      if (!p.exited && !p.stopping) p.giveUp()
-      return
-    }
-    p.stopping = true
-    for (const signal of ['INT', 'KILL'] as const) {
-      await this.d.wsl.run(a.s.distro, buildQuantStopScript(p.pid as number, signal, p.start as string), { timeoutMs: 15000 }).catch(() => undefined)
-      if (p.exited) return
-      await wait()
-      if (p.exited) return
-    }
-    p.giveUp()
+  private stop(a: Active): Promise<void> {
+    return stopChild(a, this.ctx(a))
   }
 
   async cancel(id: string): Promise<ExtractJob> {
