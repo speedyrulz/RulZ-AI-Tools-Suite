@@ -73,7 +73,7 @@ describe('the limits', () => {
     expect(await phase()).toBe('ready')
     expect(w.vast.count('stop')).toBe(0)
     await w.run(3 * MINUTE)
-    expect(await w.rental()).toMatchObject({ phase: 'stopped', error: expect.stringContaining('It reached its limit and Studio stopped it.') })
+    expect(await w.rental()).toMatchObject({ phase: 'stopped', error: expect.stringContaining('It reached its limit and was stopped.') })
     expect(w.vast.count('stop')).toBe(1)
     expect(w.vast.count('destroy')).toBe(0)
   })

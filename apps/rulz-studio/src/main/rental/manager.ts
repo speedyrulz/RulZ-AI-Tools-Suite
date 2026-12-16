@@ -1553,7 +1553,7 @@ export class RentalManager implements RentalService, RentalDirectory {
         this.inLine(async () => {
           if (!due()) return
           try {
-            await this.end(rec, 'stop', 'It reached its limit and Studio stopped it.', due)
+            await this.end(rec, 'stop', 'It reached its limit and was stopped.', due)
           } catch (e) {
             this.problem(rec, 'end', `It reached its limit, but could not be stopped: ${this.say(e)} Studio tries again every half minute.`)
             this.emit()
