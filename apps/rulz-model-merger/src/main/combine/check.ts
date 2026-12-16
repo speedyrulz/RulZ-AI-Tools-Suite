@@ -120,7 +120,8 @@ export function checkCombine(input: {
         if (fit.missing.length) problems.push(`${upper(name)} lacks ${layersText(fit.missing.length)} of the base model (${some(fit.missing)}).`)
         if (fit.otherShape.length) problems.push(`${upper(name)} has ${layersText(fit.otherShape.length)} in another shape than the base model (${some(fit.otherShape)}).`)
       }
-      if (fit.extra && pair.length === 0) {
+      // The extra layers of a quantized file are its scales: the sentence above says enough.
+      if (fit.extra && pair.length === 0 && !packed[i + 1]) {
         warnings.push(`${upper(name)} has ${layersText(fit.extra)} the base model does not have. ${fit.extra === 1 ? 'It is' : 'They are'} left out.`)
       }
     })

@@ -5,7 +5,7 @@ checkpoint, with sample grids at different mixes so you can compare the results 
 RulZ AI Tools family.
 
 **It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, extracts a LoRA from the
-difference between two models, shows block by block where two models differ, quantizes diffusion models to int8, nvfp4 or a measured mix of both (measured on your
+difference between two models, shows block by block where two models differ, combines several fine-tunes with TIES or DARE, quantizes diffusion models to int8, nvfp4 or a measured mix of both (measured on your
 own GPU or a GPU rented on vast.ai) and checks the result against the original, renders sweeps of a merge (or of
 several model files) over one setting or two at once with your own ComfyUI workflow, shows them on a Results page made for comparing, runs jobs one after another from a queue, and keeps a history of everything you merged, quantized, verified or
 rendered.**
@@ -187,6 +187,38 @@ only reads the files, runs on the CPU with the ComfyUI install of the own-server
   unchanged and the app has the same version.
 - **Speed** (CPU, measured with 0.24.0): two Qwen-Image 2.1 int8 models of 6.8 GiB took 3 min 47 s and 4 min 25 s in two
   runs, two FLUX.2 Klein 9B bf16 models of 16.9 GiB 3 min 6 s.
+
+## Combining fine-tunes (TIES and DARE)
+
+**Combine fine-tunes** (the fourth mode of the **Merge** page) merges two to five fine-tunes of the same base model into one
+full model. A normal weighted merge averages everything, so changes that pull in different directions weaken each other.
+TIES and DARE look only at what each fine-tune changed from the base model and combine those changes.
+
+- **TIES** keeps the strongest part of each fine-tune's changes in every layer (**Keep**, 20% to start with), finds the
+  direction they add up to at every value, and averages the changes that point that way. The others are left out there.
+- **DARE** drops a random share of each fine-tune's changes (**Drop**, 50% to start with), scales up the rest to make up for it,
+  and adds them all together. The same **Seed** gives the same file. Because it adds, weights that total more than 1 can be
+  too strong; the page warns about that.
+- **Weight** (up to 2) sets how strong each fine-tune's changes are.
+- **What you need:** the base model the fine-tunes were made from, and unquantized files (bf16, fp16 or fp32). Quantized and
+  fp8 files are refused. All files must have the same layers; the check says what does not fit before anything runs.
+- **Layers that only one fine-tune changed** are taken over whole, at its weight: nothing can disturb them there. Layers nobody
+  changed stay the base model's.
+- **Checkpoints:** choose whether the text encoder is combined too or kept from the base model. The VAE is always the base
+  model's.
+- **How it runs:** on the CPU, in the ComfyUI install of the own-server settings. No server and no GPU are needed. It works in
+  small pieces, so about 1.1 GiB of memory is enough for two fine-tunes of any size.
+- **What is saved:** `models/diffusion_models/merged/<name>.safetensors` (or `models/checkpoints/merged/`) with a
+  `.recipe.json` next to it, in the base model's precision. The file is read back, and the app computes up to 16 layers again
+  with separate code; if one value differs, the file is not kept. An existing file is never overwritten.
+- **Speed** (CPU, measured with 0.26.0): two fine-tunes of FLUX.2 Klein 9B (16.9 GiB each) took 4 min 23 s with TIES and
+  4 min 13 s with DARE, checks included.
+- **No sweep before saving.** ComfyUI has no node for these methods. Save two or three versions and compare them on the Sweep
+  page with **Model file**.
+- **Why not for LoRAs:** the result of TIES or DARE does not fit into a LoRA of a normal size. We tried it on 16 layers each of
+  two real LoRA pairs (Krea 2 and Qwen-Image 2.1). Cut back to a LoRA, TIES pointed 93 to 97% the same way as the **Shrink**
+  that the LoRA merge page already has, and was 21 to 35% weaker. DARE at 20 to 50% drop was 95 to 99% the same as Shrink, and
+  at 90% mostly noise. This compared the numbers, not images.
 
 ## Quantizing
 
@@ -419,7 +451,7 @@ to see whether a difference holds for other seeds). With a **second setting** th
 
 ## Queue
 
-**Add to queue** sits next to the start button of a merge, a bake, an extract, a LoRA merge, a quantize run, a mix build and a
+**Add to queue** sits next to the start button of a merge, a bake, an extract, a combine, a LoRA merge, a quantize run, a mix build and a
 sweep. The **Queue** page runs the added jobs one after another.
 
 - **You start it.** Adding a job does not start the queue, and neither does opening the app. Press **Start queue**; jobs added
@@ -472,7 +504,7 @@ speed and VRAM table above.
 
 ## History
 
-The **History** page lists every merge, bake, LoRA merge, extract and sweep, newest first, and keeps them after the app closes
+The **History** page lists every merge, bake, combine, LoRA merge, extract and sweep, newest first, and keeps them after the app closes
 (merges in `history.json` in the app's data folder, sweeps in their own folders). Filter by kind or search by name.
 
 - **Reopen** fills the entry's page with its recipe. For a sweep this also sets the Merge page to the sweep's merge and
@@ -482,7 +514,7 @@ The **History** page lists every merge, bake, LoRA merge, extract and sweep, new
 - **Remove from history** forgets a merge entry (the saved file stays). **Delete grid** moves a sweep's folder to the
   Recycle Bin.
 
-When a merge, LoRA merge, extract, quantize, measuring or verify run ends (done or failed, not cancelled), the RulZ AI Tools
+When a merge, combine, LoRA merge, extract, quantize, measuring or verify run ends (done or failed, not cancelled), the RulZ AI Tools
 Suite launcher shows a notification.
 
 ![The History page (made-up files)](docs/screenshots/12-history-dark.png)
@@ -577,7 +609,8 @@ npm test
 | `src/main/merge/` | Merges: file checks, ComfyUI graphs, the job runner, moving files in WSL. |
 | `src/main/extract/` | Extracting a LoRA: checks, the Python script that computes it in WSL, running and cancelling it. |
 | `src/main/diffmap/` | Comparing two models: checks, the Python script that measures them in WSL, kept results. |
-| `src/main/proc/` | Starting and stopping a Python process in WSL, shared by extracting and comparing. |
+| `src/main/combine/` | TIES and DARE: checks, the Python script that computes the model in WSL, and the app's own check of the result in a worker thread. The exact maths is in `src/shared/combine.ts`; `tests/combine-golden.py` checks the script against it (run it in WSL). |
+| `src/main/proc/` | Starting and stopping a Python process in WSL, shared by extracting, comparing and combining. |
 | `src/main/queue/` | The job queue: its file, the loop, and one adapter per kind of job that calls the service above it. |
 | `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, its folder, starred cells. |
 | `src/main/history/` | `history.json`: finished merges, bakes, LoRA merges, extracts and quantize runs. |
@@ -614,6 +647,10 @@ npm test
 - Comparing models has run in the app on one int8 pair (Qwen-Image 2.1), and outside the window on a bf16 model against its
   own int8 copy and on two bf16 models (FLUX.2 Klein 9B). Full checkpoints, fp8 and nvfp4 files have not been tried; the
   rounding of nvfp4 cannot be taken off, and the page then says so. No images have been made yet with suggested ratios.
+- Combining fine-tunes has run in the app on two FLUX.2 Klein 9B fine-tunes (bf16), once with TIES and once with DARE. For one
+  file of each method the app computed all 201 layers again, and every value was the same. ComfyUI recognises both files
+  and all their layers fit, but **no images have been made with a combined model yet**, so how good they look is not known.
+  Full checkpoints, with and without their text encoder, have only been tried in automatic tests.
 - The queue has run in the app on the CPU: three merges, a LoRA merge and an extract in a row, with three jobs that failed their
   check, and closing the app during a merge. Queued sweeps, quantize runs, mix builds and bakes, and a queue on a server the
   app did not start, have only been tried in automatic tests.

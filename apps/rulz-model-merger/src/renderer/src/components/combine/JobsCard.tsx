@@ -45,7 +45,7 @@ function Result({ job }: { job: CombineJob }) {
         ))}
       </dl>
       {out.combined === 0 && out.single > 0 && (
-        <p className="text-[13px] text-muted">No layer was changed by two or more fine-tunes, so TIES or DARE had nothing to combine. Each changed layer was taken from its one fine-tune.</p>
+        <p className="text-[13px] text-muted">No layer was changed by two or more fine-tunes, so TIES or DARE had nothing to combine. Each changed layer comes from its one fine-tune, at the weight you set.</p>
       )}
       {verify &&
         (verify.ok ? (

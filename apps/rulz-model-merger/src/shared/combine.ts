@@ -36,7 +36,8 @@
 //
 // WHICH TENSORS. The result has A's tensors, names, order and dtypes. Combined: every float tensor of the diffusion model and,
 // for checkpoints with textEncoder 'combine', of the text encoder. Everything else (VAE, whole-number tensors, schedule tables,
-// anything unknown) is copied from A. Layers are matched by ComfyUI's names (comparableKeys), so `_norm.scale` finds
+// anything unknown) is copied from A. In a file whose keys have no `model.diffusion_model.` prefix nothing marks the diffusion
+// model, so every float tensor counts as part of it unless its name says otherwise (NOT_DIFFUSION in plan.ts). Layers are matched by ComfyUI's names (comparableKeys), so `_norm.scale` finds
 // `_norm.weight`. Only BF16, F16 and F32 can be combined; quantized and fp8 files are refused.
 import type { MergeSourceKind, ModelFileInfo } from './merge'
 

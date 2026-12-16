@@ -148,7 +148,9 @@ describe('the check', () => {
     ['fp64', { 'blocks.1.weight': ['F64', [4, 4]] } as Shapes, 'is f64.'],
     ['int8', { 'blocks.1.weight': ['I8', [4, 4]], 'blocks.1.comfy_quant': ['U8', [10]] } as Shapes, 'is ']
   ])('refuses %s files by name', (_, over, text) => {
-    const tune = check({}, { tunes: [model(), model(over)] }).problems
+    const { problems: tune, warnings } = check({}, { tunes: [model(), model(over)] })
+    // Its scales are extra layers, which needs no warning of its own.
+    expect(warnings).toEqual([])
     expect(tune).toHaveLength(1)
     expect(tune[0]).toContain(`Fine-tune 2 ${text}`)
     expect(tune[0]).toContain('Only bf16, fp16 and fp32 models can be combined.')

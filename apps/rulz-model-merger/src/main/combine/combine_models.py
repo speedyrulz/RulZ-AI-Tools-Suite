@@ -110,7 +110,8 @@ class Layer:
         if self.dtype == "F16":
             out[:] = raw.view(np.float16)
         else:
-            np.left_shift(raw, np.uint32(16), out=out.view(np.uint32))
+            # dtype: numpy 1.x would shift within 16 bits and give 0.
+            np.left_shift(raw, np.uint32(16), out=out.view(np.uint32), dtype=np.uint32)
 
 
 def fmix32(h, t):

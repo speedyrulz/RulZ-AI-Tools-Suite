@@ -43,9 +43,10 @@ export function validCombineSeed(seed: number): boolean {
   return typeof seed === 'number' && Number.isInteger(seed) && seed >= 0 && seed <= COMBINE_SEED_MAX
 }
 
+/** A typed weight inside its limits, with the two decimals the box shows, so the form always shows what is sent. */
 export function clampCombineWeight(w: number): number {
   if (!Number.isFinite(w)) return 1
-  return Math.min(COMBINE_WEIGHT_MAX, Math.max(COMBINE_WEIGHT_MIN, w))
+  return Math.min(COMBINE_WEIGHT_MAX, Math.max(COMBINE_WEIGHT_MIN, Math.round(w * 100) / 100))
 }
 
 export function clampCombineSeed(seed: number): number {

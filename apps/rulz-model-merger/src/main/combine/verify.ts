@@ -252,13 +252,18 @@ export function checkLayer(name: string, r: CombineNumbers, a: Stored, tunes: Ar
     ? new Uint32Array(saved.bytes.buffer, saved.bytes.byteOffset, n)
     : new Uint16Array(saved.bytes.buffer, saved.bytes.byteOffset, n)
   const code = a.dtype === 'BF16' ? bf16Code : f16Code
+  // All exponent bits set: infinity or NaN, which the contract never saves.
+  const notFinite = wide ? 0x7f800000 : a.dtype === 'BF16' ? 0x7f80 : 0x7c00
   const kind = who.length === 1 ? 's' : 'c'
   for (let first = 0; first < n; first += BLOCK) {
     const c = Math.min(BLOCK, n - first)
     readA(first, c, av)
     for (const i of who) read[i](first, c, mv[i])
     entries(first, c)
-    for (let j = 0; j < c; j++) if ((wide ? bits[j] : code(bits[j])) !== held[first + j]) return { kind, differsAt: first + j }
+    for (let j = 0; j < c; j++) {
+      const want = wide ? bits[j] : code(bits[j])
+      if (want !== held[first + j] || (want & notFinite) === notFinite) return { kind, differsAt: first + j }
+    }
   }
   return { kind, differsAt: null }
 }
@@ -277,6 +282,15 @@ export interface PickLimits {
 /** Measured 2026-12-16 on FLUX.2 Klein 9B (bf16, two fine-tunes, read through \\wsl.localhost): about 5.5 s for a layer of 67 M
  *  values, 29 to 32 s and 0.9 GiB of memory for all 16 picked layers. */
 export const PICK_LIMITS: PickLimits = { layers: 16, layerValues: 110e6, totalValues: 500e6, copies: 4, copyBytes: 16 * 1024 ** 2 }
+
+/** Memory the check may use for one layer: it holds the layer of every file and, for TIES, one float32 per value. */
+const LAYER_BYTES = 1.5 * 1024 ** 3
+
+/** PICK_LIMITS with smaller layers when the files are many or wide (five fp32 fine-tunes: 50 M values instead of 110 M). */
+export function limitsFor(dtypes: string[]): PickLimits {
+  const perValue = dtypes.reduce((n, d) => n + (COMBINE_WIDTH[d] ?? 4), 4)
+  return { ...PICK_LIMITS, layerValues: Math.min(PICK_LIMITS.layerValues, Math.floor(LAYER_BYTES / perValue)) }
+}
 
 /** Positions in `tensors` of the layers to compute again: spread over the file, in each stretch the largest within its share
  *  of the values, else the smallest if that leaves half of the values for the rest. Most are layers that were really
@@ -371,7 +385,8 @@ export async function verifyCombined(req: CombineVerifyRequest, onProgress: (don
     const bad = combineFileProblem(saved.header, a.header, req)
     if (bad) throw new Error(`The saved model is not complete: ${bad}. It was not kept. Try again.`)
 
-    const { layers, copies } = pickLayers(req.tensors, req.kinds, req.limits)
+    const widest = (f: File): string => Object.values(f.header.tensors).reduce((w, t) => ((COMBINE_WIDTH[t.dtype] ?? 0) > (COMBINE_WIDTH[w] ?? 0) ? t.dtype : w), 'BF16')
+    const { layers, copies } = pickLayers(req.tensors, req.kinds, req.limits ?? limitsFor(files.map(widest)))
     const total = layers.length + copies.length
     let done = 0
     let twice = 0

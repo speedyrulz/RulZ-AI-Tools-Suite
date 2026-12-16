@@ -17,6 +17,7 @@ import {
   COMBINE_JOB_STATUS,
   addTune,
   clampCombineSeed,
+  clampCombineWeight,
   combineCanCheck,
   combineCounts,
   combineFraction,
@@ -219,6 +220,8 @@ describe('numbers', () => {
     expect(clampCombineSeed(12.6)).toBe(13)
     expect(clampCombineSeed(2 ** 40)).toBe(COMBINE_SEED_MAX)
     expect(clampCombineSeed(Number.NaN)).toBe(0)
+    // Two decimals, as the box shows them.
+    expect([0.123, 0.35, 9, 0, Number.NaN].map(clampCombineWeight)).toEqual([0.12, 0.35, 2, 0.05, 1])
     expect(newCombineSeed(() => 0)).toBe(0)
     expect(newCombineSeed(() => 0.9999999999999999)).toBe(COMBINE_SEED_MAX)
     expect(validCombineSeed(newCombineSeed())).toBe(true)

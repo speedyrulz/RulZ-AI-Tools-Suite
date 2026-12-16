@@ -5,6 +5,7 @@ import {
   COMBINE_WEIGHT_MIN,
   addTune,
   clampCombineSeed,
+  clampCombineWeight,
   dropFromPercent,
   keepFromPercent,
   newCombineSeed,
@@ -49,7 +50,7 @@ function TuneRow({ tune, index, count, models, loading, folder }: { tune: Combin
           max={COMBINE_WEIGHT_MAX}
           step={0.05}
           compact
-          onChange={(weight) => patchTunes((t) => setTune(t, index, { weight }))}
+          onChange={(w) => patchTunes((t) => setTune(t, index, { weight: clampCombineWeight(w) }))}
         />
       </div>
     </li>

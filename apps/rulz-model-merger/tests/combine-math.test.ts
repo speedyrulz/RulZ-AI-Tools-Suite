@@ -10,6 +10,8 @@ import {
   dareHash,
   f16Code,
   kthLargest,
+  limitsFor,
+  PICK_LIMITS,
   pickLayers,
   verifyCombined,
   type CombineNumbers,
@@ -117,6 +119,15 @@ describe('DARE', () => {
 })
 
 describe('stored types', () => {
+  it('does not accept infinity, also when the file holds the same', () => {
+    // 2 * 3e38 is more than a float32 can hold.
+    const big = stored([3e38])
+    const doubled = { ...big, weight: 2 }
+    expect(checkLayer(NAME, dare(0), stored([0]), [doubled, doubled], stored([Infinity]))).toEqual({ kind: 'c', differsAt: 0 })
+    // 3.4e38 fits float32 and rounds to infinity in bf16.
+    const most = { ...stored([valueOf(0x7f7fffff)]), weight: 1 }
+    expect(checkLayer(NAME, ties(1), codes('BF16', [0]), [most, most], codes('BF16', [0x7f80]))).toEqual({ kind: 'c', differsAt: 0 })
+  })
   const half = (c: number): number => {
     const e = (c >> 10) & 31
     return e ? 2 ** (e - 15) * (1 + (c & 1023) / 1024) : ((c & 1023) / 1024) * 2 ** -14
@@ -160,6 +171,12 @@ it('the k-th largest is the one sorting gives', () => {
 })
 
 describe('which layers are computed again', () => {
+  it('takes smaller layers when the files are many or wide, so the check stays within its memory', () => {
+    // Base model, fine-tunes and the saved file.
+    expect(limitsFor(Array(4).fill('BF16'))).toEqual(PICK_LIMITS)
+    expect(limitsFor(Array(7).fill('BF16')).layerValues).toBe(89478485)
+    expect(limitsFor(Array(7).fill('F32')).layerValues).toBe(50331648)
+  })
   const t = (n: number, from = true): PlanTensor => ({ key: `k${n}`, name: `k${n}`, dtype: 'BF16', shape: [n], from: from ? ['x'] : null })
   it('spreads over the file and takes combined layers first, large ones that fit', () => {
     const tensors = Array.from({ length: 40 }, (_, i) => t(i % 2 ? 1e6 + i : 10))
