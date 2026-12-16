@@ -341,6 +341,13 @@ describe('instances', () => {
     await expect(bad.api.listInstances()).rejects.toThrow(VastApiError)
   })
 
+  it('never takes an instance list it cannot read for an empty one', async () => {
+    for (const body of [{ instances: null }, { instances: {} }, { instances: 'x' }, {}, { instances: [{ ...raw, id: 1 }, { label: 'no number' }] }]) {
+      await expect(api(() => ({ status: 200, body })).api.listInstances(), JSON.stringify(body)).rejects.toThrow(/could not read/)
+    }
+    expect(await api(() => ({ status: 200, body: { instances: [] } })).api.listInstances()).toEqual([])
+  })
+
   it('retries start, stop and destroy on 429 and sends the documented bodies', async () => {
     const t = api((_c, n) => (n === 1 ? { status: 429 } : { status: 200, body: { success: true } }))
     await t.api.startInstance(5)

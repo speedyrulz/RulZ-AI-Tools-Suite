@@ -465,7 +465,8 @@ export class VastApi implements VastApiClient {
     return inst && inst.id === n ? inst : null
   }
 
-  /** Every instance of the account; throws unless every page was read. */
+  /** Every instance of the account; throws unless every page and every entry was read: "there is none" must be certain,
+   *  because a rental that is overlooked goes on costing money. */
   async listInstances(): Promise<VastInstanceDetail[]> {
     const base = BASE.replace('/api/v0', '/api/v1')
     const all = new Map<number, VastInstanceDetail>()
@@ -474,12 +475,11 @@ export class VastApi implements VastApiClient {
       const url = `${base}/instances/?limit=${PAGE_SIZE}${token ? `&after_token=${encodeURIComponent(token)}` : ''}`
       const json = this.readJson(await this.call('GET', url, undefined, { retry429: true }))
       const raw = Array.isArray(json) ? json : isObject(json) ? json.instances : null
-      if (!Array.isArray(raw) && !(isObject(json) && 'instances' in json)) {
-        throw new VastApiError('vast.ai sent an instance list the app could not read.', 'unreadable', false)
-      }
-      for (const r of Array.isArray(raw) ? raw : []) {
+      if (!Array.isArray(raw)) throw new VastApiError('vast.ai sent an instance list the app could not read.', 'unreadable', false)
+      for (const r of raw) {
         const inst = parseInstance(r)
-        if (inst) all.set(inst.id, inst)
+        if (!inst) throw new VastApiError('vast.ai sent an instance the app could not read.', 'unreadable', false)
+        all.set(inst.id, inst)
       }
       const next = isObject(json) ? str(json.next_token, 4000) : ''
       if (!next) return [...all.values()]
