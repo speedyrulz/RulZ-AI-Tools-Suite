@@ -130,6 +130,7 @@ def test_the_switches_come_as_a_chain_and_act_only_with_keel_and_the_lookahead()
     (dict(keel_lookahead_switch1="nosuch"), "keel_lookahead_switch1"),
     (dict(keel_lookahead_switch1="shift"), "keel_lookahead_switch1"),
     (dict(keel_lookahead_switch1="logsnr", logsnr_std=0), "logsnr_std"),
+    (dict(keel_lookahead_switch1="logsnr", logsnr_std=float("nan")), "logsnr_std"),
     (dict(keel_lookahead_switch1="style", keel_lookahead_switch1_lr=-1e-5), "keel_lookahead_switch1_lr"),
     (dict(keel_lookahead_switch1="style", keel_lookahead_switch1_lr=1.0), "keel_lookahead_switch1_lr"),
     (dict(keel_lookahead_switch2="style"), "keel_lookahead_switch2"),
@@ -328,6 +329,15 @@ def test_a_late_probe_from_before_the_last_switch_is_no_count_toward_the_stop():
         assert not acts.get("stop") and not ctl.stopped and ctl.since_improve == ctl.stage_since_improve == 0
         _, acts = ctl.update(110, 50.0, None, None, None)
         assert acts.get("stop") and ctl.stopped
+
+
+def test_a_late_probe_still_counts_toward_the_next_resolution():
+    ctl = LikenessController(_cfg(likeness_normalize=False, probe_ema=0.0, resolutions=[0.25, 0.5],
+                                  resolution_step_up=True, step_up_patience=1))
+    ctl.update(50, 60.0, None, None, None)
+    ctl.count_after = 100
+    _, acts = ctl.update(100, 50.0, None, None, None)
+    assert acts.get("step_up") == 1 and not ctl.stopped
 
 
 def test_a_late_sweep_is_no_count_and_the_new_count_survives_a_resume(tmp_path):

@@ -3366,7 +3366,7 @@ class TrainConfig:
             if getattr(self, key) and getattr(self, key) not in KEEL_SWITCH_SAMPLINGS:
                 raise ValueError(f"{key} must be one of {', '.join(KEEL_SWITCH_SAMPLINGS)} (or empty for no "
                                  f"switch), got {getattr(self, key)!r}")
-            if getattr(self, key) == "logsnr" and self.logsnr_std <= 0:
+            if getattr(self, key) == "logsnr" and not self.logsnr_std > 0:  # (NaN too)
                 raise ValueError(f"{key}: logsnr needs logsnr_std above 0")
         for key in ("keel_lookahead_switch1_lr", "keel_lookahead_switch2_lr"):
             if getattr(self, key) < 0:

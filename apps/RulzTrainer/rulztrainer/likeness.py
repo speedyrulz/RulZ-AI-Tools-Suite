@@ -567,7 +567,7 @@ class LikenessController:
             if self.step_up:
                 if self.stage_best is None or comb > self.stage_best + band:
                     self.stage_best, self.stage_since_improve = comb, 0
-                elif step > self.count_after:
+                elif not self.last_stage or step > self.count_after:  # (a step-up is no early stop)
                     self.stage_since_improve += 1
                     if not self.last_stage and self.stage_since_improve >= cfg.step_up_patience:
                         actions["step_up"] = self.stage + 1
