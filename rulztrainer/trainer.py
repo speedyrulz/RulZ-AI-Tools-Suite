@@ -8250,7 +8250,7 @@ class Trainer(RaceParallelMixin):
         """The timestep switches at the lookahead's pulls, [(sampling, pull lr)] (config.lookahead_switches); none in
         a race (which refuses them)."""
         cfg = getattr(self, "cfg", None)
-        return [] if cfg is None or self.race is not None else cfg.lookahead_switches()
+        return [] if cfg is None or getattr(self, "race", None) is not None else cfg.lookahead_switches()
 
     def _la_alive(self) -> bool:
         """Whether what the lookahead follows can still speak: the held-out sweeps (a sweep that has not failed, with
@@ -8457,7 +8457,7 @@ class Trainer(RaceParallelMixin):
 
     def _la_state(self, optimizer) -> dict | None:
         """The lookahead's stage for a training state (None when the lookahead is not acting)."""
-        if self.race is not None or not self.cfg.lookahead_acts():
+        if getattr(self, "race", None) is not None or not self.cfg.lookahead_acts():
             return None
         return {"stage": self.ts_stage, "starts": list(self.ts_starts), "last_switch": self.la_last_switch,
                 "source": self.la_source, "mark": getattr(optimizer, "mark", None),
