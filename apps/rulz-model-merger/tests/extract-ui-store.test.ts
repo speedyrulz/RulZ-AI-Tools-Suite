@@ -317,6 +317,15 @@ describe('History and extract entries', () => {
     expect(invoke).toHaveBeenCalledWith('extract:models', 'checkpoint')
   })
 
+  it('Reopen of a normal merge leaves the Extract half', async () => {
+    const { useExtract, useHistory } = await freshStore()
+    invoke.mockResolvedValue([])
+    useExtract.getState().setMode('extract')
+    const merged = mergeJob(null)
+    expect(await useHistory.getState().reopen({ kind: 'merge', job: merged } as HistoryEntry)).toBe(true)
+    expect(useExtract.getState().mode).toBe('merge')
+  })
+
   it('Re-run starts when the check is clean, without a ComfyUI connection', async () => {
     const { useExtract, useHistory } = await freshStore()
     invoke.mockImplementation(async (ch: string) => {

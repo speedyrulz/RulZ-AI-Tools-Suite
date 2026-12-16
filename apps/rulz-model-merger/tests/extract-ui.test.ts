@@ -15,7 +15,7 @@ import {
   extractStatusView,
   extractVerifyView,
   keptText,
-  modelRelName,
+  movedModelName,
   parentFolder,
   resultCounts,
   suggestExtractName,
@@ -235,7 +235,7 @@ describe('Extract a LoRA from this merge', () => {
   })
   it('is off, with the reason, until the file is in the models folder', () => {
     expect(extractFromMergeState(merge({}, {}, null))).toEqual({ show: true, disabled: true, reason: 'Move it into models first.', recipe: null })
-    const wrong = extractFromMergeState(merge({}, {}, '/mnt/c/ComfyUI/models/checkpoints/merged/c.safetensors'))
+    const wrong = extractFromMergeState(merge({}, {}, '/mnt/c/ComfyUI/output/c.safetensors'))
     expect(wrong).toMatchObject({ show: true, disabled: true })
     expect(extractFromMergeState(merge({ own: false }))).toMatchObject({ show: true, disabled: true })
   })
@@ -245,10 +245,12 @@ describe('Extract a LoRA from this merge', () => {
     expect(extractFromMergeState(merge({ output: null }))).toEqual({ show: false })
   })
   it('reads the model name the way extract:models lists it', () => {
-    expect(modelRelName('/m/diffusion_models/merged/a.safetensors', 'diffusion')).toBe('merged/a.safetensors')
-    expect(modelRelName('/m/diffusion_models/', 'diffusion')).toBeNull()
-    expect(modelRelName('/m/checkpoints/a.safetensors', 'diffusion')).toBeNull()
-    expect(modelRelName(null, 'checkpoint')).toBeNull()
+    expect(movedModelName('/m/diffusion_models/merged/a.safetensors')).toBe('merged/a.safetensors')
+    // models/diffusion_models is a link to another drive.
+    expect(movedModelName('/mnt/d/Weights/merged/a-2.safetensors')).toBe('merged/a-2.safetensors')
+    expect(movedModelName('/m/diffusion_models/merged/')).toBeNull()
+    expect(movedModelName('/m/diffusion_models/a.safetensors')).toBeNull()
+    expect(movedModelName(null)).toBeNull()
   })
 })
 

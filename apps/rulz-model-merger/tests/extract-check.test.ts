@@ -49,6 +49,14 @@ describe('checkExtract', () => {
     expect(c.ramNeededBytes).toBeGreaterThan(GIB)
   })
 
+  it('lets two mixed files pack the same layer differently, and still finds a real shape difference', () => {
+    const file = (dtype: string, width: number): SafetensorsHeader =>
+      header({ 'x.weight': [dtype, [100, width]], 'x.comfy_quant': ['U8', [20]], 'y.weight': ['I8', [100, 200]], 'y.comfy_quant': ['U8', [30]], 'n.weight': ['BF16', [50]] })
+    const problems = (width: number): string[] => checkExtract({ ...ok, a: source('a', file('I8', 200)), b: source('b', file('U8', width)) }).problems
+    expect(problems(100)).toEqual([])
+    expect(problems(70)).not.toEqual([])
+  })
+
   it('asks for both models', () => {
     const c = checkExtract({ ...ok, a: null, b: null })
     expect(c.problems).toEqual(['Choose model A.', 'Choose model B.'])

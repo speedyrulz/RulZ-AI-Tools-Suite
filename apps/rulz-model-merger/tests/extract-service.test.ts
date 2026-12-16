@@ -70,6 +70,7 @@ interface Fake {
   events: ExtractJob[]
   written: Map<string, string>
   unlinked: string[]
+  dirExists: boolean
   rmdirs: string[]
   /** What the process does when it gets a signal. */
   onSignal: (signal: string) => void
@@ -87,6 +88,7 @@ function setup(): Fake {
     events: [],
     written: new Map(),
     unlinked: [],
+    dirExists: false,
     rmdirs: [],
     onSignal: () => undefined,
     move: { stdout: `RULZ_SIDECAR=${FINAL}.recipe.json\nRULZ_MOVED=${FINAL}\n`, code: 0, gate: Promise.resolve() },
@@ -152,7 +154,9 @@ function setup(): Fake {
     writeText: async (p, t) => void f.written.set(p, t),
     unlinkFile: async (p) => void f.unlinked.push(p),
     removeDir: async (p) => void f.rmdirs.push(p),
-    makeDir: async () => undefined
+    makeDir: async (p) => {
+      if (f.dirExists) throw new Error(`EEXIST: ${p}`)
+    }
   })
   svc.on('job', (j: ExtractJob) => f.events.push(j))
   return Object.assign(f, { svc })
@@ -393,9 +397,13 @@ describe('cancel and quit', () => {
     const g = setup()
     await start(g)
     g.onSignal = () => undefined
-    await g.svc.cancel('job1')
+    const c = await g.svc.cancel('job1')
     expect(g.child.killed).toBe(1)
-    cancelled(g)
+    // Not called cancelled: nobody confirmed that the process ended.
+    expect(c).toMatchObject({ status: 'error', error: expect.stringContaining('did not confirm'), output: null })
+    expect(g.unlinked).toEqual(ALL_FILES)
+    // The next extract can start.
+    await g.svc.start(recipe())
   })
 
   it('a cancel before the process is named waits for its name', async () => {
@@ -411,8 +419,24 @@ describe('cancel and quit', () => {
     const g = setup()
     await g.svc.start(recipe())
     await settle()
-    expect((await g.svc.cancel('job1')).status).toBe('cancelled')
+    // Never named: whether it ended is not known, and the job says so.
+    expect(await g.svc.cancel('job1')).toMatchObject({ status: 'error', error: expect.stringContaining('did not confirm') })
     expect(g.child.killed).toBe(1)
+
+    const h = setup()
+    await h.svc.start(recipe())
+    await settle()
+    h.child.say('RULZ_START=777\n') // the pid line was lost
+    expect((await h.svc.cancel('job1')).error).toContain('did not confirm')
+  })
+
+  it('never writes to or cleans a job folder that was there before', async () => {
+    const f = setup()
+    f.dirExists = true
+    await f.svc.start(recipe())
+    await settle()
+    expect(f.svc.jobs()[0]).toMatchObject({ status: 'error', error: expect.stringContaining('EEXIST') })
+    expect([f.written.size, f.unlinked, f.rmdirs, f.spawned]).toEqual([0, [], [], []])
   })
 
   it('a cancel before the process starts never starts it', async () => {

@@ -9,7 +9,7 @@ import {
   type ExtractRecipe,
   type ExtractStatus
 } from '@shared/extract'
-import type { MergeJob, MergeSourceKind } from '@shared/merge'
+import type { MergeJob } from '@shared/merge'
 import { formatPercent, jobFraction } from './loraMerge'
 import { splitName, validOutputName } from './merge'
 
@@ -166,16 +166,11 @@ export function parentFolder(path: string | null | undefined): string {
   return i <= 0 ? '' : p.slice(0, i)
 }
 
-/** Part of a WSL path after ".../<diffusion_models|checkpoints>/" (forward slashes); null when the path is not inside
- *  that folder. The same name extract:models lists. */
-export function modelRelName(path: string | null | undefined, kind: MergeSourceKind): string | null {
-  if (!path) return null
-  const p = path.replace(/\\/g, '/')
-  const marker = kind === 'diffusion' ? '/diffusion_models/' : '/checkpoints/'
-  const i = p.lastIndexOf(marker)
-  if (i < 0) return null
-  const rel = p.slice(i + marker.length)
-  return rel === '' ? null : rel
+/** The name extract:models lists for a merge that was moved into the models folder: always "merged/<file>". Not read
+ *  from the folders above it, which differ when diffusion_models or checkpoints is a link to another place. */
+export function movedModelName(path: string | null | undefined): string | null {
+  const m = /[\\/]merged[\\/]([^\\/]+)$/.exec(path ?? '')
+  return m ? `merged/${m[1]}` : null
 }
 
 export type ExtractFromMergeState =
@@ -192,8 +187,8 @@ export function extractFromMergeState(job: MergeJob): ExtractFromMergeState {
   if (!job.recipe.a) return { show: false }
   if (!job.own) return { show: true, disabled: true, reason: 'Only files of the app’s own server can be extracted.', recipe: null }
   if (!job.output.movedTo) return { show: true, disabled: true, reason: 'Move it into models first.', recipe: null }
-  const b = modelRelName(job.output.movedTo, job.recipe.kind)
-  if (!b) return { show: true, disabled: true, reason: 'The file is not in the models folder for this type of file.', recipe: null }
+  const b = movedModelName(job.output.movedTo)
+  if (!b) return { show: true, disabled: true, reason: 'The file is not in the models folder.', recipe: null }
   return { show: true, disabled: false, reason: null, recipe: { kind: job.recipe.kind, a: job.recipe.a, b } }
 }
 

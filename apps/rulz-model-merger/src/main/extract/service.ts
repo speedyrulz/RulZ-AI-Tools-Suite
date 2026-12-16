@@ -80,6 +80,13 @@ interface Prepared {
   headers: { a: SafetensorsHeader | null; b: SafetensorsHeader | null }
 }
 
+/** The process did not answer the stop signals (or was never named), so it is not known whether it ended. */
+class StopUnconfirmedError extends Error {
+  constructor() {
+    super('The extract was cancelled, but WSL did not confirm that its process ended. It may go on using the processor and memory for a while; nothing will be saved.')
+  }
+}
+
 const quietly = async (fn: () => Promise<void>): Promise<void> => {
   try {
     await fn()
@@ -125,12 +132,11 @@ export class ExtractService extends EventEmitter {
     const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
     const source = async (name: unknown): Promise<ExtractSource | null> => {
       if (typeof name !== 'string' || !name.trim()) return null
-      const clean = name.trim()
       try {
-        const header = await (this.d.readHeader ?? readSafetensorsHeader)(this.unc(s.distro, sourcePath(modelsAbs, req.kind, clean)))
-        return { info: describeModelFile(clean, header), header }
+        const header = await (this.d.readHeader ?? readSafetensorsHeader)(this.unc(s.distro, sourcePath(modelsAbs, req.kind, name)))
+        return { info: describeModelFile(name, header), header }
       } catch (e) {
-        return { info: describeModelFile(clean, null, (e as Error).message), header: null }
+        return { info: describeModelFile(name, null, (e as Error).message), header: null }
       }
     }
     const [a, b, ramFreeBytes, space] = await Promise.all([
@@ -160,7 +166,7 @@ export class ExtractService extends EventEmitter {
       const s = this.d.settings()
       const { check, modelsAbs, headers } = await this.prepare(raw, s)
       if (check.problems.length) throw new Error(check.problems.join(' '))
-      const recipe: ExtractRecipe = { kind: raw.kind, a: raw.a.trim(), b: raw.b.trim(), rank: raw.rank, outputName: sanitizeOutputName(name) }
+      const recipe: ExtractRecipe = { kind: raw.kind, a: raw.a, b: raw.b, rank: raw.rank, outputName: sanitizeOutputName(name) }
       const staging = await resolveStagingDir(this.d.wsl, s.distro, s.baseDir)
       if (this.disposed) throw new Error('The app is closing.')
       const id = (this.d.newId ?? (() => `extract-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`))()
@@ -205,14 +211,18 @@ export class ExtractService extends EventEmitter {
     const outPath = `${jobDir}/${recipe.outputName}.safetensors`
     const helpers = [scriptPath, jobPath]
     const results = [`${outPath}.partial`, outPath, `${outPath}.recipe.json`]
+    // Only a folder this job made itself is ever written to or cleaned.
+    let ownsDir = false
     const remove = async (paths: string[]): Promise<void> => {
+      if (!ownsDir) return
       for (const p of paths) await quietly(() => (this.d.unlinkFile ?? unlink)(this.unc(s.distro, p)))
       await quietly(() => (this.d.removeDir ?? rmdir)(this.unc(s.distro, jobDir)))
     }
     // Set when the move into loras/ failed: the finished LoRA then stays in the job's folder.
     let keepResult = false
     try {
-      await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p, { recursive: true }))))(this.unc(s.distro, jobDir))
+      await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p))))(this.unc(s.distro, jobDir))
+      ownsDir = true
       const record: ExtractRecord = {
         app: 'RulZ Model Merger',
         appVersion: this.d.appVersion,
@@ -277,7 +287,7 @@ export class ExtractService extends EventEmitter {
       this.end(job, 'done', null)
     } catch (e) {
       await remove(keepResult ? helpers : [...helpers, ...results])
-      if (a.cancelled) this.end(job, 'cancelled', null)
+      if (a.cancelled && !(e instanceof StopUnconfirmedError)) this.end(job, 'cancelled', null)
       else this.end(job, 'error', (e as Error).message || 'The extract failed.')
     }
   }
@@ -289,6 +299,7 @@ export class ExtractService extends EventEmitter {
     let result: { summary: ExtractSummary | null } | null = null
     let lastErrLine = ''
     let lastEmit = 0
+    let lost = false
     const code = await new Promise<number | null>((resolve, reject) => {
       const child = this.d.wsl.spawn(a.s.distro, script)
       const proc: Proc = { pid: null, start: null, exited: false, stopping: false, giveUp: () => undefined }
@@ -331,6 +342,7 @@ export class ExtractService extends EventEmitter {
         resolve(exit)
       }
       proc.giveUp = () => {
+        lost = true
         child.kill()
         finish(null)
       }
@@ -341,6 +353,7 @@ export class ExtractService extends EventEmitter {
       })
       child.on('close', finish)
     })
+    if (lost) throw new StopUnconfirmedError()
     if (a.cancelled) return null
     if (error) throw new Error(error)
     const summary = (result as { summary: ExtractSummary | null } | null)?.summary
@@ -360,7 +373,7 @@ export class ExtractService extends EventEmitter {
     const wait = (): Promise<void> => new Promise((r) => setTimeout(r, this.d.killMs ?? 5000))
     if (!named) {
       await wait()
-      if (!p.exited && !p.stopping && p.start === null) p.giveUp()
+      if (!p.exited && !p.stopping) p.giveUp()
       return
     }
     p.stopping = true

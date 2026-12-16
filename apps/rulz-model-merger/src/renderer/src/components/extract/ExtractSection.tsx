@@ -19,10 +19,10 @@ export function ExtractSection() {
   const runCheck = useExtract((s) => s.runCheck)
   const start = useExtract((s) => s.start)
 
-  // The model list is read from disk each time the page opens; the first check follows when the form is already filled in.
+  // The model list and the check are read from disk each time the page opens: the files or the models folder may have changed.
   useEffect(() => {
     void useExtract.getState().loadModels()
-    if (useExtract.getState().check === null) useExtract.getState().runCheck()
+    useExtract.getState().runCheck()
   }, [])
 
   const reason = extractStartReason({ recipe, jobs, check, checkKey, checking, checkError, starting })

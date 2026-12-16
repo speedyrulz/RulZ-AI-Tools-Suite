@@ -40,6 +40,8 @@ describe('toUncPath / sourcePath', () => {
     expect(sourcePath('/m', 'checkpoint', 'x/y.safetensors')).toBe('/m/checkpoints/x/y.safetensors')
     expect(sourcePath('/m/', 'diffusion', 'a b.safetensors')).toBe('/m/diffusion_models/a b.safetensors')
     expect(sourcePath('/m', 'lora', 'sub/x.safetensors')).toBe('/m/loras/sub/x.safetensors')
+    // Another file than "a.safetensors".
+    expect(sourcePath('/m', 'diffusion', ' a.safetensors')).toBe('/m/diffusion_models/ a.safetensors')
   })
   it('rejects .. and absolute names', () => {
     expect(() => sourcePath('/m', 'diffusion', '../x.safetensors')).toThrow()

@@ -1,7 +1,7 @@
 // Pure checks for "Extract a LoRA": can B - A be saved as a LoRA, how big can the file get, and how much memory it takes.
 import { EXTRACT_RANK_MAX, EXTRACT_RANK_MIN, type ExtractCheck } from '@shared/extract'
 import type { MergeSourceKind, ModelFileInfo } from '@shared/merge'
-import { comparableKeys, comparePair, formatName, QUANT_META_KEY } from '../merge/inspect'
+import { comparableKeys, comparePair, QUANT_META_KEY } from '../merge/inspect'
 import type { SafetensorsHeader, SafetensorsTensor } from '../models/safetensors'
 
 const GIB = 1024 ** 3
@@ -112,7 +112,8 @@ export function checkExtract(input: {
   let size: ExtractSize | null = null
   let ram: number | null = null
   if (a?.header && b?.header) {
-    comparePair('A', a.header, 'B', b.header, problems, formatName(a.info) !== formatName(b.info))
+    // true: two "mixed" files can pack the same layer in different formats. The script compares the unpacked shapes.
+    comparePair('A', a.header, 'B', b.header, problems, true)
     if (isExtractRank(rank)) {
       size = extractSize(a.header, b.header, rank)
       ram = ramNeeded([a as { info: ModelFileInfo; header: SafetensorsHeader }, b as { info: ModelFileInfo; header: SafetensorsHeader }], size)

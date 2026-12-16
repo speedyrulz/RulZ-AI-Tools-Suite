@@ -12,6 +12,7 @@ export function ModelsCard() {
   const error = useExtract((s) => s.modelsError)
   const setRecipe = useExtract((s) => s.setRecipe)
   const loadModels = useExtract((s) => s.loadModels)
+  const runCheck = useExtract((s) => s.runCheck)
   const folder = recipe.kind === 'diffusion' ? 'models/diffusion_models' : 'models/checkpoints'
 
   return (
@@ -19,7 +20,10 @@ export function ModelsCard() {
       title="Models"
       description="A is the base. B is the model that changed from it: a fine-tune or a saved merge. The LoRA holds what B changed, so A plus this LoRA comes close to B."
       actions={
-        <Button size="sm" disabled={loading} onClick={() => void loadModels()}>
+        <Button size="sm" disabled={loading} onClick={() => {
+            void loadModels()
+            runCheck()
+          }}>
           <RefreshCw size={14} className={loading ? 'animate-spin' : undefined} />
           Refresh models
         </Button>
