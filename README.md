@@ -27,6 +27,8 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 - **Anima** (2B anime and illustration model, CircleStone Labs, non-commercial licence, not gated) and the community's
   **Anima 2.9B**: LoRAs from 8 GB cards, previews on Anima Turbo, saved in kohya's format for ComfyUI; not yet run on
   the real model ([details](#anima)).
+- **Ostris MGIT** (Ostris' MaskGIT picture model, Apache-2.0, not gated): LoRAs on a preview whose weights will change; one
+  17 GB file, ComfyUI nodes needed; experimental, not yet run on the real model ([details](#ostris-mgit-experimental-preview)).
 - **Ideogram 4** (9.3B): LoRAs on one 16 GB card from the fp8 release, plain captions (wrapped into JSON) or
   structured JSON ones, with a character setup taken from community reports; non-commercial license
   ([details](#ideogram-4)).
@@ -1068,6 +1070,7 @@ the file was there):
 | FLUX.2 Klein 4B Base / distilled | [Comfy-Org/Flux-2-Klein-4B](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B) (Apache 2.0, not gated) | bf16 7.75 GB (the only format; quantized for your GPU on load) | Qwen3-4B bf16 8.0 GB (its fp4 file is not read) | `flux2-vae` (the 9B's) |
 | Z-Image Base / Turbo | [Comfy-Org/z_image](https://huggingface.co/Comfy-Org/z_image) (`z_image_bf16`) and [Comfy-Org/z_image_turbo](https://huggingface.co/Comfy-Org/z_image_turbo) (`z_image_turbo_bf16`), Apache 2.0, not gated | bf16 12.3 GB (quantized for your GPU on load) | Qwen3-4B bf16 8 GB (`qwen_3_4b`, from Comfy-Org/z_image_turbo) | `ae` (the FLUX.1 VAE, not the FLUX.2 one) |
 | Anima Base (and Turbo for previews) | [circlestone-labs/Anima](https://huggingface.co/circlestone-labs/Anima) (`split_files/`, CircleStone Labs Non-Commercial License, not gated); Anima 2.9B: [Gazingstars123/Anima-2.9B](https://huggingface.co/Gazingstars123/Anima-2.9B) | bf16 only: Base 3.99 GB (`anima-base-v1.0`), Turbo 3.99 GB (`anima-turbo-v1.2`, previews), 2.9B 5.57 GB (quantized for your GPU on load; fp8 files are refused) | Qwen3 0.6B bf16 1.14 GB (`qwen_3_06b_base`; it runs in fp32) | `qwen_image_vae` (the Krea 2 one) |
+| Ostris MGIT (preview) | [ostris/ostris_mgit_preview](https://huggingface.co/ostris/ostris_mgit_preview) (Apache-2.0, not gated) | bf16 17 GB (the one file holds the blocks, the word table and the image tokenizer; quantized for your GPU on load) | inside the file (a Qwen3 word table, on the CPU) | inside the file |
 | FLUX 3 Klein Base / distilled | [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy) (BFL's own, gated) | int8_convrot 5.8 GB, nvfp4 5.3 GB, bf16 11.1 GB (files; 5.1 / 4.8 / 9.7 GB loaded) | Qwen3-VL-4B int8_convrot 4.9 GB, bf16 8.9 GB | `flux2-vae` |
 | Ideogram 4 | [Comfy-Org/Ideogram-4](https://huggingface.co/Comfy-Org/Ideogram-4) | int8_convrot 9.6 GB, fp8_scaled 9.3 GB, nvfp4_mixed 5.5 GB (no bf16 release) | Qwen3-VL-8B: int8_convrot 9.4 GB and bf16 17.5 GB from Comfy-Org/Qwen-Image-2.1 (the same model), fp8_scaled 10.6 GB and nvfp4 6.3 GB from Comfy-Org/Ideogram-4 | `flux2-vae` |
 | Ideogram 4.6 | [ideogram-ai/Ideogram-4.6-dev-Comfy](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) (gated: accept the licence, token needed) | int8_convrot 9.59 GB, bf16 18.56 GB (no fp8 or nvfp4 file) | the same Qwen3-VL-8B as Ideogram 4 (int8_convrot 9.4 GB, bf16 17.5 GB, Comfy-Org/Qwen-Image-2.1) | `flux2-vae` from Comfy-Org/Ideogram-4 (ungated) |
@@ -1541,7 +1544,8 @@ and a run cannot disagree. There are two kinds:
   needs one model, since its two experts swap through the GPU, such as block swap, compile, a full fine-tune, two
   GPUs, races, the async helpers, seed soups and probe noise checks); and clip frames above 1 on a model that is
   not a video model (the video models are PAN 2, MiniMax H3, Wan 2.2 TI2V-5B, Wan 2.2 A14B text-to-video and
-  image-to-video, LTX-2.3 and LTX-2.5).
+  image-to-video, LTX-2.3 and LTX-2.5); and Ostris MGIT's (see [Ostris MGIT](#ostris-mgit-experimental-preview): it
+  has no noise, so the settings that read it are refused).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
@@ -5392,6 +5396,55 @@ commercially. The wizard's card and the review say so. Anima 2.9B is a community
 adapters, a render on Turbo, and a trained LoRA in ComfyUI.** The unit tests (CPU, tiny configs and the released files'
 real tensor names and shapes) cover the port against reference values, the loaders' refusals, the adapter fingerprint,
 the two text caches, the LoRA keys and the form's recommendations.
+
+## Ostris MGIT (experimental preview)
+
+Ostris MGIT is **Ostris'** (the maker of ai-toolkit) picture model that is not a diffusion model: a MaskGIT with 36 Qwen3
+blocks of width 4096. A picture is written as a grid of 8 codes for each 16 px square (64000 possible codes), and the
+model is trained by hiding some of the codes and guessing them. Pick **Ostris-MGIT-Preview**
+([ostris/ostris_mgit_preview](https://huggingface.co/ostris/ostris_mgit_preview), Apache-2.0, not gated). Experimental:
+**not run on the real model yet**, so no result here is measured.
+
+**It is a preview whose weights will change.** A LoRA belongs to the weights it was trained on: when Ostris updates the
+file, train again, and keep the file's name or date with the LoRA.
+
+- **Files.** One file, `ostris_mgit_preview.safetensors` (about 17 GB), and a `tokenizer/` folder next to it. The text
+  side (a Qwen3 word table, read from the file and kept on the CPU) and the image tokenizer are inside the file, so the
+  `files` source takes only the one file, and the `hf` source downloads it with `config.json` and `tokenizer/`. The start
+  check lists the file under "Downloads on start"; make sure the disk has room for it before the first run. The decoded-picture loss
+  downloads `google/siglip2-base-patch16-naflex` once.
+- **What a step is.** There is no noise and no timestep. A step hides a share of the codes (the "sigma") and the model
+  guesses them; hidden codes go into the model as -1. `timestep_sampling: reference` is ostris' recipe: the share is drawn
+  evenly (through the run's shift settings), and `mgit_first_step_chance` (0.1) of the steps hide every code, as the first
+  step of generation does. The Wizard sets it, with the shift at 1.
+- **The extra loss.** The guesses are decoded to a picture and compared with the real one in a SigLIP 2 model's features
+  (`mgit_feature_weight` 1.0, only for pictures with at least `mgit_feature_cutoff` 0.2 of their codes known). It needs several
+  GB more GPU memory at 1 MP (not counted in the memory plan); set the weight to 0 to turn it off.
+- **Previews.** 30 steps at CFG 3.5, 1024 px, on the model itself (no turbo LoRA, no sampling LoRA). Each step picks the
+  hidden codes at random at a temperature that goes in a line from `mgit_temperature` (1.0) to `mgit_temperature_end`
+  (0.2). Remote renders keep both in their recipe, so a render on another machine is not mixed with another temperature.
+- **Text and sizes.** Prompts are cut at 256 tokens (`max_token_length` may lower this, never raise it). Picture sizes are
+  multiples of 32.
+- **LoRA.** On the attention (q, k, v, o) and the feed-forward (gate, up, down) of the 36 blocks, 252 layers, written as
+  ai-toolkit does (`diffusion_model.language_model.layers.N.self_attn.q_proj.lora_A.weight`). Rank 16, alpha 16 and
+  AdamW8bit at 1e-4 are the Wizard's picks (ai-toolkit's values, not measured here). Precision: bf16 linears;
+  quantization (int8 ConvRot, nvfp4) is for the blocks' linears only. `auto` picks bf16 from 22 GB of GPU memory, int8
+  from 12 GB, else nvfp4 (estimates from the file's shapes: about 14, 7 and 4 GB).
+- **Switched off, with the reason shown** (see [Settings a model cannot use](#settings-a-model-cannot-use)): LoRA
+  Isolation's trigger-free pass (`dop_weight`), the region prior, the identity and body losses, reward steps, the
+  attention and alignment boosters, training maps, `keel_fb` / `keel3_fb` / `hull` and Keel's face gain, Band loss and the
+  min-SNR and sigma-sqrt weightings, turbo, sampling and training adapters, a full fine-tune, edit pairs, video frames,
+  parallel races, region watch and steering, region class weights, element boost, region sweeps, held-out photos, EVA
+  start and a trained text projection. Resolution shift and text-encoder quantization are ignored. Left on: region weights
+  (face and person), the loss watch, per-photo learning rates, a regularisation dataset, caption dropout, flips, batch and
+  accumulation, the timestep modes, the weight average, weight noise, races one after another, probes, samples and resume.
+- **ComfyUI.** The LoRA needs Ostris' custom nodes, [ComfyUI-Ostris-MGIT](https://github.com/ostris/ComfyUI-Ostris-MGIT)
+  (*MGIT Checkpoint Loader* and *MGIT Sampler*). Not tried here.
+- **Credits and licences.** The model is Apache-2.0. The training method (masked code loss, decoded-picture loss, timestep
+  recipe, sampler) follows Ostris' ai-toolkit (`ostris_mgit.py`, MIT); the SigLIP 2 model is Google's.
+
+**Not run yet: a training run on the real weights, a GPU, the decoded-picture loss at 1 MP, a trained LoRA in ComfyUI.**
+The unit tests use tiny stand-in models and the file's real tensor names and shapes.
 
 ## FLUX 3 Klein
 

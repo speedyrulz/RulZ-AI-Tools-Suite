@@ -300,9 +300,11 @@ class RaceParallelMixin:
         """One optimizer step for every lane at the same moment: the batches of each, one model copy per GPU in
         threads, then each configuration's own optimizer step."""
         from .dataset import load_batch
+        from .archs import refuse_without_velocity
         from .trainer import (audio_trains, bad_gradients, current_lr, draw_sigmas, free_cuda, sigma_tokens,
                               step_grad_norm)
 
+        refuse_without_velocity(getattr(self, "arch", None), "race_parallel")  # (_forward_backward's own formulas)
         t_step = time.perf_counter()
         while True:
             entries, owners, step_images = [], [], {}

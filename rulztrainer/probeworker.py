@@ -491,7 +491,10 @@ class Renderer:
         from . import quant as Q
         from . import trainmaps
 
+        from .archs import refuse_without_velocity
+
         tr, cfg = self.tr, self.tr.cfg
+        refuse_without_velocity(tr.arch, "Reading region sweeps or training maps on the second GPU")
         if self.shared:
             m, inj = self.slot.model, self.injected
         else:

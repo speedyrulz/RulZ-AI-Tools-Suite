@@ -547,6 +547,13 @@ VISIBILITY_SITES = {
         ('zimage_variant',),
     "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'sdxl')":
         ('sdxl_prediction', 'sdxl_zero_terminal_snr'),
+    "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'ostris_mgit')":
+        ('mgit_feature_cutoff', 'mgit_feature_weight', 'mgit_first_step_chance', 'mgit_temperature',
+         'mgit_temperature_end'),
+    "train tab | hint('Ostris MGIT (experimental preview): a Ma...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ostris_mgit')":
+        (),
+    "train tab | hint('Ostris MGIT: samples render 30 steps at ...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ostris_mgit')":
+        (),
     "train tab | hint('SDXL: a LoRA on the UNet only. Give it a...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'sdxl')":
         (),
     "train tab | hint('LTX-2.5: uses the gated Hugging Face dif...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ltx25')":
