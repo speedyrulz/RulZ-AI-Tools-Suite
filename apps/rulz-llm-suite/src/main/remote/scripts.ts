@@ -87,6 +87,17 @@ emit NVSMI 1; }
 // ---------- Watchdog (design 2.5) ----------
 
 /**
+ * wd: succeeds when the pid file names another live process that runs this folder's watchdog.sh; its pid is then in $p,
+ * so a caller that ends it ends the process that was checked. The file stays on the disk after a stop and start, and pids
+ * repeat from boot to boot, so the number in it may be the new watchdog's own or that of any other process. Hence never
+ * the own pid, and the second word of the command line must be the program itself (the same file, since onstart may start
+ * it through a symlinked path); text that only mentions it is not enough.
+ */
+const RUNNING_FN = bash`
+wd(){ p=$(cat "$R/watchdog.pid" 2>/dev/null); [ "$p" != $$ ] && [ "$(tr '\0' '\n' 2>/dev/null <"/proc/$p/cmdline"|sed -n 2p)" -ef "$R/watchdog.sh" ]; }
+`
+
+/**
  * Stops the instance through the account API when its limits say so. Limits are in `$R/limits` (idle minutes, cap as
  * an epoch second, origin), each 0 = off. Every 30 s it samples the busiest GPU; a stop needs keepalive older than
  * the idle limit and 10 low samples in a row (about 5 minutes), or the cap passed, and for idle always, and for the cap
@@ -99,10 +110,9 @@ R=@{RZ_ROOT:-}
 r=$(cd "$R" 2>/dev/null && pwd -P) && [ -n "$r" ] && R=$r
 mkdir -p "$R"
 exec >>"$R/watchdog.log" 2>&1
-pf=$R/watchdog.pid
-o=$(cat "$pf" 2>/dev/null)
-if [ -n "$o" ] && kill -0 "$o" 2>/dev/null && grep -qa watchdog "/proc/$o/cmdline" 2>/dev/null; then exit 0; fi
-echo $$ >"$pf"
+${RUNNING_FN}
+wd && exit
+echo $$ >"$R/watchdog.pid"
 ${ENV_FN}
 ${FOREIGN_FN}
 say(){ echo "$(date -u +%FT%TZ) $*"; }
@@ -149,14 +159,14 @@ const limitsText = (l: WatchdogLimits): string => `idle=${intIn(l.idleMinutes, 0
 
 /** Writes watchdog.sh when it differs and stops the old process, so the next start runs the new text. */
 const INSTALL_WATCHDOG = bash`
+${RUNNING_FN}
 cat >"$R/watchdog.sh.new" <<'RZWDOG'
 ${WATCHDOG_PROGRAM}
 RZWDOG
 if ! cmp -s "$R/watchdog.sh.new" "$R/watchdog.sh" 2>/dev/null; then
 mv "$R/watchdog.sh.new" "$R/watchdog.sh"
-o=$(cat "$R/watchdog.pid" 2>/dev/null); if [ -n "$o" ] && grep -qa watchdog "/proc/$o/cmdline" 2>/dev/null; then kill "$o" 2>/dev/null; sleep 1; fi
+wd && { kill "$p" 2>/dev/null; sleep 1; }
 else rm -f "$R/watchdog.sh.new"; fi
-wd(){ local o; o=$(cat "$R/watchdog.pid" 2>/dev/null); [ -n "$o" ] && kill -0 "$o" 2>/dev/null && grep -qa watchdog "/proc/$o/cmdline" 2>/dev/null; }
 wd || { setsid nohup bash "$R/watchdog.sh" >/dev/null 2>&1 </dev/null & sleep 1; }
 `
 
@@ -255,13 +265,13 @@ export function probeScript(): string {
 ${PRELUDE}
 ${GPU_FN}
 ${FOREIGN_FN}
+${RUNNING_FN}
 emit ROOT "$R"
 rzg
 emit DISK_FREE "$(df -PB1 "$R" 2>/dev/null | awk 'NR==2{print $4}')"
 for d in "$R"/engine/*/; do [ -f "$d.ok" ] && emit ENGINE "$(basename "$d")"; done
 for d in "$R"/models/*/; do [ -s "$d.complete" ] && emit MODEL "$(basename "$d")"; done
-wp=$(cat "$R/watchdog.pid" 2>/dev/null)
-if [ -n "$wp" ] && kill -0 "$wp" 2>/dev/null && grep -qa watchdog "/proc/$wp/cmdline" 2>/dev/null; then emit WATCHDOG_RUNNING 1; else emit WATCHDOG_RUNNING 0; fi
+if wd; then emit WATCHDOG_RUNNING 1; else emit WATCHDOG_RUNNING 0; fi
 emit WATCHDOG_STATE "$(head -c 300 "$R/watchdog.state" 2>/dev/null | tr '\n' ' ')"
 emit FOREIGN "$(rzf)"
 exit 0
