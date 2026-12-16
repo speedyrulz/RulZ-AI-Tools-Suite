@@ -153,6 +153,48 @@ A failed or stopped scoring never costs you the test: the grid is drawn without 
 and an unfinished scoring starts again after a restart. Phones cannot see people or photos or start a scoring; a grid
 picture with scores on it shows on a paired phone like every other grid.
 
+## Looks
+
+A look is the Create page's whole setup under a name: the model and its variant and files, every setting you see
+(size and negative prompt too), and the LoRAs with their strengths and trigger words. The prompt, the seed and the
+number of pictures are not part of it, so a look works with whatever prompt is on the page.
+
+- **Save look** asks for a name and, if you want, text to put **before** and **after** your prompt (a style line, for
+  instance). The page's own before and after text is filled in. A look with the same name (capitals do not count) is
+  refused.
+- Choosing a look in the **Look** card applies it. Your prompt, seed, seed mode, number of pictures, the graphics card
+  choice and the Wildcards switch stay. The page shows "Before your prompt: ..." and "After your prompt: ..." lines with
+  a button to clear each; the text is joined to the prompt with a comma when the picture is made.
+- Model files the look names but this PC does not have are listed above **Generate**, as for any other settings. The
+  look also says when a LoRA is not in the servers' LoRA list, when its variant is gone, or when its recipe has dropped
+  a setting. If the recipe itself is gone, nothing changes.
+- **Undo** puts the page back as it was before the look (except the prompt). It is offered only while the page is still
+  as the look left it.
+- When the page differs from the current look, the card says **changed** and **Update look** overwrites it, keeping its
+  name.
+- **Manage looks** lists them with the recipe and the number of LoRAs. A look can be renamed, its before and after text
+  edited, copied ("<name> copy", then "copy 2") or removed.
+
+Looks are used on the Create page only. They are not on the Video or Edit pages, and the phone cannot see them.
+
+## Wildcards
+
+Turn on **Wildcards** (in the Prompt card) and each picture of a batch gets its own words:
+
+- `{beach|city|forest}` picks one of the options.
+- `__hair__` picks one line from the wildcard list named `hair`. **Wildcard lists** adds, edits and removes lists (one
+  entry per line; names use letters, digits, spaces, - and _).
+- **Random** picks again for every picture. The picks follow the seed, so the same seed and prompt give the same batch.
+  **Every combination** makes one picture for each combination, last group varying fastest; **Pictures in this batch**
+  then shows the count. A batch has at most 64 pictures; with more combinations, take out some options.
+- A line under the switch says "Makes 12 pictures. First: ..." (with "For example:" when the seed is chosen at Generate)
+  or what is wrong with the prompt. A prompt that cannot be read queues nothing.
+
+With Wildcards off, the prompt is sent exactly as written, braces and double underscores included. Every picture
+remembers the pattern it came from: **Use the pattern** in the gallery puts it back on the page with wildcards on and
+the same seed and count, while **Use these settings** puts back the picture's own words. The Test page takes the joined
+prompt, or with wildcards on the first picture's picks. Wildcards work on the Create page only.
+
 ## Video
 
 The **Video** page (between Edit and Test) makes a clip with MiniMax H3, using the Pika H3 Flex adapter and six
@@ -291,8 +333,8 @@ closing the window quits Studio, as before.
 
 ## Where things are kept
 
-- Settings, the job list, tests (`tests.json`), prompt sets (`prompt-sets.json`) and Studio's trigger-word list:
-  `%APPDATA%\RulZ Studio\`. A damaged entry in the test or prompt-set file is kept in a `.bad` file next to it.
+- Settings, the job list, tests (`tests.json`), prompt sets (`prompt-sets.json`), looks (`looks.json`), wildcard lists (`wildcards.json`) and Studio's trigger-word list:
+  `%APPDATA%\RulZ Studio\`. A damaged entry in the test, prompt-set, look or wildcard file is kept in a `.bad` file next to it.
 - Likeness: people in `likeness-people.json` (names and photo paths, no photos) and the scores of each test in
   `likeness\<test>.json`, in the same folder. Removing a test removes its scores; the numbers stay on the saved grid.
 - Pictures: the library folder (default: `RulZ Studio` in your Pictures folder), in `Library\<date>\`, each with a

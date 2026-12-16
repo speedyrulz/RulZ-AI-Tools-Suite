@@ -7,6 +7,7 @@ import { resetCreateModule, useCreate } from '@renderer/stores/create'
 import { bootStores } from '@renderer/stores/events'
 import { resetGalleryModule, useGallery } from '@renderer/stores/gallery'
 import { useJobs } from '@renderer/stores/jobs'
+import { usePresets } from '@renderer/stores/presets'
 import { useServers } from '@renderer/stores/servers'
 import { resetTestsModule, useTests } from '@renderer/stores/tests'
 import { useVideo } from '@renderer/stores/video'
@@ -35,6 +36,7 @@ export async function boot(opts: { withVideo?: boolean } = {}): Promise<Harness>
   useGallery.setState(useGallery.getInitialState(), true)
   useTests.setState(useTests.getInitialState(), true)
   useVideo.setState(useVideo.getInitialState(), true)
+  usePresets.setState(usePresets.getInitialState(), true)
   await bootStores()
   // Folder lists load without being awaited by init.
   await Promise.resolve()

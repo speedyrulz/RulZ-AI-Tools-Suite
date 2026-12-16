@@ -127,6 +127,20 @@ export function defaultValues(recipe: RecipeSummary, variant: RecipeVariant): Pa
   return out
 }
 
+/** A recipe, one of its variants and values in place: the variant's models under the given ones, defaults under the given
+ *  values, and only the parameters this variant shows. */
+export function placeSetup(
+  recipe: RecipeSummary,
+  variantId: string,
+  keep?: { models?: Record<string, string>; values?: Partial<Record<ParamKey, string | number>> }
+): { recipeId: string; variantId: string; models: Record<string, string>; values: Partial<Record<ParamKey, string | number>> } {
+  const variant = findVariant(recipe, variantId)
+  const values = { ...defaultValues(recipe, variant), ...keep?.values }
+  const shown = new Set(visibleParams(recipe, variant).map((p) => p.key))
+  for (const k of Object.keys(values) as ParamKey[]) if (!shown.has(k)) delete values[k]
+  return { recipeId: recipe.id, variantId: variant.id, models: { ...variant.models, ...keep?.models }, values }
+}
+
 // ComfyUI's own names: only a fallback for recipes whose params list no choices.
 export const FALLBACK_CHOICES: Partial<Record<ParamKey, string[]>> = {
   sampler: ['euler', 'euler_ancestral', 'heun', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_sde', 'er_sde', 'uni_pc', 'lcm', 'ddim'],
