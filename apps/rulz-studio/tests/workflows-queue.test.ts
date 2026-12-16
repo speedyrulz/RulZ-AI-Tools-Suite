@@ -530,6 +530,17 @@ describe('restarts and cancelling', () => {
     clock += 11_000
     await r.scheduler.refresh()
     await state(r, next, 'queued')
+    // and not again after a restart
+    await r.scheduler.cancel(next)
+    await r.scheduler.refresh()
+    await r.scheduler.refresh()
+    await r.close()
+    rigs.splice(rigs.indexOf(r), 1)
+    const again = rig([b], { root: r.root, now: () => clock })
+    again.handles[0].config.id = 'manual:1'
+    await again.scheduler.start()
+    const [third] = again.run(snapshot({ alone: true }), { gpu: 'manual:1' })
+    await state(again, third, 'queued')
   })
 
   it('a cancelled job counts again when its silent server answers, and the silence is counted from its start', async () => {

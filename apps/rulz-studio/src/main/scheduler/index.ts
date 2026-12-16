@@ -1266,10 +1266,11 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         const former = rt ? undefined : formerHandles.get(st.serverId)
         if (former && !inflight.has(st.jobId)) {
           try {
+            const asked = now()
             const queue = await former.client.queue()
             answers = true
             if (inQueue(queue, st.promptId)) await tryStop(st)
-            else if (now() >= (st.notBefore ?? 0) && stops.includes(st)) {
+            else if (asked >= (st.notBefore ?? 0) && stops.includes(st)) {
               stops.splice(stops.indexOf(st), 1)
               writeNow()
             }
@@ -1277,17 +1278,26 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
             // gone, or only slow: the silence is counted
           }
         }
-        if (answers) silentSince.delete(st)
-        else if (!silentSince.has(st)) silentSince.set(st, now())
+        if (answers) {
+          silentSince.delete(st)
+          if (st.givenUp) {
+            delete st.givenUp
+            writeNow()
+          }
+          return
+        }
+        const since = silentSince.get(st)
+        if (since === undefined) silentSince.set(st, now())
+        else if (!st.givenUp && now() - since >= SILENT_STOP_MS && now() >= (st.notBefore ?? 0)) {
+          st.givenUp = true
+          writeNow()
+        }
       })
     )
   }
 
   /** Whether a stop still holds its machine. It stays on the list either way, and counts again once its server answers. */
-  function holds(st: Stop): boolean {
-    const since = silentSince.get(st)
-    return since === undefined || now() - since < SILENT_STOP_MS || now() < (st.notBefore ?? 0)
-  }
+  const holds = (st: Stop): boolean => st.givenUp !== true
 
   async function pollOnce(): Promise<void> {
     const servers = syncServers()

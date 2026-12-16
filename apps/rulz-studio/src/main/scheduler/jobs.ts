@@ -49,6 +49,9 @@ export interface PersistedStop {
   name?: string
   /** The prompt was a job that must be alone on its machine: nothing starts there until it is gone. */
   exclusive?: true
+  /** Its server was silent for so long that the stop no longer holds the machine. Kept over a restart, so a server that
+   *  is gone does not hold up the queue again each time; taken back when the server answers. */
+  givenUp?: true
 }
 
 function validStop(x: unknown): x is PersistedStop {
