@@ -866,17 +866,30 @@ def _carry_over(db: Database, photo_id: int, old: list, found: list[video.Appear
                      "WHERE f.photo_id=?", (photo_id,)):
         rejected.setdefault(f, []).append(p)
     taken: dict[int, int | None] = {}  # new face -> the person it got
-    # The user's own decisions first: an automatic one never takes their place.
-    for o in sorted(old, key=lambda o: not (o["assigned_by"] == "user" or o["ignored"] or o["id"] in rejected)):
+    # Every pair that looks alike, the best first. The user's own decisions come before all automatic ones: those never
+    # take their place. A new face that is taken leaves the next old one its second best, not nothing.
+    pairs = []
+    for n, o in enumerate(old):
         if o["embedding"] is None:
             continue
+        decided = o["assigned_by"] == "user" or o["ignored"] or o["id"] in rejected
         sims = vecs @ from_blob(o["embedding"])
-        i = min((i for i in range(len(found)) if sims[i] >= least), default=None,
-                key=lambda i: (-round(float(sims[i]), 2), abs(found[i].best.ms - (o["frame_ms"] or 0))))
+        pairs += [(not decided, -round(float(sims[i]), 2), abs(found[i].best.ms - (o["frame_ms"] or 0)), n, i)
+                  for i in range(len(found)) if sims[i] >= least]
+    pairs.sort()
+    goes_to: dict[int, int] = {}  # old face -> new face
+    for *_, n, i in pairs:
+        if n not in goes_to and i not in taken:
+            goes_to[n] = i
+            taken[i] = old[n]["person_id"]
+    first = {}
+    for *_, n, i in pairs:
+        first.setdefault(n, i)
+    for n, o in enumerate(old):
+        i = goes_to.get(n, first.get(n))
         if i is None:
             continue
-        if i not in taken:
-            taken[i] = o["person_id"]
+        if n in goes_to:
             db.x("UPDATE faces SET person_id=?, assigned_by=?, ignored=? WHERE id=?",
                  (o["person_id"], o["assigned_by"], o["ignored"], new_ids[i]))
         # A second old face of the same new one only adds what doesn't speak against the first.
@@ -894,7 +907,6 @@ class _VideoRead:
         self.db, self.row, self.pool, self.in_flight = db, row, pool, in_flight
         self.engine_factory, self.should_stop, self.say = engine_factory, should_stop, say
         self.jobs: deque = deque()
-        self.looked = self.failed = 0
         self.before = _as_known(row)
         if self.before is None:
             raise _Later
@@ -911,10 +923,7 @@ class _VideoRead:
         """Put the faces of the oldest frame that is being looked at in place."""
         ms, job = self.jobs.popleft()
         faces = job.result()
-        self.looked += 1
-        if faces is None:
-            self.failed += 1
-        else:
+        if faces is not None:
             self.tracker.add(ms, faces)
         self.pos = ms
 
@@ -976,7 +985,7 @@ class _VideoRead:
                 job.cancel()
         if self.pos is None:
             return self._failed("RulZ can't get a picture out of this video")
-        if self.looked and self.looked == self.failed and not (self.tracker.open or self.tracker.done):
+        if not self.tracker.looked:  # in none of the frames, also not before a stop
             return self._failed("Face detection failed")
         if _as_known(row) != self.before:
             raise _Later

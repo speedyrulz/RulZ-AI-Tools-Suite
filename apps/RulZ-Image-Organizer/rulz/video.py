@@ -586,11 +586,13 @@ class Tracker:
     threshold: float
     open: list[Appearance] = field(default_factory=list)
     done: list[Appearance] = field(default_factory=list)
+    looked: bool = False               # the detector worked on a frame, whether there was a face in it or not
 
     def add(self, ms: int, faces: list[Sighting]) -> None:
         """The faces of the next frame. Each goes to the appearance whose best face it looks like, the best pairs
         first; one appearance takes one face of a frame. The others begin a new one: cutting someone's stay in two
         costs nothing, but two people in one appearance would lose one of them."""
+        self.looked = True
         still = []
         for a in self.open:
             (still if ms - a.to_ms <= GAP_MS else self.done).append(a)
@@ -633,8 +635,8 @@ class Tracker:
                     b64(np.asarray(b.embedding, np.float32).tobytes()), float(b.px), float(b.sharp), b64(b.crop),
                     b.expression, *map(number, (b.expr_conf, b.yaw, b.pitch, b.roll)), b.pose, bool(b.arms_up)]
 
-        return json.dumps({"v": _VERSION, "threshold": float(self.threshold), "open": [row(a) for a in self.open],
-                           "done": [row(a) for a in self.done]}, separators=(",", ":"))
+        return json.dumps({"v": _VERSION, "threshold": float(self.threshold), "looked": self.looked,
+                           "open": [row(a) for a in self.open], "done": [row(a) for a in self.done]}, separators=(",", ":"))
 
     @classmethod
     def load(cls, text: str) -> "Tracker | None":
@@ -653,7 +655,8 @@ class Tracker:
             d = json.loads(text)
             if d["v"] != _VERSION:
                 return None
-            out = cls(float(d["threshold"]), [appearance(r) for r in d["open"]], [appearance(r) for r in d["done"]])
+            out = cls(float(d["threshold"]), [appearance(r) for r in d["open"]], [appearance(r) for r in d["done"]],
+                      bool(d["looked"]))
             sizes = {a.best.embedding.size for a in out.open + out.done}
             return out if len(sizes) <= 1 else None
         except (ValueError, TypeError, KeyError, AttributeError):  # binascii and JSON errors are ValueErrors

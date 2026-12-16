@@ -717,6 +717,40 @@ def test_the_users_choice_comes_before_an_automatic_one(db, lib):
     assert tuple(r) == (mom, "user")
 
 
+def test_two_decisions_about_look_alikes_are_both_kept(db, lib):
+    """Two old faces that look most like the same new one: the second goes to the other new face that looks like it."""
+    clip(lib / "a.mp4")
+    sync(db)
+    pid = row(db, "a.mp4")["id"]
+    mom, aunt = db.create_person("Mom"), db.create_person("Aunt")
+    v, near = kit.vec(1), kit.vec(1, 0.6)
+    with db.transaction():
+        one, two = scanner._replace_appearances(db, pid, [app(0, 2000, v), app(30_000, 40_000, v)])
+    db.assign_faces([one], mom)
+    db.assign_faces([two], aunt)
+    with db.transaction():
+        new = scanner._replace_appearances(db, pid, [app(0, 2000, v), app(50_000, 60_000, near)])
+    assert [tuple(db.one("SELECT person_id, assigned_by FROM faces WHERE id=?", (i,))) for i in new] == [
+        (mom, "user"), (aunt, "user")]
+
+
+def test_a_detector_that_fails_after_a_stop_is_no_failed_video(db, lib, save_always):
+    """Nobody in the frames before the stop, and the detector fails on all after it: the same as in one go."""
+    kit.make_video(lib / "a.mp4", [(60,)])
+    sync(db)
+    scanner.list_videos(db, lambda *a: None, lambda: None, never)
+    assert read_until(db, stop_after_frames=12)  # (at most 8 are in the works: at least 4 were looked at)
+    assert state(db)[0][1] is not None
+
+    class Broken(FakeEngine):
+        def detect(self, bgr):
+            raise kit.cv2.error("no")
+
+    scanner.process_videos(db, lambda *a: None, lambda: None, never, Broken)
+    r = row(db, "a.mp4")
+    assert r["error"] is None and r["faces_done"] == 1
+
+
 def test_reading_a_video_writes_nothing_beside_it(db, lib):
     flickering(lib / "v.mp4", LONG)
     before = [(e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in os.scandir(lib)]
