@@ -14,6 +14,7 @@ import { SweepPage } from './pages/SweepPage'
 import { useApp, type Page } from './stores/app'
 import { useExtract } from './stores/extract'
 import { useGrid } from './stores/grid'
+import { useScores } from './stores/scores'
 import { useHistory } from './stores/history'
 import { useLoraMerge } from './stores/loraMerge'
 import { useMerge } from './stores/merge'
@@ -60,6 +61,7 @@ export function App() {
   useEffect(() => useMix.getState().init(), [])
   useEffect(() => useVerify.getState().init(), [])
   useEffect(() => useGrid.getState().init(), [])
+  useEffect(() => useScores.getState().init(), [])
   useEffect(() => useHistory.getState().init(), [])
 
   useEffect(() => {

@@ -8,6 +8,7 @@ import { useResults } from '../../stores/results'
 import { Badge, Button } from '../ui'
 import { saveCellImage, saveMix } from './actions'
 import { CellImage, StarButton } from './parts'
+import { ScoreLine } from './ScoreLine'
 
 /** The open cell large. Arrow keys move along the row and column (within the page, with a second setting), Esc closes;
  *  focus stays inside and returns to the cell. */
@@ -28,7 +29,14 @@ export function FullSizeOverlay({ job }: { job: GridJob }) {
       description={open ? rowLabel(job, open.row, 200) : ''}
       done={done}
       headerExtra={open ? <StarButton job={job} cell={open} /> : null}
-      image={open ? <CellImage job={job} cell={open} className="mx-auto max-h-[calc(100vh-190px)] w-auto max-w-full object-contain" /> : null}
+      image={
+        open ? (
+          <div className="text-center">
+            <CellImage job={job} cell={open} className="mx-auto max-h-[calc(100vh-220px)] w-auto max-w-full object-contain" />
+            <ScoreLine job={job} cell={open} className="mt-2 text-[13px] text-muted tabular-nums" />
+          </div>
+        ) : null
+      }
       footerExtra={
         open ? (
           <>

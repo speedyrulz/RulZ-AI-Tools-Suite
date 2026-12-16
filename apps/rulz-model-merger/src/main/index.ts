@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
 import type { ExtractJob } from '@shared/extract'
 import type { GridJob } from '@shared/grid'
+import type { ScoreJobState } from '@shared/scores'
 import type { HistoryEntry } from '@shared/history'
 import type { LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
@@ -13,6 +14,7 @@ import { normalizeServerUrl } from './comfy/parse'
 import { ExtractService } from './extract/service'
 import { finalNoter } from './finalNote'
 import { GridService } from './grid/service'
+import { ScoreService } from './grid/scores'
 import { HistoryStore } from './history/store'
 import { broadcast, handle } from './ipc'
 import { KeyStore } from './keys'
@@ -45,6 +47,7 @@ let loraMerge!: LoraMergeService
 let extract!: ExtractService
 let quant!: QuantService
 let grids!: GridService
+let scores!: ScoreService
 let history!: HistoryStore
 /** Cloud keys, encrypted with Electron safeStorage in <userData>/keys.json. Values never leave the main process. */
 let keyStore!: KeyStore
@@ -278,6 +281,10 @@ function registerIpc(): void {
   handle('grid:delete', (id) => grids.delete(id))
   handle('grid:setFavourites', (id, cells) => grids.setFavourites(id, cells))
   handle('grid:listModelFiles', () => grids.listModelFiles())
+  handle('grid:scores', (id) => scores.scores(id))
+  handle('grid:scoreStart', (id, reference, rerender) => scores.start(id, reference, rerender))
+  handle('grid:scoreCancel', (id) => scores.cancel(id))
+  handle('grid:scoreState', () => scores.state())
   handle('history:list', async () => {
     const entries: HistoryEntry[] = [...(await history.list())]
     for (const job of await grids.list()) if (job.status !== 'running') entries.push({ kind: 'grid', job })
@@ -503,6 +510,8 @@ async function main(): Promise<void> {
       const r = mainWindow ? await dialog.showSaveDialog(mainWindow, opts) : await dialog.showSaveDialog(opts)
       return r.canceled || !r.filePath ? null : r.filePath
     },
+    externalBusy: () => scores.renderingMessage(),
+    deleteBlocked: (id) => scores.deleteMessage(id),
     trashItem: (path) => shell.trashItem(path),
     openPath: async (path) => {
       const err = await shell.openPath(path)
@@ -510,6 +519,17 @@ async function main(): Promise<void> {
     }
   })
   grids.on('job', (job: GridJob) => broadcast('grid:job', job))
+  scores = new ScoreService({
+    wsl,
+    settings: () => settings.get().ownServer,
+    appVersion: app.getVersion(),
+    gridsDir: join(app.getPath('userData'), 'grids'),
+    grids,
+    client: (url) => new ComfyClient(url),
+    getConnection: () => connectionStatus(),
+    engineDir: (distro) => quant.engineInstallDir(distro)
+  })
+  scores.on('state', (state: ScoreJobState) => broadcast('grid:score', state))
 
   registerIpc()
   createWindow()
@@ -530,7 +550,7 @@ async function main(): Promise<void> {
     quitting = true
     // A run stopped by the quit records its final status; wait for those history writes before leaving.
     // A running LoRA merge or extract is cancelled so its partial file in the staging folder is removed (a move is waited for).
-    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose()])
+    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), scores.dispose()])
       .catch(() => undefined)
       .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle()]))
       .catch(() => undefined)

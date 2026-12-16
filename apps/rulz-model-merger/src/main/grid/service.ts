@@ -32,18 +32,16 @@ import {
   type GridTemplateInfo
 } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
+import { PURE_A_NAME } from '@shared/scores'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
-import type { HistoryEntry, HistoryImage } from '../comfy/client'
+import { renderPrompt, sleep, stopPrompt, wakeUp, type GridClient } from './render'
 import { blockNodeOptions } from '../merge/inspect'
 import { completeBlocks, validateRecipe } from '../merge/graph'
-import type { MergeClient, MergeConnection } from '../merge/runner'
+import type { MergeConnection } from '../merge/runner'
 import { sourcePath } from '../merge/wslFiles'
 import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from './template'
 
-/** The part of ComfyClient the grid uses: the runner's, plus reading an image. */
-export interface GridClient extends MergeClient {
-  viewImage(img: HistoryImage): Promise<Buffer>
-}
+export type { GridClient }
 
 export interface GridServiceDeps {
   client: (url: string) => GridClient
@@ -75,6 +73,10 @@ export interface GridServiceDeps {
   /** Wait between looks for the history entry after success (up to 8 looks). Default 250 ms. */
   historyRetryMs?: number
   objectInfoTtlMs?: number
+  /** A reason the grid service cannot start a sweep now (a reference image is being rendered), or null. */
+  externalBusy?: () => string | null
+  /** A reason this grid cannot be deleted now (it is being scored or its reference renders), or null. */
+  deleteBlocked?: (id: string) => string | null
   /** Minimum milliseconds between progress events. Default 200. */
   progressIntervalMs?: number
 }
@@ -86,8 +88,6 @@ const ID_PATTERN = /^[A-Za-z0-9_-]+$/
 const MAX_SEED = Number.MAX_SAFE_INTEGER
 
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' }
-
-class ConnectionLost extends Error {}
 
 /** validateRecipe's messages about a file the server does not list (a recently added file may be missing from a cached list). */
 const MISSING_FILE_PROBLEM = /^(Model [ABC] "[\s\S]*" is not in the server's (checkpoints|diffusion models) list\.|LoRA "[\s\S]*" is not in the server's loras list\.)$/
@@ -120,8 +120,6 @@ interface Ctx {
 function recOf(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
 }
-
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 function round4(n: number): number {
   return Math.round(n * 10000) / 10000
@@ -216,6 +214,41 @@ export class GridService extends EventEmitter {
     const data = await client.objectInfo()
     if (gen === this.infoGen) this.infoCache.set(url, { at: this.now(), data })
     return data
+  }
+
+  /** True while a sweep runs or is starting (a reference image is not rendered then). */
+  isBusy(): boolean {
+    return this.starting || this.jobs.some((c) => c.job.status === 'running')
+  }
+
+  /** The server's node lists, cached like the sweep start does (used by the reference renderer). */
+  serverObjectInfo(url: string, client: GridClient, fresh = false): Promise<Record<string, unknown>> {
+    return this.objectInfo(url, client, fresh)
+  }
+
+  isObjectInfoCached(url: string): boolean {
+    return this.infoCached(url)
+  }
+
+  /** The ComfyUI version the grid ran on: this session's, or the one in grid.json. */
+  async serverVersionOf(id: string): Promise<string | null> {
+    if (typeof id !== 'string' || !ID_PATTERN.test(id)) return null
+    const ctx = this.jobs.find((c) => c.job.id === id)
+    if (ctx) return ctx.serverVersion
+    try {
+      const v = recOf(JSON.parse(await readFile(join(this.d.gridsDir, id, 'grid.json'), 'utf8'))).serverVersion
+      return typeof v === 'string' ? v : null
+    } catch {
+      return null
+    }
+  }
+
+  /** The grid's job, from this session or from disk; null when unknown. */
+  async getJob(id: string): Promise<GridJob | null> {
+    if (typeof id !== 'string' || !ID_PATTERN.test(id)) return null
+    const ctx = this.jobs.find((c) => c.job.id === id)
+    if (ctx) return structuredClone(ctx.job)
+    return this.readRecord(id)
   }
 
   // ---------------------------------------------------------------- template
@@ -382,6 +415,8 @@ export class GridService extends EventEmitter {
     if (this.starting || this.jobs.some((c) => c.job.status === 'running')) {
       throw new Error('A grid is already running. Wait for it to finish or cancel it first.')
     }
+    const other = this.d.externalBusy?.() ?? null
+    if (other) throw new Error(other)
     this.starting = true
     try {
       return await this.startInner(req)
@@ -553,9 +588,7 @@ export class GridService extends EventEmitter {
   }
 
   private wakeUp(ctx: Ctx): void {
-    const w = ctx.wake
-    ctx.wake = null
-    w?.()
+    wakeUp(ctx)
   }
 
   private openSocket(ctx: Ctx): void {
@@ -702,83 +735,17 @@ export class GridService extends EventEmitter {
     }
     this.lastPrompt.set(ctx, prompt)
     if (ctx.cancelled) return
-    let promptId: string
-    try {
-      const clientId = `rulz-model-merger-${job.id}`
-      // The id is stored the moment the answer arrives, so a cancel that began meanwhile can still stop this prompt.
-      const submit = ctx.client.queuePrompt(prompt, clientId).then((r) => {
-        ctx.promptId = r.promptId
-        return r.promptId
-      })
-      ctx.submitting = submit.then(
-        () => undefined,
-        () => undefined
-      )
-      promptId = await submit
-    } catch (e) {
-      const status = (e as { status?: unknown }).status
-      // A rejection by ComfyUI (HTTP status) is this cell's problem; no answer at all means the server is gone.
-      if (typeof status === 'number') {
-        fail((e as Error).message)
-        return
-      }
-      throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
-    }
-    ctx.promptId = promptId
-    if (ctx.cancelled) return
-    const outcome = await this.waitForPrompt(ctx, promptId)
-    // The cancel's own interrupt ends the prompt with an "Interrupted" error: let the cancel finish first, and when it
-    // worked the cell is cancelled (cancelUnfinished), not an error.
-    if (!outcome.ok && ctx.cancelRequested && ctx.cancelling) await ctx.cancelling.catch(() => undefined)
-    if (ctx.cancelled) return
-    if (!outcome.ok) {
-      fail(outcome.message)
+    const rendered = await renderPrompt(ctx, prompt, new Set(ctx.info.imageOutputs), `rulz-model-merger-${job.id}`, {
+      pollMs: this.d.pollMs,
+      historyRetryMs: this.d.historyRetryMs
+    })
+    if (rendered.status === 'cancelled') return
+    if (rendered.status === 'error') {
+      fail(rendered.message)
       return
     }
-    // ComfyUI sends execution_success before it writes the history entry, so the entry may appear a moment later.
-    const outputs = new Set(ctx.info.imageOutputs)
-    let found: { nodeId: string; image: HistoryImage } | undefined
-    let historyFailures = 0
-    let lastHistoryError = ''
-    for (let attempt = 0; attempt < 8; attempt++) {
-      if (attempt > 0) {
-        await sleep(this.d.historyRetryMs ?? 250)
-        if (ctx.cancelled) return
-      }
-      // Like waitForPrompt: one failed look is not a lost connection, three in a row are.
-      try {
-        const history = await ctx.client.history(promptId)
-        historyFailures = 0
-        found = history?.images.find((i) => outputs.has(i.nodeId))
-      } catch (e) {
-        if (++historyFailures >= 3) throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
-        lastHistoryError = (e as Error).message
-        continue
-      }
-      if (found) break
-    }
-    if (!found) {
-      // The last looks failed: say so, rather than claiming ComfyUI returned no image.
-      fail(historyFailures > 0 ? `ComfyUI's history could not be read: ${lastHistoryError}` : 'ComfyUI finished without returning an image.')
-      return
-    }
-    let bytes: Buffer | undefined
-    for (let tries = 1; bytes === undefined; tries++) {
-      try {
-        bytes = await ctx.client.viewImage(found.image)
-      } catch (e) {
-        const status = (e as { status?: unknown }).status
-        if (typeof status === 'number') {
-          fail(`The image could not be fetched: ${(e as Error).message}`)
-          return
-        }
-        if (tries >= 3) throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
-        await sleep(this.d.historyRetryMs ?? 250)
-        if (ctx.cancelled) return
-      }
-    }
-    const ext = /\.(png|jpe?g|webp)$/i.exec(found.image.filename)?.[1].toLowerCase() ?? 'png'
-    const file = `c${cell.col}-r${cell.row}.${ext}`
+    const bytes = rendered.bytes
+    const file = `c${cell.col}-r${cell.row}.${rendered.ext}`
     try {
       await writeFile(join(ctx.dir, file), bytes)
     } catch (e) {
@@ -790,51 +757,6 @@ export class GridService extends EventEmitter {
     cell.error = null
     cell.seconds = Math.max(0, Math.round(((this.now() - started) / 1000) * 10) / 10)
     job.progress = null
-  }
-
-  /** Waits for this prompt's end: websocket events first, with history looked at every pollMs as a safety net. */
-  private async waitForPrompt(ctx: Ctx, promptId: string): Promise<{ ok: boolean; message: string }> {
-    const pollMs = this.d.pollMs ?? 3000
-    let failures = 0
-    let missing = 0
-    for (;;) {
-      const seen = ctx.outcomes.get(promptId)
-      if (seen) return seen
-      if (ctx.cancelled) return { ok: false, message: 'Cancelled' }
-      let timedOut = false
-      await Promise.race([
-        new Promise<void>((r) => {
-          ctx.wake = r
-        }),
-        sleep(pollMs).then(() => {
-          timedOut = true
-        })
-      ])
-      ctx.wake = null
-      if (ctx.outcomes.has(promptId) || ctx.cancelled || !timedOut) continue
-      let h: HistoryEntry | null
-      try {
-        h = await ctx.client.history(promptId)
-        failures = 0
-      } catch (e) {
-        if (++failures >= 3) throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
-        continue
-      }
-      if (!h) {
-        try {
-          const q = await ctx.client.queue()
-          const known = q.running.includes(promptId) || q.pending.includes(promptId)
-          missing = known ? 0 : missing + 1
-        } catch {
-          continue
-        }
-        if (missing >= 3) return { ok: false, message: 'ComfyUI no longer knows this prompt; it may have been cleared or the server restarted.' }
-        continue
-      }
-      missing = 0
-      if (h.error) return { ok: false, message: h.error }
-      if (h.completed) return { ok: true, message: '' }
-    }
   }
 
   // ---------------------------------------------------------------- cancel
@@ -864,45 +786,7 @@ export class GridService extends EventEmitter {
   private async cancelInner(ctx: Ctx): Promise<void> {
     ctx.cancelRequested = true
     try {
-      // A prompt that is still being submitted has no id yet: wait for the answer, then cancel that id.
-      if (ctx.submitting) await ctx.submitting
-      const promptId = ctx.promptId
-      if (promptId && !ctx.outcomes.has(promptId)) {
-        // Only this grid's prompt id, never the whole queue, never /free. Both calls: the prompt may have started between
-        // a look at the queue and the delete; /interrupt with an id only stops that prompt when it is the running one.
-        // On a server the app did not start, interrupt is never called (it is for the app's own server only): a prompt that
-        // is already running there is left to finish and its result is ignored.
-        const errors: Error[] = []
-        let deleteFailed = false
-        try {
-          await ctx.client.deletePending([promptId])
-        } catch (e) {
-          deleteFailed = true
-          errors.push(e as Error)
-        }
-        if (ctx.job.own) {
-          try {
-            await ctx.client.interrupt(promptId)
-          } catch (e) {
-            errors.push(e as Error)
-          }
-        }
-        // A failed delete with a working interrupt (own server) also looks at the queue: interrupt with an id does
-        // nothing for a prompt that is still waiting, which would then run later untracked.
-        if (deleteFailed) {
-          // Nothing worked: fine when the prompt is no longer waiting (gone, or on a shared server already running),
-          // otherwise the caller hears about it.
-          let settled = false
-          try {
-            const q = await ctx.client.queue()
-            const allFailed = errors.length === (ctx.job.own ? 2 : 1)
-            settled = !q.pending.includes(promptId) && (allFailed && ctx.job.own ? !q.running.includes(promptId) : true)
-          } catch {
-            settled = false
-          }
-          if (!settled) throw errors[0]
-        }
-      }
+      await stopPrompt(ctx, ctx.job.own)
     } catch (e) {
       ctx.cancelRequested = false
       throw e
@@ -1028,7 +912,7 @@ export class GridService extends EventEmitter {
   }
 
   async image(id: string, file: string): Promise<string> {
-    if (typeof file !== 'string' || !IMAGE_NAME.test(file)) throw new Error('That is not a grid image name.')
+    if (typeof file !== 'string' || !(IMAGE_NAME.test(file) || PURE_A_NAME.test(file))) throw new Error('That is not a grid image name.')
     const dir = await this.knownFolder(id)
     const bytes = await readFile(join(dir, file))
     const ext = file.slice(file.lastIndexOf('.') + 1).toLowerCase()
@@ -1128,6 +1012,8 @@ export class GridService extends EventEmitter {
   async delete(id: string): Promise<void> {
     const dir = await this.knownFolder(id)
     if (this.jobs.some((c) => c.job.id === id && c.job.status === 'running')) throw new Error('This grid is still running. Cancel it first.')
+    const blocked = this.d.deleteBlocked?.(id) ?? null
+    if (blocked) throw new Error(blocked)
     await this.d.trashItem(dir)
     this.jobs = this.jobs.filter((c) => c.job.id !== id)
   }

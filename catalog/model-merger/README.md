@@ -406,6 +406,17 @@ speed and VRAM table above.
 - **Stars** mark the cells you like; they are saved with the sweep. **Starred only** shows just those.
 - **Pages:** a sweep of two settings shows one prompt or seed at a time; switch pages above the grid. Arrow keys in the
   full-size view stay on the page.
+- **Compare with** scores every image of a sweep against one reference, so you can see where a change starts. The
+  reference is one of the columns, or **Model A alone**. Two numbers appear under each image: **SSIM** (1.0 means
+  identical, lower means more different) and **LPIPS** (0 means identical, higher means more different). **Score by
+  value** below the grid draws one small chart per row, all on the same scale.
+  - Scoring runs on the CPU in WSL, with the own server's Python. It took 25 s for 9 images of 768 x 768. The scores are
+    saved in a `scores.json` beside the sweep, one set per reference.
+  - **Model A alone** is model A without the merge and its LoRAs (LoRAs inside your workflow stay on, as in the sweep).
+    It is rendered on the connected ComfyUI server, one image per prompt or seed, only when you click, and kept with the
+    sweep. Model file sweeps do not have it.
+  - LPIPS needs the `lpips` package and its weights. The app never downloads them for scoring: without them you get SSIM,
+    and the page says what is missing.
 - **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
   labelled PNG of the whole grid, or of the page shown; **Save image** in the full-size view saves one cell.
 
@@ -538,6 +549,8 @@ npm test
 - Block ratio sweeps and sweeps of two settings have run once each on an RTX 4060 Ti (Qwen-Image 2.1, 4 and 9 images).
   Where the two sweeps describe the same mix, their images are identical. Several pages, checkpoints and the question
   before a big sweep have only been tried with made-up images or in automatic tests.
+- Scores against a column have run on two real sweeps (4 and 9 images, Qwen-Image 2.1). Rendering **Model A alone** has
+  only been tried in automatic tests, not on a real ComfyUI server.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps
