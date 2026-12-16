@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
+import type { ExtractJob } from '@shared/extract'
 import type { GridJob } from '@shared/grid'
 import type { HistoryEntry } from '@shared/history'
 import type { LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
@@ -9,6 +10,7 @@ import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
 import { normalizeServerUrl } from './comfy/parse'
+import { ExtractService } from './extract/service'
 import { finalNoter } from './finalNote'
 import { GridService } from './grid/service'
 import { HistoryStore } from './history/store'
@@ -40,6 +42,7 @@ let settings!: SettingsStore
 let ownServer!: OwnServer
 let mergeRunner!: MergeRunner
 let loraMerge!: LoraMergeService
+let extract!: ExtractService
 let quant!: QuantService
 let grids!: GridService
 let history!: HistoryStore
@@ -210,6 +213,11 @@ function registerIpc(): void {
   handle('loraMerge:rankTable', (req) => loraMerge.rankTable(req))
   handle('loraMerge:rankTableCancel', () => loraMerge.cancelRankTable())
   handle('loraMerge:list', () => loraMerge.list())
+  handle('extract:models', (kind) => extract.models(kind))
+  handle('extract:inspect', (req) => extract.inspect(req))
+  handle('extract:start', (recipe) => extract.start(recipe))
+  handle('extract:cancel', (id) => extract.cancel(id))
+  handle('extract:jobs', () => extract.jobs())
   handle('quant:probe', () => quant.probe())
   handle('quant:listModels', () => quant.list())
   handle('quant:inspect', (name) => quant.inspect(name))
@@ -276,8 +284,8 @@ function registerIpc(): void {
     return entries.sort((a, b) => b.job.createdAt - a.job.createdAt)
   })
   handle('history:remove', async (kind, id) => {
-    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'quantize' && kind !== 'quantMeasure' && kind !== 'quantVerify') {
-      throw new Error('Only merges, LoRA merges, quantize runs, measurements and verifications can be removed here.')
+    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'extract' && kind !== 'quantize' && kind !== 'quantMeasure' && kind !== 'quantVerify') {
+      throw new Error('Only merges, LoRA merges, extracted LoRAs, quantize runs, measurements and verifications can be removed here.')
     }
     if (typeof id !== 'string' || id === '') throw new Error('That entry is not known.')
     await history.remove(kind, id)
@@ -392,6 +400,7 @@ async function main(): Promise<void> {
     entry:
       | { kind: 'merge'; job: MergeJob }
       | { kind: 'loraMerge'; job: LoraMergeJob }
+      | { kind: 'extract'; job: ExtractJob }
       | { kind: 'quantize'; job: QuantJob }
       | { kind: 'quantMeasure'; job: QuantMeasureJob }
       | { kind: 'quantVerify'; job: QuantVerifyJob }
@@ -423,6 +432,12 @@ async function main(): Promise<void> {
     recordFinal({ kind: 'loraMerge', job })
   })
   loraMerge.on('tableProgress', (p: LoraRankTableProgress) => broadcast('loraMerge:tableProgress', p))
+
+  extract = new ExtractService({ wsl, settings: () => settings.get().ownServer, appVersion: app.getVersion() })
+  extract.on('job', (job: ExtractJob) => {
+    broadcast('extract:job', job)
+    recordFinal({ kind: 'extract', job })
+  })
 
   keyStore = new KeyStore(app.getPath('userData'), safeStorage)
   quant = new QuantService({
@@ -514,8 +529,8 @@ async function main(): Promise<void> {
     e.preventDefault()
     quitting = true
     // A run stopped by the quit records its final status; wait for those history writes before leaving.
-    // A running LoRA merge is cancelled so its partial file in the staging folder is removed (a move is waited for).
-    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose()])
+    // A running LoRA merge or extract is cancelled so its partial file in the staging folder is removed (a move is waited for).
+    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose()])
       .catch(() => undefined)
       .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle()]))
       .catch(() => undefined)

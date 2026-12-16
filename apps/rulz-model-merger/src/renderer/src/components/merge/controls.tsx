@@ -22,7 +22,8 @@ export function ModelSelect({
   onChange,
   placeholder,
   label,
-  disabled
+  disabled,
+  emptyText
 }: {
   value: string
   options: string[]
@@ -30,6 +31,8 @@ export function ModelSelect({
   placeholder: string
   label: string
   disabled?: boolean
+  /** Shown when the list has no files at all (default: the server lists none). */
+  emptyText?: string
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -137,7 +140,7 @@ export function ModelSelect({
             />
           </div>
           <ul id={listId} role="listbox" aria-label={label} className="max-h-64 overflow-y-auto p-1">
-            {shown.length === 0 && <li className="px-3 py-2 text-[13px] text-muted">{options.length === 0 ? 'The server lists no files here.' : 'No match.'}</li>}
+            {shown.length === 0 && <li className="px-3 py-2 text-[13px] text-muted">{options.length === 0 ? (emptyText ?? 'The server lists no files here.') : 'No match.'}</li>}
             {shown.map((n, i) => (
               <li
                 key={n}

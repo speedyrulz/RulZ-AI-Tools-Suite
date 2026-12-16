@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QImage, 
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
 
-from .. import config, imaging, search
+from .. import config, imaging, places, search
 from ..ai import settings as ai_settings
 from ..db import Face
 from ..duplicates import size_text
@@ -374,7 +374,9 @@ class ViewerPage(QWidget):
         il.addWidget(h)
         self.details = QLabel()
         self.details.setWordWrap(True)
-        self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.details.setTextFormat(Qt.RichText)
+        self.details.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
+        self.details.linkActivated.connect(self._open_place)
         self.details.setStyleSheet("line-height: 150%;")
         il.addWidget(self.details)
         il.addSpacing(10)
@@ -562,11 +564,41 @@ class ViewerPage(QWidget):
             taken = "Unknown"
         dims = f"{ph.width} × {ph.height}" if ph.width else ""
         mp = f" · {ph.width * ph.height / 1e6:.1f} MP" if ph.width else ""
+        where = self._place_html(ph)
         self.details.setText(
             f"<b>{taken}</b><br>"
-            f"<span style='color:{theme.C['muted']}'>{dims}{mp} · {size_text(ph.size)}</span><br><br>"
+            f"<span style='color:{theme.C['muted']}'>{dims}{mp} · {size_text(ph.size)}</span><br>{where}<br>"
             f"{os.path.basename(ph.path)}<br>"
             f"<span style='color:{theme.C['muted']}'>{os.path.dirname(ph.path)}</span>")
+
+    def _place_html(self, ph) -> str:
+        """Where the photo was taken, as a link to that place on the Places page ("" when it has no position, or the
+        places aren't loaded yet: the window loads them in the background and calls refresh_place when they are)."""
+        if not places.loaded():
+            return ""
+        try:
+            row = self.ctx.db.one("SELECT lat, lon FROM photos WHERE id=?", (ph.id,))
+        except sqlite3.Error:
+            return ""
+        if row is None or row[0] is None or row[1] is None:
+            return ""
+        place = places.place_at(row[0], row[1])
+        if place is None:
+            return ""
+        return (f"<a href='place:{html.escape(place.key, quote=True)}' "
+                f"style='color:{theme.C['accent']}; text-decoration:none'>"
+                f"{html.escape(places.place_line(place))}</a><br>")
+
+    def _open_place(self, href: str):
+        place = places.Place.from_key(href.removeprefix("place:"))
+        if place is not None:
+            self.ctx.open_place(place)
+
+    def refresh_place(self):
+        """The places finished loading while a photo is open: show its place."""
+        ph = self._photo() if self.ids else None
+        if ph is not None:
+            self._set_details(ph)
 
     def retheme(self):
         """Redo the palette-colored parts of the info panel after a theme switch."""

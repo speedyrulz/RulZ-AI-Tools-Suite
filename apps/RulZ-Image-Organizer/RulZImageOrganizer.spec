@@ -6,7 +6,8 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[("models/*.onnx", "models"), ("assets/icon.ico", "assets"), ("assets/icon.png", "assets"),
-           ("assets/logo_full_white.png", "assets"), ("assets/logo_full.png", "assets")],
+           ("assets/logo_full_white.png", "assets"), ("assets/logo_full.png", "assets"),
+           ("assets/places.tsv.gz", "assets")],
     hiddenimports=["pillow_heif",
                    # recycle.py (the Recycle Bin): without these "Remove duplicates" is off in the built app
                    "pythoncom", "pywintypes", "winerror", "win32api", "win32com", "win32com.shell",

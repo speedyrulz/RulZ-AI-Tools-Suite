@@ -11,3 +11,11 @@ These pre-trained models are redistributed unmodified under their original licen
 | `emotion-ferplus-8.onnx` | Facial expression (FER+) | [ONNX Model Zoo](https://github.com/onnx/models/tree/main/validated/vision/body_analysis/emotion_ferplus) | MIT |
 
 `build.ps1` downloads any that are missing.
+
+## Place list
+
+`assets/places.tsv.gz` (not a model) is the list of towns that the Places page and place search use, built by
+`tools/build_places.py` from the GeoNames files `cities15000.zip`, `admin1CodesASCII.txt` and `countryInfo.txt`.
+
+Place names: GeoNames (geonames.org), CC BY 4.0, reduced to capitals and towns with 15,000 people or more. The data is licensed CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/); it was reduced, not otherwise changed.

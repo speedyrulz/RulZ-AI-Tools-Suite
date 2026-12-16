@@ -1,4 +1,4 @@
-import { Copy, FolderInput, Shrink } from 'lucide-react'
+import { Copy, Diff, FolderInput, Shrink } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { MergeJob } from '@shared/merge'
@@ -16,7 +16,9 @@ import {
   splitName,
   verifyText
 } from '../../lib/merge'
+import { extractFromMergeState } from '../../lib/extract'
 import { quantizeThisState } from '../../lib/quant'
+import { useExtract } from '../../stores/extract'
 import { useMerge } from '../../stores/merge'
 import { useQuant } from '../../stores/quant'
 import { Button, CancelButton, Card, IconButton, StatusChip } from '../ui'
@@ -72,6 +74,7 @@ function JobRow({ job, now }: { job: MergeJob; now: number }) {
   const checkedA = useMerge((s) => (s.check?.a ? s.recipe.a : null))
   const checkedAQuantized = useMerge((s) => s.check?.a?.quantized === true)
   const quantize = quantizeThisState(job, checkedA === null ? null : { name: checkedA, quantized: checkedAQuantized })
+  const extractThis = extractFromMergeState(job)
   const st = JOB_STATUS[job.status]
   const active = jobIsActive(job.status)
   const frac = progressFraction(job.progress)
@@ -164,6 +167,15 @@ function JobRow({ job, now }: { job: MergeJob; now: number }) {
                 Quantize this
               </Button>
               {quantize.reason && <span className="text-xs text-muted">{quantize.reason}</span>}
+            </div>
+          )}
+          {extractThis.show && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" disabled={extractThis.disabled} onClick={() => useExtract.getState().fillFromMerge(job)}>
+                <Diff size={14} />
+                Extract a LoRA from this merge
+              </Button>
+              {extractThis.reason && <span className="text-xs text-muted">{extractThis.reason}</span>}
             </div>
           )}
         </div>

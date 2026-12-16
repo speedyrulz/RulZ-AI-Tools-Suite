@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DEFAULT_EXTRACT_RECIPE, type ExtractJob } from '@shared/extract'
 import { HISTORY_MAX_ENTRIES, type HistoryFile } from '@shared/history'
 import type { LoraMergeJob } from '@shared/loraMerge'
 import { DEFAULT_RECIPE, type MergeJob } from '@shared/merge'
@@ -37,6 +38,10 @@ const lora = (id: string, status: LoraMergeJob['status'] = 'done'): StoredEntry 
   kind: 'loraMerge',
   job: { id, status, createdAt: 1, recipe: { kind: 'x' }, progress: { done: 1, total: 2 } } as unknown as LoraMergeJob
 })
+const extract = (id: string, status: ExtractJob['status'] = 'done'): StoredEntry => ({
+  kind: 'extract',
+  job: { id, recipe: { ...DEFAULT_EXTRACT_RECIPE, a: 'a', b: 'b' }, status, createdAt: 1, finishedAt: 2, progress: { done: 1, total: 2 }, error: null, output: null }
+})
 
 const store = (now = () => 1234): HistoryStore => new HistoryStore({ dir, now })
 const readFileJson = async (): Promise<HistoryFile> => JSON.parse(await readFile(join(dir, 'history.json'), 'utf8')) as HistoryFile
@@ -59,6 +64,17 @@ describe('history store', () => {
     expect(file.entries).toHaveLength(3)
     expect((await store().list()).map((e) => e.job.id)).toEqual(['m2', 'l1', 'm1'])
     expect((await readdir(dir)).sort()).toEqual(['history.json'])
+  })
+
+  it('keeps extracted LoRAs after a restart and removes them by kind', async () => {
+    expect(await store().record(extract('x1', 'saving'))).toBe(false)
+    expect(await store().record(extract('x1'))).toBe(true)
+    const s = store()
+    expect(await s.list()).toMatchObject([{ kind: 'extract', job: { id: 'x1', progress: null } }])
+    await s.remove('loraMerge', 'x1')
+    expect(await s.list()).toHaveLength(1)
+    await s.remove('extract', 'x1')
+    expect(await store().list()).toEqual([])
   })
 
   it('does not change the job it was given', async () => {

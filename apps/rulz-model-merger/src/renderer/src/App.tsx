@@ -12,6 +12,7 @@ import { ServerPage } from './pages/ServerPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { SweepPage } from './pages/SweepPage'
 import { useApp, type Page } from './stores/app'
+import { useExtract } from './stores/extract'
 import { useGrid } from './stores/grid'
 import { useHistory } from './stores/history'
 import { useLoraMerge } from './stores/loraMerge'
@@ -53,6 +54,7 @@ export function App() {
   // Merge jobs are followed for the whole session, also while another page is open.
   useEffect(() => useMerge.getState().init(), [])
   useEffect(() => useLoraMerge.getState().init(), [])
+  useEffect(() => useExtract.getState().init(), [])
   useEffect(() => useQuant.getState().init(), [])
   useEffect(() => useMeasure.getState().init(), [])
   useEffect(() => useMix.getState().init(), [])
