@@ -842,6 +842,9 @@ describe('sweep store', () => {
   })
   it('asks above 64 images and starts nothing until the user says yes', async () => {
     const { useGrid } = await fresh()
+    // The yes applies the Start conditions again, so the connection must be there.
+    const { useApp } = await import(/* @vite-ignore */ APP_STORE)
+    useApp.setState({ status: { url: null, reachable: true, own: true, version: null, devices: [], sharedQueueAccepted: false, error: null } } as never)
     // 8 x 8 x 2 prompts = 128 images, with an earlier sweep to estimate from.
     useGrid.setState({
       valuesText: '0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7',

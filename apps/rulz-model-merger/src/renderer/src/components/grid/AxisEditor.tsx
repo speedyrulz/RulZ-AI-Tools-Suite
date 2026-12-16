@@ -2,13 +2,17 @@ import { AlertTriangle } from 'lucide-react'
 import { useState } from 'react'
 import { GRID_MAX_VALUES, GRID_MIN_VALUES, type GridAxisKind } from '@shared/grid'
 import { cn } from '../../lib/format'
+import { PER_BLOCK_UNAVAILABLE_TEXT, perBlockState } from '../../lib/merge'
 import {
   AXIS_RANGE,
   activeBlockInputs,
   blockGroups,
+  blockListVerified,
   blockRange,
   blockShortName,
+  UNVERIFIED_BLOCKS_TEXT,
   dropStaleBlockKeys,
+  otherBlockKeys,
   parseValues,
   setBlockKeys,
   staleBlockKeys,
@@ -23,9 +27,6 @@ import { Badge, Button, Field, Input, NumberInput } from '../ui'
 
 /** The first setting ('x', across) or the second one ('y', down). Both use the same editor. */
 export type AxisSide = 'x' | 'y'
-
-/** One shared empty list: a new [] from a store selector on every draw would redraw the page without end. */
-const NO_KEYS: string[] = []
 
 const CHIP = 'inline-flex h-7 min-w-7 items-center justify-center rounded-md border px-1.5 text-xs font-medium tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-45'
 
@@ -96,9 +97,22 @@ export function BlockPicker({ side }: { side: AxisSide }) {
   const checkError = useMerge((s) => s.checkError)
   const setPage = useApp((s) => s.setPage)
   const keys = useGrid((s) => (side === 'x' ? s.blockKeys : s.blockKeysY))
-  const otherKeys = useGrid((s) => (side === 'x' ? (s.axisYKey === 'blockRatio' ? s.blockKeysY : NO_KEYS) : s.axisKey === 'blockRatio' ? s.blockKeys : NO_KEYS))
+  // otherBlockKeys gives the same list while nothing changes (a new [] on every draw would redraw the page without end).
+  const otherKeys = useGrid((s) => otherBlockKeys(s, side))
   const setKeys = useGrid((s) => s.setBlockKeys)
   const active = activeBlockInputs(check, recipe)
+
+  // The Merge page says the same: no block node fits this model, so Per block cannot be used (and Start stays off).
+  if (perBlockState(check) === 'unavailable') {
+    return (
+      <div className="space-y-2 rounded-lg border border-warn/25 bg-warn/10 px-3 py-2 text-[13px] text-warn-text">
+        <p>{PER_BLOCK_UNAVAILABLE_TEXT}</p>
+        <Button size="sm" onClick={() => setPage('merge')}>
+          Go to the Merge page
+        </Button>
+      </div>
+    )
+  }
 
   if (!active) {
     return (
@@ -129,6 +143,12 @@ export function BlockPicker({ side }: { side: AxisSide }) {
         </Badge>
         <span className="text-xs text-faint">The other blocks keep the value they have on the Merge page.</span>
       </div>
+      {!blockListVerified(check, recipe) && (
+        <p className="flex items-start gap-1.5 text-[13px] text-warn-text">
+          <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+          {UNVERIFIED_BLOCKS_TEXT}
+        </p>
+      )}
       {stale.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 text-[13px] text-warn-text">
           <p className="flex items-start gap-1.5">

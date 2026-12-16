@@ -25,7 +25,7 @@ import {
   type GridTemplateInfo
 } from '@shared/grid'
 import type { MergeCheck, MergeRecipe } from '@shared/merge'
-import { groupBlockInputs, loraSummary, splitName } from './merge'
+import { PER_BLOCK_UNAVAILABLE_TEXT, groupBlockInputs, loraSummary, perBlockState, splitName } from './merge'
 
 export const TEMPLATE_STORAGE_KEY = 'rulz-merger.grid.template'
 /** Widest composed grid image (pixels). */
@@ -260,6 +260,28 @@ export function activeBlockInputs(check: Pick<MergeCheck, 'blockNodes'> | null |
   return node ? node.activeInputs.slice() : null
 }
 
+/** True when the block list comes from reading model A's header. On a server whose files the app cannot read (a URL server)
+ *  the node's match is null and the list is every block the node knows, so it may hold blocks this model does not have. */
+export function blockListVerified(check: Pick<MergeCheck, 'blockNodes'> | null | undefined, recipe: MergeRecipe): boolean {
+  if (recipe.mode !== 'blocks' || !recipe.blockNode || !check) return false
+  const node = (check.blockNodes ?? []).find((n) => n.node === recipe.blockNode)
+  return !!node && node.match !== null
+}
+
+/** What the block picker says while the list is not verified. */
+export const UNVERIFIED_BLOCKS_TEXT =
+  'The app could not read model A here, so this lists every block the merge node knows. A block that this model does not have changes nothing.'
+
+/** One shared empty list: a new [] from a store selector on every draw would redraw the page without end. */
+export const NO_KEYS: string[] = []
+
+/** The blocks the other setting takes (the second setting seen from 'x', the first seen from 'y'); the same list while
+ *  nothing changes, and one shared empty list when the other setting is not Block ratio. */
+export function otherBlockKeys(s: { axisKey: string; axisYKey: string; blockKeys: string[]; blockKeysY: string[] }, side: 'x' | 'y'): string[] {
+  if (side === 'x') return s.axisYKey === 'blockRatio' ? s.blockKeysY : NO_KEYS
+  return s.axisKey === 'blockRatio' ? s.blockKeys : NO_KEYS
+}
+
 /** Groups of the blocks, as the Merge page lists them. */
 export function blockGroups(active: string[]): Array<{ name: string; inputs: string[] }> {
   return groupBlockInputs(active)
@@ -347,6 +369,24 @@ export function cellCount(valueCount: number, promptCount: number): number {
 
 export function cellCountText(n: number): string {
   return `${n} image${n === 1 ? '' : 's'}`
+}
+
+/** The label of the rows switch: with a second setting each prompt or seed is a page of its own, not a row. */
+export function rowsFieldLabel(twoSettings: boolean): string {
+  return twoSettings ? 'Pages' : 'Rows'
+}
+
+/** What the Prompts card says about its prompts or seeds. With a second setting each one is a PAGE (the first setting across,
+ *  the second one down); without it each one is a row. */
+export function promptsDescription(kind: GridRowKind, twoSettings: boolean): string {
+  if (twoSettings) {
+    return kind === 'seeds'
+      ? 'One prompt, one page per seed. Each page has the columns of the first setting and the rows of the second one, so the pages show how much the seed matters.'
+      : 'Each prompt is one page. Every image uses the same seed, so inside a page the images differ only by the two values.'
+  }
+  return kind === 'seeds'
+    ? 'One prompt, one row per seed. The columns differ only by the value, so the rows show how much the seed matters.'
+    : 'Each prompt is one row. Every image uses the same seed, so the columns differ only by the value.'
 }
 
 /** "96 images (4 x 6 x 4 prompts)" with a second setting; "20 images (5 columns x 4 rows)" without. */
@@ -663,6 +703,8 @@ export interface GridBlockState {
   blockKeysY?: string[]
   /** The blocks this model has for the chosen block node, from the Merge page's check; null or absent while not known. */
   activeInputs?: string[] | null
+  /** The Merge page says Per block is not available for this model (no block node fits it). */
+  perBlockUnavailable?: boolean
 }
 
 /** The fields of the Sweep form that gridBlockReason looks at (the grid store holds all of them). */
@@ -685,7 +727,7 @@ export interface GridFormSlice {
 
 /** What gridBlockReason needs, from the form, the Merge page's recipe and its check. The Sweep page and Re-run both use
  *  it, so neither can leave out a field of the form. */
-export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: MergeRecipe, check: Pick<MergeCheck, 'blockNodes'> | null): GridBlockState {
+export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: MergeRecipe, check: (Pick<MergeCheck, 'blockNodes'> & Partial<Pick<MergeCheck, 'a'>>) | null): GridBlockState {
   const axis = resolveAxisOption(recipe, f.axisKey)
   return {
     connected,
@@ -699,6 +741,7 @@ export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: Me
     blockKeys: f.blockKeys,
     blockKeysY: f.blockKeysY,
     activeInputs: activeBlockInputs(check, recipe),
+    perBlockUnavailable: perBlockState(check) === 'unavailable',
     rowKind: f.rowKind,
     prompts: f.prompts,
     seed: f.seed,
@@ -731,6 +774,8 @@ export function gridBlockReason(s: GridBlockState): string | null {
   if (!s.template) return 'Choose a workflow first.'
   if (s.template.error) return 'Fix the workflow first.'
   const modelFile = s.axis?.axis.kind === 'modelFile'
+  // Whichever setting is swept, the merge is Per block: the Merge page's rule for when that is possible applies.
+  if (!modelFile && s.recipe.mode === 'blocks' && s.perBlockUnavailable) return PER_BLOCK_UNAVAILABLE_TEXT
   const ready = modelFile ? null : recipeReadiness(s.recipe)
   if (ready) return ready
   const fit = templateFit(s.template, s.recipe, modelFile ? 'modelFile' : null)
@@ -1037,13 +1082,45 @@ export function layoutGrid(cols: number, rows: number, naturalW: number, natural
   }
 }
 
-/** File name of the saved grid picture. With a second setting both settings and the page (0-based) are in it, so the
- *  pictures of different pages never share a name. */
+/** The main process cuts a suggested file name (without .png) at this many characters. */
+export const FILE_STEM_MAX = 100
+
+/** A setting's name as it goes into a file name. */
+export const cleanNamePart = (t: string): string => t.replace(/[^A-Za-z0-9_-]+/g, '_')
+
+/** The names cut (the longest first, one character at a time) until together they are at most `room` characters; names that
+ *  already fit stay as they are. Each keeps at least one character. */
+export function fitNameParts(parts: string[], room: number): string[] {
+  const out = parts.slice()
+  let total = out.reduce((n, p) => n + p.length, 0)
+  while (total > room) {
+    let at = 0
+    for (let i = 1; i < out.length; i++) if (out[i].length > out[at].length) at = i
+    if (out[at].length <= 1) break
+    out[at] = out[at].slice(0, -1)
+    total--
+  }
+  return out
+}
+
+/** File name of the saved grid picture. With a second setting both settings and the page (1-based) are in it, so the
+ *  pictures of different pages never share a name. The setting names are shortened so the whole name (without .png) is at most
+ *  FILE_STEM_MAX characters: the page and the date are never cut off. */
 export function gridImageName(job: GridJob, page = 0): string {
   const day = formatDate(job.createdAt).slice(0, 10)
-  const clean = (t: string): string => t.replace(/[^A-Za-z0-9_-]+/g, '_')
-  if (!job.request.axisY) return `grid_${clean(axisLabelShort(job))}_${day}.png`
-  return `grid_${clean(axisLabelShort(job))}_by_${clean(axisYLabelShort(job) ?? '')}_page${clampPage(job.request, page) + 1}_${day}.png`
+  if (!job.request.axisY) {
+    const [x] = fitNameParts([cleanNamePart(axisLabelShort(job))], FILE_STEM_MAX - `grid__${day}`.length)
+    return `grid_${x}_${day}.png`
+  }
+  const tail = `_page${clampPage(job.request, page) + 1}_${day}`
+  const [x, y] = fitNameParts([cleanNamePart(axisLabelShort(job)), cleanNamePart(axisYLabelShort(job) ?? '')], FILE_STEM_MAX - `grid__by_`.length - tail.length)
+  return `grid_${x}_by_${y}${tail}.png`
+}
+
+/** The page of a grid that the screen wants: the page picked for that grid, else the first one (a page picked for another
+ *  grid never counts). */
+export function pageForGrid(wanted: { id: string | null | undefined; page: number }, gridId: string | null | undefined): number {
+  return gridId && wanted.id === gridId ? wanted.page : 0
 }
 
 // ---- remembered template ----

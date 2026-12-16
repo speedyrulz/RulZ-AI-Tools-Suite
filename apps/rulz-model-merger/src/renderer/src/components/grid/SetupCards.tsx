@@ -8,11 +8,13 @@ import {
   estimateSweep,
   estimateText,
   parseValues,
+  promptsDescription,
   recipeLines,
   recipeReadiness,
   resolveAxisOption,
   resolveAxisOptionY,
   rowCountOf,
+  rowsFieldLabel,
   seedsError,
   sweepSummaryText,
   templateFit,
@@ -288,11 +290,7 @@ export function PromptsCard() {
   return (
     <Card
       title="Prompts"
-      description={
-        rowKind === 'seeds'
-          ? 'One prompt, one row per seed. The columns differ only by the value, so the rows show how much the seed matters.'
-          : 'Each prompt is one row. Every image uses the same seed, so the columns differ only by the value.'
-      }
+      description={promptsDescription(rowKind, optY !== null)}
       actions={
         rowKind === 'seeds' ? (
           <Button size="sm" disabled={seeds.length >= GRID_MAX_SEEDS} onClick={addSeedRow}>
@@ -308,8 +306,8 @@ export function PromptsCard() {
       }
     >
       <div className="space-y-3">
-        <Field label="Rows">
-          <Segmented label="Rows" value={rowKind} options={ROW_OPTIONS} onChange={setRowKind} />
+        <Field label={rowsFieldLabel(optY !== null)}>
+          <Segmented label={rowsFieldLabel(optY !== null)} value={rowKind} options={ROW_OPTIONS} onChange={setRowKind} />
         </Field>
         {rowKind === 'seeds' ? (
           <>

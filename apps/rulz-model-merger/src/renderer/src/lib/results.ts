@@ -1,7 +1,7 @@
 // Pure helpers for the Results page (no React, no IPC): picking a grid, moving between cells, the A/B selection, stars
 // and the zoom/pan maths shared by the compared images.
 import { axisLabel, gridPageCount, gridPageLabel, gridRowCount, gridRowLabel, gridRowOf, gridRowParts, gridYCount, type GridCellRef, type GridJob } from '@shared/grid'
-import { axesLabelShort, axisLabelShort, axisYLabelShort, formatDate, gridDimsText, promptHeader } from './grid'
+import { FILE_STEM_MAX, axesLabelShort, axisLabelShort, axisYLabelShort, cleanNamePart, fitNameParts, formatDate, gridDimsText, promptHeader } from './grid'
 
 // ---- which grid ----
 
@@ -104,10 +104,23 @@ export function cellTitle(job: GridJob, c: GridCellRef): string {
  *  row, so cells of different pages never share a name. */
 export function cellImageName(job: GridJob, c: GridCellRef): string {
   const day = formatDate(job.createdAt).slice(0, 10)
-  const clean = (t: string): string => t.replace(/[^A-Za-z0-9_-]+/g, '_')
-  if (!job.request.axisY) return `${clean(axisLabelShort(job))}_col${c.col + 1}_row${c.row + 1}_${day}.png`
+  // The setting names are shortened so the whole name (without .png) is at most FILE_STEM_MAX characters: the page, column,
+  // row and date are never cut off by the save.
+  if (!job.request.axisY) {
+    const tail = `_col${c.col + 1}_row${c.row + 1}_${day}`
+    const [x] = fitNameParts([cleanNamePart(axisLabelShort(job))], FILE_STEM_MAX - tail.length)
+    return `${x}${tail}.png`
+  }
   const { page, yi } = gridRowParts(job.request, c.row)
-  return `${clean(axisLabelShort(job))}_by_${clean(axisYLabelShort(job) ?? '')}_page${page + 1}_col${c.col + 1}_row${yi + 1}_${day}.png`
+  const tail = `_page${page + 1}_col${c.col + 1}_row${yi + 1}_${day}`
+  const [x, y] = fitNameParts([cleanNamePart(axisLabelShort(job)), cleanNamePart(axisYLabelShort(job) ?? '')], FILE_STEM_MAX - '_by_'.length - tail.length)
+  return `${x}_by_${y}${tail}.png`
+}
+
+/** Why Save grid image is off on the Results page, or null. With a second setting and Starred only the table shows cells
+ *  of several pages, so there is no one page to save. */
+export function saveGridImageReason(job: GridJob, starredOnly: boolean): string | null {
+  return starredOnly && job.request.axisY ? 'Turn off Starred only to save a page as one image.' : null
 }
 
 export type Direction = 'left' | 'right' | 'up' | 'down'

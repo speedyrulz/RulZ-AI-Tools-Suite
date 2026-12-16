@@ -11,6 +11,7 @@ import {
   addModel,
   addSeed,
   blockKeysProblem,
+  buildBlockState,
   buildGridRequest,
   clampSteps,
   dropGridImages,
@@ -18,6 +19,7 @@ import {
   formFromRequest,
   formatValues,
   generateValues,
+  gridBlockReason,
   IMAGE_FETCH_LIMIT,
   Limiter,
   changedImageKeys,
@@ -46,6 +48,7 @@ import {
   type ValuesForm
 } from '../lib/grid'
 import { mergePageWillChange } from '../lib/history'
+import { useApp } from './app'
 import { useMerge } from './merge'
 
 interface GridStore {
@@ -128,7 +131,9 @@ interface GridStore {
   loadRequest: (req: GridRequest) => Promise<boolean>
   select: (id: string) => void
   loadList: () => Promise<void>
-  ensureImage: (gridId: string, file: string) => Promise<void>
+  /** Asks for a cell image. `wanted` says whether the screen still shows it: an image that is still waiting for a turn when it
+   *  returns false is dropped (not fetched, not marked as failed) and is asked for again when its page is shown again. */
+  ensureImage: (gridId: string, file: string, wanted?: () => boolean) => Promise<void>
   /** Fetches the image now (even if another fetch is running); resolves true when it is cached afterwards. */
   fetchImageNow: (gridId: string, file: string) => Promise<boolean>
   /** Forgets the failed images of a grid and fetches the missing ones again (only the ones in `files`, when given). */
@@ -149,6 +154,8 @@ interface GridStore {
 /** Images being fetched now or waiting for a turn, so a cell does not ask twice. */
 const fetching = new Set<string>()
 const fetchLimiter = new Limiter(IMAGE_FETCH_LIMIT)
+/** Whether the screen still wants an image that is queued (by key); an image asked for without one is always wanted. */
+const imageWanted = new Map<string, () => boolean>()
 let templateSeq = 0
 
 /** Grids whose images are kept besides the selected one; the rest are dropped (each image is a full PNG as base64). */
@@ -223,7 +230,8 @@ export const useGrid = create<GridStore>((set, get) => ({
 
   reloadRemembered: async () => {
     const path = recalledTemplatePath()
-    if (!path || get().template) return
+    // Never while another workflow is loading (Reopen, Re-run, Choose workflow): that one is the user's choice.
+    if (!path || get().template || get().loadingTemplate) return
     const seq = ++templateSeq
     set({ loadingTemplate: true })
     try {
@@ -394,18 +402,26 @@ export const useGrid = create<GridStore>((set, get) => ({
     set({ grids, images: pruneImages(get().images, grids), failedImages: pruneFailures(get().failedImages, grids) })
   },
 
-  ensureImage: async (gridId, file) => {
+  ensureImage: async (gridId, file, wanted) => {
     const key = imageKey(gridId, file)
     if (key in get().images) {
       touchGrid(gridId)
       return
     }
-    if (fetching.has(key) || key in get().failedImages) return
+    if (fetching.has(key)) {
+      // Already queued: the newest screen's answer decides whether it is still wanted.
+      if (wanted) imageWanted.set(key, wanted)
+      return
+    }
+    if (key in get().failedImages) return
     fetching.add(key)
+    if (wanted) imageWanted.set(key, wanted)
     await fetchLimiter.acquire()
     try {
       // The grid may have been deleted, or the image cached, while this one waited for its turn.
       if (!get().grids.some((g) => g.id === gridId) || key in get().images) return
+      // The page or grid on screen changed while it waited: nobody looks at it now. It is asked for again when shown again.
+      if (imageWanted.get(key)?.() === false) return
       const url = await invoke('grid:image', gridId, file)
       if (get().grids.some((g) => g.id === gridId)) set({ images: addImage(get().images, get().selectedId, gridId, key, url) })
     } catch {
@@ -413,6 +429,7 @@ export const useGrid = create<GridStore>((set, get) => ({
       if (get().grids.some((g) => g.id === gridId)) set({ failedImages: { ...get().failedImages, [key]: true } })
     } finally {
       fetching.delete(key)
+      imageWanted.delete(key)
       fetchLimiter.release()
     }
   },
@@ -458,34 +475,9 @@ export const useGrid = create<GridStore>((set, get) => ({
   start: async () => {
     if (get().starting) return
     const s = get()
-    const recipe = useMerge.getState().recipe
-    const opt = resolveAxisOption(recipe, s.axisKey)
-    if (!opt || !s.template) return
-    const optY = resolveAxisOptionY(recipe, s.axisYKey, opt.key)
-    // Blocks the model does not have are never sent: the page says so and Start stays off; this guards other callers.
-    const active = activeBlockInputs(useMerge.getState().check, recipe)
-    for (const [o, keys] of [[opt, s.blockKeys], [optY, s.blockKeysY]] as const) {
-      const problem = o?.axis.kind === 'blockRatio' ? blockKeysProblem(keys, active) : null
-      if (problem) {
-        toast.error(problem)
-        return
-      }
-    }
-    const req: GridRequest = buildGridRequest({
-      recipe,
-      axis: opt,
-      valuesText: s.valuesText,
-      models: s.models,
-      blockKeys: s.blockKeys,
-      axisY: optY,
-      valuesTextY: s.valuesTextY,
-      blockKeysY: s.blockKeysY,
-      rowKind: s.rowKind,
-      prompts: s.prompts,
-      seeds: s.seeds,
-      seed: s.seed,
-      templatePath: s.template.path
-    })
+    const built = requestFromForm(s, true)
+    if (!built) return
+    const req = built
     const cells = req.axis.values.length * gridRowCount(req)
     if (cells > GRID_ASK_CELLS) {
       // A big sweep waits for a yes (this also covers Re-run from History).
@@ -499,7 +491,20 @@ export const useGrid = create<GridStore>((set, get) => ({
   confirmStart: async () => {
     const p = get().pendingStart
     if (!p || get().starting) return
+    // The question was open for a while: the form, the Merge page or the connection may have changed. Apply the Start
+    // button's own conditions again, and send only what the user said yes to.
     set({ pendingStart: null })
+    const m = useMerge.getState()
+    const reason = gridBlockReason(buildBlockState(isConnected(), get(), m.recipe, m.check))
+    if (reason) {
+      toast.error(`The sweep did not start: ${reason}`)
+      return
+    }
+    const now = requestFromForm(get(), false)
+    if (!now || JSON.stringify(now) !== JSON.stringify(p.req)) {
+      toast.error('The sweep did not start: the settings changed while you were asked. Press Start sweep again.')
+      return
+    }
     await sendSweep(p.req)
   },
 
@@ -542,6 +547,44 @@ export const useGrid = create<GridStore>((set, get) => ({
     return off
   }
 }))
+
+/** The sweep the form describes, or null when it cannot be built. `report`: say why in a toast when a chosen block is not in the model. */
+function requestFromForm(s: GridStore, report: boolean): GridRequest | null {
+  const recipe = useMerge.getState().recipe
+  const opt = resolveAxisOption(recipe, s.axisKey)
+  if (!opt || !s.template) return null
+  const optY = resolveAxisOptionY(recipe, s.axisYKey, opt.key)
+  // Blocks the model does not have are never sent: the page says so and Start stays off; this guards other callers.
+  const active = activeBlockInputs(useMerge.getState().check, recipe)
+  for (const [o, keys] of [[opt, s.blockKeys], [optY, s.blockKeysY]] as const) {
+    const problem = o?.axis.kind === 'blockRatio' ? blockKeysProblem(keys, active) : null
+    if (problem) {
+      if (report) toast.error(problem)
+      return null
+    }
+  }
+  return buildGridRequest({
+    recipe,
+    axis: opt,
+    valuesText: s.valuesText,
+    models: s.models,
+    blockKeys: s.blockKeys,
+    axisY: optY,
+    valuesTextY: s.valuesTextY,
+    blockKeysY: s.blockKeysY,
+    rowKind: s.rowKind,
+    prompts: s.prompts,
+    seeds: s.seeds,
+    seed: s.seed,
+    templatePath: s.template.path
+  })
+}
+
+/** The same rule as the Sweep page and History: ComfyUI is reachable and this app may queue on it. */
+function isConnected(): boolean {
+  const st = useApp.getState().status
+  return !!st?.reachable && (st.own || st.sharedQueueAccepted)
+}
 
 /** What the first setting's values editor holds. */
 function xForm(s: GridStore): ValuesForm {

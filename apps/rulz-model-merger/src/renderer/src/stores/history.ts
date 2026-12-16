@@ -269,9 +269,11 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       return
     }
     if (!ok) return // the workflow could not be loaded; a toast said so
+    // What the form holds now is what the user asked to run again. Take it before waiting: an edit made while the Merge page
+    // checks the files, or a block node or fixed block values the check replaces, then stops the Re-run.
+    const snap = snapshotOf(gridForm())
     // The Merge page checks the files after Reopen and that tells which blocks the model has: wait for it.
     await settled(useMerge)
-    const snap = snapshotOf(gridForm())
     await useGrid.getState().loadList()
     if (snapshotChanged(snap, gridForm())) {
       toast.error(CHANGED_TEXT)

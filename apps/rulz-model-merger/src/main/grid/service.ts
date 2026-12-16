@@ -946,7 +946,7 @@ export class GridService extends EventEmitter {
    * values, a pair that works, one cell for every column and row); one without it only needs block names where a block ratio is.
    */
   private settingsReadable(request: Record<string, unknown>, cells: unknown[]): boolean {
-    const blockKeysOk = (a: Record<string, unknown>): boolean => a.kind !== 'blockRatio' || (Array.isArray(a.blockKeys) && a.blockKeys.length > 0 && a.blockKeys.every((k) => typeof k === 'string'))
+    const blockKeysOk = (a: Record<string, unknown>): boolean => a.kind !== 'blockRatio' || (Array.isArray(a.blockKeys) && a.blockKeys.length > 0 && a.blockKeys.every((k) => typeof k === 'string' && k !== ''))
     const x = recOf(request.axis)
     if (!blockKeysOk(x)) return false
     if (request.axisY === undefined) return true
@@ -961,6 +961,11 @@ export class GridService extends EventEmitter {
       blockKeysOk(a)
     const y = recOf(request.axisY)
     if (!sound(x) || !sound(y)) return false
+    // A LoRA strength down the page needs a LoRA of the recipe to act on (the first setting is not checked: older records stay listed).
+    if (y.kind === 'loraStrength') {
+      const loras = recOf(request.recipe).loras
+      if (typeof y.loraIndex !== 'number' || !Number.isInteger(y.loraIndex) || y.loraIndex < 0 || !Array.isArray(loras) || y.loraIndex >= loras.length) return false
+    }
     if (axisPairProblem(x as unknown as GridAxis, y as unknown as GridAxis) !== null) return false
     const cols = (x.values as unknown[]).length
     const rows = gridRowCount(request as unknown as GridRequest)

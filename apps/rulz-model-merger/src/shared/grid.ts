@@ -235,9 +235,12 @@ export function axisPairProblem(x: GridAxis, y: GridAxis): string | null {
 /**
  * False when varying the ratio changes nothing: mode blocks, and every one of `inputs` has its own value on the Merge
  * page or is set by a blockRatio axis. Pass the inputs this model really has when they are known, else all of the node's.
+ * The ratio also mixes the text encoders of two checkpoints (CLIPMergeSimple, see main/merge/graph.ts), so it always has an
+ * effect for a checkpoint whose Text encoder choice is the merged one.
  */
 export function ratioHasEffect(recipe: MergeRecipe, axes: GridAxis[], inputs: string[]): boolean {
   if (recipe.mode !== 'blocks' || inputs.length === 0) return true
+  if (recipe.kind === 'checkpoint' && recipe.clip === 'merge' && recipe.b) return true
   const set = new Set([...Object.keys(recipe.blocks ?? {}), ...axes.flatMap((a) => (a.kind === 'blockRatio' ? (a.blockKeys ?? []) : []))])
   return inputs.some((k) => !set.has(k))
 }

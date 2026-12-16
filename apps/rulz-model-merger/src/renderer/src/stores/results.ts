@@ -32,8 +32,10 @@ interface ResultsStore {
   flipShows: Slot
   view: ZoomView
   starredOnly: boolean
-  /** The page of a two-setting grid shown in the table (0-based); 0 for other grids. */
+  /** The page of a two-setting grid shown in the table (0-based) and the grid it was picked for: for any other grid the
+   *  page is the first one (see pageForGrid). */
   gridPage: number
+  gridPageId: string | null
   /** Forgets everything about the grid that was shown (another grid was opened). */
   reset: () => void
   setKind: (kind: ResultsKind) => void
@@ -49,7 +51,7 @@ interface ResultsStore {
   setView: (view: ZoomView) => void
   resetView: () => void
   setStarredOnly: (on: boolean) => void
-  setGridPage: (page: number) => void
+  setGridPage: (page: number, gridId: string) => void
 }
 
 export const useResults = create<ResultsStore>((set, get) => ({
@@ -62,8 +64,9 @@ export const useResults = create<ResultsStore>((set, get) => ({
   view: RESET_VIEW,
   starredOnly: false,
   gridPage: 0,
+  gridPageId: null,
 
-  reset: () => set({ selection: [], open: null, flipShows: 'A', view: RESET_VIEW, gridPage: 0 }),
+  reset: () => set({ selection: [], open: null, flipShows: 'A', view: RESET_VIEW, gridPage: 0, gridPageId: null }),
   setKind: (kind) => set({ kind, selection: [], open: null, flipShows: 'A', view: RESET_VIEW }),
   selectVerification: (verifyId) => set({ verifyId }),
   showVerification: (id) => set({ kind: 'verifications', verifyId: id, selection: [], open: null, flipShows: 'A', view: RESET_VIEW }),
@@ -76,7 +79,7 @@ export const useResults = create<ResultsStore>((set, get) => ({
   setView: (view) => set({ view }),
   resetView: () => set({ view: RESET_VIEW }),
   setStarredOnly: (starredOnly) => set({ starredOnly }),
-  setGridPage: (gridPage) => set({ gridPage: Math.max(0, Math.floor(gridPage)) })
+  setGridPage: (gridPage, gridPageId) => set({ gridPage: Math.max(0, Math.floor(gridPage)), gridPageId })
 }))
 
 /**

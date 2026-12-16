@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { axisLabel, gridRowLabel, recipeForCell, recipeForValue, type GridCell, type GridCellRef, type GridJob } from '@shared/grid'
 import { call } from '../../lib/api'
 import { cn } from '../../lib/format'
-import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, missingImages, pageCells, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
+import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
 import { pageRows, yRowLabel } from '../../lib/results'
 import { saveGridImage } from '../results/actions'
 import { useApp } from '../../stores/app'
@@ -68,20 +68,21 @@ export function GridResultCard() {
   const retryImages = useGrid((s) => s.retryImages)
   const setPage = useApp((s) => s.setPage)
   const [saving, setSaving] = useState(false)
-  const [pageWanted, setPageWanted] = useState(0)
+  // The page belongs to the grid it was picked for: another sweep starts on its first page from the first draw.
+  const [pageWanted, setPageWanted] = useState<{ id: string | null; page: number }>({ id: null, page: 0 })
   const job = pickShownGrid(grids, selectedId)
   const jobId = job?.id
-  const page = job ? clampPage(job.request, pageWanted) : 0
+  const page = job ? clampPage(job.request, pageForGrid(pageWanted, jobId)) : 0
 
-  // Another sweep starts on its first page.
-  useEffect(() => {
-    setPageWanted(0)
-  }, [jobId])
-
-  // Fetch the images of the page shown as they appear (the other pages are fetched when they are opened).
+  // Fetch the images of the page shown as they appear (the other pages are fetched when they are opened). Images still
+  // waiting for a turn when the page or the sweep changes are dropped, and asked for again when their page is shown again.
   useEffect(() => {
     if (!job) return
-    for (const f of missingImages(job, images, cellsToFetch(job.request, { page }))) void ensureImage(job.id, f)
+    let live = true
+    for (const f of missingImages(job, images, cellsToFetch(job.request, { page }))) void ensureImage(job.id, f, () => live)
+    return () => {
+      live = false
+    }
   }, [job, images, ensureImage, page])
 
   if (!job) {
@@ -170,7 +171,7 @@ export function GridResultCard() {
       }
     >
       {job.error && <p className="mb-3 text-[13px] break-words text-danger-text">{job.error}</p>}
-      <PageSwitch job={job} page={page} onPage={setPageWanted} />
+      <PageSwitch job={job} page={page} onPage={(p) => setPageWanted({ id: job.id, page: p })} />
       <div className="overflow-x-auto">
         <table className="w-full table-fixed border-separate border-spacing-2 text-[13px]" style={{ minWidth: 150 + cols * 170 }}>
           <colgroup>

@@ -1,9 +1,9 @@
 import { FolderOpen, Image as ImageIcon, Loader2, RefreshCw, Save, Star } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { call } from '../lib/api'
-import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, formatDate, gridDimsText, hasFailedImages, missingImages, seedText } from '../lib/grid'
+import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, formatDate, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
-import { defaultGridId, gridDimensions, pickerLabel, starredCells, validSelection, viewableGrids } from '../lib/results'
+import { defaultGridId, gridDimensions, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
 import { PageSwitch } from '../components/grid/PageSwitch'
 import { CompareView } from '../components/results/CompareView'
@@ -63,12 +63,13 @@ function GridResults() {
   const starredOnly = useResults((s) => s.starredOnly)
   const setStarredOnly = useResults((s) => s.setStarredOnly)
   const open = useResults((s) => s.open)
-  const gridPage = useResults((s) => s.gridPage)
   const setGridPage = useResults((s) => s.setGridPage)
   const pendingStars = usePendingStars((s) => s.pending)
   const [saving, setSaving] = useState(false)
 
   const shownId = defaultGridId(grids, selectedId)
+  // The page belongs to the grid it was picked for: another grid starts on its first page from the first draw.
+  const gridPage = useResults((s) => pageForGrid({ id: s.gridPageId, page: s.gridPage }, shownId))
   const job = grids.find((g) => g.id === shownId) ?? null
   const page = job ? clampPage(job.request, gridPage) : 0
   const starCells = job ? starredCells(job, pendingStars[job.id] ?? job.favourites) : []
@@ -89,7 +90,13 @@ function GridResults() {
     if (!job) return
     const stars = starredCells(job, pendingStars[job.id] ?? job.favourites)
     const want = cellsToFetch(job.request, { page, starredOnly, stars, picks: selection, open })
-    for (const f of missingImages(job, images, want)) void useGrid.getState().ensureImage(job.id, f)
+    // Images still waiting for a turn when this screen changes (another page or grid) are dropped, and asked for again when
+    // their page is shown again.
+    let live = true
+    for (const f of missingImages(job, images, want)) void useGrid.getState().ensureImage(job.id, f, () => live)
+    return () => {
+      live = false
+    }
   }, [job, images, page, starredOnly, selection, open, pendingStars])
 
   if (!job) {
@@ -116,6 +123,7 @@ function GridResults() {
   const done = cellsDone(job)
   const list = viewableGrids(grids)
   const noMix = columnValueUnavailable(job)
+  const noSave = saveGridImageReason(job, starredOnly)
 
   return (
     <div className="space-y-5">
@@ -146,7 +154,8 @@ function GridResults() {
             )}
             <Button
               size="sm"
-              disabled={saving || done === 0}
+              disabled={saving || done === 0 || noSave !== null}
+              title={noSave ?? undefined}
               onClick={() => {
                 setSaving(true)
                 void saveGridImage(job, page).finally(() => setSaving(false))
@@ -204,7 +213,7 @@ function GridResults() {
         title="Cells"
         description="Click a cell for full size. Use the A/B button (or Ctrl+click) on two cells to compare them. The star keeps a cell as a favourite."
       >
-        {!starredOnly && <PageSwitch job={job} page={page} onPage={setGridPage} />}
+        {!starredOnly && <PageSwitch job={job} page={page} onPage={(p) => setGridPage(p, job.id)} />}
         <ResultsGrid job={job} starredOnly={starredOnly} page={page} />
       </Card>
 

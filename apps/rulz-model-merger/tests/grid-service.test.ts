@@ -1403,6 +1403,23 @@ describe('second setting: reading records', () => {
     expect(await ids()).toEqual(['good'])
   })
 
+  it('skips a grid whose second LoRA setting has no LoRA to act on, or whose block names are empty', async () => {
+    const cases: Record<string, Partial<GridRequest>> = {
+      yfar: { axisY: loraAxis(7, [0, 1, 2]) },
+      yneg: { axisY: loraAxis(-1, [0, 1, 2]) },
+      yfrac: { axisY: loraAxis(0.5, [0, 1, 2]) },
+      ynoindex: { axisY: { kind: 'loraStrength', loraIndex: null, values: [0, 1, 2] } },
+      yemptykey: { axisY: { kind: 'blockRatio', loraIndex: null, values: [0, 1, 2], blockKeys: [''] } },
+      yemptylist: { axisY: { kind: 'blockRatio', loraIndex: null, values: [0, 1, 2], blockKeys: [] } }
+    }
+    await put('good', record('good'))
+    for (const [name, over] of Object.entries(cases)) await put(name, record(name, over))
+    expect(await ids()).toEqual(['good'])
+    // The first setting is not checked against the LoRAs: older records stay listed as they are.
+    await put('xfar', record('xfar', { axis: loraAxis(9), axisY: undefined }))
+    expect((await ids()).sort()).toEqual(['good', 'xfar'])
+  })
+
   it('skips a grid whose cells do not match columns x rows', async () => {
     await put('good', record('good'))
     const full = cellsFor(2, 6)

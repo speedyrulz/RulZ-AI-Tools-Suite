@@ -128,6 +128,15 @@ describe('ratioHasEffect', () => {
     expect(ratioHasEffect(r, [ratio(), blocks(['middle', 'out'])], inputs)).toBe(false)
     expect(ratioHasEffect(r, [blocks(['middle']), blocks(['out'])], inputs)).toBe(false)
   })
+  it('is true for a checkpoint whose text encoder is merged: the ratio mixes it (CLIPMergeSimple)', () => {
+    const all = { input: 0, middle: 0, out: 0 }
+    const ckpt = (over: Partial<MergeRecipe> = {}): MergeRecipe => ({ ...withBlocks(all), kind: 'checkpoint', ...over })
+    expect(ratioHasEffect(ckpt(), [ratio()], inputs)).toBe(true)
+    // Not when the text encoder comes from A or B, or for diffusion models (no text encoder in the file).
+    expect(ratioHasEffect(ckpt({ clip: 'a' }), [ratio()], inputs)).toBe(false)
+    expect(ratioHasEffect(ckpt({ clip: 'b' }), [ratio()], inputs)).toBe(false)
+    expect(ratioHasEffect(ckpt({ kind: 'diffusion' }), [ratio()], inputs)).toBe(false)
+  })
 })
 
 describe('recipeForCell', () => {
