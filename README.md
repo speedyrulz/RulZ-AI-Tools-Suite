@@ -34,7 +34,8 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
   card), plain captions as written or JSON ones, 12-step previews without guidance, and Fizgig-style starting values
   that are not tested here yet; non-commercial licence ([details](#ideogram-46)).
 - **MiniMax H3** (33B video + audio): experimental LoRAs for H3 video generation from pictures (one-frame, as
-  musubi-tuner trains them) and video clips, with clip samples and probes; two 16 GB cards or one with block swap
+  musubi-tuner trains them) and video clips, with clip samples and probes; clips with sound and plain sound recordings
+  can teach a voice (experimental, not tested on the real weights); two 16 GB cards or one with block swap
   ([details](#minimax-h3), [video clips](#video-clip-training-pan-2-minimax-h3)).
 - **P-H3-Image** (33B, PrunaAI): experimental text-to-image LoRAs for PrunaAI's 8-step, guidance-free H3 image model,
   with ostris' P-H3-Image training adapter; two 16 GB cards or one with block swap ([details](#p-h3-image)).
@@ -6410,12 +6411,18 @@ training clip* (`train_frames`, on the Training tab next to the flip switch, sho
 Pictures in the same folder still train as stills, so one dataset can mix both. With `train_frames: 1` (the default)
 video files are left out, and the log says how many. The Dataset tab's upload and folder copy take video files too.
 
+**Voices on MiniMax H3 (experimental, not tested on the real weights).** Clips in real time train with their own sound.
+Plain sound recordings (`.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`) train a voice with no video: one spoken
+line per file, with a `.txt` of the same name holding the exact words, up to 15.083 s. The Dataset tab takes and counts
+them. Train only your own voice or a voice you have permission to use. The MiniMax H3 help topic (Voices and sound) has
+the rules.
+
 | Setting | What it does |
 |---|---|
 | `train_frames` | Frames per clip at 24 frames per second. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 s), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 s), MiniMax H3 up to 17n + 5 (22, 39, 56, ...: the H3 VAE encodes 17 frames into 5 latent frames). 1 = pictures only |
 | `train_video_mode` | `fps` (default): the clip is the start of the video in real time at 24 fps, so motion keeps its speed and the rest of a longer video is left out; a video too short for that is spread instead. `spread`: the whole video squeezed onto the clip's frames, evenly spaced, which speeds motion up (on LTX-2.3 and LTX-2.5, `spread` clips train video only without sound). These are ai-toolkit's two modes (`auto_frame_count` + `trim_auto_frame_count_tail`, which it recommends for MiniMax H3, and `shrink_video_to_frames`). Trim your videos to the part you want |
 | `video_resolution` | A clip's size as a square-equivalent side in px, the video's aspect ratio kept (default 512; 0 = the run's first training resolution). A clip costs about one picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 frames, LTX-2.3 and LTX-2.5: one per 8 frames, H3: 5 per 17), so a 39-frame H3 clip at 512 holds 12 latent frames |
-| `audio_loss_weight` | LTX-2.3 and LTX-2.5 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only) |
+| `audio_loss_weight` | LTX-2.3, LTX-2.5 and MiniMax H3 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only). On MiniMax H3 it also weights sound recordings (0 leaves them out); H3 sound is experimental and not tested on the real weights |
 
 **Training data presets.** For a video model the Train tab has a *Training data* menu beside the model:
 

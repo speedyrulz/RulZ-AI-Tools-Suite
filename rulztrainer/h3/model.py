@@ -1,4 +1,5 @@
-"""MiniMax H3 omni-transformer (H3-Omni-Transformer, 33B) for one-frame (image) LoRA training, in RulzTrainer's
+"""MiniMax H3 omni-transformer (H3-Omni-Transformer, 33B) for LoRA training on pictures (one-frame videos), video
+clips with sound and sound recordings, in RulzTrainer's
 conventions.
 
 Ported from diffusers' transformer_minimax_h3.py (MiniMaxH3Transformer3DModel, Copyright 2025 The MiniMax Team and The
@@ -43,7 +44,9 @@ One packed sequence per sample, [text | target audio | target video], full self-
   - the audio stream: an image has no sound. Without `audio_states` the 4 audio rows are the silence placeholder
     (`audio_silence`, the audio VAE's encoding of a zero waveform, set by the loader) noised to the audio sigma with
     fresh noise, as musubi's one-frame training does (--video_only: the audio rows are context, never supervised). The
-    trainer's loss reads the video output alone. The sampler (h3/sampler.py) passes its own audio rows and steps them
+    trainer's loss then reads the video output alone. A clip with sound or a sound recording passes its own rows
+    (`audio_states`, already noised at the audio's sigma: Arch.audio_sigma) with `return_audio`, and the trainer adds
+    the audio loss on the audio prediction (a recording has that loss alone). The sampler (h3/sampler.py) passes its own audio rows and steps them
     with the audio prediction (`return_audio`), as joint generation does.
 
 Gradient checkpointing (torch.utils.checkpoint), the model-split device hand-off and the alignment taps work like the

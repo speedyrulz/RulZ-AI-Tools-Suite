@@ -51,7 +51,7 @@
   ]
  },
  "audio_loss_weight": {
-  "long": "**Audio loss weight** (`audio_loss_weight`) is for LTX-2.3 and LTX-2.5 only. It is the weight of the audio loss on clips with sound: `loss = video + audio_loss_weight x audio`. Default 1.0, minimum 0, in steps of 0.1. `0` trains video only: the sound is still cached, but a batch with sound trains as a silent one.\n\nClips without a sound track, clips in **Spread over the whole video** mode, and pictures train video only and leave the audio layers untouched. The dataset log reports `Clips with sound: N of M`.",
+  "long": "**Audio loss weight** (`audio_loss_weight`) is for LTX-2.3, LTX-2.5 and MiniMax H3. It is the weight of the audio loss on clips with sound: `loss = video + audio_loss_weight x audio`. Default 1.0, minimum 0, in steps of 0.1. `0` trains video only: the sound is still cached, but a batch with sound trains as a silent one.\n\nClips without a sound track, clips in **Spread over the whole video** mode, and pictures train video only and leave the audio layers untouched. The dataset log reports `Clips with sound: N of M`.\n\nOn MiniMax H3 the weight also applies to sound recordings (see Voices and sound in the MiniMax H3 topic). At `0` an H3 clip trains on silence as before and recordings are left out. H3 sound is experimental and has not been tested on the real weights.",
   "topics": [
    "datasets",
    "ltx-2-5",
@@ -2626,7 +2626,7 @@
   ]
  },
  "train_frames": {
-  "long": "**Frames per training clip** (`train_frames`) is for video models. `1` (default) trains on pictures only and leaves video files (`.mp4`, `.mov`, `.webm`, `.mkv`, `.avi`, `.m4v`) out. More trains every video file of the dataset as a clip of that many frames at 24 frames per second, with its caption file beside it. Pictures in the same dataset still train as stills. Range 1 to 361.\n\nThe count is snapped to what the model's VAE takes: PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 seconds), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). Face crops, region weights and the identity loss work on pictures only.",
+  "long": "**Frames per training clip** (`train_frames`) is for video models. `1` (default) trains on pictures only and leaves video files (`.mp4`, `.mov`, `.webm`, `.mkv`, `.avi`, `.m4v`) out. More trains every video file of the dataset as a clip of that many frames at 24 frames per second, with its caption file beside it. Pictures in the same dataset still train as stills. Range 1 to 361.\n\nThe count is snapped to what the model's VAE takes: PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 seconds), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). Face crops, region weights and the identity loss work on pictures only.\n\nOn MiniMax H3, clips with their own sound also train their sound (experimental, not tested on the real weights). Sound recordings (`.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`) need no video, so this can stay at `1` for a dataset of pictures and recordings only.",
   "topics": [
    "datasets"
   ]
@@ -2638,7 +2638,7 @@
   ]
  },
  "train_video_mode": {
-  "long": "**Clip frames** (`train_video_mode`) says which frames of a video are taken. `fps` (default, \"Real time from the start\") keeps motion at its speed: the clip is the first seconds of the video at 24 fps, and a video too short for it is spread instead. `spread` squeezes the whole video onto the clip's frames, which speeds motion up. On LTX-2.3 and LTX-2.5, spread clips train video only, without sound.\n\nTrim your videos to the part you want for real time.",
+  "long": "**Clip frames** (`train_video_mode`) says which frames of a video are taken. `fps` (default, \"Real time from the start\") keeps motion at its speed: the clip is the first seconds of the video at 24 fps, and a video too short for it is spread instead. `spread` squeezes the whole video onto the clip's frames, which speeds motion up. On LTX-2.3, LTX-2.5 and MiniMax H3, spread clips train video only, without sound. Only clips in real time train with their own sound.\n\nTrim your videos to the part you want for real time.",
   "topics": [
    "datasets"
   ]

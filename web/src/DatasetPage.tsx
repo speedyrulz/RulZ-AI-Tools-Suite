@@ -367,7 +367,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
           <h1 className="ds-h1">{item.name}</h1>
           <p className="ds-path" title={item.path}>{item.path}</p>
           <div className="ds-badges"><ItemBadges d={item} />{training && <span className="rz-badge rz-badge--sm rz-badge--accent"><I.Check className="rz-icon" aria-hidden />Training</span>}</div>
-          <p className="rz-muted ds-counts">{plural(count(item.images), 'picture')}, {count(item.captions).toLocaleString('en-US')} captioned{count(item.videos) > 0 ? `, ${plural(count(item.videos), 'video')}` : ''}</p>
+          <p className="rz-muted ds-counts">{plural(count(item.images), 'picture')}, {count(item.captions).toLocaleString('en-US')} captioned{count(item.videos) > 0 ? `, ${plural(count(item.videos), 'video')}` : ''}{count(item.recordings) > 0 ? `, ${plural(count(item.recordings), 'recording')}` : ''}</p>
           {inUse && <p className="ds-note" role="status"><I.Clock className="rz-icon" aria-hidden />{inUse}</p>}
           {item.note ? <p className="ds-note"><I.Info className="rz-icon" aria-hidden />{item.note}</p> : item.network && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />This is a folder on the network: it can be slow.</p>}
         </div>
@@ -406,7 +406,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
           {tool === 'pictures' && (
             <section aria-label="Pictures">
               <div className="ds-bar">
-                <span className="rz-muted rz-tnum" role="status">{total === 0 ? (pics.loading ? 'Loading the pictures.' : 'No pictures.') : `Pictures ${(offset + 1).toLocaleString('en-US')} to ${Math.min(offset + PAGE_SIZE, total).toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`}</span>
+                <span className="rz-muted rz-tnum" role="status">{total === 0 ? (pics.loading ? 'Loading the pictures.' : count(pics.data?.recordings) > 0 ? `No pictures, ${plural(count(pics.data?.recordings), 'recording')} (a voice trains from these).` : 'No pictures.') : `Pictures ${(offset + 1).toLocaleString('en-US')} to ${Math.min(offset + PAGE_SIZE, total).toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`}</span>
                 <span className="grow" />
                 {!phone && (
                   <label className="ds-cols"><span className="rz-faint">Columns</span>

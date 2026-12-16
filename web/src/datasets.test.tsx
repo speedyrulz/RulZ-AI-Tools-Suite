@@ -397,6 +397,15 @@ describe('what the server added', () => {
     expect(text()).toContain('1 caption changed by another program during the change and was left alone: b.txt')
   })
 
+  it('counts sound recordings beside the video clips, and does not call a folder of recordings empty', async () => {
+    const s = new Server()
+    s.datasets = [item({ images: 0, captions: 0, videos: 1, recordings: 3 })]
+    s.handlers.unshift((m, p) => (m === 'GET' && p === '/api/v1/datasets/d1/pictures' ? { status: 200, body: { ...PICS, total: 0, pictures: [], recordings: 3, videos: 1 } } : undefined))
+    await mount(s, createElement(DatasetPage, { id: 'd1' }), () => text().includes('No pictures, 3'))
+    expect(text()).toContain('0 pictures, 0 captioned, 1 video, 3 recordings')
+    expect(text()).toContain('No pictures, 3 recordings (a voice trains from these).')
+  })
+
   it('shows the note of a row on the Datasets place', async () => {
     const s = new Server()
     s.datasets = [item({ id: 'd3', name: 'netset', path: '//srv/share/netset', source: 'draft', owned: false, deletable: false, network: true, exists: false, images: null, captions: null, videos: null, thumbs: [], note: 'Network folder: add it to use it.' })]

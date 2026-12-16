@@ -24,6 +24,9 @@ own (ComfyUI: "a still latent is the first latent of a clip"): it is repeated in
 tiled, as released) and its first real frame (index 3, after the decoder's 3-frame pre-padding) kept, ComfyUI's still
 path (musubi-tuner duplicates it into 2 latents instead).
 
+Sound for training (h3/audio.py): get_vae hangs a lazy audio VAE (encoder and decoder, fp32) on the video VAE object,
+loaded only when a clip with sound, a recording or a sample clip needs it.
+
 Audio: the silence placeholder of the one-frame layout is the audio VAE's posterior mode of 1600 zero samples (2 latent
 frames, both channels), normalized, as musubi-tuner encodes it (its docs: the encoding of a zero waveform is not an
 all-zero latent). It is computed once on the CPU from the audio VAE (Comfy-Org's 0.6 GB file, or audio_vae/), cached in
@@ -606,11 +609,32 @@ def get_transformer(cfg: TrainConfig, model_dir: Path | None, device: str | None
     return attach_silence(model, cfg, model_dir)
 
 
+def load_audio_vae(cfg: TrainConfig, model_dir: Path | None):
+    """(model, latents_mean, latents_std): the complete audio VAE (encoder and decoder, fp32, CPU) from the HF folder's
+    audio_vae/ or Comfy-Org's file (audio_vae_source: may download it, 0.6 GB). Every weight must be there."""
+    src = audio_vae_source(cfg, model_dir)
+    if src.is_dir():
+        from diffusers import AutoencoderKLMiniMaxH3Audio
+
+        model = AutoencoderKLMiniMaxH3Audio.from_pretrained(str(src), torch_dtype=torch.float32).float().eval()
+        return model.requires_grad_(False), torch.tensor(model.config.latents_mean), torch.tensor(model.config.latents_std)
+    return hsf.load_audio_vae_file(src)
+
+
+def attach_audio_vae(vae, cfg: TrainConfig, model_dir: Path | None):
+    """The lazy audio VAE of a video VAE object (vae.rz_audio, h3/audio.AudioVae): nothing is read or downloaded until
+    a clip with sound, a recording or a sample clip asks for it."""
+    from .audio import AudioVae
+
+    vae.rz_audio = AudioVae(lambda: load_audio_vae(cfg, model_dir))
+    return vae
+
+
 def get_vae(cfg: TrainConfig, model_dir: Path | None):
     if moss_loading._use_file(cfg, "vae_file"):
         moss_loading._check_files(cfg, "vae_file")
-        return hsf.load_vae_file(cfg.vae_file, cfg.device)
-    return load_vae(_need_dir(cfg, model_dir, "VAE"), cfg.device)
+        return attach_audio_vae(hsf.load_vae_file(cfg.vae_file, cfg.device), cfg, model_dir)
+    return attach_audio_vae(load_vae(_need_dir(cfg, model_dir, "VAE"), cfg.device), cfg, model_dir)
 
 
 def get_text_encoder(cfg: TrainConfig, model_dir: Path | None):

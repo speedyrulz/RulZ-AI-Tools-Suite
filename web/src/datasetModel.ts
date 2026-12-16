@@ -33,6 +33,8 @@ export interface DatasetItem {
   images: number | null
   captions: number | null
   videos: number | null
+  /** Sound recordings (MiniMax H3 learns a voice from them); absent from an older server. */
+  recordings?: number | null
   thumbs: string[]
   /** Ticked in the draft. */
   training: boolean
@@ -87,6 +89,7 @@ export interface PicturesAnswer {
   pictures: Picture[]
   pairs: PicturePairs | null
   videos: number
+  recordings?: number
   json_captions: boolean
   family: string
   /** A sentence about the control folder of an edit dataset. */

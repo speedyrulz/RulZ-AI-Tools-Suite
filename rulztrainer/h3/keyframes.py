@@ -273,7 +273,7 @@ def forward_keyframes(model, hidden_states: torch.Tensor, timestep, encoder_hidd
 @torch.no_grad()
 def sample_keyframes(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, keyframes, steps=30,
                      cfg=1.0, shift=None, seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None,
-                     frames=1, refs=(), pos_tags=None) -> torch.Tensor:
+                     frames=1, refs=(), pos_tags=None, with_audio=False):
     """rulztrainer.h3.sampler.sample for a clip that starts and/or ends on a picture: the same noise (the same seed
     gives the same clip noise as a text-only render), schedule and Euler steps, each step's forward with the
     keyframe rows. keyframes: [(pixel frame, normalized latent [1, 24, H/16, W/16]), ...] at the clip's rounded size
@@ -284,7 +284,10 @@ def sample_keyframes(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width
     Ref2VA (h3/reference.py): refs [normalized latent [1, 24, h_i, w_i], ...] the reference pictures (each at its own
     size), blended with noise by the same rule; pos_tags [S] the positive text's row tags (its "<Picture i>" vision
     blocks). A CFG above 1 runs the uncond pass on the negative text alone, without the pictures, as ComfyUI does
-    (its MiniMax H3 Reference to Video node puts them on the positive conditioning only)."""
+    (its MiniMax H3 Reference to Video node puts them on the positive conditioning only).
+
+    with_audio: returns (latents, audio [1, 2 * A, 32] fp32) as h3/sampler.sample does; the default return and the
+    noise are unchanged."""
     gen = torch.Generator("cpu").manual_seed(seed)
     h, w = max(2, height // 32 * 2), max(2, width // 32 * 2)
     t = video_latent_frames(snap_frames(frames))
@@ -327,7 +330,7 @@ def sample_keyframes(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width
         audio = audio + (a_next - a) * pred_audio.float()
         if progress:
             progress(i + 1, n)
-    return latents
+    return (latents, audio.float()) if with_audio else latents
 
 
 def encode_keyframe(arch, vae, path, width: int, height: int) -> torch.Tensor:

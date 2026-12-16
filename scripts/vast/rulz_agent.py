@@ -37,6 +37,7 @@ QUEUE_FILE = OUTPUT / "_queue.json"
 NOT_JOBS = {"_history", "_crops"}  # folders under output/ that are not jobs (history.SCAN_DIRS)
 LOG_SUFFIXES = {".log", ".yaml", ".yml", ".json", ".jsonl", ".txt", ".csv"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+SAMPLE_SUFFIXES = IMAGE_SUFFIXES | {".mp4", ".webm"}  # a video model's samples are clips, with their sound
 SENT_CONFIG = ""  # a local config for start, base64: rulz_remote.py writes it into this line of the piped script
 START_WAIT = 12.0  # seconds a start waits to see the WebUI's queue pick the run up (it looks every 3 s)
 # status.json's per-step series: thousands of numbers, summed up instead of shown (job --full has them)
@@ -523,7 +524,8 @@ def cmd_files(args) -> int:
                          if p.is_file() and p.suffix.lower() in LOG_SUFFIXES)
     for kind in ("probes", "samples"):
         if what & {kind, "all"}:
-            picked += [p for p in sorted((d / kind).glob("*")) if p.suffix.lower() in IMAGE_SUFFIXES
+            picked += [p for p in sorted((d / kind).glob("*")) if p.suffix.lower()
+                       in (SAMPLE_SUFFIXES if kind == "samples" else IMAGE_SUFFIXES)
                        and (tag is None or tag in p.name)]
     if what & {"maps", "all"}:  # training maps: the picture crops, probes.json and maps.jsonl (all captures, any --step)
         picked += sorted(p for p in (d / "training_maps").glob("*") if p.is_file())
