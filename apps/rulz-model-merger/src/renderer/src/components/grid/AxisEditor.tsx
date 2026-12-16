@@ -24,6 +24,9 @@ import { Badge, Button, Field, Input, NumberInput } from '../ui'
 /** The first setting ('x', across) or the second one ('y', down). Both use the same editor. */
 export type AxisSide = 'x' | 'y'
 
+/** One shared empty list: a new [] from a store selector on every draw would redraw the page without end. */
+const NO_KEYS: string[] = []
+
 const CHIP = 'inline-flex h-7 min-w-7 items-center justify-center rounded-md border px-1.5 text-xs font-medium tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-45'
 
 /** From, To, Steps and the value list of one setting, with the "own values are kept" rule, and the block choice for Block ratio. */
@@ -93,7 +96,7 @@ export function BlockPicker({ side }: { side: AxisSide }) {
   const checkError = useMerge((s) => s.checkError)
   const setPage = useApp((s) => s.setPage)
   const keys = useGrid((s) => (side === 'x' ? s.blockKeys : s.blockKeysY))
-  const otherKeys = useGrid((s) => (side === 'x' ? (s.axisYKey === 'blockRatio' ? s.blockKeysY : []) : s.axisKey === 'blockRatio' ? s.blockKeys : []))
+  const otherKeys = useGrid((s) => (side === 'x' ? (s.axisYKey === 'blockRatio' ? s.blockKeysY : NO_KEYS) : s.axisKey === 'blockRatio' ? s.blockKeys : NO_KEYS))
   const setKeys = useGrid((s) => s.setBlockKeys)
   const active = activeBlockInputs(check, recipe)
 
@@ -140,7 +143,8 @@ export function BlockPicker({ side }: { side: AxisSide }) {
       <div className="max-h-[320px] space-y-3 overflow-y-auto rounded-lg border border-border bg-panel-2 p-3">
         {groups.map((g) => (
           <BlockGroupRow
-            key={g.name}
+            // Another model has other blocks: the range boxes start again.
+            key={`${g.name}:${g.inputs.length}`}
             name={g.name}
             inputs={g.inputs}
             keys={keys}
