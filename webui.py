@@ -4142,6 +4142,7 @@ class Form:
             **({"ema_on_cpu": v("ema_on_cpu") or "auto"} if "ema_on_cpu" in self.w else {}),
             weight_noise=num("weight_noise", float), weight_noise_mode=v("weight_noise_mode") or "relative",
             weight_noise_bound_norm=bool(v("weight_noise_bound_norm")),
+            module_dropout=num("module_dropout", float),
             save_state=bool(v("save_state")), resume_state=s("resume_state"),
             **({"resume_force": bool(v("resume_force"))} if "resume_force" in self.w else {}),
             save_state_every=int(v("save_state_every")), keep_states=int(v("keep_states")),
@@ -5807,6 +5808,11 @@ ALPHA_SCALE_TIP = ("Trains at the learning rate x rank / alpha (weight decay div
 WEIGHT_NOISE_TIP = ("Adds small random noise to the LoRA weights after each step. ai-toolkit-perceptual reports better "
                     "likeness and less overcooking on small datasets; not measured in RulZ. Try 0.0125 (relative). "
                     "0 = off.")
+MODULE_DROPOUT_TIP = ("Each batch, every LoRA layer is skipped as a whole with this probability (the base model's own "
+                      "output there), and the layers kept have their output multiplied by 1 / (1 - p) (Drop-LoRA-Path, "
+                      "Khanna 2026: a language-model result, not measured in RulZ AI Trainer yet). May help on a small "
+                      "set seen many times; try 0.1 to 0.3. One draw per batch (the paper's is per example). Not LoRA "
+                      "dropout. 0 = off. Runs without torch.compile.")
 WEIGHT_NOISE_MODE_TIP = ("Relative: the noise is sigma times each weight tensor's own size (RMS), so a LoRA-up that "
                          "has not learned yet gets none. Absolute: sigma as it is, on every tensor.")
 WEIGHT_NOISE_BOUND_TIP = ("After the noise, scales each weight tensor back to the norm it had before it, so the noise "
@@ -11562,6 +11568,7 @@ RACE_LABELS = {
     "block_audit_seeds": "Block audit seeds",
     "per_image_lr": "Per-image learning rate", "lora_rank": "LoRA rank", "lora_alpha": "LoRA alpha",
     "lora_targets": "LoRA layers", "lora_blocks": "LoRA blocks", "lora_dropout": "LoRA dropout",
+    "module_dropout": "Module dropout",
     "network_type": "Adapter type", "lokr_factor": "LoKr factor", "oft_block_size": "OFT block size",
     "psoft_svd": "PSOFT SVD", "psoft_svd_niter": "PSOFT SVD iterations", "psoft_scales": "PSOFT scale vectors",
     "psoft_orthogonal": "PSOFT orthogonal",
@@ -23100,6 +23107,9 @@ def build_page(local: bool = True):
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x in ("lora",) + CB.combined_with("lora")) \
                                 .tooltip("lora_up learns at the learning rate x this ratio, which converges faster. "
                                          "LoRA (and the LoRA part of a combined adapter) only; Automagic, Keel and Hull ignore it.")
+                            w["module_dropout"] = ui.number("Module dropout (0 = off)", value=d.module_dropout, min=0,
+                                                            max=0.9, step=0.05, format="%.2f").classes("w-48") \
+                                .tooltip(MODULE_DROPOUT_TIP)
                             w["lora_init"] = ui.select({"default": "Default", "eva": "EVA"}, value=d.lora_init,
                                                        label="LoRA start").classes("w-32") \
                                 .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora") \
@@ -23178,6 +23188,10 @@ def build_page(local: bool = True):
                             w["finetune_resume"] = ui.input("Continue from deltas (optional)",
                                                             value=d.finetune_resume).classes("w-96 max-w-full")
                         ft_fields.bind_visibility_from(w["finetune"], "value")
+                        module_dropout_why = hint("")  # why the module dropout control is greyed out (a fine-tune)
+                        module_dropout_why.visible = False
+                        f.rules.wire("module_dropout", "finetune", why=module_dropout_why)
+                        f.rules.sync_module_dropout()
                         ft_hint = hint("")
                         ft_hint.bind_visibility_from(w["finetune"], "value")
 

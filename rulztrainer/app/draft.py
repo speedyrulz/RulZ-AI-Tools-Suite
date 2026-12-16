@@ -100,6 +100,7 @@ FAMILY_FLAGS = ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")
 NOTE_ROLES = {
     "alpha_scale": ("lr_alpha_scale",),
     "weight_noise": ("weight_noise", "weight_noise_mode", "weight_noise_bound_norm"),
+    "module_dropout": ("module_dropout",),
     "schedule": ("lr_scheduler", "warmup_steps", "warmup_fraction", "lr_min_factor", "lr_cycles"),
 }
 # ---- release 3a: the Guide over the draft
@@ -727,6 +728,7 @@ class Draft:
         controls they grey out) follow the draft's values, not only the last change a handler saw."""
         form.rules.sync_alpha_scale()
         form.rules.sync_weight_noise()
+        form.rules.sync_module_dropout()
         form.rules.sync_schedule()
 
     def _read_saved(self) -> dict | None:
