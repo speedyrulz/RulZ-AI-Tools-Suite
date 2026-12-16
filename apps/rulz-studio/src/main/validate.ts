@@ -19,6 +19,7 @@ import {
   type TestAxis,
   type TestSpec
 } from '@shared/types'
+import type { Person } from '@shared/likeness'
 
 export const PARAM_KEYS: ParamKey[] = [
   'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift',
@@ -311,4 +312,26 @@ export function pngBytes(v: unknown): Uint8Array {
 export function inputKind(v: unknown): 'image' | 'mask' {
   if (v !== 'image' && v !== 'mask') throw new Error('The input kind must be image or mask.')
   return v
+}
+
+/** A person from the window: the shape is checked here, the photo paths (they must come from the dialog) by the service. */
+export function parsePersonInput(v: unknown): Omit<Person, 'id'> & { id?: string } {
+  if (!isRecord(v)) throw new Error('The person is missing.')
+  const paths = (list: unknown, what: string, min: number): string[] => {
+    const out = stringList(list, what, 100, 1000)
+    if (out.length < min) throw new Error(`${what} must have at least ${min}.`)
+    return out
+  }
+  return {
+    ...(v.id !== undefined ? { id: id(v.id, 'The person id') } : {}),
+    name: text(v.name, 'The name', 60),
+    photos: paths(v.photos, 'The photos', 1),
+    bodyPhotos: v.bodyPhotos === undefined ? [] : paths(v.bodyPhotos, 'The body photos', 0)
+  }
+}
+
+/** The time of the scores drawn on a grid (LikenessResult.at); undefined when not given. */
+export function scoresAt(v: unknown): number | undefined {
+  if (v === undefined || v === null) return undefined
+  return num(v, 'The scores time', 0, Number.MAX_SAFE_INTEGER)
 }

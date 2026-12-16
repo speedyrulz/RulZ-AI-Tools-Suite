@@ -4,6 +4,7 @@ import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerCo
 import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
 import { isVideoFile } from '@shared/video'
 import { isAllowedExternal } from './trust'
+import type { LikenessGate } from './likeness/service'
 import type { ModelService } from './models'
 import type { PromptHelper } from './promptHelper'
 import type { ServerRegistry } from './servers'
@@ -24,6 +25,7 @@ import {
   parsePromptSet,
   parseTestSpec,
   pngBytes,
+  scoresAt,
   serverId,
   stringList,
   text
@@ -39,6 +41,9 @@ export interface IpcDeps {
   loras: LoraCatalog
   library: Library
   tests: TestService
+  /** Likeness scores of a test: the person is checked before a test is queued, and the record attached after. Optional
+   *  so older fakes may leave it out; a call that names a person then fails. */
+  likeness?: LikenessGate
   handoff: Handoff
   /** M3: the input store (edit pictures and masks). */
   inputs: InputStore & { libraryChanged?: () => void }
@@ -195,10 +200,26 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       await d.handoff.openInComfy(item, url)
     },
 
-    'tests.run': (spec) => d.tests.run(parseTestSpec(spec)),
+    'tests.run': (spec, scorePersonId) => {
+      const parsed = parseTestSpec(spec)
+      const personId = scorePersonId === undefined || scorePersonId === null ? undefined : id(scorePersonId, 'The person id')
+      // the person is checked before anything is queued
+      if (personId !== undefined && !d.likeness?.hasPerson(personId)) throw new Error('That person is not in the list. Add them under People first.')
+      return d.tests.run(parsed).then((status) => {
+        if (personId !== undefined) d.likeness?.attach(status.run.id, personId)
+        return status
+      })
+    },
     'tests.preview': (spec) => d.tests.preview(parseTestSpec(spec)),
     'tests.list': () => d.tests.list(),
-    'tests.saveGrid': (testId, png) => d.tests.saveGrid(id(testId, 'The test id'), pngBytes(png)),
+    'tests.saveGrid': (testId, png, scoresAtTime) => {
+      const tid = id(testId, 'The test id')
+      const at = scoresAt(scoresAtTime)
+      return d.tests.saveGrid(tid, pngBytes(png)).then((itemId) => {
+        if (at !== undefined) d.likeness?.gridSaved(tid, at)
+        return itemId
+      })
+    },
     'tests.cancel': (testId) => d.tests.cancel(id(testId, 'The test id')),
     'tests.remove': (testId) => d.tests.remove(id(testId, 'The test id')),
     'tests.checkpointGroups': (sid) => d.tests.checkpointGroups(sid === undefined ? undefined : serverId(sid)),

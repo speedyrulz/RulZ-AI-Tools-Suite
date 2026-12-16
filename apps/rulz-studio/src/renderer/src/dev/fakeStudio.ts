@@ -1,5 +1,6 @@
 import type { StudioApi } from '@shared/ipc'
 import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
+import type { LikenessRecord, Person, ScorerState } from '@shared/likeness'
 import type { SendArrival } from '@shared/sendTo'
 import {
   MAX_SEED,
@@ -524,6 +525,19 @@ export interface FakeState {
    *  servers its fresh LoRA reads asked (undefined: no server given), and the LoRAs only a fresh read lists (a file that
    *  was copied to the server since the cached list was made). */
   sendTo: { pending: SendArrival[]; done: string[]; freshReads: (string | undefined)[]; appearing: LoraInfo[] }
+  /** Likeness scores: what the scorer says, the people, the records by test, what the next pick returns, and the
+   *  calls made (score, cancel, redrawGrid, downloadModels). */
+  likeness: {
+    scorer: ScorerState
+    people: Person[]
+    records: LikenessRecord[]
+    nextPick: string[]
+    /** Test ids whose record get() throws for (a failing call). */
+    failGet: boolean
+    savedScoresAt: Record<string, number | undefined>
+    scoredWith: { testId: string; personId: string }[]
+    runWith: (string | undefined)[]
+  }
 }
 
 export interface FakeControls {
@@ -541,6 +555,8 @@ export interface FakeControls {
   /** Moves the first unfinished test cell on (queued -> running -> done, adding its picture). Returns true when something moved. */
   advanceTests(): boolean
   emitTests(): void
+  /** The likeness records changed (sent before the tests event in the real app). */
+  emitLikeness(): void
   /** Calls advance() every ms until the returned stop function runs. */
   startAuto(ms: number): () => void
 }
@@ -711,7 +727,17 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     },
     phone: { enabled: false, state: 'off', port: PHONE_DEFAULT_PORT, addresses: ['100.64.0.10'], clients: [] },
     phoneToken: 'example-pairing-code-not-real',
-    sendTo: { pending: [], done: [], freshReads: [], appearing: [] }
+    sendTo: { pending: [], done: [], freshReads: [], appearing: [] },
+    likeness: {
+      scorer: { state: 'ready', trainerVersion: '4.117.0', secondFace: true, missingMB: 0 },
+      people: [],
+      records: [],
+      nextPick: [],
+      failGet: false,
+      savedScoresAt: {},
+      scoredWith: [],
+      runWith: []
+    }
   }
   state.loras.push(...structuredClone(CHECKPOINT_LORAS))
   if (opts.withVideo) {
@@ -727,6 +753,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
   const testsCbs = new Set<Listener<TestStatus[]>>()
   const phoneCbs = new Set<Listener<PhoneStatus>>()
   const sendToCbs = new Set<() => void>()
+  const likenessCbs = new Set<Listener<LikenessRecord[]>>()
   const gridUrls = new Map<string, string>()
   let counter = 100
 
@@ -737,6 +764,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
   const emitServers = (): void => serverCbs.forEach((cb) => cb(structuredClone(state.statuses)))
   const emitAdded = (items: LibraryItem[]): void => addedCbs.forEach((cb) => cb(structuredClone(items)))
   const emitTests = (): void => testsCbs.forEach((cb) => cb(structuredClone(state.tests)))
+  const emitLikeness = (): void => likenessCbs.forEach((cb) => cb(structuredClone(state.likeness.records)))
   const emitPhone = (): void => phoneCbs.forEach((cb) => cb(structuredClone(state.phone)))
   const fakePairing = (): PhonePairing => {
     const host = state.phone.addresses[0] ?? ''
@@ -1086,7 +1114,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       }
     },
     tests: {
-      async run(spec) {
+      async run(spec, scorePersonId) {
+        state.likeness.runWith.push(scorePersonId)
         const p = previewSpec(spec, state.recipes)
         if (p.cells > TEST_MAX_CELLS) throw new Error(`That would make ${p.cells} pictures. The most is ${TEST_MAX_CELLS}.`)
         counter++
@@ -1106,7 +1135,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       async list() {
         return structuredClone(state.tests)
       },
-      async saveGrid(testId, png) {
+      async saveGrid(testId, png, scoresAt) {
+        state.likeness.savedScoresAt[testId] = scoresAt
         const t = state.tests.find((x) => x.run.id === testId)
         if (!t) throw new Error(`No test ${testId}`)
         if (t.run.gridItemId) throw new Error('This test already has a grid picture')
@@ -1261,7 +1291,60 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         return structuredClone([...state.loras, ...state.sendTo.appearing])
       }
     },
+    likeness: {
+      async state() {
+        call('likeness.state')
+        return structuredClone(state.likeness.scorer)
+      },
+      async downloadModels() {
+        call('likeness.downloadModels')
+        state.likeness.scorer = { state: 'ready', trainerVersion: '4.117.0', secondFace: true, missingMB: 0 }
+        return structuredClone(state.likeness.scorer)
+      },
+      people: {
+        async list() {
+          return structuredClone(state.likeness.people)
+        },
+        async save(p) {
+          call('likeness.people.save')
+          if (p.id) state.likeness.people = state.likeness.people.map((x) => (x.id === p.id ? { ...structuredClone(p), id: p.id } : x))
+          else state.likeness.people.push({ ...structuredClone(p), id: `person-${++counter}` })
+          return structuredClone(state.likeness.people)
+        },
+        async remove(id) {
+          call('likeness.people.remove')
+          state.likeness.people = state.likeness.people.filter((x) => x.id !== id)
+          return structuredClone(state.likeness.people)
+        },
+        async pick(kind) {
+          call(`likeness.people.pick:${kind}`)
+          return [...state.likeness.nextPick]
+        }
+      },
+      async list() {
+        return structuredClone(state.likeness.records)
+      },
+      async get(testId) {
+        call(`likeness.get:${testId}`)
+        if (state.likeness.failGet) throw new Error('The scores could not be read')
+        return structuredClone(state.likeness.records.find((r) => r.testId === testId) ?? null)
+      },
+      async score(testId, personId) {
+        call(`likeness.score:${testId}`)
+        state.likeness.scoredWith.push({ testId, personId })
+      },
+      async cancel(testId) {
+        call(`likeness.cancel:${testId}`)
+      },
+      async redrawGrid(testId) {
+        call(`likeness.redrawGrid:${testId}`)
+      }
+    },
     on: {
+      likeness(cb) {
+        likenessCbs.add(cb)
+        return () => likenessCbs.delete(cb)
+      },
       sendTo(cb) {
         sendToCbs.add(cb)
         return () => sendToCbs.delete(cb)
@@ -1313,6 +1396,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     advance,
     advanceTests,
     emitTests,
+    emitLikeness,
     startAuto(ms) {
       const t = setInterval(() => {
         advanceTests()

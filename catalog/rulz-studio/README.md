@@ -102,6 +102,9 @@ the prompt (other clothes, extra jewellery).
   50 card by default). When it ends, Studio draws one labelled grid picture (columns, rows, test name, recipe, LoRAs
   and seeds) and files it in the gallery; every cell picture is filed too, tagged with the test. If a picture cannot
   be loaded, the grid is not saved and the test shows **Draw grid again**. Trash a grid to get a new one.
+
+  **Score likeness** gives every picture of a test a face and body score against someone's photos. See
+  [Likeness scores](#likeness-scores) below.
 - **Queue:** every job with its server, state, live preview and why it is waiting. Cancel one job, one batch or
   everything.
 - **Gallery:** filter by prompt text, recipe, model family, model file, LoRA, tag, rating and date. The detail view
@@ -114,6 +117,37 @@ the prompt (other clothes, extra jewellery).
   detail view does with them.
 - **Settings:** servers, library folder, RAM safety margin, prompt helper (LLM Suite address and model), default card,
   theme.
+
+## Likeness scores
+
+A LoRA test can say which column looks most like the person. RulZ AI Trainer 4.117.0 or newer does the scoring: Studio
+finds the copy the RulZ AI Tools Suite launcher installed and starts its scoring command on the processor, so the
+graphics cards stay free. Without it the Likeness card says what is missing and the rest of Studio works as before.
+
+1. On the Test page, open **Manage people**, give the person a name and add photos or a folder. 8 to 20 clear photos
+   work best; from more than 24, 24 evenly spread ones are used. Body scores need photos from the head to at least
+   mid-thigh. Only the paths are remembered: the photos stay where they are.
+2. Turn on **Score likeness** and choose the person. Missing scoring models are downloaded only when you press
+   **Download** (the second face scorer is about 460 MB and optional).
+3. Run the test. When its pictures are done they are scored, and then the grid picture is drawn with the scores on it:
+   a line under each picture, the average under each column label, and the answer at the top.
+
+A finished test can be scored later with **Score this test**, and **Draw the grid with the scores** replaces its grid
+(the old one goes to the Recycle Bin).
+
+How to read it:
+
+- 0 is a stranger and 100 is as alike as the person's own photos are to each other. When the test has pictures without
+  the LoRA (strength 0 or no file), 0 is the average of those.
+- **Best** needs an average lead of at least 4 points over every other column and more than half of the direct
+  comparisons (same prompt and seed). Otherwise it is **Too close to call**. Under 4 comparisons the answer is marked weak.
+- Pictures without the LoRA are scored but never named best. A picture with no visible face gets no overall score.
+- With the second face scorer, Studio warns when it prefers another column than the first.
+- A high score can also come from an overcooked LoRA. Your own eye decides.
+
+A failed or stopped scoring never costs you the test: the grid is drawn without scores. One test is scored at a time,
+and an unfinished scoring starts again after a restart. Phones cannot see people or photos or start a scoring; a grid
+picture with scores on it shows on a paired phone like every other grid.
 
 ## Video
 
@@ -255,6 +289,8 @@ closing the window quits Studio, as before.
 
 - Settings, the job list, tests (`tests.json`), prompt sets (`prompt-sets.json`) and Studio's trigger-word list:
   `%APPDATA%\RulZ Studio\`. A damaged entry in the test or prompt-set file is kept in a `.bad` file next to it.
+- Likeness: people in `likeness-people.json` (names and photo paths, no photos) and the scores of each test in
+  `likeness\<test>.json`, in the same folder. Removing a test removes its scores; the numbers stay on the saved grid.
 - Pictures: the library folder (default: `RulZ Studio` in your Pictures folder), in `Library\<date>\`, each with a
   `.json` file holding every setting needed to make it again. The gallery's index can be rebuilt from those files
   (Settings, **Rebuild index**).
@@ -283,4 +319,6 @@ npm run build      # electron-vite build
 npm run build:win  # Windows installer
 ```
 
-`STUDIO_NO_SERVERS=1` starts the app without contacting any server.
+`STUDIO_NO_SERVERS=1` starts the app without contacting any server. In a run from source, `STUDIO_TRAINER_DIR`,
+`STUDIO_TRAINER_PYTHON` and `STUDIO_TRAINER_MODELS` point the likeness scores at another RulZ AI Trainer. What the two
+apps say to each other is in RulZ AI Trainer's `docs/score-contract.md`.

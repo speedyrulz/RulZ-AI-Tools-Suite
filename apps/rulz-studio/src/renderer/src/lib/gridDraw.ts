@@ -1,3 +1,4 @@
+import type { LikenessResult } from '@shared/likeness'
 import type { TestStatus } from '@shared/types'
 import {
   GRID_COLORS,
@@ -12,6 +13,7 @@ import {
   wrapLabel,
   type GridLayout
 } from './grid'
+import { answerHeaderLine, columnAverageOptions, scoreLineOptions, scoresFit } from './likeness'
 
 // Draws the labelled grid picture of a test on a canvas and returns it as PNG bytes. The layout is in grid.ts.
 
@@ -24,6 +26,9 @@ export interface GridDrawOptions {
   mediaUrl: (itemId: string) => string
   /** Pause before a picture that failed to load is tried again, in ms (default 400). */
   retryDelayMs?: number
+  /** The likeness scores of the test: a line under each picture, the average under each column label, and the answer in
+   *  the header band. Without them the picture is drawn as it always was. */
+  scores?: LikenessResult
 }
 
 /** A picture that is done is tried this many times (the first try and two more) before the grid is given up. */
@@ -163,6 +168,42 @@ function drawLabels(ctx: Canvas2D, layout: GridLayout, cols: string[], rows: str
   })
 }
 
+/** The first of the options that fits, or the shortest one cut short; '' when there are none. */
+function fitText(options: string[], maxWidth: number, measure: (s: string) => number): string {
+  for (const o of options) if (measure(o) <= maxWidth) return o
+  const last = options[options.length - 1]
+  return last === undefined ? '' : ellipsize(last, maxWidth, measure)
+}
+
+/** The average under each column label, and the scores under each picture (only when the layout kept room for them). */
+function drawScores(ctx: Canvas2D, layout: GridLayout, status: TestStatus, scores: LikenessResult): void {
+  if (layout.scoreH <= 0) return
+  const m = GRID_METRICS
+  const run = status.run
+  const measure = (s: string): number => ctx.measureText(s).width
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'alphabetic'
+  ctx.font = font(m.scoreSize, 500)
+  ctx.fillStyle = GRID_COLORS.muted
+  const room = layout.cellW - 4
+  run.cols.forEach((_label, c) => {
+    const text = fitText(columnAverageOptions(scores.columns[c]), room, measure)
+    ctx.fillText(text, cellX(layout, c) + layout.cellW / 2, layout.headerH + 8 + m.colLabelLines * m.labelLine + m.avgLine - 8)
+  })
+  run.cells.forEach((cell, i) => {
+    // only a cell that still has its picture gets a score line
+    const st = status.cells[i]
+    if (st?.state !== 'done' || !st.itemId) return
+    const options = scoreLineOptions(scores.cells[i] ?? null, scores.secondFace)
+    if (options.length === 0) return
+    const noFace = options[0].startsWith('no face')
+    ctx.fillStyle = noFace ? GRID_COLORS.faint : GRID_COLORS.text
+    const text = fitText(options, room, measure)
+    ctx.fillText(text, cellX(layout, cell.col) + layout.cellW / 2, cellY(layout, cell.row) + layout.cellH + m.scoreLine - 7)
+  })
+  ctx.textAlign = 'left'
+}
+
 /** A muted box with one word, for a cell that has no picture. */
 function drawEmptyCell(ctx: Canvas2D, x: number, y: number, w: number, h: number, word: string, danger: boolean): void {
   ctx.fillStyle = GRID_COLORS.panel2
@@ -197,12 +238,16 @@ export async function renderGridPng(status: TestStatus, opts: GridDrawOptions): 
   const run = status.run
   const base = run.spec.base.values
   const header = gridHeader(run, opts.recipeLabel)
+  const scores = scoresFit(run, opts.scores) ? opts.scores : undefined
+  // the answer is one more line in the header band (it stays there even when the cells are too small for scores)
+  if (scores) header.lines.push(answerHeaderLine(run, scores))
   const layout = layoutGrid({
     cols: run.cols.length,
     rows: run.rows.length,
     cellW: Number(base.width) || 1024,
     cellH: Number(base.height) || 1024,
-    detailLines: header.lines.length
+    detailLines: header.lines.length,
+    ...(scores ? { scores: true } : {})
   })
   const canvas = makeCanvas(layout.width, layout.height)
   const ctx = canvas.getContext('2d') as Canvas2D | null
@@ -211,6 +256,7 @@ export async function renderGridPng(status: TestStatus, opts: GridDrawOptions): 
   ctx.fillRect(0, 0, layout.width, layout.height)
   drawBand(ctx, layout, header.title, header.lines)
   drawLabels(ctx, layout, run.cols, run.rows)
+  if (scores) drawScores(ctx, layout, status, scores)
 
   // Cells without a picture are drawn at once; the others load a few at a time.
   const jobs: (() => Promise<void>)[] = []
