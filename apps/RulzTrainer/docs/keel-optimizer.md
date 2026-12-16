@@ -272,6 +272,24 @@ anchor, so the new noise gets its chance before it is judged against the old one
 that follows goes back to it. A switch lr (> 0) replaces the pull's lr for that pull. The early stops are held until
 the last type is reached, and the stage is saved with the training state (`lookahead_stage`).
 
+**Step limits per timestep type and a LoRA at each switch** (`keel_lookahead_stage1_min/max`, `..._stage2_min/max`;
+0 = no limit, so with all four at 0 every decision is as above). Stage 1 is the starting type (limits act when
+`keel_lookahead_switch1` is set), stage 2 the type after the first switch (when `keel_lookahead_switch2` is set); the
+last type has none. Steps count from the step the type began (`ts_starts`, kept by a resume). Below the minimum
+`on_probe(..., no_pull=True)` runs as usual (anchor, accept, mark, progress, the miss count) but answers "hold" where it
+would have pulled, and keeps the misses, so the first miss after the minimum that is not rising pulls at once. At the
+maximum, once per step after the sweep and probe decisions and before the step's state is saved, the trainer calls
+`pull_back()` (the same pull as `on_probe`'s: `keel_lookahead_pullback`, the average's shadow, the switch's own lr else
+the pull setting, the lock; with no anchor yet the weights stay and the rate is still set), syncs the copies and
+switches, even while the score improves. It acts whichever source the lookahead follows, and with no live source
+(the "is OFF" case) it is the only way the timesteps switch, so the early stops wait for it. Never at the last step,
+after a stop was decided or once the loop is over; a resume past the maximum switches at the first step after it.
+Negative values, and a minimum above a maximum, are refused when they act. Why each switch happened (`score` or `limit`)
+is in status `timestep_stage.whys`, the training state and the run report's noise chain. At each switch, after the pull,
+the LoRA is saved as `<job>_switch<1|2>_<type that finished>_<6-digit step>.safetensors` (the weight average when
+there is one, the save dtype); a failed save is a warning. `ckptnames` reads these as kind `switch`, so
+`keep_checkpoints` and trimming never touch them.
+
 **Relation to what exists.** `likeness_track_best` saves the best file but training goes on from wherever
 it is; `likeness_lr_control` scales the lr by the trend but never moves the weights; `race_follow` is this
 across configurations. Lookahead makes a single run the best of its own path.
@@ -384,8 +402,12 @@ keel_lookahead_grace: 2         # probes before the first pull
 keel_lookahead_holdout: false   # follow the held-out photos' subject score (region sweeps) instead of the probes
 keel_lookahead_switch1: ""      # timestep sampling to switch to at the 1st pull ("" = none)
 keel_lookahead_switch1_lr: 0.0  # lr set at the 1st pull (0 = the normal pull setting)
+keel_lookahead_stage1_min: 0    # steps the starting type runs before a pull can switch it (0 = no limit)
+keel_lookahead_stage1_max: 0    # steps after which it switches even while the score improves (0 = no limit)
 keel_lookahead_switch2: ""      # the same at the 2nd pull (needs switch1)
 keel_lookahead_switch2_lr: 0.0
+keel_lookahead_stage2_min: 0    # the same limits for the type after the 1st switch
+keel_lookahead_stage2_max: 0
 keel_gauge: true                # r x r preconditioner on LoRA pairs
 keel_gauge_eps: 0.01
 keel_cautious: true

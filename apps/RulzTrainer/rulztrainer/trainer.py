@@ -1300,6 +1300,7 @@ class Trainer(RaceParallelMixin):
         self.ts_draw_cfg = None  # the config sigmas are drawn with: a copy at the stage's sampling (None: cfg)
         self.ts_cfgs: dict[int, TrainConfig] = {}  # those copies by stage, made once
         self.ts_starts: list[int] = [0]  # the step each stage began at
+        self.ts_whys: list[str] = [""]  # why each stage began: "" (the first), "score" (it stalled) or "limit" (its steps)
         self.la_source = "probes"  # what the lookahead follows: "probes", "holdout" (the held-out sweeps) or "none"
         self.la_queue: list = []  # held-out sweeps waiting for the loop: (scored step, the sweep's row, its LoRA state)
         self.la_now = 0  # the training step the loop is at (a result scored earlier may come in later)
@@ -3183,6 +3184,7 @@ class Trainer(RaceParallelMixin):
                          cfg.step_up_stop_patience if cfg.resolution_step_up else cfg.likeness_patience,
                          " at the highest resolution" if cfg.resolution_step_up else "", step)
                 break
+            self._la_limit_tick(step, optimizer, stopping=stop or self.stop_file.exists())  # (a type's maximum steps)
             if step in rounds:  # in a race, the configuration training now: its own setting and its own steps
                 self._side_job(f"The self-training round at step {step}",
                                lambda: self._self_train_round(model, step, rounds.index(step) + 1))
@@ -3544,6 +3546,21 @@ class Trainer(RaceParallelMixin):
         tag = self._file_tag()  # a race's training configuration while the race runs
         name = f"{cfg.job_name}{tag}.safetensors" if final else f"{cfg.job_name}{tag}_{step:06d}.safetensors"
         path = self.job_dir / name
+        meta = self._save_meta(step)
+        with self._averaged():
+            files = self._save_adapter(injected, path, meta, cfg.lora_save_dtype)
+        for file in files:  # (an expert pair: one file per trained expert, one checkpoint)
+            log.info("Saved %s (%s)", file, cfg.lora_save_dtype)
+            self.status.data["saved"].append(str(file))
+        if not final:
+            self._prune_saved(f"{cfg.job_name}{tag}", step)
+        self.status.write()
+        return files[0]
+
+    def _save_meta(self, step) -> dict:
+        """The metadata of a step checkpoint, the final save and the files saved at a timestep switch: the base model,
+        the adapter's size, the step, the architecture, the training keys and the run's public settings."""
+        cfg = self.cfg
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size,
                                       "boft": cfg.oft_block_size}.get(lora_mod.meta_kind(cfg.network_type), cfg.lora_rank)),
@@ -3562,15 +3579,7 @@ class Trainer(RaceParallelMixin):
         if self.race is not None:
             v = self.race.active
             meta["rulztrainer_race"] = f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}"
-        with self._averaged():
-            files = self._save_adapter(injected, path, meta, cfg.lora_save_dtype)
-        for file in files:  # (an expert pair: one file per trained expert, one checkpoint)
-            log.info("Saved %s (%s)", file, cfg.lora_save_dtype)
-            self.status.data["saved"].append(str(file))
-        if not final:
-            self._prune_saved(f"{cfg.job_name}{tag}", step)
-        self.status.write()
-        return files[0]
+        return meta
 
     def save_state(self, step, injected, optimizer, scheduler, gen, rng) -> Path | None:
         """Write the training state of `step` (None when an earlier run's state folder of that step stays locked)."""
@@ -8269,13 +8278,39 @@ class Trainer(RaceParallelMixin):
 
     def _la_hold_refresh(self) -> None:
         """The early stops (likeness_patience, step_up_stop_patience, holdout_patience) cannot end the run while a
-        switch is pending and the source is alive: they wait for the last timestep type."""
-        hold = self._la_pending() and self._la_alive()
+        switch is pending and the source is alive, or the type now running has a maximum number of steps (which
+        switches without a source): they wait for the last timestep type."""
+        hold = self._la_pending() and (self._la_alive() or self._la_limit_of(self.ts_stage)[1] > 0)
         after = self.la_last_switch if self._la_switches() else -1  # a late result from before it is no count
         if self.controller is not None:
             self.controller.hold_stops, self.controller.count_after = hold, after
         if self.sweep is not None:
             self.sweep.hold_stop, self.sweep.count_after = hold, after
+
+    def _la_limits(self) -> list[tuple[int, int]]:
+        """The step limits of the timestep types that have a switch to come, [(min, max)] (config.lookahead_limits);
+        none in a race (which refuses the switches)."""
+        cfg = getattr(self, "cfg", None)
+        return [] if cfg is None or getattr(self, "race", None) is not None else cfg.lookahead_limits()
+
+    def _la_limit_of(self, stage: int) -> tuple[int, int]:
+        """(minimum, maximum) steps of the timestep type `stage` (0 = the starting type); (0, 0) for the last type,
+        which has no limits, and for a limit that is not set."""
+        limits = self._la_limits()
+        return limits[stage] if 0 <= stage < len(limits) else (0, 0)
+
+    def _la_ran(self) -> int:
+        """The steps the current timestep type has run: from the step it began (ts_starts, which a resume keeps) to
+        the step the loop is at."""
+        stage = self.ts_stage
+        return max(0, self.la_now - (self.ts_starts[stage] if stage < len(self.ts_starts) else 0))
+
+    def _ts_whys_list(self) -> list:
+        """Why each stage began (ts_whys), the trainer's own list, as long as ts_starts."""
+        whys = self.__dict__.setdefault("ts_whys", [""])
+        while len(whys) < len(self.ts_starts):
+            whys.append("")
+        return whys
 
     def _ts_stage_cfg(self, stage: int):
         """The config sigmas are drawn with at `stage`: cfg itself at 0, else a copy at the switch's sampling (made
@@ -8309,7 +8344,7 @@ class Trainer(RaceParallelMixin):
             return None
         return {"stage": self.ts_stage + 1, "count": n, "sampling": self._ts_name(),
                 "since": self.ts_starts[self.ts_stage] if self.ts_stage < len(self.ts_starts) else 0,
-                "starts": list(self.ts_starts),
+                "starts": list(self.ts_starts), "whys": list(self._ts_whys_list()),
                 "source": {"holdout": "held-out", "probes": "probes"}.get(self.la_source, "none")}
 
     def _la_setup(self, cfg, optimizer, step: int) -> None:
@@ -8328,12 +8363,13 @@ class Trainer(RaceParallelMixin):
                                          "pictures")
         elif self.la_source == "probes" and not self._la_probes() and staged:
             log.warning("Keel lookahead: there are no likeness probes to follow (probe_every, probe prompts, the "
-                        "references), so pulling back%s is OFF in this run",
-                        " and the timestep switches" if cfg.lookahead_switches() else "")
+                        "references), so pulling back is OFF in this run%s", self._la_off_note())
             self.la_source = "none"  # (nor does the one probe at the end of the steps pull)
         sw = self._la_switches()
         if sw:
             log.info("Keel lookahead timestep switches: %s", self._ts_chain())
+            if any(lo or hi for lo, hi in self._la_limits()):
+                log.info("Keel lookahead step limits per timestep type: %s", self._ts_limit_text())
         if asked and self.la_source == "holdout":
             log.info("Keel lookahead follows the held-out photos' subject score (a sweep's mean over %d noise levels, "
                      "%s); scores are not comparable with runs on three levels",
@@ -8342,6 +8378,26 @@ class Trainer(RaceParallelMixin):
         status = self._ts_status()
         if status is not None:
             self.status.update(timestep_stage=status)
+
+    def _la_off_note(self) -> str:
+        """What the "pulling back is OFF" warnings add about the timestep switches: they are off too, except where a
+        type has a maximum number of steps (keel_lookahead_stage1_max / stage2_max): that switch still happens."""
+        if not self._la_switches():
+            return ""
+        if any(hi > 0 for _, hi in self._la_limits()):
+            return (", and a timestep switch happens only where its type has a maximum number of steps "
+                    "(keel_lookahead_stage1_max / stage2_max)")
+        return ", and so are the timestep switches"
+
+    def _ts_limit_text(self) -> str:
+        """The step limits as text: "style: min 500, max 3000 steps; logit_normal: no limits; identity: no limits"."""
+        limits = self._la_limits()
+        parts = []
+        for stage in range(len(self._la_switches()) + 1):
+            lo, hi = limits[stage] if stage < len(limits) else (0, 0)
+            bits = ([f"min {lo}"] if lo else []) + ([f"max {hi}"] if hi else [])
+            parts.append(f"{self._ts_name(stage)}: " + (", ".join(bits) + " steps" if bits else "no limits"))
+        return "; ".join(parts)
 
     def _ts_chain(self) -> str:
         """The noise-level chain as text: "style -> logit_normal (lr 1e-05 at the pull) -> identity"."""
@@ -8362,8 +8418,7 @@ class Trainer(RaceParallelMixin):
                 optimizer.drop_anchor()
         else:
             log.warning("Keel lookahead: the held-out photos' score is not available (%s) and there are no likeness "
-                        "probes: pulling back%s is OFF for the rest of this run", why,
-                        " and the timestep switches" if self._la_switches() else "")
+                        "probes: pulling back is OFF for the rest of this run%s", why, self._la_off_note())
             self.la_source = "none"
         self._la_hold_refresh()
         status = self._ts_status()
@@ -8419,26 +8474,58 @@ class Trainer(RaceParallelMixin):
             kw["rise_band"] = rise_band
         if pending and switches[stage][1] > 0:
             kw["lr_to"] = switches[stage][1]
+        lo = self._la_limit_of(stage)[0] if pending else 0
+        if lo > 0 and self._la_ran() < lo:  # the type has not run its minimum steps: no pull yet (the misses count on)
+            kw["no_pull"] = True
         if optimizer.on_probe(score, band, ema, weights, **kw) == "pull":
             if sync_replicas and self.dp is not None:
                 self.dp.sync_weights()
             if pending and not getattr(self, "la_closed", False) and getattr(self, "la_now", 0) < self.cfg.steps:
-                self._ts_switch(optimizer)
+                self._ts_switch(optimizer, "score")
 
-    def _ts_switch(self, optimizer) -> None:
-        """A pull happened with a switch pending: the next timestep sampling from now on, with its bucket deck, a new
-        stage for the optimizer's progress mark, and the early stops counted from here once it is the last one."""
+    def _la_limit_tick(self, step: int, optimizer, stopping: bool = False) -> None:
+        """Once a step, after the sweep and probe decisions (so a normal pull in this step has already switched, and
+        only one switch happens per step) and before the step's training state is saved: when the timestep type now
+        running has used its maximum steps (keel_lookahead_stage1_max / stage2_max) and its switch is still to come,
+        switch now, even while the score improves: pull the weights toward the anchor as a pull does (none yet: they
+        stay), set the rate, copy the weights to the replicas, change the timesteps. Works whatever the lookahead
+        follows, with no live source too. Nothing at the last step, once a stop is decided or the loop is over."""
+        if stopping or self.la_closed or self.holdout_stop or step >= self.cfg.steps or not self._la_pending():
+            return
+        stage = self.ts_stage
+        hi = self._la_limit_of(stage)[1]
+        if hi <= 0 or self._la_ran() < hi:
+            return
+        lr = self._la_switches()[stage][1]
+        why = f"the {self._ts_name()} timesteps ran their maximum of {hi} steps"
+        pull = getattr(optimizer, "pull_back", None)
+        if pull is not None and not getattr(optimizer, "state", True):  # no update has been made yet (every gradient so far was skipped):
+            return  # there is no rate to set, so the switch waits for the first one
+        if pull is not None:
+            pull(self.ema, lr if lr > 0 else None, why)
+        if self.dp is not None:
+            self.dp.sync_weights()
+        self._ts_switch(optimizer, "limit")
+
+    def _ts_switch(self, optimizer, why: str = "score") -> None:
+        """A pull happened with a switch pending (why "score": the score stalled; "limit": the type ran its maximum
+        steps): the next timestep sampling from now on, with its bucket deck, a new stage for the optimizer's progress
+        mark, and the early stops counted from here once it is the last one. The LoRA as pulled is saved first."""
         switches = self._la_switches()
         frm = self._ts_name()
         self._ts_enter(self.ts_stage + 1)
         self.la_last_switch = self.la_now
         del self.ts_starts[self.ts_stage:]
         self.ts_starts.append(self.la_now)
+        whys = self._ts_whys_list()
+        del whys[self.ts_stage:]
+        whys.append(why)
         to, lr = switches[self.ts_stage - 1]
         if hasattr(optimizer, "start_stage"):
             optimizer.start_stage()
-        log.info("Keel lookahead: timestep sampling %s -> %s at step %d (stage %d of %d, pull lr %s)", frm, to,
-                 self.la_now, self.ts_stage + 1, len(switches) + 1, f"{lr:g}" if lr > 0 else "as set")
+        log.info("Keel lookahead: timestep sampling %s -> %s at step %d (stage %d of %d, pull lr %s), %s", frm, to,
+                 self.la_now, self.ts_stage + 1, len(switches) + 1, f"{lr:g}" if lr > 0 else "as set",
+                 "after its step limit" if why == "limit" else "the score stalled")
         if not self._la_pending():  # the last type: the early stops count from here
             if self.controller is not None:
                 self.controller.since_improve = 0
@@ -8447,6 +8534,32 @@ class Trainer(RaceParallelMixin):
                 self.sweep.restart_patience()
         self._la_hold_refresh()
         self.status.update(timestep_stage=self._ts_status())
+        self._save_switch_lora(self.ts_stage, frm, to)
+
+    def _save_switch_lora(self, n: int, frm: str, to: str) -> None:
+        """The LoRA at timestep switch `n` (1 or 2), as pulled: <job>_switch<n>_<the type that finished>_<step, 6
+        digits>.safetensors in the job folder, saved as the other special files are (the weight average when there is
+        one, the save dtype) and listed as saved. The files are never pruned (ckptnames kind "switch"). A save that
+        fails is a warning: training goes on, and its weights are untouched either way."""
+        job_dir, injected = getattr(self, "job_dir", None), getattr(self, "injected", None)
+        if job_dir is None or injected is None:
+            return
+        cfg, step = self.cfg, self.la_now
+        try:
+            from . import ckptnames
+
+            path = Path(job_dir) / ckptnames.switch_name(cfg.job_name, n, frm, step)
+            meta = {**self._save_meta(step), "rulztrainer_switch": str(n), "rulztrainer_timestep_from": str(frm),
+                    "rulztrainer_timestep_to": str(to)}
+            with self._averaged():
+                files = self._save_adapter(injected, path, meta, cfg.lora_save_dtype)
+            log.info("Keel lookahead: saved the LoRA at the %s -> %s switch (%s, %s): %s", frm, to,
+                     "the weight average" if self.ema is not None else "the weights as pulled", cfg.lora_save_dtype,
+                     self._shown_files(files))
+            self._note_saved(files)
+        except Exception as e:  # noqa: BLE001  (a file that cannot be written must not end the run)
+            log.warning("Keel lookahead: the LoRA at the timestep switch could not be saved (%s: %s); training goes "
+                        "on without it", type(e).__name__, e)
 
     def _la_finish_note(self) -> None:
         """A run that ended before the last timestep type says in which one it finished."""
@@ -8459,9 +8572,12 @@ class Trainer(RaceParallelMixin):
         """The lookahead's stage for a training state (None when the lookahead is not acting)."""
         if getattr(self, "race", None) is not None or not self.cfg.lookahead_acts():
             return None
-        return {"stage": self.ts_stage, "starts": list(self.ts_starts), "last_switch": self.la_last_switch,
-                "source": self.la_source, "mark": getattr(optimizer, "mark", None),
-                "mark_pending": bool(getattr(optimizer, "mark_pending", False))}
+        out = {"stage": self.ts_stage, "starts": list(self.ts_starts), "whys": list(self._ts_whys_list()),
+               "last_switch": self.la_last_switch, "source": self.la_source, "mark": getattr(optimizer, "mark", None),
+               "mark_pending": bool(getattr(optimizer, "mark_pending", False))}
+        if self._la_limit_of(self.ts_stage)[0] > 0 and hasattr(optimizer, "stall"):
+            out["stall"] = optimizer.stall  # (a pull held back by the minimum steps is still due after a resume)
+        return out
 
     def _la_resume(self, saved: dict | None, optimizer) -> None:
         """A resumed state's stage (called in load_state, the optimizer loaded, before the bucket deck's state): the
@@ -8477,6 +8593,8 @@ class Trainer(RaceParallelMixin):
         self.ts_starts = [int(x) for x in (saved.get("starts") or [0])][:n + 1] or [0]
         while len(self.ts_starts) < self.ts_stage + 1:
             self.ts_starts.append(0)
+        self.ts_whys = [str(x) for x in (saved.get("whys") or [])][:len(self.ts_starts)]  # (an old state has none)
+        self._ts_whys_list()
         self.la_last_switch = int(saved.get("last_switch", -1)) if n else -1
         if getattr(optimizer, "on_probe", None) is None or not cfg.lookahead_acts():
             return
@@ -8489,6 +8607,8 @@ class Trainer(RaceParallelMixin):
         else:
             optimizer.mark = saved.get("mark")
             optimizer.mark_pending = bool(saved.get("mark_pending", False))
+            if saved.get("stall") and self._la_limit_of(self.ts_stage)[0] > 0:
+                optimizer.stall = saved["stall"]
         if n and self.ts_stage > 0:
             log.info("Keel lookahead: resumed in stage %d of %d (timestep sampling %s, since step %d)",
                      self.ts_stage + 1, n + 1, self._ts_name(), self.ts_starts[self.ts_stage])
