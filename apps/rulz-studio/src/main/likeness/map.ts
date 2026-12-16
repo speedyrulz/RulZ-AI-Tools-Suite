@@ -54,6 +54,7 @@ function score(o: Record<string, unknown>, what: string, f: Facts): PictureScore
   }
   if (f.faceRefs && o.face === null && o.overall !== null) bad(`${what}: an overall score without a face score`)
   if (!f.secondFace && (o.secondFace !== null || o.overallSecond !== null)) bad(`${what}: a second face score without the second face model`)
+  if (o.secondFace === null && o.overallSecond !== null) bad(`${what}: a second overall score without a second face score`)
   const s: PictureScore = {
     face: o.face as number | null,
     secondFace: o.secondFace as number | null,

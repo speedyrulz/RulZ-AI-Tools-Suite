@@ -178,6 +178,8 @@ async function drawGrid(queued: TestStatus): Promise<void> {
     setDrawing(id, false)
     return
   }
+  // a hold while this waited in the queue took the mark away; a failure must not be tried again by itself
+  gridHandled.add(id)
   try {
     const recipe = useCatalog.getState().recipes.find((r) => r.id === status.run.spec.base.recipeId)
     // The scores of the test, as they are right now: asked just before drawing, so a result that arrived while this

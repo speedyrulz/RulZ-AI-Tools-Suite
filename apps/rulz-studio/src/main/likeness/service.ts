@@ -15,7 +15,7 @@ import { SCORE_CONTRACT, type LikenessApi, type LikenessRecord, type Person, typ
 import type { TestStatus } from '@shared/types'
 import { BadResult, buildRequest, mapResult } from './map'
 import { createPeopleStore, createRecordStore, MAX_PEOPLE, pathOk, PERSON_NAME_MAX, PHOTOS_MAX, publicRecord, type StoredRecord } from './records'
-import { CHECK_MS, IDLE_MS, runCli, type CliEvent, type CliRun, type RunnerTimers, type SpawnLike } from './runner'
+import { CHECK_MS, IDLE_MS, runCli, type CliEvent, type CliRun, type RunnerDeps, type RunnerTimers, type SpawnLike } from './runner'
 import { DOES_NOT_START, findTrainer } from './trainer'
 
 const ENDED: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled', 'gone'])
@@ -31,6 +31,7 @@ export interface LikenessDeps {
   packaged: boolean
   env: NodeJS.ProcessEnv
   spawn: SpawnLike
+  killTree?: RunnerDeps['killTree']
   timers: RunnerTimers
   now?: () => number
   exists?: (path: string) => boolean
@@ -321,7 +322,7 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
         changed()
       }
       const run = runCli(
-        { spawn: d.spawn, timers: d.timers, env: d.env },
+        { spawn: d.spawn, timers: d.timers, env: d.env, killTree: d.killTree },
         { trainer: found.trainer, args: ['score', '--request', reqFile, '--out', outFile], idleMs, timeoutMessage: 'The scoring did not answer for 10 minutes, so it was stopped.', onEvent }
       )
       act.run = run
@@ -360,7 +361,7 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
     if (!found.ok) return { state: 'unavailable', reason: found.reason }
     if (stopping) return { state: 'unavailable', reason: 'RulZ Studio is closing.' }
     const run = runCli(
-      { spawn: d.spawn, timers: d.timers, env: d.env },
+      { spawn: d.spawn, timers: d.timers, env: d.env, killTree: d.killTree },
       { trainer: found.trainer, args: ['check'], idleMs: CHECK_MS, timeoutMessage: DOES_NOT_START }
     )
     checkRun = run
@@ -408,7 +409,7 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
     const found = findTrainer({ appData: d.appData, env: d.env, packaged: d.packaged, exists, readText: d.readText })
     if (!found.ok) return Promise.reject(new Error(found.reason))
     const run = runCli(
-      { spawn: d.spawn, timers: d.timers, env: d.env },
+      { spawn: d.spawn, timers: d.timers, env: d.env, killTree: d.killTree },
       { trainer: found.trainer, args: ['download'], idleMs, timeoutMessage: 'The download did not make progress for 10 minutes, so it was stopped.' }
     )
     downloadRun = run

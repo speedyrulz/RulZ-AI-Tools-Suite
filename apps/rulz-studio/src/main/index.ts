@@ -377,6 +377,17 @@ async function main(): Promise<void> {
     packaged: app.isPackaged,
     env: process.env,
     spawn: (command, args, opts) => spawn(command, args, opts) as unknown as ChildLike,
+    killTree:
+      process.platform === 'win32'
+        ? (pid, failed) => {
+            const exe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
+            const k = spawn(exe, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+            k.on('error', failed)
+            k.on('exit', (code) => {
+              if (code !== 0) failed()
+            })
+          }
+        : undefined,
     timers: { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
     listTests: () => tests?.list() ?? [],
     filePath: (itemId) => lib.filePath(itemId),

@@ -223,6 +223,12 @@ describe('verdict: the second face scorer', () => {
     expect(verdict(run, off).disagrees).toBeNull()
   })
 
+  it('does not say the second scorer prefers a column when its own ranking is unclear', () => {
+    const run = makeRun(2, 4)
+    const r = makeResult(run, (col) => ({ overall: [50, 70][col], overallSecond: [61, 60][col] }), { secondFace: true })
+    expect(verdict(run, r)).toMatchObject({ kind: 'best', columns: [1], disagrees: null })
+  })
+
   it('is no news when both rankings are unclear', () => {
     const run = makeRun(2, 4)
     const r = makeResult(run, (col) => ({ overall: [60, 61][col], overallSecond: [62, 61][col] }), { secondFace: true })

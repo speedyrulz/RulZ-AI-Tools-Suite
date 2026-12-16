@@ -166,6 +166,52 @@ describe('runner', () => {
     expect((await run.done).kind).toBe('error')
   })
 
+  it('repeating the same step does not keep a hung command alive for ever', async () => {
+    const { child, timers, run } = start(['score'])
+    for (let i = 0; i < 89; i++) {
+      child.line({ event: 'progress', step: 'Loading' })
+      timers.advance(20_000)
+    }
+    expect(child.stdinEnded).toBe(false)
+    child.line({ event: 'progress', step: 'Loading' })
+    timers.advance(20_000)
+    expect(child.stdinEnded).toBe(true)
+    // it goes on talking: that does not save it
+    child.line({ event: 'progress', step: 'Loading more' })
+    timers.advance(CANCEL_GRACE_MS)
+    expect(child.killed).toBe(true)
+    expect(await run.done).toMatchObject({ kind: 'error', message: expect.stringContaining('30 minutes') })
+  })
+
+  it('ends the whole process tree, and the child alone when that fails', () => {
+    for (const works of [true, false]) {
+      const child = new FakeChild()
+      child.pid = 77
+      const timers = new Timers()
+      const trees: number[] = []
+      const run = runCli(
+        { spawn: () => child as unknown as ChildLike, timers, env: {}, killTree: (pid, failed) => (trees.push(pid), works ? undefined : failed()) },
+        { trainer, args: ['score'], idleMs: IDLE_MS, timeoutMessage: 'x' }
+      )
+      run.cancel()
+      timers.advance(CANCEL_GRACE_MS)
+      expect(trees).toEqual([77])
+      expect(child.killed).toBe(!works)
+    }
+  })
+
+  it('ignores what a command says after it was given up on', async () => {
+    const { child, timers, run, events } = start(['score'])
+    child.stubborn = true
+    run.cancel()
+    timers.advance(CANCEL_GRACE_MS)
+    timers.advance(FORCE_MS)
+    expect((await run.done).kind).toBe('canceled')
+    child.line({ event: 'progress', step: 'late' })
+    expect(events).toEqual([])
+    expect(timers.items.size).toBe(0)
+  })
+
   it('a child that ends itself after stdin closed on the idle time is not killed', async () => {
     const { child, timers, run } = start(['score'])
     timers.advance(IDLE_MS)

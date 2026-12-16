@@ -232,6 +232,6 @@ export function verdict(run: TestRun, r: LikenessResult): Verdict {
   if (!r.secondFace) return { ...first, disagrees: null }
   const second = judge(run, r, 'overallSecond')
   const differs = first.columns.length > 0 && second.columns.length > 0 && first.columns[0] !== second.columns[0]
-  // two unclear rankings that differ are no news
-  return { ...first, disagrees: differs && (first.kind === 'best' || second.kind === 'best') ? second.columns[0] : null }
+  // an unclear second ranking prefers nobody
+  return { ...first, disagrees: differs && second.kind === 'best' ? second.columns[0] : null }
 }

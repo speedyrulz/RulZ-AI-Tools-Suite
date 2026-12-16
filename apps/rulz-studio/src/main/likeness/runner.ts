@@ -6,11 +6,14 @@ import type { Trainer } from './trainer'
 
 export const LINE_PREFIX = '@rulz-score '
 export const IDLE_MS = 10 * 60_000
+/** The same step for this long is a hang: the command repeats its step every 20 s from its own thread. */
+export const STALL_MS = 30 * 60_000
 export const CHECK_MS = 60_000
 export const CANCEL_GRACE_MS = 3000
 /** After the kill: how long to wait for the pipes to close before the run is given up. */
 export const FORCE_MS = 5000
 const STDERR_KEEP = 4096
+const STALLED = 'RulZ AI Trainer was stuck at the same step for 30 minutes, so it was stopped.'
 const MAX_LINE = 1_000_000
 
 /** The part of a ChildProcess the runner uses. */
@@ -41,6 +44,9 @@ export interface RunnerDeps {
   timers: RunnerTimers
   /** The environment the child starts from (process.env). */
   env: NodeJS.ProcessEnv
+  /** Ends a process and everything it started (Windows: a venv's python.exe only starts the real one). Calls `failed`
+   *  when that did not work. Without it the child alone is killed. */
+  killTree?: (pid: number, failed: () => void) => void
 }
 
 export type CliEvent = { event: string } & Record<string, unknown>
@@ -89,6 +95,10 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
   let finished = false
   let canceled = false
   let timedOut = false
+  let stalled = false
+  let ending = false
+  let lastStep = ''
+  let stall: unknown
   let errorEvent: { message: string; code?: string } | undefined
   let stderrTail = ''
   let idle: unknown
@@ -99,6 +109,7 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
     if (finished) return
     finished = true
     d.timers.clear(idle)
+    d.timers.clear(stall)
     d.timers.clear(graceTimer)
     d.timers.clear(forceTimer)
     settle(r)
@@ -114,15 +125,21 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
   }
 
   const kill = (): void => {
-    try {
-      child.kill()
-    } catch {
-      // already gone
+    const alone = (): void => {
+      try {
+        child.kill()
+      } catch {
+        // already gone
+      }
     }
+    if (d.killTree && child.pid !== undefined) d.killTree(child.pid, alone)
+    else alone()
   }
   /** Ends the child the way a cancel does: stdin closed (it ends itself), killed when it is still there `graceMs` later,
    *  and given up on when even the pipes do not close after that. */
   const endChild = (graceMs: number): void => {
+    ending = true
+    d.timers.clear(stall)
     try {
       child.stdin?.end()
     } catch {
@@ -137,13 +154,23 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
     }, graceMs)
   }
   const armIdle = (): void => {
+    if (ending || finished) return
     d.timers.clear(idle)
     idle = d.timers.set(() => {
       timedOut = true
       endChild(CANCEL_GRACE_MS)
     }, o.idleMs)
   }
+  const armStall = (): void => {
+    if (ending || finished) return
+    d.timers.clear(stall)
+    stall = d.timers.set(() => {
+      timedOut = stalled = true
+      endChild(CANCEL_GRACE_MS)
+    }, STALL_MS)
+  }
   armIdle()
+  armStall()
 
   // a closed pipe must never raise an unhandled error in the app
   child.stdin?.on('error', () => undefined)
@@ -161,6 +188,10 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
     if (!e || typeof e !== 'object' || Array.isArray(e) || typeof (e as { event?: unknown }).event !== 'string') return
     const ev = e as CliEvent
     armIdle()
+    if (line !== lastStep) {
+      lastStep = line
+      armStall()
+    }
     if (ev.event === 'error') {
       errorEvent = {
         message: typeof ev.message === 'string' && ev.message.trim() ? ev.message : 'The scoring failed.',
@@ -175,6 +206,7 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
     }
   }
   const feed = (chunk: Uint8Array | string): void => {
+    if (finished) return // given up on: what it still says belongs to no run
     buf += typeof chunk === 'string' ? chunk : decoder.write(chunk)
     let i: number
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -198,12 +230,13 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
     finish({ kind: 'error', message: 'RulZ AI Trainer could not be started.', events })
   })
   function conclude(code: number | null): void {
+    if (finished) return
     const rest = buf + decoder.end()
     buf = ''
     if (rest) handleLine(rest.replace(/\r$/, ''))
     if (canceled) return finish({ kind: 'canceled', events })
     if (errorEvent) return finish({ kind: 'error', message: errorEvent.message, code: errorEvent.code, events })
-    if (timedOut) return finish({ kind: 'error', message: o.timeoutMessage, events })
+    if (timedOut) return finish({ kind: 'error', message: stalled ? STALLED : o.timeoutMessage, events })
     if (code === 0) return finish({ kind: 'ok', events })
     if (stderrTail) console.warn('RulZ Studio: the scoring command stopped (exit code %s). Its last output:\n%s', String(code), stderrTail)
     finish({ kind: 'error', message: 'The scoring command stopped without a result.', events })
