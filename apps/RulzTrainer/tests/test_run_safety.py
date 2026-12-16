@@ -467,6 +467,7 @@ def test_a_run_that_follows_the_held_out_sweeps_switches_and_resumes(rig, monkey
                            sigmas=RS.LOOKAHEAD_SIGMAS)
 
     monkeypatch.setattr(T.Trainer, "_setup_sweep", setup)
+    monkeypatch.setattr(T.Trainer, "_split_holdout", lambda self, c, items: items)  # (three photos: too few to split)
     names = _drawn(monkeypatch)
     tr = _go(cfg)
     assert set(seen) == {(0.25, 0.5, 0.75, 0.9)}
