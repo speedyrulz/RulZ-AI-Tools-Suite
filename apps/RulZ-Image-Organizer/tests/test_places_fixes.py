@@ -137,31 +137,27 @@ def test_the_photos_page_waits_for_the_background_work_and_searches_again(qapp, 
 
 def test_a_failed_background_work_is_said_and_the_next_refresh_tries_again(qapp, window, tmp_path, monkeypatch):
     monkeypatch.setattr(places, "WINDOW_LIMIT", 2)
-    gui_library(window, tmp_path, [(48.85 + i / 1000, 2.35 + i / 1000) for i in range(6)])
-    end = time.monotonic() + 4       # let the scan that the window starts finish: it starts places work of its own
-    while time.monotonic() < end or window._place_busy:
-        qapp.processEvents()
-        time.sleep(0.01)
-    places.reset()
     real = places.warm
-    runs = []
+    busy, runs = [True], []
 
-    page = window.photos
-
-    def broken(db, stop=None):
-        if page._waiting_places:   # (a scan that ends meanwhile makes its own, unwatched, runs)
-            runs.append(1)
-            if len(runs) == 1:
-                raise RuntimeError("library busy")
+    def warm(db, stop=None):     # fails for as long as the library is "busy", whoever starts it (the window, a scan)
+        runs.append(1)
+        if busy[0]:
+            raise RuntimeError("library busy")
         return real(db, stop)
 
-    monkeypatch.setattr(places, "warm", broken)
+    monkeypatch.setattr(places, "warm", warm)
+    gui_library(window, tmp_path, [(48.85 + i / 1000, 2.35 + i / 1000) for i in range(6)])
+    page = window.photos
     page.search.setText("Paris")
+    page._search_timer.stop()    # the search box's own delayed search would be the next try already
     page.refresh()
     _wait(qapp, lambda: page.grid.empty_title == "Could not work out the places")
+    assert not page.grid.flat
+    busy[0], before = False, len(runs)
     page.refresh()                                       # the next refresh tries again
     _wait(qapp, lambda: len(page.grid.flat) == 6)
-    assert len(runs) >= 2
+    assert len(runs) > before
 
 
 # ---- 4, 5, 12: person or place --------------------------------------------------------------------------------------
