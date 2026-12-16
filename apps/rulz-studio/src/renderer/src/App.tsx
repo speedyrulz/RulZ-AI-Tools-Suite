@@ -12,6 +12,7 @@ import { QueuePage } from './pages/QueuePage'
 import { SettingsPage } from './pages/SettingsPage'
 import { TestPage } from './pages/TestPage'
 import { VideoPage } from './pages/VideoPage'
+import { WorkflowsPage } from './pages/WorkflowsPage'
 import { useApp, type Page } from './stores/app'
 import { bootStores, startEvents } from './stores/events'
 import { useSendTo } from './stores/sendTo'
@@ -24,6 +25,8 @@ function CurrentPage({ page }: { page: Page }) {
       return <EditPage />
     case 'video':
       return <VideoPage />
+    case 'workflows':
+      return <WorkflowsPage />
     case 'test':
       return <TestPage />
     case 'queue':

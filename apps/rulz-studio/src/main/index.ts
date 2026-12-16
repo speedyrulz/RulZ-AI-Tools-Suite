@@ -21,6 +21,11 @@ import { createHandlers, registerIpc } from './ipc'
 import { createModelService } from './models'
 import { createLikenessHandlers } from './likeness/handlers'
 import { createPresetHandlers } from './presets/handlers'
+import { createFormStore } from './workflows/forms'
+import { createWorkflowHandlers } from './workflows/handlers'
+import { createWorkflowRunner } from './workflows/runner'
+import { createWorkflowService } from './workflows/service'
+import { createSnapshotStore } from './workflows/store'
 import { createLooksStore, createWildcardStore } from './presets/store'
 import { createLikenessService, type LikenessService } from './likeness/service'
 import type { ChildLike } from './likeness/runner'
@@ -331,7 +336,10 @@ async function main(): Promise<void> {
 
   let tests: TestServiceImpl | undefined
   inputStore = inputs
+  // the snapshots live beside the library, so a moved or shared library keeps what its pictures were made with
+  const snapshots = createSnapshotStore({ libraryDir: () => settings.get().libraryDir })
   const sched = createScheduler({
+    workflows: createWorkflowRunner(snapshots),
     appDataDir: userData,
     servers: () => servers.handles(),
     recipes,
@@ -537,7 +545,18 @@ async function main(): Promise<void> {
   const likenessHandlers = createLikenessHandlers(likenessService)
   // Looks and wildcard lists are the window's alone too: spread into registerIpc and into nothing the phone host gets.
   const presetHandlers = createPresetHandlers({ looks: createLooksStore(userData), wildcards: createWildcardStore(userData) })
-  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers }, (e) =>
+  // Workflow forms are the window's alone as well: the phone can neither open nor run one.
+  const workflowHandlers = createWorkflowHandlers(
+    createWorkflowService({
+      servers: () => servers.handles(),
+      isOnline: (id) => sched.status().some((s) => s.id === id && s.online),
+      store: snapshots,
+      forms: createFormStore(userData),
+      inputs,
+      submit: (req) => sched.submitWorkflow(req)
+    })
+  )
+  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)

@@ -49,6 +49,7 @@ import { useEdit } from './edit'
 import { usePresets } from './presets'
 import { useVideo } from './video'
 import { selectOnlineIds, useServers } from './servers'
+import { useWorkflows } from './workflows'
 
 type Values = Partial<Record<ParamKey, string | number>>
 
@@ -244,6 +245,11 @@ export const useCreate = create<CreateState>()((set, get) => {
   /** Use these settings: puts a picture's setup on this page. false when it went elsewhere (a clip, an edit) or cannot be placed.
    *  The prompt is the picture's final one, so wildcards go off and a look's text is cleared: the same picture comes back. */
   const placeItem = (item: LibraryItem): boolean => {
+    // A picture a workflow made has no recipe: its form is on the Workflows page.
+    if (item.settings.workflow) {
+      void useWorkflows.getState().openFromItem(item)
+      return false
+    }
     const recipe = currentRecipe(item.settings.recipeId)
     // A video goes back to the Video page.
     if (recipe && isVideoTask(recipe.task)) {
@@ -702,11 +708,15 @@ export const useCreate = create<CreateState>()((set, get) => {
     },
 
     sameWithNewSeed: async (item) =>
-      isVideoTask(currentRecipe(item.settings.recipeId)?.task)
+      item.settings.workflow
+        ? workflowPictureRefused()
+        : isVideoTask(currentRecipe(item.settings.recipeId)?.task)
         ? useVideo.getState().sameWithNewSeed(item)
         : submitRequest(newSeedRequest(item, selectOnlineIds(useServers.getState())), 'Queued one picture'),
     variations: async (item) =>
-      submitRequest(variationsRequest(item, selectOnlineIds(useServers.getState())), 'Queued 4 variations'),
+      item.settings.workflow
+        ? workflowPictureRefused()
+        : submitRequest(variationsRequest(item, selectOnlineIds(useServers.getState())), 'Queued 4 variations'),
 
     onLibraryAdded: (items) => set((s) => ({ recent: [...items, ...s.recent].slice(0, 400) })),
 
@@ -720,6 +730,12 @@ export const useCreate = create<CreateState>()((set, get) => {
         last: { recipeId: s.recipeId, settings, count: s.count, seedMode: s.seedMode, gpu: s.gpu }
       })
     }
+  }
+
+  /** Nothing here can redo a workflow picture with a new seed: its seeds are fields of its form. */
+  function workflowPictureRefused(): boolean {
+    notifyError(new Error('A picture made by a workflow is redone from the Workflows page. Use these settings, then press Generate.'))
+    return false
   }
 
   async function submitRequest(req: BatchRequest, message: string): Promise<boolean> {

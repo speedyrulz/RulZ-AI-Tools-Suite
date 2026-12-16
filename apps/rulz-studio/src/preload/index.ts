@@ -90,6 +90,13 @@ const api: StudioApi = {
   promptSets: { list: call('promptSets.list'), save: call('promptSets.save'), remove: call('promptSets.remove') },
   looks: { list: call('looks.list'), save: call('looks.save'), remove: call('looks.remove') },
   wildcards: { list: call('wildcards.list'), save: call('wildcards.save'), remove: call('wildcards.remove') },
+  workflows: {
+    list: call('workflows.list'),
+    open: call('workflows.open'),
+    openSnapshot: call('workflows.openSnapshot'),
+    saveLayout: call('workflows.saveLayout'),
+    run: call('workflows.run')
+  },
   promptHelper: { status: call('promptHelper.status'), run: call('promptHelper.run'), cancel: call('promptHelper.cancel') },
   settings: { get: call('settings.get'), set: call('settings.set'), chooseLibraryDir: call('settings.chooseLibraryDir') },
   app: { version: call('app.version'), openExternal: call('app.openExternal') },

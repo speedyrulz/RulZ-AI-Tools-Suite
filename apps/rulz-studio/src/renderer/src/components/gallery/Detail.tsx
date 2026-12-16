@@ -23,6 +23,7 @@ import { api } from '../../lib/api'
 import { splitFile, cn, formatDateTime, formatSeconds, secondsBetween } from '../../lib/format'
 import { TAB_LABELS, canReseed, visibleTabs } from '../../lib/edit'
 import { detailRows } from '../../lib/gallery'
+import { isWorkflowItem } from '../../lib/workflows'
 import { guard } from '../../lib/notify'
 import { useApp } from '../../stores/app'
 import { useCatalog } from '../../stores/catalog'
@@ -31,7 +32,9 @@ import { useEdit } from '../../stores/edit'
 import { useGallery } from '../../stores/gallery'
 import { useTests } from '../../stores/tests'
 import { useVideo } from '../../stores/video'
+import { useWorkflows } from '../../stores/workflows'
 import { Badge, Button, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
+import { WorkflowSettingsRows } from '../workflows/ChangedValues'
 import type { LibraryItem } from '@shared/types'
 
 export function RatingStars({ value, onChange }: { value: number; onChange: (n: number) => void }) {
@@ -113,6 +116,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 function Settings({ item }: { item: LibraryItem }) {
   const t = item.timings
+  const byWorkflow = isWorkflowItem(item)
   return (
     <dl className="divide-y divide-border">
       {detailRows(item).map((r) => (
@@ -120,30 +124,36 @@ function Settings({ item }: { item: LibraryItem }) {
           <span className={cn(r.label === 'Seed' && 'font-mono tabular-nums')}>{r.value}</span>
         </Row>
       ))}
-      <Row label="Models">
-        <ul className="space-y-0.5">
-          {Object.entries(item.settings.models).map(([slot, file]) => (
-            <li key={slot} title={file}>
-              <span className="text-faint">{slot}: </span>
-              {splitFile(file).name}
-            </li>
-          ))}
-        </ul>
-      </Row>
-      <Row label="LoRAs">
-        {item.settings.loras.length === 0 ? (
-          <span className="text-faint">None</span>
-        ) : (
-          <ul className="space-y-1">
-            {item.settings.loras.map((l) => (
-              <li key={l.file}>
-                {splitFile(l.file).name} <span className="text-faint tabular-nums">at {l.strength}</span>
-                {l.triggers.length > 0 && <div className="text-xs text-faint">Trigger words: {l.triggers.join(', ')}</div>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </Row>
+      {byWorkflow ? (
+        <WorkflowSettingsRows item={item} />
+      ) : (
+        <>
+          <Row label="Models">
+            <ul className="space-y-0.5">
+              {Object.entries(item.settings.models).map(([slot, file]) => (
+                <li key={slot} title={file}>
+                  <span className="text-faint">{slot}: </span>
+                  {splitFile(file).name}
+                </li>
+              ))}
+            </ul>
+          </Row>
+          <Row label="LoRAs">
+            {item.settings.loras.length === 0 ? (
+              <span className="text-faint">None</span>
+            ) : (
+              <ul className="space-y-1">
+                {item.settings.loras.map((l) => (
+                  <li key={l.file}>
+                    {splitFile(l.file).name} <span className="text-faint tabular-nums">at {l.strength}</span>
+                    {l.triggers.length > 0 && <div className="text-xs text-faint">Trigger words: {l.triggers.join(', ')}</div>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Row>
+        </>
+      )}
       <Row label="Queued">{formatDateTime(t.queuedAt)}</Row>
       <Row label="Started">{formatDateTime(t.startedAt)}</Row>
       <Row label="Finished">{formatDateTime(t.finishedAt)}</Row>
@@ -219,7 +229,10 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
   const variations = useCreate((s) => s.variations)
   const recipes = useCatalog((s) => s.recipes)
   const openEdit = useEdit((s) => s.openWithItem)
-  const reseed = canReseed(recipes.find((r) => r.id === item.settings.recipeId))
+  // A picture a workflow made is redone from the Workflows page: it has no recipe, and no seed this page could change.
+  const byWorkflow = isWorkflowItem(item)
+  const openWorkflow = useWorkflows((s) => s.openFromItem)
+  const reseed = !byWorkflow && canReseed(recipes.find((r) => r.id === item.settings.recipeId))
   const [editOpen, setEditOpen] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -247,6 +260,13 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
       <div className="flex flex-wrap gap-2">
         <Button
           onClick={() => {
+            // The Workflows page closes this window when the form could be opened; if not, the reason is shown and this stays.
+            if (byWorkflow) {
+              void openWorkflow(item).then((ok) => {
+                if (ok) onClose()
+              })
+              return
+            }
             applyItem(item)
             onClose()
           }}
@@ -254,7 +274,7 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
           <Wand2 size={16} />
           Use these settings
         </Button>
-        {!isGrid && !isVideo && item.promptPattern && (
+        {!isGrid && !isVideo && !byWorkflow && item.promptPattern && (
           <Button
             onClick={() => {
               applyPattern(item)
@@ -277,7 +297,7 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
             Variations
           </Button>
         )}
-        {!isVideo && (
+        {!isVideo && !byWorkflow && (
           <Button onClick={() => openWithItem(item)}>
             <FlaskConical size={16} />
             Test these settings

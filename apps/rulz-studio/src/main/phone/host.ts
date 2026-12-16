@@ -26,7 +26,8 @@ import {
   type PhoneServer,
   type PhoneSettings
 } from '@shared/phone'
-import type { InputInfo, Job, LibraryItem, LibraryQuery, ServerConfig, ServerStatus, StudioSettings } from '@shared/types'
+import type { InputInfo, Job, JobSettings, LibraryItem, LibraryQuery, ServerConfig, ServerStatus, StudioSettings } from '@shared/types'
+import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import type { InputStore, Library, Scheduler } from '../contracts'
 import type { Handler } from '../ipc'
 import { id, int, isRecord, text } from '../validate'
@@ -136,27 +137,41 @@ export function serverView(servers: ServerConfig[]): PhoneServerView {
   }
 }
 
+/** What a workflow picture or job was made with stays on this computer: the phone gets the id that says so, and no
+ *  value, model or LoRA. Looked for both ways, so a damaged settings file does not open a gap. */
+const isWorkflow = (s: JobSettings): boolean => s.recipeId === WORKFLOW_RECIPE_ID || s.workflow !== undefined
+const bareWorkflow = (s: JobSettings): JobSettings => ({
+  recipeId: WORKFLOW_RECIPE_ID,
+  recipeVersion: s.recipeVersion,
+  variantId: WORKFLOW_RECIPE_ID,
+  values: {},
+  models: {},
+  loras: []
+})
+
 export function phoneJob(j: Job, view: PhoneServerView = PLAIN_VIEW): PhoneJob {
+  const hidden = isWorkflow(j.settings)
   const out: PhoneJob = {
     id: j.id,
     batchId: j.batchId,
     index: j.index,
     state: j.state,
-    recipeId: j.settings.recipeId,
-    prompt: String(j.settings.values.prompt ?? '').slice(0, 200),
+    recipeId: hidden ? WORKFLOW_RECIPE_ID : j.settings.recipeId,
+    prompt: hidden ? '' : String(j.settings.values.prompt ?? '').slice(0, 200),
     createdAt: j.createdAt,
     resultIds: [...j.resultIds],
     decoding: !!j.sampling?.doneAt && !FINISHED.has(j.state),
     test: !!j.testId
   }
   const seed = j.settings.values.seed
-  if (typeof seed === 'number') out.seed = seed
+  if (typeof seed === 'number' && !hidden) out.seed = seed
   if (j.serverId) out.serverId = view.serverId(j.serverId)
   if (j.waitReason) out.waitReason = view.text(j.waitReason)
   if (j.startedAt !== undefined) out.startedAt = j.startedAt
   if (j.finishedAt !== undefined) out.finishedAt = j.finishedAt
   if (j.progress) out.progress = { value: j.progress.value, max: j.progress.max }
-  if (j.error) out.error = view.text(j.error)
+  // the server's own error can quote a value (a model file it does not have, say)
+  if (j.error) out.error = hidden ? 'The workflow failed. The reason is in the queue on the computer.' : view.text(j.error)
   return out
 }
 
@@ -189,6 +204,7 @@ export function mimeOf(file: string): string {
 }
 
 export function phoneItem(item: LibraryItem, bytes: number): PhoneItem {
+  const hidden = isWorkflow(item.settings)
   const out: PhoneItem = {
     id: item.id,
     kind: item.kind,
@@ -199,8 +215,8 @@ export function phoneItem(item: LibraryItem, bytes: number): PhoneItem {
     batchId: item.batchId,
     family: item.family,
     recipeLabel: item.recipeLabel,
-    settings: structuredClone(item.settings),
-    sentPrompt: item.sentPrompt,
+    settings: hidden ? bareWorkflow(item.settings) : structuredClone(item.settings),
+    sentPrompt: hidden ? '' : item.sentPrompt,
     serverId: opaqueServerId(item.server.id),
     serverName: item.server.name,
     rating: item.rating,
@@ -655,7 +671,7 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     'phone.servers': (): PhoneServer[] => d.servers.list().map((s) => ({ id: opaqueServerId(s.id), name: s.name, enabled: s.enabled })),
     'phone.jobs': (): PhoneJob[] => phoneJobs(d.scheduler.list(), view()),
     'phone.query': async (_o, [q]): Promise<PhoneItemPage> => {
-      const page = d.library.query(parsePhoneQuery(q))
+      const page = d.library.query(parsePhoneQuery(q), { hideWorkflowText: true })
       return { items: await Promise.all(page.items.map(mapItem)), total: page.total }
     },
     'phone.item': async (_o, [itemId]) => {
