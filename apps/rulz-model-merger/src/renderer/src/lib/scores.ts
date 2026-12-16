@@ -14,7 +14,7 @@ export type ReferenceChoice = string
 export const NO_REFERENCE: ReferenceChoice = 'none'
 
 /** Under the Model A alone choice. */
-export const PURE_A_NOTE = 'Model A without the merge and its LoRAs. LoRAs inside your workflow stay on, as in the sweep.'
+export const PURE_A_NOTE = 'Model A without the merge and its LoRAs. LoRAs inside your workflow stay on, as in the sweep. With int8 files even a mix of 100% model A scores a little under 1.0, because ComfyUI rounds merged weights again.'
 
 export interface ReferenceOption {
   key: ReferenceChoice

@@ -64,7 +64,7 @@ describe('references', () => {
     expect(o.map((x) => x.key)).toEqual(['none', 'col:0', 'col:1', 'col:2', 'pureA'])
     expect(o[1].label).toContain('Ratio 0.8')
     expect(o[4].label).toBe('Model A alone')
-    expect(PURE_A_NOTE).toBe('Model A without the merge and its LoRAs. LoRAs inside your workflow stay on, as in the sweep.')
+    expect(PURE_A_NOTE).toBe('Model A without the merge and its LoRAs. LoRAs inside your workflow stay on, as in the sweep. With int8 files even a mix of 100% model A scores a little under 1.0, because ComfyUI rounds merged weights again.')
   })
 
   it('does not offer Model A alone for a Model file sweep', () => {
