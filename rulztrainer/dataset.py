@@ -380,8 +380,6 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                     n_skipped_videos += 1
                 continue
             if p.suffix.lower() in AUDIO_EXTS and not skipped(p, root) and p.is_file():  # a sound recording
-                if control:
-                    raise ValueError("edit datasets are pictures only")
                 if rec_on:
                     rec_files.append((p, mult, folder))
                 else:
@@ -484,7 +482,8 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
     if getattr(arch, "trains_audio", False) and n_clips:
         n_sound = sum(1 for it in items if it.has_audio and not it.audio_only)
         log.info("Clips with sound: %d of %d (they train the sound too; %s)", n_sound, n_clips,
-                 "the others have no sound stream" if cfg.train_video_mode == "fps"
+                 "audio_loss_weight is 0" if not n_sound and float(cfg.audio_loss_weight) <= 0
+                 else "the others have no sound stream" if cfg.train_video_mode == "fps"
                  else "train_video_mode spread picks frames over the whole video, which no sound can follow")
     return items
 
@@ -778,8 +777,10 @@ def _clip_item(p: Path, cfg: TrainConfig, spec, root: Path, cache: Path, tag: st
     bw, bh = bucket_size(w, h, cfg, side)
     caption = arch.render_prompt(read_caption(p, cfg, spec.trigger or cfg.trigger_word), frames)
     key = _file_key(p) + f"|clip{frames}:{cfg.train_video_mode}:{arch.video_fps:g}"
-    window = clip_audio_window(p, n_frames, fps, frames, cfg, arch) if getattr(arch, "trains_audio", False) else None
     side_file = getattr(arch, "audio_in_latent_file", True) is False
+    # (MiniMax H3 at audio_loss_weight 0: a silent clip, as before its sound training; LTX still caches the sound)
+    hears = getattr(arch, "trains_audio", False) and not (side_file and float(cfg.audio_loss_weight) <= 0)
+    window = clip_audio_window(p, n_frames, fps, frames, cfg, arch) if hears else None
     if window is not None and not side_file:  # LTX: another cache file (the plain one holds no audio latents)
         key += f"|audio{window[0]:g}+{window[1]:g}"
     stem = _hash(key) + f"_{bw}x{bh}"
@@ -833,7 +834,7 @@ def _add_recordings(items: list, rec_files: list, first_item: int, cfg: TrainCon
                         "frames)", p, seconds, rec.frames / 24.0, rec.frames)
         if rec.pad >= 0.0005:
             padded.append(f"{p.name} +{rec.pad:.2f}s")
-        caption = read_caption(p, cfg, spec.trigger or cfg.trigger_word)
+        caption = arch.render_prompt(read_caption(p, cfg, spec.trigger or cfg.trigger_word), rec.frames)
         stem = _hash(_file_key(p) + f"|rec{rec.frames}") + f"_{HA.RECORDING_SIDE}x{HA.RECORDING_SIDE}"
         path = cache / "latents" / f"{stem}_snd{tag}.safetensors"
         it = Item(

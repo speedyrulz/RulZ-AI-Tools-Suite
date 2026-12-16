@@ -201,6 +201,15 @@ def test_weight_zero_leaves_recordings_out_with_a_warning(tmp_path, fake_clips, 
         D.scan_dataset(h3_cfg(tmp_path, dataset_dir=str(root), audio_loss_weight=0.0))
 
 
+def test_weight_zero_makes_h3_clips_silent_items(tmp_path, fake_clips):
+    make_set(tmp_path, ["c.mp4"])
+    fake_clips["sound"] = {"c.mp4", "c"}
+    loud, = D.scan_dataset(h3_cfg(tmp_path, train_frames=22))
+    quiet, = D.scan_dataset(h3_cfg(tmp_path, train_frames=22, audio_loss_weight=0.0))
+    assert loud.has_audio and not quiet.has_audio and quiet.audio_path is None
+    assert loud.latent_path == quiet.latent_path and len(D.bucket_key(quiet)) == 4
+
+
 def test_a_recordings_only_dataset_is_valid(tmp_path):
     pytest.importorskip("av")
     root = tmp_path / "only"
@@ -250,6 +259,21 @@ def test_families_without_recordings_leave_them_out(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         items = D.scan_dataset(cfg)
     assert [it.image.name for it in items] == ["p.png"] and "left out" in caplog.text
+
+
+def test_a_stray_sound_file_does_not_stop_an_edit_dataset(tmp_path):
+    from PIL import Image
+
+    root, ctl = tmp_path / "set", tmp_path / "set" / "control"
+    for d in (root, ctl):
+        d.mkdir(exist_ok=True)
+        Image.new("RGB", (128, 128), (90, 60, 30)).save(d / "a.png")
+    (root / "a.txt").write_text("edit it", encoding="utf-8")
+    write_wav(root / "note.wav", 0.5)
+    cfg = TrainConfig(model_path="briaai/FIBO-2", model_arch="fibo2", datasets=[dict(path=str(root), control_dir="control")],
+                      job_name="job", output_dir=str(tmp_path / "out"), cache_dir=str(tmp_path / "cache2"))
+    items = D.scan_dataset(cfg)
+    assert [it.image.name for it in items] == ["a.png"] and items[0].ref is not None
 
 
 def test_audio_extensions_exist():
@@ -654,6 +678,12 @@ def test_old_h3_state_resumes_without_sound(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(T, "load_train_state", lambda p: {"step": 3, "sound_training": 1.0})
     tr2._h3_sound_resume(cfg2)
     assert cfg2.audio_loss_weight == 1.0
+    cfg2 = h3_cfg(tmp_path, resume_state="x.state")  # the silent resumed run's own save: still silent
+    tr3 = T.Trainer.__new__(T.Trainer)
+    tr3.arch = tr.arch
+    monkeypatch.setattr(T, "load_train_state", lambda p: {"step": 5, "sound_training": 0.0})
+    tr3._h3_sound_resume(cfg2)
+    assert cfg2.audio_loss_weight == 0.0
     cfg3 = h3_cfg(tmp_path)  # a fresh run, and resume_from (a LoRA): sound trains
     tr2._h3_sound_resume(cfg3)
     assert cfg3.audio_loss_weight == 1.0
@@ -671,6 +701,45 @@ def test_sampler_default_return_and_tuple():
     assert torch.is_tensor(plain) and isinstance(both, tuple)
     assert torch.equal(plain, both[0])  # the same RNG, the same video
     assert both[1].shape == (1, 2 * HA.audio_latents(22), 32)
+
+
+def test_a_runs_clip_sample_is_an_mp4_with_the_clips_sound(rig, monkeypatch):
+    """The whole sample path on the CPU: the tiny model's real sampler, its audio rows decoded, the MP4 written."""
+    av = pytest.importorskip("av")
+    arch = archs.arch_by_name("minimax_h3")
+    cfg = rig(["a.png"], train_frames=1, steps=1, sample_every=1, sample_frames=22, sample_width=64, sample_height=64,
+              sample_steps=2, sample_cfg=1.0, sample_prompts=["a voice"])
+    real = archs.MiniMaxH3Arch.sample.__get__(arch)
+    asked, shapes = [], []
+
+    def sample(*a, **k):
+        asked.append(k.get("with_audio"))
+        return real(*a, **k)
+
+    class Audio(torch.nn.Module):
+        def decode(self, z):
+            shapes.append(tuple(z.shape))
+            n = z.shape[-1] * HA.HOP
+            return SimpleNamespace(sample=0.3 * torch.sin(torch.arange(n) * 0.05).repeat(z.shape[0], 1, 1))
+
+    def vae(c, d):
+        v = TinyVAE()
+        v.rz_audio = HA.AudioVae(lambda: (Audio(), torch.zeros(32), torch.ones(32)))
+        return v
+
+    monkeypatch.setattr(arch, "sample", sample)
+    monkeypatch.setattr(arch, "get_vae", vae)
+    monkeypatch.setattr(arch, "decode_video", lambda v, lat: torch.zeros(22, 3, 64, 64))
+    tr = run(cfg)
+    assert any(asked) and shapes[0] == (2, 32, HA.audio_latents(22)) and not getattr(tr, "_mp4_warned", False)
+    out = sorted((Path(cfg.output_dir) / "job" / "samples").glob("*.mp4"))
+    assert out
+    with av.open(str(out[0])) as c:
+        s = c.streams.audio[0]
+        assert s.rate == 32000 and s.codec_context.layout.nb_channels == 2
+        got = [f.to_ndarray() for f in c.decode(s)]
+    assert sum(g.shape[-1] for g in got) / 32000 == pytest.approx(22 / 24, abs=0.07)  # (AAC pads to whole frames)
+    assert max(float(abs(g).max()) for g in got) > 0.1
 
 
 def test_sound_clip_is_exactly_the_clips_length():
