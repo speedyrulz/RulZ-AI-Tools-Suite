@@ -1260,7 +1260,8 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
     "finetune": "finetune: the learning rate and optimizer a fine-tune wants (on_finetune)",
     "merge_loras": "merge_loras: the list's experts follow the family (a family callback)",
     "lora_blocks": "lora_blocks and the block checkboxes: each follows the other",
-    "optimizer_family": "the optimizer: the model's rules again (SDXL's Keel face gain hangs on it)",
+    "optimizer_family": "the optimizer, or Keel's Lookahead switch: the model's rules again (SDXL's Keel face gain "
+                        "and the lookahead's timestep switches hang on them)",
     "alpha_scale": "Scale LR to alpha = rank: greyed out where it does nothing",
     "start_lr": "learning_rate and the Automagic / Keel Start lr box: each follows the other",
     "weight_noise": "the weight noise controls: greyed out where it does nothing",

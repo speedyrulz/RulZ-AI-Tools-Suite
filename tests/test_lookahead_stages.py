@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 
@@ -127,6 +128,8 @@ def test_the_switches_come_as_a_chain_and_act_only_with_keel_and_the_lookahead()
 
 @pytest.mark.parametrize("change,word", [
     (dict(keel_lookahead_switch1="nosuch"), "keel_lookahead_switch1"),
+    (dict(keel_lookahead_switch1="shift"), "keel_lookahead_switch1"),
+    (dict(keel_lookahead_switch1="logsnr", logsnr_std=0), "logsnr_std"),
     (dict(keel_lookahead_switch1="style", keel_lookahead_switch1_lr=-1e-5), "keel_lookahead_switch1_lr"),
     (dict(keel_lookahead_switch1="style", keel_lookahead_switch1_lr=1.0), "keel_lookahead_switch1_lr"),
     (dict(keel_lookahead_switch2="style"), "keel_lookahead_switch2"),
@@ -298,6 +301,7 @@ def test_the_early_stops_wait_for_the_last_type_and_count_from_zero():
     ctl.hold_stops, ctl.since_improve, ctl.stage_since_improve = False, 7, 6
     sweep = SimpleNamespace(failed=False, probes=[{"held": True}], since_best=5, hold_stop=False,
                             sigmas=RS.LOOKAHEAD_SIGMAS)
+    sweep.restart_patience = lambda: setattr(sweep, "since_best", 0)
     t = _trainer(_chain(keel_lookahead_holdout=True), "holdout", sweep, ctl)
     t._la_hold_refresh()
     assert ctl.hold_stops and sweep.hold_stop  # two switches to come
@@ -309,12 +313,52 @@ def test_the_early_stops_wait_for_the_last_type_and_count_from_zero():
     t._la_decide(opt, 50.0, 1.0, 0.0, None, True, None, 20, "probe")
     assert not ctl.hold_stops and not sweep.hold_stop  # the last type: stops count again, from now
     assert (ctl.since_improve, ctl.stage_since_improve, sweep.since_best) == (0, 0, 0)
+    assert ctl.count_after == sweep.count_after == 20  # a result from before the switch is no count
+
+
+def test_a_late_probe_from_before_the_last_switch_is_no_count_toward_the_stop():
+    for step_up in (False, True):
+        kw = dict(resolutions=[0.25, 0.5], resolution_step_up=True, step_up_stop_patience=1) if step_up else {}
+        ctl = LikenessController(_cfg(likeness_patience=1, likeness_normalize=False, probe_ema=0.0, **kw))
+        if step_up:
+            ctl.stage = ctl.n_stages - 1
+        ctl.update(50, 60.0, None, None, None)
+        ctl.count_after = 100  # the last switch
+        _, acts = ctl.update(90, 50.0, None, None, None)  # in late, from before it
+        assert not acts.get("stop") and not ctl.stopped and ctl.since_improve == ctl.stage_since_improve == 0
+        _, acts = ctl.update(110, 50.0, None, None, None)
+        assert acts.get("stop") and ctl.stopped
+
+
+def test_a_late_sweep_is_no_count_and_the_new_count_survives_a_resume(tmp_path):
+    parts = np.zeros((4, 4), np.uint8)
+    probes = [{"key": "a", "parts": parts, "held": True, "load": None}]
+    sweep = RS.RegionSweep(tmp_path, probes, 10, patience=1)
+    n = len(RS.COLUMNS)
+    read = lambda loss: {"a": [[[loss] * n, [1000] * n]] * len(sweep.sigmas)}  # noqa: E731
+    sweep.record(0, 0.0, ["a"], read(1.0), 0.0)
+    sweep.record(10, 1.0, ["a"], read(0.5), 0.0)
+    sweep.hold_stop = True
+    assert not sweep.record(20, 2.0, ["a"], read(0.5), 0.0)["stop"] and sweep.since_best == 1
+    sweep.restart_patience()  # the last switch, at step 35
+    sweep.hold_stop, sweep.count_after = False, 35
+    again = RS.RegionSweep(tmp_path, probes, 10, patience=1, resume=True)
+    assert again.since_best == 0 and len(again.history) == 3  # what a resume reads
+    assert not sweep.record(30, 3.0, ["a"], read(0.5), 0.0)["stop"] and sweep.since_best == 0  # in late
+    assert sweep.record(40, 4.0, ["a"], read(0.5), 0.0)["stop"]
+
+
+def test_a_reward_stages_probes_do_not_keep_the_stops_waiting():
+    ctl = SimpleNamespace(hold_stops=True)
+    t = _trainer(_chain(probe_every=0), "probes", None, ctl)
+    t._la_hold_refresh()
+    assert not t._la_alive() and not ctl.hold_stops
 
 
 def test_a_held_out_source_that_died_hands_over_to_the_probes_or_switches_off():
     sweep = SimpleNamespace(failed=True, probes=[{"held": True}], since_best=0, hold_stop=True, sigmas=RS.SIGMAS)
     ctl = SimpleNamespace(hold_stops=True)
-    t = _trainer(_chain(keel_lookahead_holdout=True), "holdout", sweep, ctl)
+    t = _trainer(_chain(keel_lookahead_holdout=True, probe_every=50), "holdout", sweep, ctl)
     opt = FakeOpt()
     t._la_tick(5, opt)
     assert t.la_source == "probes" and opt.drops == 1  # the anchor was on another scale

@@ -8257,7 +8257,11 @@ class Trainer(RaceParallelMixin):
         held-out pictures) or the probes' controller."""
         if self.la_source == "holdout":
             return self.sweep is not None and not self.sweep.failed and any(p["held"] for p in self.sweep.probes)
-        return self.la_source == "probes" and self.controller is not None
+        return self.la_source == "probes" and self._la_probes()
+
+    def _la_probes(self) -> bool:
+        """Likeness probes run during the steps (a reward stage's own probes come after them, with probe_every 0)."""
+        return self.controller is not None and self.cfg.probe_every > 0
 
     def _la_pending(self) -> bool:
         """A timestep switch is still to come."""
@@ -8267,10 +8271,11 @@ class Trainer(RaceParallelMixin):
         """The early stops (likeness_patience, step_up_stop_patience, holdout_patience) cannot end the run while a
         switch is pending and the source is alive: they wait for the last timestep type."""
         hold = self._la_pending() and self._la_alive()
+        after = self.la_last_switch if self._la_switches() else -1  # a late result from before it is no count
         if self.controller is not None:
-            self.controller.hold_stops = hold
+            self.controller.hold_stops, self.controller.count_after = hold, after
         if self.sweep is not None:
-            self.sweep.hold_stop = hold
+            self.sweep.hold_stop, self.sweep.count_after = hold, after
 
     def _ts_stage_cfg(self, stage: int):
         """The config sigmas are drawn with at `stage`: cfg itself at 0, else a copy at the switch's sampling (made
@@ -8321,7 +8326,7 @@ class Trainer(RaceParallelMixin):
         if asked and not self._la_alive():
             self._la_fallback(optimizer, "no held-out sweep is running: it could not start or has no held-out "
                                          "pictures")
-        elif self.la_source == "probes" and self.controller is None and staged:
+        elif self.la_source == "probes" and not self._la_probes() and staged:
             log.warning("Keel lookahead: there are no likeness probes to follow (probe_every, probe prompts, the "
                         "references), so pulling back%s is OFF in this run",
                         " and the timestep switches" if cfg.lookahead_switches() else "")
@@ -8348,7 +8353,7 @@ class Trainer(RaceParallelMixin):
         """The held-out sweeps cannot speak (any more): the probes take over when there are some (the anchor starts
         over, its score was another scale), else the lookahead has nothing to follow."""
         self.la_queue = []
-        if self.controller is not None:
+        if self._la_probes():
             log.warning("Keel lookahead: the held-out photos' score is not available (%s), so it follows the probes' "
                         "likeness from here (the anchor starts over)", why)
             self.la_source = "probes"
@@ -8438,7 +8443,7 @@ class Trainer(RaceParallelMixin):
                 self.controller.since_improve = 0
                 self.controller.stage_since_improve = 0
             if self.sweep is not None:
-                self.sweep.since_best = 0
+                self.sweep.restart_patience()
         self._la_hold_refresh()
         self.status.update(timestep_stage=self._ts_status())
 

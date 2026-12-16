@@ -273,6 +273,8 @@ class LikenessController:
         self.stopped = False
         self.hold_stops = False  # the trainer holds the early stops back (Keel's lookahead has a timestep switch to
         #                          come): the counts go on, but they end nothing; nothing else here changes
+        self.count_after = -1  # a probe of this step or earlier (one that comes in late, from before a timestep
+        #                        switch) is recorded, but is no count toward an early stop
         self.n_probes = 0
         self.last_step: int | None = None  # the step of the latest probe (the configuration's own, in a race)
         self.last_clarity: dict | None = None  # the latest probe's clarity fields and step (clarity.py; logged only)
@@ -556,7 +558,7 @@ class LikenessController:
                 actions["save_best"] = cfg.likeness_track_best
             if self.progress is None or comb > self.progress + band:  # progress always needs the band
                 self.progress, self.since_improve = comb, 0
-            else:
+            elif step > self.count_after:
                 self.since_improve += 1
                 if (not self.step_up and cfg.likeness_patience > 0 and self.since_improve >= cfg.likeness_patience
                         and not self.hold_stops):
@@ -565,7 +567,7 @@ class LikenessController:
             if self.step_up:
                 if self.stage_best is None or comb > self.stage_best + band:
                     self.stage_best, self.stage_since_improve = comb, 0
-                else:
+                elif step > self.count_after:
                     self.stage_since_improve += 1
                     if not self.last_stage and self.stage_since_improve >= cfg.step_up_patience:
                         actions["step_up"] = self.stage + 1

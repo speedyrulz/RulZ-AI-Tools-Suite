@@ -23607,7 +23607,10 @@ def build_page(local: bool = True):
                                     .tooltip("The weights that scored a new best likeness become an anchor; after the "
                                              "grace probes without a gain the weights are pulled part of the way "
                                              "back toward it and the learning rate is cut. Needs likeness probes "
-                                             "(face refs). Off by default.")
+                                             "(face refs), or held-out photos with the switch for them. Off by "
+                                             "default.")
+                                # (Wan 2.2 A14B's and others' rules on the timestep switches hang on it)
+                                f.rules.wire("optimizer_family", "keel_lookahead")
                                 w["keel_lookahead_pullback"] = ui.number("Pull-back", value=d.keel_lookahead_pullback,
                                                                          min=0.05, max=1, step=0.05, format="%.2f") \
                                     .classes("w-32") \
