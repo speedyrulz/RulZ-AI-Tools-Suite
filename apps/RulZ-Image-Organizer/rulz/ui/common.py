@@ -177,6 +177,7 @@ def year_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
 
 def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Section]:
     sections: list[Section] = []
+    videos: list[int] = []  # how many of each section's
     current = None
     labels: dict = {}  # strftime is slow; format each group once
     for ph in photos:
@@ -193,10 +194,12 @@ def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Sec
                 key = labels[g] = dt.strftime(fmt)
         if key != current:
             sections.append(Section(key))
+            videos.append(0)
             current = key
         sections[-1].tiles.append(make_tile(ph))
-    for s in sections:
-        s.subtitle = media_count(len(s.tiles), sum(1 for t in s.tiles if t.video))
+        videos[-1] += ph.is_video
+    for s, n in zip(sections, videos):
+        s.subtitle = media_count(len(s.tiles), n)
     return sections
 
 

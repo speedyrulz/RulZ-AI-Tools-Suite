@@ -7,7 +7,7 @@ from datetime import datetime
 import numpy as np
 import pytest
 from PIL import Image
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
@@ -56,8 +56,6 @@ def window(qapp, data_dir, monkeypatch):
     for t in win.findChildren(QTimer):
         t.stop()
     win.db.close()
-    win.deleteLater()  # closed windows would pile up, and each new one is slower to style
-    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 class FakePlayer(QObject):
