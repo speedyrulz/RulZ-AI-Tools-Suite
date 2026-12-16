@@ -545,7 +545,9 @@ def cmd_files(args) -> int:
             picked += [state, lora, *extra]
     loras = sorted(d.glob("*.safetensors"))
     if what & {"loras", "all"}:
-        picked += [p for p in loras if tag is None or tag in p.name]
+        # (--step: the checkpoints of that step, not the LoRA saved at a timestep switch, <job>_switch<n>_<type>_<step>)
+        picked += [p for p in loras if tag is None or (tag in p.name and not re.match(
+            r"_switch[12]_.+_\d{6}$", lora_stem(p.stem)[len(d.name):] if p.stem.startswith(d.name) else ""))]
     elif "best" in what:  # (a Wan 2.2 A14B best is two files: <job>_best_high_noise / _low_noise)
         # the run's best and each person's (per-person likeness: <job>_best_<person>, the person key letters and
         # digits only, never face / body), only right after the job's own name, so a job called "my_best_model" does

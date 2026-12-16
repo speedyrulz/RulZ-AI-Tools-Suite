@@ -1064,7 +1064,9 @@ def header(page: Page, run: Run, title_size=24, band_h=1.9, tiles=True):
 def noise_chain(run: Run) -> str:
     """The run's noise levels as a chain when Keel's lookahead switched them at its pulls ("style -> logit_normal (from
     step 4200) -> identity (from step 7000)"), "" otherwise. The steps are the ones the trainer recorded in status.json
-    (timestep_stage.starts); a switch that never happened is marked as such."""
+    (timestep_stage.starts), and a type that began because the one before it ran its step limit says so ("from step
+    4200, after its step limit"; timestep_stage.whys, which an older status does not have); a switch that never
+    happened is marked as such."""
     c = run.cfg
     if not c.get("keel_lookahead") or not str(c.get("optimizer") or "").lower().startswith("keel"):
         return ""
@@ -1074,13 +1076,15 @@ def noise_chain(run: Run) -> str:
     names = [str(c.get("timestep_sampling") or ""), first] + ([second] if second else [])
     info = run.status.get("timestep_stage") or {}
     starts = info.get("starts") or []
+    whys = info.get("whys") or []
     reached = int(info.get("stage") or 0)
     parts = [names[0]]
     for i, name in enumerate(names[1:], 1):
         if reached and i >= reached:
             parts.append(f"{name} (never reached)")
         elif i < len(starts):
-            parts.append(f"{name} (from step {starts[i]})")
+            limit = i < len(whys) and whys[i] == "limit"
+            parts.append(f"{name} (from step {starts[i]}{', after its step limit' if limit else ''})")
         else:
             parts.append(name)
     return " -> ".join(parts)

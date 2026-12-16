@@ -61,9 +61,10 @@ def test_load_of_the_repos_example_appends_nothing(run):
     s = one(run, "load_example")
     assert s["file_same"] and s["appended"] == ""
     # 381 before 4.81.0's sample_sampler, sample_lcm_noise, sample_lcm_noise_end and sample_downscale; 385 before 4.118.0's
-    # keel_lookahead_holdout, keel_lookahead_switch1 / 2 and their lrs
-    assert ". 390 newer options use their defaults: preset, experiment," in s["status"]
-    assert s["status"].endswith(" and 378 more")
+    # keel_lookahead_holdout, keel_lookahead_switch1 / 2 and their lrs; 390 before 4.119.0's four keel_lookahead_stage1 /
+    # stage2 _min / _max step limits
+    assert ". 394 newer options use their defaults: preset, experiment," in s["status"]
+    assert s["status"].endswith(" and 382 more")
 
 
 def test_load_of_a_file_that_cannot_be_written_says_so(run):

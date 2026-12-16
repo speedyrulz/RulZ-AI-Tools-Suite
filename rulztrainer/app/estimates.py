@@ -335,7 +335,7 @@ def folder_facts(folder: Path, job: str) -> dict:
     for e in entries:
         try:
             if e.is_file(follow_symlinks=False):
-                c = ckptnames.parse(e.name)  # (no prefix: the job's file tag is not known here; a final save reads "other")
+                c = ckptnames.parse(e.name, job=job)  # (no prefix: the job's file tag is not known here; a final save reads "other")
                 if c is not None and c.kind in ("step", "other") and c.rank is None and c.expert is None:
                     ckpt.append(e.stat().st_size)
             elif e.is_dir(follow_symlinks=False) and e.name.startswith("state_"):
@@ -523,7 +523,7 @@ class Estimator:
         n_steps = steps // cfg.save_every if cfg.save_every > 0 else 0
         if cfg.keep_checkpoints > 0:
             n_steps = min(n_steps, cfg.keep_checkpoints)
-        n_ckpt = n_steps + 1  # (and the final save)
+        n_ckpt = n_steps + 1 + len(cfg.lookahead_switches())  # (and the final save, and a LoRA at each timestep switch)
         parts = [f"{n_ckpt} checkpoint{'s' if n_ckpt != 1 else ''} of {ckpt_each / GIB:.2f} GB"]
         total = n_ckpt * ckpt_each
         n_prompts = len(cfg.sample_prompts or [])  # (no prompts: the trainer renders no samples)

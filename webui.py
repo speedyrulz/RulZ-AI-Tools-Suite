@@ -4182,8 +4182,12 @@ class Form:
             keel_lookahead_holdout=bool(v("keel_lookahead_holdout")),
             keel_lookahead_switch1=str(v("keel_lookahead_switch1") or ""),
             keel_lookahead_switch1_lr=num("keel_lookahead_switch1_lr", float),
+            keel_lookahead_stage1_min=num("keel_lookahead_stage1_min", int),
+            keel_lookahead_stage1_max=num("keel_lookahead_stage1_max", int),
             keel_lookahead_switch2=str(v("keel_lookahead_switch2") or ""),
             keel_lookahead_switch2_lr=num("keel_lookahead_switch2_lr", float),
+            keel_lookahead_stage2_min=num("keel_lookahead_stage2_min", int),
+            keel_lookahead_stage2_max=num("keel_lookahead_stage2_max", int),
             keel_face_gain=float(v("keel_face_gain")), keel_face_gain_max=float(v("keel_face_gain_max")),
             keel_face_gain_beta=float(v("keel_face_gain_beta")), keel_body_weight=float(v("keel_body_weight")),
             timestep_shift=float(v("timestep_shift")), resolution_shift=bool(v("resolution_shift")),
@@ -11533,7 +11537,9 @@ RACE_LABELS = {
     "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
     "keel_lookahead_holdout": "Keel lookahead on held-out photos",
     "keel_lookahead_switch1": "Keel 1st switch: timesteps", "keel_lookahead_switch1_lr": "Keel 1st switch lr",
+    "keel_lookahead_stage1_min": "Keel 1st type: min steps", "keel_lookahead_stage1_max": "Keel 1st type: max steps",
     "keel_lookahead_switch2": "Keel 2nd switch: timesteps", "keel_lookahead_switch2_lr": "Keel 2nd switch lr",
+    "keel_lookahead_stage2_min": "Keel 2nd type: min steps", "keel_lookahead_stage2_max": "Keel 2nd type: max steps",
     "keel_face_gain": "Keel face gain", "keel_face_gain_max": "Keel face gain limit",
     "keel_face_gain_beta": "Keel face gain EMA", "keel_body_weight": "Keel body weight",
     "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
@@ -23669,13 +23675,28 @@ def build_page(local: bool = True):
                                              "Early stops (likeness patience, step-up stop, held-out patience) wait "
                                              "until the last type is reached. Only a resume from a training state "
                                              "keeps the stage; a new run started from a LoRA file begins at the "
-                                             "first type. Not with a race, a fine-tune, clean_share, MiniMax-H3-"
-                                             "Image or Wan 2.2 A14B.")
+                                             "first type. A LoRA is saved at each switch (<job>_switch1_<type "
+                                             "that finished>_<step>.safetensors; it holds the weight average when "
+                                             "that is on, so a new run from it starts from the average). Not with "
+                                             "a race, a fine-tune, clean_share, MiniMax-H3-Image or Wan 2.2 A14B.")
                                 w["keel_lookahead_switch1_lr"] = ui.number("1st switch lr",
                                                                            value=d.keel_lookahead_switch1_lr,
                                                                            format="%.1e", min=0).classes("w-32") \
                                     .tooltip("The learning rate set at the first pull (0 = the normal pull "
                                              "setting). Below Min lr lands on Min lr; must be below Max lr.")
+                                w["keel_lookahead_stage1_min"] = ui.number("1st type: min steps", value=d.keel_lookahead_stage1_min, min=0,
+                                                       precision=0).classes("w-32") \
+                                    .tooltip("The fewest steps the starting timestep type runs, counted from its first "
+                                             "step (0 = no limit). Before it, nothing is pulled: a pull that is "
+                                             "due waits, and the first check after the minimum that is still "
+                                             "a miss pulls at once. Needs the 1st switch.")
+                                w["keel_lookahead_stage1_max"] = ui.number("1st type: max steps", value=d.keel_lookahead_stage1_max, min=0,
+                                                       precision=0).classes("w-32") \
+                                    .tooltip("The most steps the starting timestep type runs, counted from its first "
+                                             "step (0 = no limit). At the maximum it switches to the 1st "
+                                             "switch's type even while the score improves (pulling back "
+                                             "first, as a pull does), and with no probes or held-out sweeps "
+                                             "to follow it is the only way it switches. Needs the 1st switch.")
                                 w["keel_lookahead_switch2"] = ui.select(
                                     {"": "none", **{k: k for k in KEEL_SWITCH_SAMPLINGS}},
                                     value=d.keel_lookahead_switch2, label="After 2nd pull: timesteps") \
@@ -23687,6 +23708,18 @@ def build_page(local: bool = True):
                                                                            format="%.1e", min=0).classes("w-32") \
                                     .tooltip("The learning rate set at the second pull (0 = the normal pull "
                                              "setting). Below Min lr lands on Min lr; must be below Max lr.")
+                                w["keel_lookahead_stage2_min"] = ui.number("2nd type: min steps", value=d.keel_lookahead_stage2_min, min=0,
+                                                       precision=0).classes("w-32") \
+                                    .tooltip("The fewest steps the second timestep type runs, counted from the "
+                                             "step it began (0 = no limit). Before it, nothing is pulled: a "
+                                             "pull that is due waits, and the first check after the minimum "
+                                             "that is still a miss pulls at once. Needs the 2nd switch.")
+                                w["keel_lookahead_stage2_max"] = ui.number("2nd type: max steps", value=d.keel_lookahead_stage2_max, min=0,
+                                                       precision=0).classes("w-32") \
+                                    .tooltip("The most steps the second timestep type runs, counted from the "
+                                             "step it began (0 = no limit). At the maximum it switches to the "
+                                             "2nd switch's type even while the score improves (pulling back "
+                                             "first, as a pull does). Needs the 2nd switch.")
                                 w["keel_face_gain"] = ui.number("Face gain", value=d.keel_face_gain, min=0, max=4,
                                                                 step=0.25, format="%.2f").classes("w-32") \
                                     .tooltip("Scales each LoRA pair's step by how much of its gradient comes from the "
