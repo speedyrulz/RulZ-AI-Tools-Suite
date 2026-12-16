@@ -1,4 +1,4 @@
-import { Brush, Clapperboard, FlaskConical, Images, ListOrdered, Settings, Wand2, Workflow } from 'lucide-react'
+import { Brush, Clapperboard, Cloud, FlaskConical, Images, ListOrdered, Settings, Wand2, Workflow } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { activeCount } from '../../lib/jobs'
 import { cn } from '../../lib/format'
@@ -18,6 +18,7 @@ const TOP: Item[] = [
   { page: 'video', label: 'Video', icon: <Clapperboard size={16} /> },
   { page: 'workflows', label: 'Workflows', icon: <Workflow size={16} /> },
   { page: 'test', label: 'Test', icon: <FlaskConical size={16} /> },
+  { page: 'rental', label: 'Rental', icon: <Cloud size={16} /> },
   { page: 'queue', label: 'Queue', icon: <ListOrdered size={16} /> },
   { page: 'gallery', label: 'Gallery', icon: <Images size={16} /> }
 ]

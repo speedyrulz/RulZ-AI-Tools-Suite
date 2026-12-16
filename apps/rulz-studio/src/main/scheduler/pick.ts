@@ -13,7 +13,9 @@ export interface PickCandidate {
   holds: boolean
   ramFreeGiB?: number
   vramFreeMiB?: number
-  /** Total WSL RAM other Studio loads on the same machine are still taking (they have not finished loading). */
+  /** A rented computer: its RAM is its own, not this PC's WSL. */
+  rental?: boolean
+  /** Total RAM (WSL's, on this PC) other Studio loads on the same machine are still taking (they have not finished loading). */
   reservedGiB: number
   /** RAM this job's models need when they are not held; when held, what its LoRA files need (0 without LoRAs). */
   ramNeedGiB: number
@@ -50,7 +52,10 @@ export function blocker(c: PickCandidate, req: PickRequest): string | undefined 
   if (c.ramFreeGiB === undefined) return `${c.name} RAM free is unknown`
   const need = c.ramNeedGiB + req.ramMarginGiB
   const have = c.ramFreeGiB - c.reservedGiB
-  if (have < need) return `${c.name} needs ${gib(need)} GiB free WSL RAM, has ${gib(Math.max(0, have))}`
+  if (have < need) {
+    if (c.rental) return `this needs ${gib(need)} GiB of free RAM on ${c.name}, which has ${gib(Math.max(0, have))}`
+    return `${c.name} needs ${gib(need)} GiB free WSL RAM, has ${gib(Math.max(0, have))}`
+  }
   // Free VRAM is not a rule: ComfyUI's dynamic VRAM keeps the last models on the card and frees them only when the
   // next job asks, and /system_stats cannot tell that cache apart from another program's VRAM. A VRAM gate would
   // therefore wait forever after any earlier job (seen live on 2026-12-10). RAM is the safety rule; VRAM is shown only.

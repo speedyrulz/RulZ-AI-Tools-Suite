@@ -116,6 +116,7 @@ the prompt (other clothes, extra jewellery).
   settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
   filter (**Videos only**; ticking it unticks **Grids only**, and the other way round); see Video below for what the
   detail view does with them.
+- **Rental:** rent a card on vast.ai and use it like one of your own; see [below](#rental-a-card-on-vastai).
 - **Settings:** servers, library folder, RAM safety margin, prompt helper (LLM Suite address and model), default card,
   theme.
 
@@ -261,6 +262,44 @@ small muted player, and shows it only once it scrolls into view. Create, Edit an
 Studio reads the servers set up in RulZ ComfyUI Launcher, and you can add others by address. Servers inside WSL
 (and on this PC) are treated as sharing one pool of RAM.
 
+## Rental: a card on vast.ai
+
+The **Rental** page rents one GPU machine on [vast.ai](https://vast.ai) with your own account, sets ComfyUI up on it
+and uses it as one more card. It costs real money per hour, so Studio asks before it rents and shows what it costs the
+whole time.
+
+**Once:** Studio takes the vast.ai API key this PC already has for vast.ai's own command line program, or you paste one
+on the Rental page (create it on vast.ai under Keys). Studio uses the SSH key of
+this PC and offers to add it to your account. Some models need a Hugging Face token. Both are kept encrypted by
+Windows and are never sent to the rental.
+
+**Renting**
+
+1. Pick the models the rental should download, and the most it may cost: hours and dollars (4 hours and $5 unless you
+   change them). The dollars are Studio's own estimate of rent, disk and download.
+2. Pick an offer. The list starts with the lowest cost of the **first hour**, the download of the models included,
+   because some cheap cards charge more for the download than for the hours. Machines on the ignored list shared by the
+   RulZ apps are never offered; favorites are marked.
+3. Confirm the price. Studio installs ComfyUI and the node packs, downloads the models and checks every file.
+
+When it is ready, choose it as the card on the Create, Edit, Video or Test page. Only jobs you send to it run on it:
+**Both** still means your own cards, and a job never moves from the rental to a card of this PC or back. LoRAs a job
+needs are uploaded from this PC. Your own imported workflows do not run on a rental.
+
+**How it ends**
+
+- When its work is done, Studio asks: **Destroy**, **Stop** or **Keep 1 more hour**. A rental that never got any work
+  asks after 15 minutes. With no answer for 30 minutes it is destroyed if all its results are on this PC and checked,
+  and stopped if not.
+- At its limit the rental stops itself, also when Studio or this PC is off. A job still running then is lost. Studio
+  sends no new jobs in the last two minutes.
+- **Stopped** costs less but not nothing: vast.ai charges for the disk until you destroy the rental, and your prompts
+  and LoRAs stay on it. A stopped rental can be started again if its card is still free.
+- If the connection is lost, the rental goes on and Studio fetches the results when it is back. The same goes for
+  closing Studio, as long as the rental still runs when you open it again.
+
+A rental cannot be seen or used from the phone.
+
 ## Send to: a LoRA from RulZ AI Trainer
 
 RulZ AI Trainer can hand over a LoRA it has copied to ComfyUI: its **Send to** button asks the RulZ AI Tools Suite
@@ -367,6 +406,8 @@ closing the window quits Studio, as before.
 
 - Settings, the job list, tests (`tests.json`), prompt sets (`prompt-sets.json`), looks (`looks.json`), wildcard lists (`wildcards.json`) and Studio's trigger-word list:
   `%APPDATA%\RulZ Studio\`. A damaged entry in the test, prompt-set, look or wildcard file is kept in a `.bad` file next to it.
+- The rental: `rental.json` in the same folder (no keys in it); your vast.ai key and Hugging Face token are stored encrypted
+  by Windows.
 - Likeness: people in `likeness-people.json` (names and photo paths, no photos) and the scores of each test in
   `likeness\<test>.json`, in the same folder. Removing a test removes its scores; the numbers stay on the saved grid.
 - Pictures: the library folder (default: `RulZ Studio` in your Pictures folder), in `Library\<date>\`, each with a

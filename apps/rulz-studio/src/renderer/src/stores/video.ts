@@ -6,7 +6,6 @@ import {
   canGenerate,
   clampStrength,
   defaultValues,
-  effectiveGpu,
   entryFromPick,
   findVariant,
   newLoraEntry,
@@ -23,6 +22,7 @@ import { variationSeeds } from '../lib/promptHelper'
 import { modeOfTask, recipeForMode, type VideoMode, type VideoSeedMode } from '../lib/video'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
+import { currentCardView, lostRental, rentalLost } from './cards'
 import { selectOnlineIds, useServers } from './servers'
 
 type Values = Partial<Record<ParamKey, string | number>>
@@ -230,8 +230,9 @@ export const useVideo =create<VideoState>()((set, get) => ({
       const checks = result ?? get().checks
       // The state may have moved while the check ran: read it fresh from here on.
       if (get().blocker()) return false
-      const online = selectOnlineIds(useServers.getState())
-      const gpu = effectiveGpu(get().gpu, online)
+      const view = currentCardView(get().gpu)
+      if (lostRental(get().gpu, view)) return rentalLost(get().setGpu)
+      const gpu = view.effective
       if (!canGenerate(checks, gpu)) {
         notifyError(new Error('No server can run this video right now. See the list under the button.'))
         return false
@@ -267,8 +268,9 @@ export const useVideo =create<VideoState>()((set, get) => ({
       const checks = result ?? get().checks
       // The state may have moved while the check ran: read it fresh from here on.
       if (get().blocker()) return false
-      const online = selectOnlineIds(useServers.getState())
-      const gpu = effectiveGpu(get().gpu, online)
+      const view = currentCardView(get().gpu)
+      if (lostRental(get().gpu, view)) return rentalLost(get().setGpu)
+      const gpu = view.effective
       if (!canGenerate(checks, gpu)) {
         notifyError(new Error('No server can run this video right now. See the list under the button.'))
         return false

@@ -7,10 +7,12 @@ import { useCatalog } from '../stores/catalog'
 import { sameJob } from '../components/create/PreviewPane'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, PageTitle, ProgressBar, StatusChip } from '../components/ui'
 import { api } from '../lib/api'
-import { serverLabel } from '../lib/create'
+import { isRentalServer, serverLabel } from '../lib/create'
 import { formatGiB, formatMiB } from '../lib/format'
 import { STATE_LABELS, batchTitle, groupBatches, isActive, isFinished, jobFraction, stateTone } from '../lib/jobs'
+import { isRentalId, perHour, rentalName } from '../lib/rental'
 import { useJobs } from '../stores/jobs'
+import { useRental } from '../stores/rental'
 import { useServers } from '../stores/servers'
 
 function Stat({ label, value }: { label: string; value: string }) {
@@ -24,12 +26,15 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 function ServerCard({ server, status }: { server: ServerConfig; status: ServerStatus | undefined }) {
   const online = status?.online ?? false
+  const live = useRental((s) => s.state?.rental ?? null)
+  const rental = isRentalServer(server) ? live : null
   return (
     <Card className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">{serverLabel(server, status)}</h3>
-          <div className="text-xs text-faint">{server.url}</div>
+          {/* a rental's address is a tunnel on this PC: it says nothing */}
+          <div className="text-xs text-faint tabular-nums">{rental ? `Rented on vast.ai, ${perHour(rental.runningDollarsPerHour)} per hour` : server.url}</div>
         </div>
         <StatusChip tone={online ? 'ok' : 'danger'} label={online ? 'Online' : 'Offline'} />
       </div>
@@ -130,9 +135,12 @@ export function QueuePage() {
   const [confirmAll, setConfirmAll] = useState(false)
   const recipes = useCatalog((s) => s.recipes)
   const groups = groupBatches(jobs)
+  const rentalView = useRental((s) => s.state?.rental ?? null)
   const nameOf = (id: string | undefined): string | undefined => {
     const s = servers.find((x) => x.id === id)
-    return s ? serverLabel(s, statuses.find((t) => t.id === s.id)) : undefined
+    if (s) return serverLabel(s, statuses.find((t) => t.id === s.id))
+    // a job pinned to a rental that is not in the list (coming up, or gone) still names it
+    return isRentalId(id) ? rentalName(rentalView, id) : undefined
   }
 
   return (

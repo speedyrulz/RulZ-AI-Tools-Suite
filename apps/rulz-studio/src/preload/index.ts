@@ -109,6 +109,32 @@ const api: StudioApi = {
     setPort: call('phone.setPort')
   },
   sendTo: { pending: call('sendTo.pending'), done: call('sendTo.done'), loras: call('sendTo.loras') },
+  rental: {
+    state: call('rental.state'),
+    setVastKey: call('rental.setVastKey'),
+    setHfToken: call('rental.setHfToken'),
+    addSshKey: call('rental.addSshKey'),
+    choices: call('rental.choices'),
+    searchOffers: call('rental.searchOffers'),
+    estimate: call('rental.estimate'),
+    rent: call('rental.rent'),
+    checkRent: call('rental.checkRent'),
+    dismissRent: call('rental.dismissRent'),
+    addChoices: call('rental.addChoices'),
+    retrySetup: call('rental.retrySetup'),
+    forgetHostKey: call('rental.forgetHostKey'),
+    start: call('rental.start'),
+    stop: call('rental.stop'),
+    destroy: call('rental.destroy'),
+    keepOneHour: call('rental.keepOneHour'),
+    setLimits: call('rental.setLimits'),
+    log: call('rental.log'),
+    machines: call('rental.machines'),
+    ignoreMachine: call('rental.ignoreMachine'),
+    unignoreMachine: call('rental.unignoreMachine'),
+    favoriteMachine: call('rental.favoriteMachine'),
+    unfavoriteMachine: call('rental.unfavoriteMachine')
+  },
   on: {
     jobs: (cb) => subscribe('jobs', cb),
     preview: (cb) => subscribe('preview', cb),
@@ -117,7 +143,8 @@ const api: StudioApi = {
     tests: (cb) => subscribe('tests', cb),
     likeness: (cb) => subscribe('likeness', cb),
     phoneStatus: (cb) => subscribe('phoneStatus', cb),
-    sendTo: (cb) => subscribe('sendTo', () => cb())
+    sendTo: (cb) => subscribe('sendTo', () => cb()),
+    rental: (cb) => subscribe('rental', cb)
   }
 }
 

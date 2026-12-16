@@ -19,6 +19,7 @@ import {
 } from '../../lib/workflows'
 import { selectOnlineIds, useServers } from '../../stores/servers'
 import { useWorkflows } from '../../stores/workflows'
+import { WorkflowRentalNote } from '../rental/CardLine'
 import { Button, Card, ConfirmDialog, Field, Input, NumberInput, Segmented } from '../ui'
 import { FieldRow, NumberControl, useFieldLabel } from './FieldControls'
 
@@ -351,6 +352,7 @@ function SeedBatchCard({ seeds }: { seeds: WorkflowField[] }) {
         {options.length > 0 ? (
           <Field label="Card">
             <Segmented label="Card" value={effectiveWorkflowGpu(gpu, ok)} options={options} onChange={setGpu} />
+            <WorkflowRentalNote />
           </Field>
         ) : (
           <p className="text-xs text-faint">No running server has every node this workflow needs.</p>

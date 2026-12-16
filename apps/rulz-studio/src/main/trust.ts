@@ -63,13 +63,17 @@ export function isTrustedSender(
   return isTrustedUrl(f.url, page)
 }
 
-/** Web addresses the app may open in the default browser: pages of the configured servers (any path on their origin)
- *  and the app's own GitHub pages (repository and wiki). */
+/** Where the Rental page sends the user: the vast.ai account, and the model pages with their licence. */
+const RENTAL_SITES = ['https://cloud.vast.ai', 'https://huggingface.co']
+
+/** Web addresses the app may open in the default browser: pages of the configured servers (any path on their origin),
+ *  the app's own GitHub pages (repository and wiki), vast.ai and Hugging Face. */
 export function isAllowedExternal(url: string, serverUrls: string[]): boolean {
   const u = parse(url)
   if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return false
   if (u.protocol === 'https:' && u.host === 'github.com' && (u.pathname === '/speedyrulz' || u.pathname.startsWith('/speedyrulz/'))) {
     return true
   }
+  if (RENTAL_SITES.includes(u.origin)) return true
   return serverUrls.some((s) => parse(s)?.origin === u.origin)
 }

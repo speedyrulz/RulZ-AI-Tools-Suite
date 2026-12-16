@@ -16,7 +16,9 @@ import {
   type TestSpec,
   type TestStatus
 } from '@shared/types'
+import type { RentalView } from '@shared/rental'
 import { choicesFor, clampStrength, hasParam, onlineServerIds, visibleParams, findVariant } from './create'
+import { isRentalId, rentalAlive } from './rental'
 import { splitFile } from './format'
 
 // Pure logic of the Test page: turns what the user chose into a TestSpec, and the small rules around it.
@@ -325,9 +327,16 @@ export function defaultCard(servers: ServerConfig[], statuses: ServerStatus[]): 
   return fifty ?? online[0] ?? 'both'
 }
 
-/** The card in effect: the user's choice when it is still usable, else the default. */
-export function effectiveCard(choice: GpuChoice | null, servers: ServerConfig[], statuses: ServerStatus[]): GpuChoice {
+/**
+ * The card in effect: the user's choice when it is still usable, else the default. A rental that was chosen stays
+ * chosen while it is only away (its connection is made again, or it is coming up: `rental`); a gone one falls back to
+ * the default, an own card, and the Test page says so (stores/rentalChoice.ts).
+ */
+export function effectiveCard(choice: GpuChoice | null, servers: ServerConfig[], statuses: ServerStatus[], rental: RentalView | null = null): GpuChoice {
   const online = onlineServerIds(servers, statuses)
+  if (choice && isRentalId(choice)) {
+    return rentalAlive(rental, choice) ? choice : defaultCard(servers, statuses)
+  }
   if (choice === 'both' && online.length > 0) return 'both'
   if (choice && choice !== 'both' && online.includes(choice)) return choice
   return defaultCard(servers, statuses)

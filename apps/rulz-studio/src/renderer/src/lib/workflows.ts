@@ -18,6 +18,7 @@ import {
 } from '@shared/workflows'
 import { api } from './api'
 import { onlineServerIds, randomSeed, serverLabel } from './create'
+import { isRentalId } from './rental'
 import { splitFile } from './format'
 
 // Pure logic of the Workflows page: kept out of the components so it can be tested without a DOM.
@@ -467,7 +468,8 @@ export function missingNodeLines(form: WorkflowForm, servers: ServerConfig[], st
   const byId = new Map(statuses.map((s) => [s.id, s]))
   const lines: string[] = []
   for (const s of form.servers) {
-    if (s.ok) continue
+    // a rented card never runs a workflow: it is not listed as one that lacks nodes
+    if (s.ok || isRentalId(s.id)) continue
     const server = servers.find((x) => x.id === s.id)
     const name = server ? serverLabel(server, byId.get(s.id)) : s.id
     const nodes = s.missingNodes.length > 6 ? `${s.missingNodes.slice(0, 6).join(', ')} and ${s.missingNodes.length - 6} more` : s.missingNodes.join(', ')

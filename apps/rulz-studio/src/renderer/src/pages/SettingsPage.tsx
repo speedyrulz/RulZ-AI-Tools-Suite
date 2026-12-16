@@ -17,6 +17,7 @@ function ServersCard() {
   const remove = useServers((s) => s.removeManual)
   const setEnabled = useServers((s) => s.setEnabled)
   const refresh = useServers((s) => s.refresh)
+  const setPage = useApp((s) => s.setPage)
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [adding, setAdding] = useState(false)
@@ -44,16 +45,25 @@ function ServersCard() {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[13px] font-medium">{serverLabel(s, st)}</span>
-                  <span className="text-xs text-faint">{s.source === 'launcher' ? 'From ComfyUI Launcher' : 'Added by hand'}</span>
+                  <span className="text-xs text-faint">{s.source === 'launcher' ? 'From ComfyUI Launcher' : s.source === 'rental' ? 'Rented on vast.ai' : 'Added by hand'}</span>
                 </div>
-                <div className="text-xs text-faint">{s.url}</div>
+                {s.source !== 'rental' && <div className="text-xs text-faint">{s.url}</div>}
               </div>
               <StatusChip tone={st?.online ? 'ok' : 'danger'} label={st?.online ? 'Online' : 'Offline'} />
-              <Switch label={`Use ${s.name}`} checked={s.enabled} onCheckedChange={(v) => void setEnabled(s.id, v)} />
-              <Button size="sm" onClick={() => void guard(() => api().servers.openPage(s.id))}>
-                <ExternalLink size={14} />
-                Open page
-              </Button>
+              {s.source === 'rental' ? (
+                // a rented card is stopped or destroyed on the Rental page, not switched off here
+                <Button size="sm" onClick={() => setPage('rental')}>
+                  Open the Rental page
+                </Button>
+              ) : (
+                <>
+                  <Switch label={`Use ${s.name}`} checked={s.enabled} onCheckedChange={(v) => void setEnabled(s.id, v)} />
+                  <Button size="sm" onClick={() => void guard(() => api().servers.openPage(s.id))}>
+                    <ExternalLink size={14} />
+                    Open page
+                  </Button>
+                </>
+              )}
               {s.source === 'manual' && (
                 <Button size="sm" variant="danger" onClick={() => void remove(s.id)}>
                   <Trash2 size={14} />
@@ -163,7 +173,8 @@ function DefaultsCard() {
   const setTheme = useApp((s) => s.setTheme)
   const servers = useServers((s) => s.servers)
   const statuses = useServers((s) => s.statuses)
-  const options = gpuOptions(servers, statuses)
+  // the default card is one of the user's own: a rental is a choice per page, never the default
+  const options = gpuOptions(servers, statuses, false)
   const value = options.some((o) => o.value === defaultGpu) ? defaultGpu : 'both'
   return (
     <Card title="Defaults and look">

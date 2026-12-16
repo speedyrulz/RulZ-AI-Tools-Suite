@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, protocol, screen, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, protocol, safeStorage, screen, shell, Tray } from 'electron'
 import type { InputStore, Scheduler, Library } from './contracts'
 import { createInputStore, inputRefFromMediaUrl } from './inputs'
 import { createLibrary } from './library'
@@ -30,7 +30,13 @@ import { createLooksStore, createWildcardStore } from './presets/store'
 import { createLikenessService, type LikenessService } from './likeness/service'
 import type { ChildLike } from './likeness/runner'
 import { createPromptHelper } from './promptHelper'
-import { createServerRegistry, detectWsl } from './servers'
+import type { RentalApi } from '@shared/rental'
+import { createLocalLoras } from './localLoras'
+import type { RentalService } from './rental/contract'
+import { createRentalHandlers } from './rental/handlers'
+import { askBeforeQuit } from './rental/quit'
+import { startRental } from './rental/start'
+import { createServerRegistry, detectWsl, forgetGoneRental } from './servers'
 import { loadSettings } from './settings'
 import { makeThumbnail } from './thumbnails'
 import { PhoneAccess } from './phone/access'
@@ -58,6 +64,8 @@ let phoneHost: StudioPhoneHost | undefined
 let phoneAccess: PhoneAccess | undefined
 /** Likeness scores of LoRA tests (RulZ AI Trainer's scoring command on the CPU). */
 let likeness: LikenessService | undefined
+/** The rented vast.ai card; undefined when its shipped model list could not be read. */
+let rental: RentalService | undefined
 /** "Send to": looks in this app's inbox of the launcher for a LoRA that another RulZ app handed over. */
 let sendReceiver: SendReceiver | undefined
 /** Whether phone access is on (closing the window then hides it to the tray), and the one-time tray note. */
@@ -202,6 +210,12 @@ function createWindow(theme: 'dark' | 'light'): void {
     win.hide()
     trayNote()
   })
+  // A rental that runs costs money: the question comes while the window is still there, so Cancel can keep it.
+  win.on('close', (e) => {
+    if (e.defaultPrevented || quitting || sessionEnding || !rental?.quitInfo()) return
+    e.preventDefault()
+    app.quit()
+  })
   win.on('show', destroyTray)
   // Windows logoff or shutdown: never held up by the tray, and the queue is saved even when the window is hidden.
   win.on('session-end', () => {
@@ -290,12 +304,24 @@ async function main(): Promise<void> {
   nativeTheme.themeSource = settings.get().theme
 
   const noServers = process.env.STUDIO_NO_SERVERS === '1'
-  const servers = createServerRegistry({ appData, settings, noServers })
+  const recipesDir = app.isPackaged ? join(process.resourcesPath, 'recipes') : join(app.getAppPath(), 'recipes')
+  const recipes = createRecipes(recipesDir)
+  try {
+    rental = startRental({
+      userDataDir: userData,
+      rentalsDir: app.isPackaged ? join(process.resourcesPath, 'rentals') : join(app.getAppPath(), 'rentals'),
+      safeStorage,
+      recipes: () => recipes.list()
+    })
+  } catch (e) {
+    // Everything else works without it.
+    console.error('RulZ Studio: renting is not available:', e instanceof Error ? e.message : e)
+  }
+  const rented = rental
+  const servers = createServerRegistry({ appData, settings, noServers, rental: () => rented?.server() })
   serverUrls = () => servers.list().map((c) => c.url)
   if (settings.firstStart) servers.seedDefaults()
 
-  const recipesDir = app.isPackaged ? join(process.resourcesPath, 'recipes') : join(app.getAppPath(), 'recipes')
-  const recipes = createRecipes(recipesDir)
   library = createLibrary({
     appDataDir: userData,
     getSettings: settings.get,
@@ -308,6 +334,7 @@ async function main(): Promise<void> {
   })
   const lib = library
   const loras = createLoraCatalog({ appDataDir: userData, modelLibraryIndexPath: modelLibraryIndexPath(appData) })
+  const localLoras = createLocalLoras({ servers: () => servers.list(), modelLibraryIndexPath: modelLibraryIndexPath(appData) })
   const handoff = createHandoff({
     library: lib,
     openExternal: async (url) => {
@@ -348,6 +375,8 @@ async function main(): Promise<void> {
     loraInfo: (file) => loras.get(file),
     getSettings: settings.get,
     fileSize: createFileSize(),
+    rental: rented,
+    readLoras: (serverId) => models.loras(serverId),
     onJobs: (jobs) => {
       send('jobs', jobs)
       phoneHost?.jobsChanged(jobs)
@@ -377,6 +406,8 @@ async function main(): Promise<void> {
     handles: () => servers.handles(),
     recipes,
     loras,
+    rental: rented,
+    localLoras,
     isOnline: (id) => sched.status().some((s) => s.id === id && s.online)
   })
 
@@ -557,7 +588,12 @@ async function main(): Promise<void> {
       submit: (req) => sched.submitWorkflow(req)
     })
   )
-  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers }, (e) =>
+  // The rental spends money and knows the keys: the window's alone as well.
+  const noRental = new Proxy({} as RentalApi, {
+    get: () => () => Promise.reject(new Error('Renting is not available: a file of RulZ Studio is missing or damaged. Install Studio again.'))
+  })
+  const rentalHandlers = createRentalHandlers(rented ?? noRental)
+  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)
@@ -565,7 +601,26 @@ async function main(): Promise<void> {
   createWindow(settings.get().theme)
   // Once the page is loaded the launcher can hand something over; a second load (a reload) changes nothing.
   mainWindow?.webContents.once('did-finish-load', () => sendTo.start())
+  let rentedServer = ''
+  rented?.onState((state) => {
+    const now = rented.server()
+    const key = now ? `${now.id} ${now.url} ${state.rental?.connected ?? false}` : ''
+    // also without a change of the server: a rental that ends during its setup never was one
+    forgetGoneRental(settings, (id) => rented.unavailable(id))
+    if (key !== rentedServer) {
+      rentedServer = key
+      void sched.refresh().catch(() => undefined)
+    }
+    send('rental', state)
+  })
   await sched.start()
+  // After the queue has its jobs back: the rental asks how many are open before it decides anything.
+  if (!noServers) {
+    void rented
+      ?.begin({ jobs: (id) => sched.rentalJobs(id), localLora: (file) => localLoras.path(file) })
+      .then(() => forgetGoneRental(settings, (id) => rented.unavailable(id)))
+      .catch((e) => console.error('RulZ Studio: the rental could not be read:', e instanceof Error ? e.message : e))
+  }
   // the scheduler has its jobs back: records are checked against the tests, unfinished scorings start again
   likenessService.start()
   void access.start().catch((e) => console.error('RulZ Studio: phone access could not start:', e instanceof Error ? e.message : e))
@@ -587,10 +642,40 @@ app.on('second-instance', () => {
 // Quit waits for the scheduler: it writes jobs.json once and lets a picture that is being filed finish (at most
 // ~5 s), so the library is closed only when nothing uses it any more.
 let quitReady = false
+/** The question about a running rental is on screen. */
+let askingToQuit = false
 app.on('before-quit', (event) => {
   if (quitReady) return
   event.preventDefault()
-  if (quitting) return
+  // A logoff waits for nobody, also not for an open question: the rental holds its own limit.
+  if (quitting || (askingToQuit && !sessionEnding)) return
+  if (!sessionEnding && rental?.quitInfo()) {
+    askingToQuit = true
+    void askAboutRental(rental).then((go) => {
+      askingToQuit = false
+      if (go && !quitting) quitNow()
+    })
+    return
+  }
+  quitNow()
+})
+
+async function askAboutRental(service: RentalService): Promise<boolean> {
+  showMainWindow()
+  const show = (o: Electron.MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> =>
+    mainWindow ? dialog.showMessageBox(mainWindow, o) : dialog.showMessageBox(o)
+  try {
+    return await askBeforeQuit(
+      service,
+      async (q) => (await show({ type: 'warning', title: 'RulZ Studio', noLink: true, ...q })).response,
+      (sentence) => show({ type: 'error', title: 'RulZ Studio', message: 'The rental still runs, so Studio stays open.', detail: sentence, buttons: ['OK'] })
+    )
+  } catch {
+    return false
+  }
+}
+
+function quitNow(): void {
   quitting = true
   sendReceiver?.stop()
   destroyTray()
@@ -610,6 +695,9 @@ app.on('before-quit', (event) => {
   )
   void stopped
     .catch((e) => console.error('RulZ Studio: scheduler stop failed:', e))
+    // last: results are fetched through the rental's connection until the scheduler has stopped
+    .then(() => rental?.dispose())
+    .catch((e) => console.error('RulZ Studio: closing the connection to the rental failed:', e))
     .finally(() => {
       try {
         library?.close()
@@ -618,7 +706,7 @@ app.on('before-quit', (event) => {
         app.quit()
       }
     })
-})
+}
 
 app.on('window-all-closed', () => app.quit())
 

@@ -21,7 +21,7 @@ import type { BuiltJob, InputStore, RecipeService, ServerHandle } from '../../sr
 import { jobInputRefs } from '../../src/main/recipes/build'
 import { createLibrary } from '../../src/main/library'
 import type { Library } from '../../src/main/contracts'
-import { createScheduler, type QueueDone, type StudioScheduler } from '../../src/main/scheduler'
+import { createScheduler, type QueueDone, type SchedulerExtras, type StudioScheduler } from '../../src/main/scheduler'
 import { FakeComfy, makeTempDir, removeDir, type FakeComfyOptions } from './fakeClient'
 
 export const GIB = 1024 ** 3
@@ -247,6 +247,10 @@ export interface HarnessOptions {
   uploadTimeoutMs?: number
   /** Called when the queue runs empty (job notes). */
   onQueueDone?: (r: QueueDone) => void
+  /** The rented card's manager, and the LoRA list read before its jobs are built. */
+  rental?: SchedulerExtras['rental']
+  readLoras?: SchedulerExtras['readLoras']
+  workflows?: SchedulerExtras['workflows']
 }
 
 export interface Harness {
@@ -374,7 +378,10 @@ export function createHarness(o: HarnessOptions = {}): Harness {
     inputs: o.inputs,
     uploadRetryMs: o.uploadRetryMs,
     uploadTimeoutMs: o.uploadTimeoutMs,
-    onQueueDone: o.onQueueDone
+    onQueueDone: o.onQueueDone,
+    rental: o.rental,
+    readLoras: o.readLoras,
+    workflows: o.workflows
   })
   return h
 }
