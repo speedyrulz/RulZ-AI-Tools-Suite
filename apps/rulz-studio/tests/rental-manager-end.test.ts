@@ -1,7 +1,8 @@
 // How a rental ends: its limits (held by the rental itself and by Studio), the question after the work, stop and destroy,
 // and what vast.ai says in between. What must never happen: it bills on unseen, or it is destroyed with results on it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { HOUR, MINUTE, REQUEST, SECOND, World } from './rental-manager-world'
+import { FILES, GATED, HOUR, MINUTE, REQUEST, SECOND, World } from './rental-manager-world'
+import { VastApiError } from '../src/main/rental/vastApi'
 
 // Hours are played tick by tick.
 vi.setConfig({ testTimeout: 120_000 })
@@ -154,6 +155,18 @@ describe('what vast.ai says', () => {
     expect(w.svc.quitInfo()).toBeNull()
   })
 
+  it('counts the whole time when the rental had not confirmed that it can stop itself', async () => {
+    w.pc.arm = 'cannot'
+    await w.ready(short)
+    const before = (await w.rental()).spentDollars
+    w.vast.only().status = 'exited'
+    await w.restart(10 * HOUR)
+    await w.run(10 * SECOND)
+    const r = await w.rental()
+    expect(r.phase).toBe('stopped')
+    expect(r.spentDollars - before).toBeGreaterThan(2.5)
+  })
+
   it('notices a stop that was not its own while it runs', async () => {
     await w.ready()
     w.vast.only().status = 'exited'
@@ -248,6 +261,21 @@ describe('when the work is done', () => {
     expect(await phase()).toBe('ready')
   })
 
+  it('a download that goes on takes the question back, also one that had failed before', async () => {
+    await finish()
+    w.pc.downloads = () => 'http 503'
+    await w.svc.addChoices([GATED])
+    for (let i = 0; i < 12 && !(await w.rental()).ask; i++) await w.run(30 * SECOND)
+    expect((await w.rental()).ask).not.toBeNull()
+    w.pc.downloads = () => 'running'
+    await w.run(45 * MINUTE)
+    expect(w.vast.count('destroy')).toBe(0)
+    expect(await w.rental()).toMatchObject({ phase: 'ready', ask: null })
+    w.pc.finish(FILES.gated)
+    await w.run(5 * MINUTE)
+    expect((await w.rental()).ask).not.toBeNull()
+  })
+
   it('never acts at once after a restart: the 30 minutes start again when they ran out meanwhile', async () => {
     await finish()
     await w.restart(HOUR)
@@ -321,6 +349,32 @@ describe('stop, start and destroy', () => {
     await w.run(MINUTE)
     expect(await w.rental()).toMatchObject({ phase: 'ready', connected: true, selfStopArmed: true, stopsAt: from + 2 * HOUR, limits: { hours: 2, dollars: 5 } })
     expect(w.pc.installStarts()).toBe(1)
+  })
+
+  it('keeps the new limits when Studio ends right after the start request', async () => {
+    await w.ready({ limits: { hours: 6, dollars: 9 } })
+    await w.svc.stop(true)
+    await w.run(10 * MINUTE)
+    const start = w.vast.startInstance.bind(w.vast)
+    let atRequest: unknown
+    w.vast.startInstance = async (id) => {
+      atRequest = w.onDisk().rental
+      return start(id)
+    }
+    await w.svc.start({ hours: 1, dollars: 2 })
+    expect(atRequest).toMatchObject({ phase: 'stopped', held: { limits: { hours: 1, dollars: 2 } } })
+  })
+
+  it('keeps the old limits when vast.ai refuses the start', async () => {
+    await w.ready({ limits: { hours: 6, dollars: 9 } })
+    await w.svc.stop(true)
+    await w.run(MINUTE)
+    w.vast.startInstance = async () => {
+      throw new VastApiError('vast.ai refused the start: no credit.', 'client', true)
+    }
+    await expect(w.svc.start({ hours: 1, dollars: 2 })).rejects.toThrow('no credit')
+    await w.run(SECOND)
+    expect(w.onDisk().rental).toMatchObject({ phase: 'stopped', held: { limits: { hours: 6, dollars: 9 } } })
   })
 
   it('destroys only the rental that was confirmed, and only when vast.ai has the same name for it', async () => {

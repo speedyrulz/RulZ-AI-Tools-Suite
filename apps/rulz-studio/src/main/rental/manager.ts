@@ -493,7 +493,8 @@ export class RentalManager implements RentalService, RentalDirectory {
   /** Settles the cost up to now: vast.ai has just said what it is billed as. */
   private bill(rec: RentalRecord, after: Billing): void {
     const now = this.now()
-    rec.timeSpent += betweenAnswers(rec.prices, rec.billing, after, rec.billedAt, now, rec.held?.stopsAt ?? null)
+    // One that had not confirmed that it can stop itself may have run the whole time.
+    rec.timeSpent += betweenAnswers(rec.prices, rec.billing, after, rec.billedAt, now, rec.armed ? (rec.held?.stopsAt ?? null) : null)
     rec.billing = after
     rec.billedAt = now
   }
@@ -1396,16 +1397,24 @@ export class RentalManager implements RentalService, RentalDirectory {
       }
       this.bill(rec, 'stopped')
       const held = this.limitsFromNow(rec, limits)
+      const before = rec.held
+      // On disk first: if Studio ends between the request and its answer, the next start finds it running and takes the
+      // limits of this start, not the old ones.
+      rec.held = held
+      await this.saveNow().catch(() => this.save())
       try {
         await this.deps.api.startInstance(id)
       } catch (e) {
-        if (!(e instanceof VastApiError) || e.definite) throw this.error(e)
+        if (!(e instanceof VastApiError) || e.definite) {
+          rec.held = before
+          this.save()
+          throw this.error(e)
+        }
         // It may run and bill, so it is looked after as if it did.
         this.addNote(`The start got no clear answer: ${this.say(e)}`)
       }
       this.epoch++
       this.beginRun(rec)
-      rec.held = held
       rec.billing = 'running'
       rec.billedAt = this.now()
       this.vastStatus = ''
@@ -2003,7 +2012,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (!failed && (j.open > 0 || this.link.downloading)) this.lastOpenAt = now
     let due: number | null = null
     if (failed) due = (rec.failedAt ?? now) + ASK_AFTER_FAILURE_MS
-    else if (rec.phase === 'ready' && j.open === 0) due = Math.max(rec.readyAt ?? now, this.lastOpenAt) + (j.done > 0 ? ASK_AFTER_WORK_MS : ASK_WITHOUT_WORK_MS)
+    else if (rec.phase === 'ready' && j.open === 0 && !this.link.downloading) due = Math.max(rec.readyAt ?? now, this.lastOpenAt) + (j.done > 0 ? ASK_AFTER_WORK_MS : ASK_WITHOUT_WORK_MS)
     if (due === null || now < rec.noAskUntil) {
       if (rec.ask) {
         rec.ask = null
