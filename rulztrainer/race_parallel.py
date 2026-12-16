@@ -119,6 +119,7 @@ def _forward_backward(job):
         pm = regions.prior.to(rdev).float()
         prior = ((pred - base_pred).pow(2) * pm).sum(dim=(1, 2, 3)) / (pm.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
         per = per + cfg.region_prior_weight * prior
+    watched = per  # the loss watch compares the video's loss alone, as the single-copy step does
     if audio_per is not None:
         per = float(cfg.audio_loss_weight) * audio_per if per is None else per + float(cfg.audio_loss_weight) * audio_per
     weights = (getattr(ctx, "arch", None) or get_arch(cfg)).loss_weight(cfg, sigma)
@@ -127,9 +128,10 @@ def _forward_backward(job):
         weights = weights * torch.tensor(look, device=weights.device, dtype=weights.dtype)
     mults: list[float] = []
     if ctx.loss_watch is not None:
-        per_cpu, sig_cpu = per.detach().cpu().tolist(), sigma.detach().cpu().tolist()
+        per_cpu, sig_cpu = (per if watched is None else watched).detach().cpu().tolist(), sigma.detach().cpu().tolist()
         for it, lv, sv in zip(batch, per_cpu, sig_cpu):
-            if getattr(it, "reg", False):  # a regularisation picture: never recorded, judged or throttled
+            # a regularisation picture or a sound recording: never recorded, judged or throttled
+            if getattr(it, "reg", False) or getattr(it, "audio_only", False):
                 mults.append(1.0)
                 continue
             ctx.loss_watch.observe(cur_step, it.key, float(lv), float(sv))
