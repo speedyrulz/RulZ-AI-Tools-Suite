@@ -6734,9 +6734,9 @@ class Trainer(RaceParallelMixin):
         return items
 
     def _h3_sound_resume(self, cfg) -> None:
-        """MiniMax H3 resume: a training state saved before this version knows no sound ("sound_training" is missing), so
+        """MiniMax H3 resume: a training state saved before 4.121.0 knows no sound ("sound_training" is missing), so
         its run stays silent as it was (audio_loss_weight 0, before the dataset is scanned: recordings are left out and
-        clips train on the silence placeholder). A state with the marker carries on as saved. resume_from (a LoRA only)
+        clips train on the silence placeholder). A state whose marker is 0 (that run's later saves) stays silent too; one above 0 trains sound. resume_from (a LoRA only)
         trains sound normally. LTX and the other families are untouched."""
         if self.arch.name != "minimax_h3" or not getattr(cfg, "resume_state", ""):
             return
@@ -6746,10 +6746,10 @@ class Trainer(RaceParallelMixin):
         else:
             st = load_train_state(cfg.resume_state)
             self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
-        if "sound_training" in st:
+        if float(st.get("sound_training") or 0.0) > 0:
             return
-        if float(cfg.audio_loss_weight) > 0:
-            log.info("Resuming a MiniMax H3 training state saved before sound training: this run keeps training without "
+        if float(cfg.audio_loss_weight) > 0:  # (a state at 0 stays silent too: a run resumed twice must not start it)
+            log.info("Resuming a MiniMax H3 training state of a run without sound: it keeps training without "
                      "sound (audio_loss_weight set to 0; sound recordings are left out). To train sound, start a new run "
                      "or set resume_from to the LoRA instead of resume_state")
             cfg.audio_loss_weight = 0.0
@@ -6959,7 +6959,7 @@ class Trainer(RaceParallelMixin):
         if (self.cfg.crop_augment or "none") != "none" and self.cfg.crop_augment_weight != 1.0:
             weights = weights or {}
             for it in self.batcher.items:
-                if it.category not in ("image", "selftrain", "clip", "audio"):  # the crops (self-training has its own loss weight)
+                if it.category not in ("image", "selftrain", "audio"):  # the crops (self-training has its own loss weight)
                     weights[it.key] = weights.get(it.key, 1.0) * self.cfg.crop_augment_weight
         if self.loss_watch is not None:
             mask = self.loss_watch.sampling_mask()
