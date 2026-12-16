@@ -57,8 +57,9 @@ _MAX_HEADER = 100 * 1024 * 1024  # safetensors' own limit
 
 # quantize the blocks' attention and MLP projections only; code_in, code_proj, code_head and the norms stay in bf16
 QUANT_FILTER = lambda name: name.startswith("layers.") and name.endswith("_proj")  # noqa: E731
-# "auto" by the GPU memory the model will live in (all GPUs of a model split). Estimates, not measured here
-AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB = 22, 12
+# "auto" by the GPU memory the model will live in (all GPUs of a model split). Measured peaks on an RTX 5090 (rank 16, 1
+# MP, batch 1, every block checkpointed, feature loss, previews and probes included): bf16 19.2, int8 12.2, nvfp4 9.2 GB
+AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB = 22, 14
 
 
 # ---------------------------------------------------------------- the checkpoint file
@@ -335,7 +336,7 @@ def _local_file(path: str, models_dir: str) -> Path | None:
 
 
 def resolve_quant(quant: str, devices) -> str:
-    """`auto`: bf16 with 22 GB+, int8_convrot from 12 GB, else nvfp4, counting the memory of every GPU the model is
+    """`auto`: bf16 with 22 GB+, int8_convrot from 14 GB, else nvfp4, counting the memory of every GPU the model is
     split over. A model loaded on the CPU (a sampling model) is sized for the smallest GPU, where it will run."""
     if quant != "auto" or not torch.cuda.is_available():
         return "none" if quant == "auto" else quant

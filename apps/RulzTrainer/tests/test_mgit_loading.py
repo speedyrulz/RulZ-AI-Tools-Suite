@@ -248,7 +248,7 @@ def test_auto_quant_follows_the_memory(monkeypatch):
     assert LD.resolve_quant("auto", "cpu") == "none"
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
-    gb = {"cuda:0": 8, "cuda:1": 16}
+    gb = {"cuda:0": 12, "cuda:1": 16}  # (int8 peaks at 12.2 GB: a 12 GB card needs nvfp4)
     monkeypatch.setattr(flux3_loading, "_gpu_gb", lambda d: gb[str(d)])
     assert LD.resolve_quant("auto", "cuda:0") == "nvfp4" and LD.resolve_quant("auto", "cuda:1") == "int8_convrot"
     assert LD.resolve_quant("auto", ["cuda:0", "cuda:1"]) == "none" and LD.resolve_quant("auto", "cpu") == "nvfp4"

@@ -237,7 +237,7 @@ def test_the_wizard_defaults(goal):
     assert r["transformer_quant"][0] == "auto" and r["text_encoder_quant"][0] == "auto"
     assert r["turbo_mode"][0] == "none"
     assert "sample_model_path" not in r and "adapter_mode" not in r
-    assert "not measured" in r["lora_rank"][1]  # nothing here has run on the real model: the reasons say so
+    assert "not measured" in r["lora_rank"][1]  # ai-toolkit's values, not tuned here: the reasons say so
     if goal == "character":
         assert r["isolation"][0] is False  # its trigger-free pass has no noise level to hold against
         assert (r["probe_steps"][0], r["probe_cfg"][0]) == (30, 3.5)  # probes render on the model itself
