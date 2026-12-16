@@ -296,6 +296,16 @@ function oneDecimalGb(v: number | null): string {
   return v == null ? 'unknown' : `${Math.round(v)} GB`
 }
 
+/** The Monitor's one line for Keel's timestep stage (status timestep_stage): the noise levels' type, which stage of the
+ *  switch chain it is and since when, and what the lookahead's pulls follow; '' without one (webui.timestep_stage_text). */
+export function timestepStageText(info: RunStatusData['timestep_stage']): string {
+  if (!info || !info.sampling) return ''
+  let text = `Timesteps: ${info.sampling}`
+  if (Number(info.count ?? 1) > 1) text += ` (type ${Number(info.stage ?? 1)} of ${Number(info.count)}, since step ${Number(info.since ?? 0).toLocaleString('en-US')})`
+  if (info.source === 'held-out' || info.source === 'probes') text += ` · pulls follow the ${info.source === 'held-out' ? 'held-out photos' : 'probes'}`
+  return text
+}
+
 export function banners(i: BannerInput): Banner[] {
   const out: Banner[] = []
   const err = i.status?.error ?? i.rowError
@@ -304,6 +314,8 @@ export function banners(i: BannerInput): Banner[] {
   if (resume) out.push({ id: 'resume', tone: 'warn', text: resume })
   const slow = i.status?.slowdown?.message
   if (slow) out.push({ id: 'slowdown', tone: 'warn', text: String(slow) })
+  const stage = timestepStageText(i.status?.timestep_stage)
+  if (stage) out.push({ id: 'timestep', tone: 'info', text: stage })
   if (i.live && i.machine && i.machine.level !== 'ok') out.push({ id: 'disk', tone: i.machine.level === 'critical' ? 'error' : 'warn', text: lowDiskText(i.machine) })
   if (i.live && i.bucket) {
     const gb = i.bucket.gb != null ? `${oneDecimal(i.bucket.gb)} GB` : 'some'

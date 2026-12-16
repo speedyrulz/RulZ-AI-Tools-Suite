@@ -711,6 +711,19 @@ _PAIRED_ON = _ALL(_NOT_RELAY, _T("race_drop_lowest"))
 _MARGIN_ON = _ALL(_PAIRED_ON, {"key": "race_drop_margin", "above": 0,
                                "empty": TrainConfig.__dataclass_fields__["race_drop_margin"].default})
 _AUTOMAGIC_ON = _IN("optimizer", *AUTOMAGIC)
+
+
+def _TS_USED_BY(*samplings) -> dict:
+    """A timestep sampling's settings show while the run's own sampling uses them, or a timestep switch of Keel's
+    lookahead (a Keel optimizer with Lookahead on) that is set to one of these samplings does."""
+    on = _ALL(_IN("optimizer", *KEEL), _T("keel_lookahead"))
+    return {"any": [_IN("timestep_sampling", *samplings), _ALL(on, _IN("keel_lookahead_switch1", *samplings)),
+                    _ALL(on, _IN("keel_lookahead_switch2", *samplings))]}
+
+
+# the timestep settings and the samplings that read them (the classic page shows each by VISIBLE's entry)
+TS_PARAMS = {"logsnr_mean": ("logsnr",), "logsnr_std": ("logsnr",), "content_power": ("content", "style"),
+             "sigmoid_scale": ("sigmoid",), "logit_mean": ("logit_normal",), "logit_std": ("logit_normal",)}
 _H3_FL2VA = _ALL({"family": ["minimax_h3"]}, {"h3_fl2va": True})
 
 VISIBLE: dict[str, dict] = {
@@ -791,16 +804,12 @@ VISIBLE: dict[str, dict] = {
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL)) for k in (
         "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
         "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",
-        "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace", "keel_face_gain",
-        "keel_face_gain_max", "keel_face_gain_beta")},
+        "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace",
+        "keel_lookahead_holdout", "keel_lookahead_switch1", "keel_lookahead_switch1_lr", "keel_lookahead_switch2",
+        "keel_lookahead_switch2_lr", "keel_face_gain", "keel_face_gain_max", "keel_face_gain_beta")},
     "keel_body_weight": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_FB)),
     # ---- Loss and timesteps
-    "logsnr_mean": _IN("timestep_sampling", "logsnr"),
-    "logsnr_std": _IN("timestep_sampling", "logsnr"),
-    "content_power": _IN("timestep_sampling", "content", "style"),
-    "sigmoid_scale": _IN("timestep_sampling", "sigmoid"),
-    "logit_mean": _IN("timestep_sampling", "logit_normal"),
-    "logit_std": _IN("timestep_sampling", "logit_normal"),
+    **{key: _TS_USED_BY(*names) for key, names in TS_PARAMS.items()},
     # ---- Samples
     "sample_start_images": {"any": [{"family": ["wan22_14b_i2v"]}, _H3_FL2VA]},
     "sample_end_images": _H3_FL2VA,
@@ -964,6 +973,11 @@ def visible(key: str, values, effective_family: str | None = None, family: str |
     if family is None:
         family = visibility_family(values, effective_family)
     return condition_holds(cond, values, family, effective_family or family)
+
+
+def ts_params_shown(values) -> dict[str, bool]:
+    """{setting: shown} for the timestep settings of TS_PARAMS, on a form's values (anything with .get)."""
+    return {key: visible(key, values) for key in TS_PARAMS}
 
 
 def form_visible(form, key: str) -> bool:
@@ -1246,7 +1260,8 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
     "finetune": "finetune: the learning rate and optimizer a fine-tune wants (on_finetune)",
     "merge_loras": "merge_loras: the list's experts follow the family (a family callback)",
     "lora_blocks": "lora_blocks and the block checkboxes: each follows the other",
-    "optimizer_family": "the optimizer: the model's rules again (SDXL's Keel face gain hangs on it)",
+    "optimizer_family": "the optimizer, or Keel's Lookahead switch: the model's rules again (SDXL's Keel face gain "
+                        "and the lookahead's timestep switches hang on them)",
     "alpha_scale": "Scale LR to alpha = rank: greyed out where it does nothing",
     "start_lr": "learning_rate and the Automagic / Keel Start lr box: each follows the other",
     "weight_noise": "the weight noise controls: greyed out where it does nothing",

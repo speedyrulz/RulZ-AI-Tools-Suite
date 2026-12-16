@@ -1071,7 +1071,14 @@
   ]
  },
  "keel_lookahead_grace": {
-  "long": "Likeness probes without a gain before a lookahead pull: the pull comes after more than this many in a row, and not while the latest score is rising. Default 2, range 0 to 20. The count starts over after a pull or an accept. A larger value waits longer before pulling back.",
+  "long": "Likeness probes without a gain before a lookahead pull: the pull comes after more than this many in a row, and not while the latest score is rising. Default 2, range 0 to 20. The count starts over after a pull or an accept. A larger value waits longer before pulling back. With Use held-out photos on, it counts held-out sweeps instead of probes.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_holdout": {
+  "long": "Makes the lookahead follow the held-out photos' subject score from the region sweeps instead of the likeness probes: what the model learns of the subject on photos it never trained on. Off by default. Needs Hold out N photos (`holdout_images` above 0) and a Keel optimizer with Lookahead on; it is refused with a race, and on LTX-2 and Wan 2.2 A14B. The grace count then counts held-out sweeps. The sweeps read four noise levels (0.25, 0.5, 0.75 and 0.9; the first three are drawn as before), so the held-out best, `holdout_patience` and `region_steer_holdout` read a mean over four levels, and their scores are not comparable with runs on three. Turn on Pull lowers Max lr so the rate cannot climb back after a pull. If the held-out sweeps stop working, the lookahead falls back to the probes and says so in the log.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1100,6 +1107,34 @@
  },
  "keel_lookahead_pullback": {
   "long": "How far a lookahead pull moves the weights toward the anchor. 1 is all the way. Default 0.5, range 0.05 to 1. Applies only with Lookahead on.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_switch1": {
+  "long": "At the lookahead's first pull, changes the timestep sampling to this type (logit_normal, sigmoid, uniform, identity, content, style, logsnr or reference); empty means no switch. For example style, then logit_normal, then identity, with a falling learning rate. Acts only with a Keel optimizer and Lookahead on; otherwise it is ignored. Refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. Only a resume from a training state keeps the stage; a new run started from a LoRA file begins at the first type. On SDXL and LTX the target means exactly what it names (logit_normal does not become the family's reference curve).",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_switch1_lr": {
+  "long": "The learning rate set at the lookahead's first pull, together with the timestep switch. Default 0, which keeps the normal pull setting. Below Min lr lands on Min lr; it must be below Max lr. Turn on Pull lowers Max lr so the rate cannot climb back.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_switch2": {
+  "long": "At the lookahead's second pull, changes the timestep sampling to this type (logit_normal, sigmoid, uniform, identity, content, style, logsnr or reference); empty means no switch. Needs the first switch. Pulls after that work as they do without switches. Acts only with a Keel optimizer and Lookahead on; otherwise it is ignored. Refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. Only a resume from a training state keeps the stage; a new run started from a LoRA file begins at the first type. On SDXL and LTX the target means exactly what it names (logit_normal does not become the family's reference curve).",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_switch2_lr": {
+  "long": "The learning rate set at the lookahead's second pull, together with the timestep switch. Default 0, which keeps the normal pull setting. Below Min lr lands on Min lr; it must be below Max lr. Turn on Pull lowers Max lr so the rate cannot climb back.",
   "topics": [
    "optimizers-keel",
    "optimizers"

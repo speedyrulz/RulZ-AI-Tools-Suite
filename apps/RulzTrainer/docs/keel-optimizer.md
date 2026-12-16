@@ -259,6 +259,19 @@ band and the average the probe scored:
 The anchor is the weights that were actually scored, so a pull toward it is a pull toward a measured
 likeness, not toward weights 50 images younger (the EMA's lag).
 
+**Held-out lookahead and timestep switches** (`keel_lookahead_holdout`, `keel_lookahead_switch1/2`, `..._lr`). All off
+by default, and then nothing above changes. With `keel_lookahead_holdout` the same decisions are made on the held-out
+photos' subject score (`100 * held.subject` of each region sweep, band and rise band `100 * regionsweep.STALL`)
+instead of the probes' score; needs `holdout_images` above 0, and the sweeps read a fourth noise level, 0.9, appended
+last so the fixed noise of the first three is unchanged (the held-out best, `holdout_patience` and
+`region_steer_holdout` then read a mean over four levels). A switch changes the timestep sampling at the 1st and the
+2nd pull: `trainer.ts_stage` (0, 1, 2) picks a cached copy of the config with `timestep_sampling` replaced (the run's
+config is never changed), the stratified deck is rebuilt, and Keel's progress mark restarts: after a switch the first
+score sets the mark, and a score above the mark plus the band counts as progress even when it is below the old
+anchor, so the new noise gets its chance before it is judged against the old one. The anchor stays, and the pull
+that follows goes back to it. A switch lr (> 0) replaces the pull's lr for that pull. The early stops are held until
+the last type is reached, and the stage is saved with the training state (`lookahead_stage`).
+
 **Relation to what exists.** `likeness_track_best` saves the best file but training goes on from wherever
 it is; `likeness_lr_control` scales the lr by the trend but never moves the weights; `race_follow` is this
 across configurations. Lookahead makes a single run the best of its own path.
@@ -368,6 +381,11 @@ keel_lookahead: false           # needs probes with face_refs; accept / pull-bac
 keel_lookahead_pullback: 0.5
 keel_lookahead_lr: 0.7
 keel_lookahead_grace: 2         # probes before the first pull
+keel_lookahead_holdout: false   # follow the held-out photos' subject score (region sweeps) instead of the probes
+keel_lookahead_switch1: ""      # timestep sampling to switch to at the 1st pull ("" = none)
+keel_lookahead_switch1_lr: 0.0  # lr set at the 1st pull (0 = the normal pull setting)
+keel_lookahead_switch2: ""      # the same at the 2nd pull (needs switch1)
+keel_lookahead_switch2_lr: 0.0
 keel_gauge: true                # r x r preconditioner on LoRA pairs
 keel_gauge_eps: 0.01
 keel_cautious: true

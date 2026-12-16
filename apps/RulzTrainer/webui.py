@@ -34,7 +34,7 @@ from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (AUTOMAGIC, KEEL, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
+from rulztrainer.config import (AUTOMAGIC, KEEL, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN_EXPERTS,
@@ -2162,6 +2162,19 @@ def last_log_line(path, tail_bytes: int = 16384) -> str:
     return ""
 
 
+def timestep_stage_text(info) -> str:
+    """The Monitor's one line from status timestep_stage (trainer._ts_status): the noise levels' type, which of the
+    switch stages it is and since when, and what the lookahead's pulls follow; "" without one."""
+    if not isinstance(info, dict) or not info.get("sampling"):
+        return ""
+    text = f"Timesteps: {info['sampling']}"
+    if int(info.get("count") or 1) > 1:
+        text += f" (type {int(info.get('stage') or 1)} of {int(info['count'])}, since step {int(info.get('since') or 0):,})"
+    if info.get("source") in ("held-out", "probes"):
+        text += f" · pulls follow the {'held-out photos' if info['source'] == 'held-out' else 'probes'}"
+    return text
+
+
 SECOND_GPU_JOBS = {"probe": ("Likeness probe", "probes"), "sample": ("Samples", "sample rounds"),
                    "sweep": ("Region sweep", "region sweeps"), "maps": ("Training maps", "training maps")}
 
@@ -4165,6 +4178,11 @@ class Form:
             keel_lookahead=bool(v("keel_lookahead")), keel_lookahead_pullback=float(v("keel_lookahead_pullback")),
             keel_lookahead_lr=float(v("keel_lookahead_lr")), keel_lookahead_lr_to=num("keel_lookahead_lr_to", float),
             keel_lookahead_lock=bool(v("keel_lookahead_lock")), keel_lookahead_grace=int(v("keel_lookahead_grace")),
+            keel_lookahead_holdout=bool(v("keel_lookahead_holdout")),
+            keel_lookahead_switch1=str(v("keel_lookahead_switch1") or ""),
+            keel_lookahead_switch1_lr=num("keel_lookahead_switch1_lr", float),
+            keel_lookahead_switch2=str(v("keel_lookahead_switch2") or ""),
+            keel_lookahead_switch2_lr=num("keel_lookahead_switch2_lr", float),
             keel_face_gain=float(v("keel_face_gain")), keel_face_gain_max=float(v("keel_face_gain_max")),
             keel_face_gain_beta=float(v("keel_face_gain_beta")), keel_body_weight=float(v("keel_body_weight")),
             timestep_shift=float(v("timestep_shift")), resolution_shift=bool(v("resolution_shift")),
@@ -11507,6 +11525,9 @@ RACE_LABELS = {
     "keel_lookahead": "Keel lookahead", "keel_lookahead_pullback": "Keel pull-back",
     "keel_lookahead_lr": "Keel pull lr factor", "keel_lookahead_lr_to": "Keel pull to lr",
     "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
+    "keel_lookahead_holdout": "Keel lookahead on held-out photos",
+    "keel_lookahead_switch1": "Keel 1st switch: timesteps", "keel_lookahead_switch1_lr": "Keel 1st switch lr",
+    "keel_lookahead_switch2": "Keel 2nd switch: timesteps", "keel_lookahead_switch2_lr": "Keel 2nd switch lr",
     "keel_face_gain": "Keel face gain", "keel_face_gain_max": "Keel face gain limit",
     "keel_face_gain_beta": "Keel face gain EMA", "keel_body_weight": "Keel body weight",
     "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
@@ -23586,7 +23607,10 @@ def build_page(local: bool = True):
                                     .tooltip("The weights that scored a new best likeness become an anchor; after the "
                                              "grace probes without a gain the weights are pulled part of the way "
                                              "back toward it and the learning rate is cut. Needs likeness probes "
-                                             "(face refs). Off by default.")
+                                             "(face refs), or held-out photos with the switch for them. Off by "
+                                             "default.")
+                                # (Wan 2.2 A14B's and others' rules on the timestep switches hang on it)
+                                f.rules.wire("optimizer_family", "keel_lookahead")
                                 w["keel_lookahead_pullback"] = ui.number("Pull-back", value=d.keel_lookahead_pullback,
                                                                          min=0.05, max=1, step=0.05, format="%.2f") \
                                     .classes("w-32") \
@@ -23608,7 +23632,47 @@ def build_page(local: bool = True):
                                 w["keel_lookahead_grace"] = ui.number("Grace probes", value=d.keel_lookahead_grace,
                                                                       min=0, max=20, precision=0).classes("w-32") \
                                     .tooltip("Probes without a gain before a pull; the count starts over after a "
-                                             "pull or an accept.")
+                                             "pull or an accept. With Use held-out photos on, it counts held-out "
+                                             "sweeps instead.")
+                                w["keel_lookahead_holdout"] = ui.switch("Use held-out photos",
+                                                                        value=d.keel_lookahead_holdout) \
+                                    .tooltip("The lookahead follows the held-out photos' subject score (from the "
+                                             "region sweeps) instead of the likeness probes: what the model learns "
+                                             "of the subject on photos it never trained on. Needs Hold out N "
+                                             "photos. The sweeps then read four noise levels (0.25, 0.5, 0.75 and "
+                                             "0.9), so Stop after N sweeps without a better score, the held-out "
+                                             "best file and the held-out steering rule read the mean over four "
+                                             "levels, and their scores are not comparable with runs on three. "
+                                             "Turn on Pull lowers Max lr to keep the rate from climbing back after "
+                                             "a pull.")
+                                w["keel_lookahead_switch1"] = ui.select(
+                                    {"": "none", **{k: k for k in KEEL_SWITCH_SAMPLINGS}},
+                                    value=d.keel_lookahead_switch1, label="After 1st pull: timesteps") \
+                                    .classes("w-52") \
+                                    .tooltip("At the lookahead's first pull, change the timestep sampling to this "
+                                             "(none = no switch). On SDXL and LTX the target means exactly what it "
+                                             "names (logit_normal does not become the family's reference curve). "
+                                             "Early stops (likeness patience, step-up stop, held-out patience) wait "
+                                             "until the last type is reached. Only a resume from a training state "
+                                             "keeps the stage; a new run started from a LoRA file begins at the "
+                                             "first type. Not with a race, a fine-tune, clean_share, MiniMax-H3-"
+                                             "Image or Wan 2.2 A14B.")
+                                w["keel_lookahead_switch1_lr"] = ui.number("1st switch lr",
+                                                                           value=d.keel_lookahead_switch1_lr,
+                                                                           format="%.1e", min=0).classes("w-32") \
+                                    .tooltip("The learning rate set at the first pull (0 = the normal pull "
+                                             "setting). Below Min lr lands on Min lr; must be below Max lr.")
+                                w["keel_lookahead_switch2"] = ui.select(
+                                    {"": "none", **{k: k for k in KEEL_SWITCH_SAMPLINGS}},
+                                    value=d.keel_lookahead_switch2, label="After 2nd pull: timesteps") \
+                                    .classes("w-52") \
+                                    .tooltip("At the second pull, change the timestep sampling again (needs the "
+                                             "first switch). Pulls after that work as they do without switches.")
+                                w["keel_lookahead_switch2_lr"] = ui.number("2nd switch lr",
+                                                                           value=d.keel_lookahead_switch2_lr,
+                                                                           format="%.1e", min=0).classes("w-32") \
+                                    .tooltip("The learning rate set at the second pull (0 = the normal pull "
+                                             "setting). Below Min lr lands on Min lr; must be below Max lr.")
                                 w["keel_face_gain"] = ui.number("Face gain", value=d.keel_face_gain, min=0, max=4,
                                                                 step=0.25, format="%.2f").classes("w-32") \
                                     .tooltip("Scales each LoRA pair's step by how much of its gradient comes from the "
@@ -23663,14 +23727,11 @@ def build_page(local: bool = True):
                                              "noise; style: toward high. logsnr: mostly very noisy steps, for style "
                                              "LoRAs. reference: the model family's own recipe.")
                                 w["logsnr_mean"] = ui.number("Log-SNR mean", value=d.logsnr_mean, step=0.5) \
-                                    .classes("w-32").bind_visibility_from(w["timestep_sampling"], "value",
-                                                                          lambda x: x == "logsnr")
+                                    .classes("w-32")
                                 w["logsnr_std"] = ui.number("Log-SNR std", value=d.logsnr_std, min=0.1, step=0.5) \
-                                    .classes("w-32").bind_visibility_from(w["timestep_sampling"], "value",
-                                                                          lambda x: x == "logsnr")
+                                    .classes("w-32")
                                 w["content_power"] = ui.number("Content power", value=d.content_power, step=0.5) \
-                                    .classes("w-32").bind_visibility_from(w["timestep_sampling"], "value",
-                                                                          lambda x: x in ("content", "style"))
+                                    .classes("w-32")
                                 w["sigma_min"] = ui.number("Sigma min", value=d.sigma_min, min=0, max=1, step=0.05) \
                                     .classes("w-28") \
                                     .tooltip("The lowest noise level trained on, 0 to 1 (0 = a clean picture; the "
@@ -23679,14 +23740,24 @@ def build_page(local: bool = True):
                                     .classes("w-28") \
                                     .tooltip("The highest noise level trained on, 0 to 1 (1 = pure noise; the "
                                              "default). The drawn levels are rescaled into min to max.")
-                                w["sigmoid_scale"] = ui.number("Sigmoid scale", value=d.sigmoid_scale).classes("w-32") \
-                                    .bind_visibility_from(w["timestep_sampling"], "value", lambda x: x == "sigmoid")
-                                w["logit_mean"] = ui.number("Logit mean", value=d.logit_mean).classes("w-32") \
-                                    .bind_visibility_from(w["timestep_sampling"], "value",
-                                                          lambda x: x == "logit_normal")
-                                w["logit_std"] = ui.number("Logit std", value=d.logit_std).classes("w-32") \
-                                    .bind_visibility_from(w["timestep_sampling"], "value",
-                                                          lambda x: x == "logit_normal")
+                                w["sigmoid_scale"] = ui.number("Sigmoid scale", value=d.sigmoid_scale).classes("w-32")
+                                w["logit_mean"] = ui.number("Logit mean", value=d.logit_mean).classes("w-32")
+                                w["logit_std"] = ui.number("Logit std", value=d.logit_std).classes("w-32")
+                                # (a sampling's settings show while the run's own sampling, or a configured switch of
+                                # Keel's lookahead, uses them: rules.TS_PARAMS, the same table as the draft's)
+                                ts_sources = [w[k] for k in ("timestep_sampling", "optimizer", "keel_lookahead",
+                                                             "keel_lookahead_switch1", "keel_lookahead_switch2")]
+
+                                def show_ts_params(_=None):
+                                    for key, shown in form_rules.ts_params_shown(
+                                            {k: w[k].value for k in ("timestep_sampling", "optimizer",
+                                                                     "keel_lookahead", "keel_lookahead_switch1",
+                                                                     "keel_lookahead_switch2")}).items():
+                                        w[key].set_visibility(shown)
+
+                                for src in ts_sources:
+                                    src.on_value_change(show_ts_params)
+                                show_ts_params()
                                 w["timestep_shift"] = ui.number("Timestep shift", value=d.timestep_shift) \
                                     .classes("w-32")
                                 w["resolution_shift"] = ui.switch("Resolution shift", value=d.resolution_shift) \
@@ -25599,6 +25670,8 @@ def build_page(local: bool = True):
                 disk_box.visible = False
                 bucket_box = ui.label("").classes("rz-banner info")
                 bucket_box.visible = False
+                stage_box = ui.label("").classes("rz-banner info")  # Keel's timestep stage (status "timestep_stage")
+                stage_box.visible = False
                 # GPU, disk and memory above the view switch: in view on every view, not just the Overview (on a
                 # wide screen these and the status tiles stand in columns at the sides instead: .rz-monitor CSS)
                 with ui.element("div").classes("rz-machine"):
@@ -26465,6 +26538,7 @@ def build_page(local: bool = True):
                         show(key, "-")
                     resume_box.visible = False
                     slow_box.visible = False
+                    stage_box.visible = False
                     return
                 step, total = st.get("step", 0), st.get("total", 0) or 0
                 eta = st.get("eta")
@@ -26511,6 +26585,8 @@ def build_page(local: bool = True):
                 slow = st.get("slowdown") if isinstance(st.get("slowdown"), dict) else None
                 slow_box.text = str(slow.get("message") or "") if slow else ""
                 slow_box.visible = bool(slow_box.text)
+                stage_box.text = timestep_stage_text(st.get("timestep_stage"))
+                stage_box.visible = bool(stage_box.text)
                 # before the first step the run's bar moves (the Stage tile says how far the stage is), so a long
                 # setup step does not sit at a still 0%
                 setup = act is not None and step == 0 and not str(st.get("stage") or "").startswith("training")

@@ -359,6 +359,8 @@ def _run(args, **kw):
 
 
 def test_events_stay_apart_from_a_librarys_print(tmp_path):
+    from rulztrainer import __version__
+
     driver = _driver(tmp_path, """
         import json
         files = %r
@@ -378,7 +380,7 @@ def test_events_stay_apart_from_a_librarys_print(tmp_path):
     assert r.returncode == 0
     assert lines and all(line.startswith("@rulz-score ") for line in lines), lines
     first = json.loads(lines[0][len("@rulz-score "):])
-    assert first["event"] == "check" and first["contract"] == 1 and first["version"] == "4.117.0"
+    assert first["event"] == "check" and first["contract"] == 1 and first["version"] == __version__
     assert first["models"]["face"] == {"present": True, "mb": 300}
     assert "library says hello" in r.stderr.decode("utf-8") and "raw write to fd 1" in r.stderr.decode("utf-8")
 
