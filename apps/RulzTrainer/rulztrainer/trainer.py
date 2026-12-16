@@ -3675,11 +3675,12 @@ class Trainer(RaceParallelMixin):
         return state_dir
 
     @contextlib.contextmanager
-    def _module_drop(self, cfg, job, k: int = 0, copy: int | None = None):
+    def _module_drop(self, cfg, job, k: int = 0, copy: int | None = None, silent: bool = False):
         """module_dropout around one batch's forward and backward of the configuration `cfg` (lora.module_dropped): the
         job's own model copy's LoRA modules, drawn from (the configuration's seed, the step, the copy, k). Nothing
         at module_dropout 0. The first batch of each configuration says in the log what is on (or why nothing is: a
-        fine-tune) and how many modules it skipped."""
+        fine-tune) and how many modules it skipped. silent: a batch without sound outside _still_mask (a parallel race):
+        the audio layers do not run, so none of them can be the module that always stays on."""
         p = float(getattr(cfg, "module_dropout", 0.0) or 0.0)
         if p <= 0:
             yield None
@@ -3699,7 +3700,8 @@ class Trainer(RaceParallelMixin):
         if getattr(self, "pair", None) is not None:  # Wan 2.2 A14B: the idle expert's modules are not in this step
             idle = set(self._idle_names())
             rinj = {n: m for n, m in rinj.items() if n not in idle}
-        with lora_mod.module_dropped(rinj, p, cfg.seed, int(job[8]), copy, k) as drawn:
+        unused = (getattr(self, "audio_gradless_names", None) or ()) if silent else ()
+        with lora_mod.module_dropped(rinj, p, cfg.seed, int(job[8]), copy, k, unused) as drawn:
             if first and drawn is not None:
                 log.info("Module dropout on: rate %g over %d LoRA modules, each skipped as a whole per batch; the "
                          "kept ones' output is multiplied by %.4g. The first batch skipped %d of %d. Drop-LoRA-Path "

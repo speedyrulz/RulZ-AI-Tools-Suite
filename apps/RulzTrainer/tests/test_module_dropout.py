@@ -726,3 +726,25 @@ def test_a_parallel_race_row_at_zero_is_the_run_without_it_and_a_rate_differs(st
     assert len([r for r in caplog.records if "Module dropout on" in r.getMessage()]) == 1
     # a skipped module's gradient never reached the master (None, then the optimizer skipped it): every step finished
     assert all(v.state["step"] == 3 for v in v1)
+
+
+def test_a_silent_batch_of_a_parallel_race_always_keeps_a_module_it_runs(monkeypatch):
+    """A parallel race has no _still_mask: the audio layers still say they take a gradient, but a batch without sound
+    never runs them, so one of them as the only module left on would leave the loss without a graph."""
+    from rulztrainer import race_parallel as RP
+
+    _, inj = _chain(8)
+    audio = list(inj)[1:]  # one module runs on a silent batch
+    fake = _Fake(inj)
+    fake.audio_gradless_names = audio
+    cfg = TrainConfig(module_dropout=0.9, seed=1)
+    ctx = SimpleNamespace(cfg=cfg, module_drop=fake._module_drop)
+    seen = []
+    monkeypatch.setattr(RP, "_forward_backward", lambda job: seen.append([m.drop_scale for m in inj.values()]))
+    for step in range(60):
+        job = (fake.replicas[0], [], None, None, None, None, None, None, step, 60, ctx)
+        RP.forward_backward(job)
+        assert seen[-1][0] > 0
+        RP.forward_backward(job + (("latents", "noise"),))  # with sound any module may be the one kept
+    assert any(s[0] == 0.0 for s in seen[1::2])
+    assert set(_scales(inj)) == {1.0}
