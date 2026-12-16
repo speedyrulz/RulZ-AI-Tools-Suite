@@ -1388,6 +1388,10 @@ def text_cache_path(cfg: TrainConfig, prompt: str) -> Path:
         from .anima.loading import text_cache_tag
 
         tag += text_cache_tag(cfg)
+    if arch == "ostris_mgit":  # the cache holds rows of the checkpoint's own word table, and its releases will differ
+        from .mgit.loading import text_cache_tag
+
+        tag += text_cache_tag(cfg)
     return cfg.resolved_cache_dir() / "text" / f"{_hash(prompt)}_{length}{tag}.safetensors"
 
 

@@ -173,6 +173,60 @@ def tokenizer_fingerprint(path: str | Path) -> str:
     return _FINGERPRINTS[key]
 
 
+_ROWS_APART = 16  # the word table is 1.2 GB: every 16th row tells one table from another
+
+
+def words_fingerprint(path: str | Path) -> str:
+    """12 hex characters of a SHA-256 over the word table's dtype, shape and every 16th row (about 80 MB): the text cache
+    holds rows of that table, and a retrained checkpoint has other ones. Cached per path, size and time."""
+    p = Path(path)
+    st = p.stat()
+    key = ("words", str(p.resolve()), st.st_size, st.st_mtime_ns)
+    if key not in _FINGERPRINTS:
+        header, base = _read_header(p)
+        info = header.get(EMBED_KEY)
+        if info is None:
+            raise ValueError(f"{p.name} has no {EMBED_KEY}: not a complete Ostris MGIT checkpoint")
+        start, end = info["data_offsets"]
+        row = (end - start) // max(1, info["shape"][0])
+        h = hashlib.sha256(f"{info['dtype']}|{tuple(info['shape'])}\n".encode("utf-8"))
+        with open(p, "rb") as f:
+            for i in range(0, info["shape"][0], _ROWS_APART):
+                f.seek(base + start + i * row)
+                h.update(f.read(row))
+        _FINGERPRINTS[key] = h.hexdigest()[:FINGERPRINT_CHARS]
+    return _FINGERPRINTS[key]
+
+
+def text_cache_tag(cfg) -> str:
+    """The text cache's tag for this config: `_` + the fingerprint of the checkpoint's word table. A checkpoint that is
+    not on this machine yet (a repo id, downloaded at the start) gets `_r` + a hash of its name, which no fingerprint can
+    equal; what was cached under it is encoded again once the file is there (as Anima's, anima.loading)."""
+    path = local_weights_path(cfg)
+    if path is not None:
+        try:
+            return "_" + words_fingerprint(path)
+        except (OSError, ValueError):
+            pass
+    name = (cfg.transformer_file if moss_loading._use_file(cfg, "transformer_file") else cfg.model_path) or ""
+    return "_r" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:11]
+
+
+def check_sample_model(cfg, path: str) -> None:
+    """ValueError when the sampling model `path` reads prompts or writes pictures in another way than the model that
+    trains: its previews are given the training checkpoint's word rows and decoded by its image tokenizer, so another
+    table or other codes would come out as a wrong picture without an error. Nothing is downloaded for it: a file that is
+    not here yet is checked when it has been loaded."""
+    ours, theirs = local_weights_path(cfg), _local_file(path, cfg.models_dir)
+    if ours is None or theirs is None or ours.resolve() == theirs.resolve():
+        return
+    for what, read in (("word table", words_fingerprint), ("image tokenizer", tokenizer_fingerprint)):
+        if read(ours) != read(theirs):
+            raise ValueError(f"The sampling model {theirs.name} has another {what} than the model that trains "
+                             f"({ours.name}): previews would come out wrong. Leave the sampling model empty, or choose a "
+                             "checkpoint of the same release")
+
+
 # ---------------------------------------------------------------- finding and downloading it
 
 
@@ -249,16 +303,24 @@ def weights_path(cfg, model_dir: Path | None) -> Path:
 
 def local_weights_path(cfg) -> Path | None:
     """The checkpoint file the config reads if it is on this machine now (nothing is downloaded), else None."""
-    try:
-        if moss_loading._use_file(cfg, "transformer_file"):
+    if moss_loading._use_file(cfg, "transformer_file"):
+        try:
             p = Path(cfg.transformer_file).expanduser()
             return p if p.is_file() else None
-        if not cfg.model_path:
+        except OSError:
             return None
-        p = Path(cfg.model_path).expanduser()
+    return _local_file(cfg.model_path, cfg.models_dir)
+
+
+def _local_file(path: str, models_dir: str) -> Path | None:
+    """The checkpoint file of a file, a folder or a downloaded repo id, None when it is not on this machine."""
+    if not path:
+        return None
+    try:
+        p = Path(path).expanduser()
         if p.is_file():
             return p
-        for root in (p, Path(cfg.models_dir) / cfg.model_path.replace("/", "__")):
+        for root in (p, Path(models_dir) / path.replace("/", "__")):
             if root.is_dir():
                 try:
                     return find_weights(root)

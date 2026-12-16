@@ -963,7 +963,13 @@ def load_sample(arch, cfg, path: str, device, quant: str = "auto", models_dir: s
     """The sampling model (sample_model_path, arch.load_any_transformer) with the same merge as the training model,
     by the same rules: a file that reaches none of it stops the load (ValueError naming the file and the sampling
     model; no model comes back, so none is stamped), one that reaches only some of it is a warning."""
-    load = lambda: arch.load_any_transformer(path, device, quant, models_dir)  # noqa: E731
+    def load():
+        model = arch.load_any_transformer(path, device, quant, models_dir)
+        check = getattr(arch, "check_sample_model", None)  # (a stand-in arch has none)
+        if check is not None:
+            check(cfg, path)
+        return model
+
     if not rows(cfg):
         return load()
     ctx = _context(arch, cfg, strict=True, what="sampling model")
