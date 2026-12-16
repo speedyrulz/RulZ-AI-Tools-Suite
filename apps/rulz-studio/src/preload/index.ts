@@ -72,6 +72,21 @@ const api: StudioApi = {
     remove: call('tests.remove'),
     checkpointGroups: call('tests.checkpointGroups')
   },
+  likeness: {
+    state: call('likeness.state'),
+    downloadModels: call('likeness.downloadModels'),
+    people: {
+      list: call('likeness.people.list'),
+      save: call('likeness.people.save'),
+      remove: call('likeness.people.remove'),
+      pick: call('likeness.people.pick')
+    },
+    list: call('likeness.list'),
+    get: call('likeness.get'),
+    score: call('likeness.score'),
+    cancel: call('likeness.cancel'),
+    redrawGrid: call('likeness.redrawGrid')
+  },
   promptSets: { list: call('promptSets.list'), save: call('promptSets.save'), remove: call('promptSets.remove') },
   promptHelper: { status: call('promptHelper.status'), run: call('promptHelper.run'), cancel: call('promptHelper.cancel') },
   settings: { get: call('settings.get'), set: call('settings.set'), chooseLibraryDir: call('settings.chooseLibraryDir') },
@@ -91,6 +106,7 @@ const api: StudioApi = {
     servers: (cb) => subscribe('servers', cb),
     libraryAdded: (cb) => subscribe('libraryAdded', cb),
     tests: (cb) => subscribe('tests', cb),
+    likeness: (cb) => subscribe('likeness', cb),
     phoneStatus: (cb) => subscribe('phoneStatus', cb),
     sendTo: (cb) => subscribe('sendTo', () => cb())
   }

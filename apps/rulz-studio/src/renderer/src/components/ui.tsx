@@ -338,6 +338,8 @@ export function Dialog({
             const target = e.target
             if (target instanceof Element && target.closest('[data-send-notice]')) e.preventDefault()
           }}
+          // the title names the dialog; a second, hidden description that repeats it would be read out twice
+          aria-describedby={undefined}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[92vh] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             size === 'xl' ? 'w-[min(1180px,calc(100vw-32px))]' : 'w-[min(520px,calc(100vw-32px))]'
@@ -349,7 +351,6 @@ export function Dialog({
               <X size={16} />
             </DialogPrimitive.Close>
           </div>
-          <DialogPrimitive.Description className="sr-only">{typeof title === 'string' ? title : 'Dialog'}</DialogPrimitive.Description>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
           {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
         </DialogPrimitive.Content>

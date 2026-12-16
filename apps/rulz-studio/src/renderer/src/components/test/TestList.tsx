@@ -8,6 +8,7 @@ import { openPicture } from '../../stores/events'
 import { useGallery } from '../../stores/gallery'
 import { useTests } from '../../stores/tests'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ProgressBar } from '../ui'
+import { LikenessRow } from './LikenessRow'
 
 function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) {
   const cancel = useTests((s) => s.cancel)
@@ -61,6 +62,7 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
             {p.done} / {p.total} done{p.lost > 0 ? `, ${p.lost} cancelled or gone` : ''}
           </span>
         </div>
+        <LikenessRow status={status} />
         {status.needsGrid && gridError && (
           <p role="alert" className="text-xs text-danger-text">
             The grid picture could not be saved: {gridError}

@@ -39,8 +39,16 @@ export const GRID_METRICS = {
   labelLine: 24,
   rowLabelW: 240,
   colLabelLines: 2,
-  rowLabelLines: 3
+  rowLabelLines: 3,
+  /** Likeness scores: the line under each picture, the font of it, and the line of the column's average. */
+  scoreLine: 24,
+  scoreSize: 16,
+  avgLine: 24
 }
+
+/** Cells narrower or lower than this get no score line (and no average): the text would not fit. */
+export const SCORE_MIN_CELL_W = 64
+export const SCORE_MIN_CELL_H = 32
 
 export interface GridLayoutInput {
   cols: number
@@ -50,6 +58,9 @@ export interface GridLayoutInput {
   cellH: number
   /** Lines under the title in the header band. */
   detailLines: number
+  /** Likeness scores go on the picture: a line under each cell and the average under each column label. They are left
+   *  out again (GridLayout.scoreH is 0) when the cells come out too small for them. */
+  scores?: boolean
 }
 
 export interface GridLayout {
@@ -69,6 +80,9 @@ export interface GridLayout {
   scale: number
   /** Height of one row slot: the cell, or the row label block when that is taller (never above the side limit). */
   rowH: number
+  /** Height of the score line under each cell, and of the average line under a column label; 0 = none are drawn. */
+  scoreH: number
+  avgH: number
   /** Lines a row label may take, the line height and the font size it is drawn at (smaller than the usual ones when the rows are crowded). */
   rowLabelLines: number
   rowLabelLine: number
@@ -76,13 +90,20 @@ export interface GridLayout {
 }
 
 export function layoutGrid(input: GridLayoutInput): GridLayout {
+  if (!input.scores) return layoutWith(input, 0, 0)
+  const withScores = layoutWith(input, GRID_METRICS.scoreLine, GRID_METRICS.avgLine)
+  // at very small cells the score text is dropped rather than drawn over the next picture
+  return withScores.cellW < SCORE_MIN_CELL_W || withScores.cellH < SCORE_MIN_CELL_H ? layoutWith(input, 0, 0) : withScores
+}
+
+function layoutWith(input: GridLayoutInput, scoreH: number, avgH: number): GridLayout {
   const m = GRID_METRICS
   const cols = Math.max(1, input.cols)
   const rows = Math.max(1, input.rows)
   const nativeW = Math.max(1, input.cellW)
   const nativeH = Math.max(1, input.cellH)
   const headerH = m.pad + m.titleLine + Math.max(0, input.detailLines) * m.detailLine + Math.round(m.pad / 2)
-  const colLabelH = m.colLabelLines * m.labelLine + 12
+  const colLabelH = m.colLabelLines * m.labelLine + 12 + avgH
   const fixedW = m.pad * 2 + m.rowLabelW
   const fixedH = headerH + colLabelH + m.pad
 
@@ -90,7 +111,9 @@ export function layoutGrid(input: GridLayoutInput): GridLayout {
   let k = Math.min(1, GRID_CELL_MAX / Math.max(nativeW, nativeH))
   // Then the whole picture at most GRID_SIDE_MAX per side.
   const maxCellW = (GRID_SIDE_MAX - fixedW - (cols - 1) * m.gap) / cols
-  const maxCellH = (GRID_SIDE_MAX - fixedH - (rows - 1) * m.gap) / rows
+  // the whole row slot at most (cell and its score line); the cell itself gets what is left of it
+  const maxSlotH = (GRID_SIDE_MAX - fixedH - (rows - 1) * m.gap) / rows
+  const maxCellH = maxSlotH - scoreH
   k = Math.min(k, maxCellW / nativeW, maxCellH / nativeH)
 
   const cellW = Math.max(GRID_CELL_MIN, Math.floor(nativeW * k))
@@ -98,9 +121,10 @@ export function layoutGrid(input: GridLayoutInput): GridLayout {
 
   // A row is at least as tall as its label block, as far as the side limit allows; when even that is too much the
   // label gets fewer lines, and then a smaller font, rather than running into the next row's label.
-  const slotCap = Math.max(cellH, Math.floor(maxCellH))
+  const cellSlot = cellH + scoreH
+  const slotCap = Math.max(cellSlot, Math.floor(maxSlotH))
   const block = m.rowLabelLines * m.labelLine
-  const rowH = Math.max(cellH, Math.min(block, slotCap))
+  const rowH = Math.max(cellSlot, Math.min(block, slotCap))
   const rowLabelLines = Math.max(1, Math.min(m.rowLabelLines, Math.floor(rowH / m.labelLine)))
   const squeeze = rowH < m.labelLine
   const rowLabelLine = squeeze ? rowH : m.labelLine
@@ -114,6 +138,8 @@ export function layoutGrid(input: GridLayoutInput): GridLayout {
     rowLabelLines,
     rowLabelLine,
     rowLabelSize,
+    scoreH,
+    avgH,
     originX: m.pad + m.rowLabelW,
     originY: headerH + colLabelH,
     headerH,
@@ -134,9 +160,10 @@ export function rowY(layout: GridLayout, row: number): number {
   return layout.originY + row * (layout.rowH + layout.gap)
 }
 
-/** Top of a cell: centred in its row slot (the slot is the cell's height unless the row label needs more). */
+/** Top of a cell: centred in its row slot (the slot is the cell's height, and its score line, unless the row label needs
+ *  more). */
 export function cellY(layout: GridLayout, row: number): number {
-  return rowY(layout, row) + Math.floor((layout.rowH - layout.cellH) / 2)
+  return rowY(layout, row) + Math.floor((layout.rowH - layout.cellH - layout.scoreH) / 2)
 }
 
 type Measure = (text: string) => number

@@ -1,6 +1,7 @@
 // The renderer's API: exposed by the preload as `window.studio`. Every call is an ipcRenderer.invoke on the
 // channel `studio:<group>.<name>` (e.g. 'studio:queue.submit') with the arguments in order; events are sent on
 // `studio:event.<name>`. The orchestrator owns this file.
+import type { LikenessApi, LikenessRecord } from './likeness'
 import type { PhonePairing, PhoneStatus } from './phone'
 import type { SendArrival } from './sendTo'
 import type {
@@ -87,14 +88,16 @@ export interface StudioApi {
   }
   tests: {
     /** Checks, expands and queues a test (at most TEST_MAX_CELLS pictures; the page asks above TEST_CONFIRM_CELLS).
-     *  Throws with a plain message when the spec is invalid (unknown LoRA index, variant, empty axis...). */
-    run(spec: TestSpec): Promise<TestStatus>
+     *  Throws with a plain message when the spec is invalid (unknown LoRA index, variant, empty axis...).
+     *  With a person, the pictures are scored when they are done, and the grid is drawn after that. */
+    run(spec: TestSpec, scorePersonId?: string): Promise<TestStatus>
     /** How many pictures a spec makes, and its labels, without queueing anything. */
     preview(spec: TestSpec): Promise<{ cells: number; cols: string[]; rows: string[] }>
     list(): Promise<TestStatus[]> // newest first
     /** Saves the grid picture the page drew (PNG bytes) as the test's gallery item; returns its item id.
-     *  Refused when the test already has a grid or the bytes are not a PNG. */
-    saveGrid(testId: string, png: Uint8Array): Promise<string>
+     *  Refused when the test already has a grid or the bytes are not a PNG.
+     *  scoresAt: LikenessResult.at of the scores drawn on it. */
+    saveGrid(testId: string, png: Uint8Array, scoresAt?: number): Promise<string>
     /** Cancels the test's unfinished cells. */
     cancel(testId: string): Promise<void>
     /** Forgets the test (its pictures stay in the gallery). */
@@ -102,6 +105,8 @@ export interface StudioApi {
     /** LoRA files grouped as saved steps of one run (groups of 2 or more), from the server's LoRA list. */
     checkpointGroups(serverId?: string): Promise<CheckpointGroup[]>
   }
+  /** Likeness scores of LoRA tests (src/shared/likeness.ts). Window only: none of these is open to the phone. */
+  likeness: LikenessApi
   inputs: {
     /** Copies a gallery picture into the input store (Studio's own copy, so the edit can be made again later). */
     fromItem(itemId: string): Promise<InputInfo>
@@ -167,6 +172,8 @@ export interface StudioApi {
     libraryAdded(cb: (items: LibraryItem[]) => void): () => void
     /** Full list after any change (a cell finished, a grid saved, a test removed). */
     tests(cb: (tests: TestStatus[]) => void): () => void
+    /** Full list after any change of a record. Sent before the `tests` event the change causes. */
+    likeness(cb: (records: LikenessRecord[]) => void): () => void
     /** Phone access changed (on/off, Tailscale, a phone connected or left). */
     phoneStatus(cb: (status: PhoneStatus) => void): () => void
     /** Something new may be waiting in sendTo.pending(); the window also came forward. */

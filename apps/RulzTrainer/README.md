@@ -6642,6 +6642,17 @@ like the trainer's step-0 probe, and a trainer job folder can supply that run's 
 ComfyUI's `custom_nodes` and load `workflows/RulzTrainer Likeness Scoring.json`; its
 [README](comfyui/rulztrainer_likeness/README.md) covers installation and every input.
 
+### Scoring likeness from the command line
+
+`python -m rulztrainer.scorecli` (since 4.117.0) runs the same likeness scoring on the CPU, for another app to start as
+a child process: RulZ Studio uses it to score its pictures. `check` lists which model files are present (the
+InsightFace pack, the AdaFace second face, the body models) without loading anything, `download` fetches the missing
+ones, and `score --request REQ.json --out RESULT.json` scores the pictures of a JSON request (references, pictures,
+groups, optional base-model pictures that set the 0 of the scale) and writes the result file. `score` never downloads
+and never touches a GPU. Progress and errors are one JSON line each on stdout, prefixed `@rulz-score `; the exit code is
+0 when done, 2 after an error, 3 when `--watch-stdin` finds stdin closed. A picture with no face score gets no overall
+score, never the body score alone. The full description is in [docs/score-contract.md](docs/score-contract.md).
+
 ## VRAM guidance (16 GB cards)
 
 | Setting | Recommendation |

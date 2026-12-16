@@ -145,7 +145,7 @@ describe('grid pictures', () => {
     h.fake.fake.emitTests()
     h.fake.fake.emitTests()
     tests().setTests(structuredClone(h.fake.fake.state.tests))
-    expect(render).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(1))
     release(PNG)
     await new Promise((r) => setTimeout(r, 0))
     // A stale list that still says needsGrid does not start a second drawing either.
