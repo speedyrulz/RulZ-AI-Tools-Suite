@@ -274,7 +274,13 @@ def test_kept_blocks_are_not_checkpointed(model, data, monkeypatch):
 
 @pytest.fixture(scope="module")
 def feature_loss():
-    return L.FeatureLoss("cpu", torch.float32, encoder=tiny.siglip())
+    """In fp64 with the tokenizer (exact_vae), as the goldens are: the tiny random decoder magnifies fp32's rounding, which
+    the number of CPU threads changes (other test files set it)."""
+    return L.FeatureLoss("cpu", torch.float64, encoder=tiny.siglip())
+
+
+def exact_vae(checkpoint):
+    return LD.load_tokenizer_file(checkpoint, "cpu").double()
 
 
 def test_picture_features_match_ai_toolkits(feature_loss, golden, data):
@@ -291,7 +297,7 @@ def feature_parts(model, vae, feature_loss, golden, data):
 
 def test_feature_term_and_its_gradients_match_ai_toolkits(model, checkpoint, feature_loss, golden, data):
     """Only the first picture has enough known codes (tiny.SHARES, CUTOFF): the term is its MSE times one half."""
-    vae = LD.load_tokenizer_file(checkpoint, "cpu")
+    vae = exact_vae(checkpoint)
     for n in GRAD_NAMES:
         model.get_parameter(n).requires_grad_(True)
     assert L.feature_rows(data["input"], tiny.CUTOFF).tolist() == [True, False]
@@ -308,7 +314,7 @@ def test_feature_term_and_its_gradients_match_ai_toolkits(model, checkpoint, fea
 
 def test_feature_term_one_picture_at_a_time_is_the_same(model, checkpoint, feature_loss, golden, data):
     """How the trainer calls it: the pictures' terms, each alone, averaged over the batch."""
-    vae = LD.load_tokenizer_file(checkpoint, "cpu")
+    vae = exact_vae(checkpoint)
     with torch.no_grad():
         _, term = feature_parts(model, vae, feature_loss, golden, data)
         digits = L.code_loss_map(model, run(model, data), data["input"], data["codes"], digits=True)[1]
