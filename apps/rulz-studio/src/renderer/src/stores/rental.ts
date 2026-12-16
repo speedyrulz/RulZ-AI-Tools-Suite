@@ -24,8 +24,6 @@ import { VAST_INSTANCES_URL, choiceKey, choiceLabels, cleanError, isForceQuestio
 
 /** Actions whose failure is also shown next to their button. */
 const SHOWN_NEXT_TO_BUTTON = new Set(['rent', 'stop', 'destroy'])
-/** Offers whose set-up time and first-hour cost are asked for after a search (one after the other, not all of them). */
-const ESTIMATE_FIRST = 6
 
 export interface RentDialogData {
   kind: 'rent'
@@ -201,10 +199,10 @@ export const useRental = create<RentalStore>()((set, get) => {
     }
   }
 
-  /** The first offers, one after the other. */
+  /** Set-up time and first hour of every offer, one after the other (main works them out, vast.ai is not asked). */
   async function estimateSome(offers: RentalOffer[]): Promise<void> {
     const ticket = estimateTicket
-    for (const o of offers.slice(0, ESTIMATE_FIRST)) {
+    for (const o of offers) {
       if (ticket !== estimateTicket) return
       await estimateOne(o)
     }

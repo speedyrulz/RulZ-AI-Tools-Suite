@@ -42,6 +42,18 @@ describe('without a rental', () => {
       ['Mixed, OWN', 1e9, true, false]
     ])
     expect(list[2].unavailable).toContain('my-own.safetensors')
+  })
+
+  it('puts the offer first whose first hour costs least, the download of the models included', async () => {
+    const cheapHour = offer({ id: 1, dollarsPerHour: 0.2, downloadPerGb: 0.04 })
+    const cheapStart = offer({ id: 2, dollarsPerHour: 0.3, downloadPerGb: 0.002 })
+    w.vast.searchOffers = async () => ({ offers: [cheapHour, cheapStart], hidden: [], ignoreError: null })
+    const ids = async (sort: 'price' | 'down') => (await w.svc.searchOffers({ ...REQUEST.filter, sort }, REQUEST.choices)).offers.map((o) => o.id)
+    expect(await ids('price')).toEqual([2, 1])
+    expect(await ids('down')).toEqual([1, 2])
+  })
+
+  it('refuses to search for a model a rental cannot get', async () => {
     await expect(w.svc.searchOffers(REQUEST.filter, [{ recipeId: 'mixed', variantId: 'own' }])).rejects.toThrow('my-own.safetensors')
   })
 })

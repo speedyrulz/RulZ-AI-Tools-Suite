@@ -153,7 +153,8 @@ export function orderOffers(offers: RentalOffer[]): RentalOffer[] {
 
 export function feeText(perGb: number | null): string {
   if (perGb === null || perGb <= 0) return '-'
-  return `$${Number(perGb.toFixed(4))}/GB`
+  // Rounded up, so a fee is never shown as none.
+  return `$${Math.ceil(perGb * 10_000 - 1e-6) / 10_000}/GB`
 }
 
 // ---------------------------------------------------------------------------------------------

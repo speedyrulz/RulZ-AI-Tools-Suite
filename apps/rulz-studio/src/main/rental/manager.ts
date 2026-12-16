@@ -794,6 +794,11 @@ export class RentalManager implements RentalService, RentalDirectory {
     } catch (e) {
       throw this.error(e)
     }
+    // Some of the cheapest per hour charge more for the download of the models than for hours of rendering.
+    if (cleanOfferFilter(filter).sort === 'price') {
+      const cost = new Map(found.offers.map((o) => [o.id, estimateRental(o, files, DEFAULT_RENTAL_LIMITS).firstHourDollars]))
+      found = { ...found, offers: [...found.offers].sort((a, b) => (cost.get(a.id) ?? 0) - (cost.get(b.id) ?? 0)) }
+    }
     for (const o of [...found.offers, ...found.hidden]) {
       this.offers.delete(o.id)
       this.offers.set(o.id, o)

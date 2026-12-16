@@ -32,7 +32,7 @@ import { useRental, type SearchState } from '../../stores/rental'
 import { Button, Card, Checkbox, Chip, EmptyState, Field, IconButton, NumberInput, Select, Spinner } from '../ui'
 
 const SORT_LABELS: Record<RentalOfferFilter['sort'], string> = {
-  price: 'Lowest price',
+  price: 'Lowest cost of the first hour',
   value: 'Best speed for the price',
   reliability: 'Most reliable',
   down: 'Fastest download'
