@@ -59,7 +59,7 @@ export function FastResumeSection() {
         <Switch checked={cache.enabled} onCheckedChange={(v) => void update({ promptCache: { ...cache, enabled: v } })} />
       </Field>
       <p className="text-xs text-muted">
-        The files hold the text of your chats, unencrypted. Prompts that other apps send through the API server are saved too. Deleting a chat or a Writing project also deletes the files that may hold its text.
+        The files hold the text of your chats, unencrypted. Prompts that other apps send through the API server are saved too. Deleting a chat or a Writing project also deletes every file that may hold its text. That can include the saved files of other chats that used the same model; those chats stay and are only processed again.
       </p>
       <Field inline label="Size limit (GB)" hint="The files used longest ago are deleted first. 10 GB of the drive are always left free.">
         <NumberInput value={cache.maxGB} min={1} max={10000} step={1} onChange={(v) => v !== null && void update({ promptCache: { ...cache, maxGB: v } })} />
@@ -67,7 +67,7 @@ export function FastResumeSection() {
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-[13px] text-muted tabular-nums">{usageLine(status)}</div>
-          {status && <div className="mt-1 font-mono text-[11px] break-all text-muted">{status.folder}</div>}
+          {status && <div className="mt-1 font-mono text-xs break-all text-muted">{status.folder}</div>}
         </div>
         <Button className="shrink-0" disabled={!status || (!status.files && !status.bytes)} onClick={() => setConfirmClear(true)}>
           <Trash2 size={14} /> Clear saved chats

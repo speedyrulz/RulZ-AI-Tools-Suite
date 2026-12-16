@@ -91,6 +91,11 @@ describe('the engine check', () => {
   it('a build without the option, one that fails and one that cannot be found take no part', async () => {
     const old = make({ capture: async () => ({ code: 0, output: '--cache-ram N\n--slot-save-path PATH' }) })
     expect(await old.supports(exe)).toBe('no')
+    // One option is missing or renamed: llama-server would not start with it.
+    for (const o of ['--cache-disk DIR', '--cache-disk-max-size N', '--cache-disk-min-tokens N']) {
+      const renamed = make({ capture: async () => ({ code: 0, output: NEW_HELP.replace(o, o.replace(' ', '-x ')) }) })
+      expect(await renamed.supports(exe)).toBe('no')
+    }
     expect(await old.begin('i', load())).toBeNull()
     const capture = vi.fn(async () => ({ code: null as number | null, output: `${NEW_HELP}\n[timed out]` }))
     const slow = make({ capture })

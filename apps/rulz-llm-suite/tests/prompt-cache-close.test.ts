@@ -18,7 +18,7 @@ import { PromptCache, validityFolder, type PromptCacheOptions } from '../src/mai
 // These work on real files and timers, which can take several seconds on a PC that is busy with other work.
 vi.setConfig({ testTimeout: 60_000 })
 
-const HELP = '--cache-disk-max-size N'
+const HELP = '--cache-disk DIR\n--cache-disk-max-size N\n--cache-disk-min-tokens N'
 const name = (n: number): string => `${'a'.repeat(16)}-${n.toString(16).padStart(32, '0')}.cache`
 
 /** A process that exits only when told to. */

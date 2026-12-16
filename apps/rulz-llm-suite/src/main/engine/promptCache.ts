@@ -31,6 +31,8 @@ const MIN_ROOM_BYTES = GB
 const ONE_CLOSE_BYTES = 8 * GB
 /** How much a folder may grow during one run. All of it is set aside, so without this the first model would take the whole limit. */
 const MAX_GROWTH_BYTES = 16 * GB
+/** Every option a load passes must be known: llama-server does not start with one it does not know. */
+const CACHE_OPTIONS = [/--cache-disk(?![\w-])/, /--cache-disk-max-size(?![\w-])/, /--cache-disk-min-tokens(?![\w-])/]
 const HELP_TIMEOUT_MS = 15_000
 /** How long a build that did not answer is not asked again: each try can hold up a load for the whole timeout. */
 const HELP_RETRY_MS = 10 * 60_000
@@ -237,7 +239,7 @@ export class PromptCache {
     const known = this.support.get(key)
     if (known && Date.now() < known.until) return known.answer
     const answer = (this.opts.capture ?? runCapture)(exe, ['--help'], dirname(exe), HELP_TIMEOUT_MS).then(
-      (r): CacheSupport => (r.code !== 0 ? 'failed' : r.output.includes('--cache-disk-max-size') ? 'yes' : 'no'),
+      (r): CacheSupport => (r.code !== 0 ? 'failed' : CACHE_OPTIONS.every((o) => o.test(r.output)) ? 'yes' : 'no'),
       (): CacheSupport => 'failed'
     )
     const asked = { answer, until: Infinity }
