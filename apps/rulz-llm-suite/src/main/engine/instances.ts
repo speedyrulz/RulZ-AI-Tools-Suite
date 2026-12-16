@@ -1126,7 +1126,8 @@ export class InstanceManager {
     // Set before anything is stopped, so nothing can be started in between.
     this.closing = started.then(() => undefined)
     const runs = [...this.running.values()].filter((r) => !r.cloud && !r.host && (r.unloading || r.diskCache))
-    if (runs.length) {
+    if (this.deps.promptCache || runs.length) {
+      // Also without a model: one that was just unloaded may still have its files recorded.
       const done = Promise.allSettled(runs.map((r) => this.unloadLocal(r)))
         .then(() => this.deps.promptCache?.idle())
         .then(() => true, () => true)

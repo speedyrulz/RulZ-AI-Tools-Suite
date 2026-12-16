@@ -37,6 +37,8 @@ const HELP_TIMEOUT_MS = 15_000
 /** How long a build that did not answer is not asked again: each try can hold up a load for the whole timeout. */
 const HELP_RETRY_MS = 10 * 60_000
 const MAX_CHECKED_ENGINES = 8
+/** How often the new files of a loaded model that held a deleted chat are deleted: it can still write that text. */
+const DISCARD_SWEEP_MS = 60_000
 
 const FOLDER_NAME = /^[0-9a-f]{64}$/
 const CACHE_FILE = /^[0-9a-f]{16}-[0-9a-f]{32}\.cache$/
@@ -112,6 +114,8 @@ export interface PromptCacheOptions {
   freeBytes?: (dir: string) => Promise<number>
   /** Writes the index; injectable for tests. */
   writeIndex?: (path: string, data: unknown) => Promise<void>
+  /** Overrides how often a loaded model with a deleted chat is looked at, in ms; for tests. */
+  discardSweepMs?: number
 }
 
 const errorCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | undefined)?.code
@@ -199,6 +203,7 @@ export class PromptCache {
   private readonly noted = new Map<string, Set<string>>()
   /** The size limit each run was started with, in bytes. */
   private readonly granted = new Map<string, number>()
+  private discardTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private readonly opts: PromptCacheOptions) {
     this.indexPath = join(opts.root, 'index.json')
@@ -328,7 +333,10 @@ export class PromptCache {
         console.error('Could not record a request for fast resume; this model saves nothing:', err)
         run.discard = true
       }
-      if (run.discard) return false
+      if (run.discard) {
+        this.watchDiscarded(index)
+        return false
+      }
       const noted = this.noted.get(instanceId) ?? new Set<string>()
       this.noted.set(instanceId, noted.add(owner))
       return true
@@ -423,7 +431,25 @@ export class PromptCache {
         this.doom(index, key)
       }
       if (changed) await this.saveAndCleanUp(index, true)
+      this.watchDiscarded(index)
     }).catch((err) => console.error('Could not delete the saved context of a deleted chat:', err))
+  }
+
+  /** While a loaded model still holds a deleted chat, what it writes is deleted every minute, not only when it ends. */
+  private watchDiscarded(index: Index): void {
+    const discarded = (): RunRecord[] => Object.values(index.runs).filter((r) => r.discard && !r.over)
+    if (this.discardTimer || !discarded().length) return
+    this.discardTimer = setTimeout(() => {
+      this.discardTimer = null
+      void this.locked(async () => {
+        for (const run of discarded()) {
+          await this.doomNewFiles(index, run).catch((err) => console.error('Could not read a saved chat folder:', err))
+        }
+        if (index.pending.length) await this.saveAndCleanUp(index, true)
+        this.watchDiscarded(index)
+      }).catch((err) => console.error('Could not delete the saved context of a deleted chat:', err))
+    }, this.opts.discardSweepMs ?? DISCARD_SWEEP_MS)
+    this.discardTimer.unref?.()
   }
 
   /** Deletes every saved file. Models still loaded save their chats again when they are unloaded. */

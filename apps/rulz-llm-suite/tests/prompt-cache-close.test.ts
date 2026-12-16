@@ -14,6 +14,7 @@ import type { EngineService } from '../src/main/engine/engine'
 import { InstanceManager, type InstanceManagerDeps } from '../src/main/engine/instances'
 import { LocalServerHandle } from '../src/main/engine/localServer'
 import { PromptCache, validityFolder, type PromptCacheOptions } from '../src/main/engine/promptCache'
+import { writeJsonAtomic } from '../src/main/util/jsonFile'
 
 // These work on real files and timers, which can take several seconds on a PC that is busy with other work.
 vi.setConfig({ testTimeout: 60_000 })
@@ -473,6 +474,20 @@ describe('InstanceManager with fast resume', () => {
       const next = makeCache()
       await next.init()
       expect(await next.usage()).toMatchObject({ files: 1 })
+      expect(Object.values(index().files)).toEqual([['chat:1']])
+    })
+
+    it('waits for the files of a model unloaded just before to be recorded', async () => {
+      let slow = false
+      cache = makeCache({ writeIndex: async (p, d) => { if (slow) await new Promise((r) => setTimeout(r, 100)); await writeJsonAtomic(p, d) } })
+      mgr = create()
+      const inst = await ready('a')
+      await ask(inst, 'chat:1', 9000)
+      slow = true
+      await mgr.unload(inst.instanceId)
+      expect(mgr.list()).toEqual([])
+      await mgr.closeForQuit()
+      expect(index().runs).toEqual({})
       expect(Object.values(index().files)).toEqual([['chat:1']])
     })
 

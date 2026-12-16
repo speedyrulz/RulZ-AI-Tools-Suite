@@ -704,3 +704,31 @@ describe('the size limit over all folders', () => {
     expect(Object.values(index().files)).toEqual([['chat:1']])
   })
 })
+
+describe('a deleted chat in a model that stays loaded', () => {
+  it('what the model writes of it later is deleted while it runs, not only when it ends', async () => {
+    const c = make({ discardSweepMs: 20 })
+    const dir = await begin(c, 'i')
+    await c.noteOwner('i', 'chat:1')
+    await c.deleteOwner('chat:1')
+    write(dir, name(1))
+    await vi.waitFor(() => expect(caches(dir)).toEqual([]), { timeout: 5000 })
+    // And again: the model still runs.
+    write(dir, name(2))
+    await vi.waitFor(() => expect(caches(dir)).toEqual([]), { timeout: 5000 })
+    await c.end('i')
+    expect(index().runs).toEqual({})
+  })
+
+  it('a model without a deleted chat keeps what it writes', async () => {
+    const c = make({ discardSweepMs: 20 })
+    const dir = await begin(c, 'i')
+    await c.noteOwner('i', 'chat:1')
+    await c.deleteOwner('chat:2')
+    write(dir, name(1))
+    await new Promise((r) => setTimeout(r, 150))
+    expect(caches(dir)).toEqual([name(1)])
+    await c.end('i')
+    expect(caches(dir)).toEqual([name(1)])
+  })
+})
