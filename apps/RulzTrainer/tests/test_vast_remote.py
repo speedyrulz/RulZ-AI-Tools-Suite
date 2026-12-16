@@ -516,6 +516,10 @@ def test_files_pick_by_kind_and_step(install, capsys):
     assert paths("--what", "best") == ["a_best.safetensors"]
     assert paths("--what", "loras", "--step", "200") == ["a_000200.safetensors"]
     assert len(paths("--what", "all")) == 4 + 2 + 3
+    # a LoRA saved at a timestep switch is listed, but is not the checkpoint of its step
+    (d / "a_switch1_style_000200.safetensors").write_bytes(b"x")
+    assert paths("--what", "loras", "--step", "200") == ["a_000200.safetensors"]
+    assert "a_switch1_style_000200.safetensors" in paths("--what", "loras")
 
 
 def test_files_maps_fetch_the_training_maps_folder(install, capsys):

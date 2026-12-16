@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
+import type { DiffJob } from '@shared/diffmap'
 import type { ExtractJob } from '@shared/extract'
 import type { GridJob } from '@shared/grid'
 import type { ScoreJobState } from '@shared/scores'
@@ -11,6 +12,8 @@ import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
 import { normalizeServerUrl } from './comfy/parse'
+import { DiffService } from './diffmap/service'
+import { DiffStore } from './diffmap/store'
 import { ExtractService } from './extract/service'
 import { finalNoter } from './finalNote'
 import { GridService } from './grid/service'
@@ -45,6 +48,7 @@ let ownServer!: OwnServer
 let mergeRunner!: MergeRunner
 let loraMerge!: LoraMergeService
 let extract!: ExtractService
+let diff!: DiffService
 let quant!: QuantService
 let grids!: GridService
 let scores!: ScoreService
@@ -221,6 +225,10 @@ function registerIpc(): void {
   handle('extract:start', (recipe) => extract.start(recipe))
   handle('extract:cancel', (id) => extract.cancel(id))
   handle('extract:jobs', () => extract.jobs())
+  handle('diff:inspect', (req) => diff.inspect(req))
+  handle('diff:start', (recipe) => diff.start(recipe))
+  handle('diff:cancel', (id) => diff.cancel(id))
+  handle('diff:state', () => diff.state())
   handle('quant:probe', () => quant.probe())
   handle('quant:listModels', () => quant.list())
   handle('quant:inspect', (name) => quant.inspect(name))
@@ -440,7 +448,15 @@ async function main(): Promise<void> {
   })
   loraMerge.on('tableProgress', (p: LoraRankTableProgress) => broadcast('loraMerge:tableProgress', p))
 
-  extract = new ExtractService({ wsl, settings: () => settings.get().ownServer, appVersion: app.getVersion() })
+  extract = new ExtractService({ wsl, settings: () => settings.get().ownServer, appVersion: app.getVersion(), otherRunning: () => diff.isBusy })
+  diff = new DiffService({
+    wsl,
+    settings: () => settings.get().ownServer,
+    appVersion: app.getVersion(),
+    results: new DiffStore(join(app.getPath('userData'), 'diffs')),
+    otherRunning: () => extract.isBusy
+  })
+  diff.on('job', (job: DiffJob) => broadcast('diff:job', job))
   extract.on('job', (job: ExtractJob) => {
     broadcast('extract:job', job)
     recordFinal({ kind: 'extract', job })
@@ -550,7 +566,7 @@ async function main(): Promise<void> {
     quitting = true
     // A run stopped by the quit records its final status; wait for those history writes before leaving.
     // A running LoRA merge or extract is cancelled so its partial file in the staging folder is removed (a move is waited for).
-    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), scores.dispose()])
+    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), diff.dispose(), scores.dispose()])
       .catch(() => undefined)
       .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle()]))
       .catch(() => undefined)

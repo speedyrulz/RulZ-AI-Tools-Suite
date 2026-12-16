@@ -815,8 +815,9 @@ VISIBLE: dict[str, dict] = {
         "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
         "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",
         "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace",
-        "keel_lookahead_holdout", "keel_lookahead_switch1", "keel_lookahead_switch1_lr", "keel_lookahead_switch2",
-        "keel_lookahead_switch2_lr", "keel_face_gain", "keel_face_gain_max", "keel_face_gain_beta")},
+        "keel_lookahead_holdout", "keel_lookahead_switch1", "keel_lookahead_switch1_lr", "keel_lookahead_stage1_min",
+        "keel_lookahead_stage1_max", "keel_lookahead_switch2", "keel_lookahead_switch2_lr",
+        "keel_lookahead_stage2_min", "keel_lookahead_stage2_max", "keel_face_gain", "keel_face_gain_max", "keel_face_gain_beta")},
     "keel_body_weight": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_FB)),
     # ---- Loss and timesteps
     **{key: _TS_USED_BY(*names) for key, names in TS_PARAMS.items()},

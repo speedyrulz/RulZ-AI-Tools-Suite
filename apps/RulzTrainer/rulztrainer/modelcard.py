@@ -236,8 +236,14 @@ def _step_of(path: Path, header: dict) -> int | None:
         return int(m[1]) if m else None
 
 
+def scored_step(path: Path, header: dict) -> int | None:
+    """The step whose probe scores and pictures are this file's: its own, or None for a LoRA saved at a timestep switch
+    (rulztrainer_switch), which holds the weights after the pull while that step's probe used the ones before it."""
+    return None if header.get("rulztrainer_switch") else _step_of(path, header)
+
+
 def list_loras(job_dir) -> list[dict]:
-    """The LoRAs directly in a job folder: [{name, path, step, final, size}], the final file first, then the step
+    """The LoRAs directly in a job folder: [{name, path, step, scored_step, final, size}], the final file first, then the step
     checkpoints by step. A fine-tune's delta file is not a LoRA and is left out."""
     out = []
     for p in sorted(Path(job_dir).glob("*.safetensors")):
@@ -249,7 +255,8 @@ def list_loras(job_dir) -> list[dict]:
             continue
         step = _step_of(p, header)
         final = not re.search(r"_\d{6}(?:_r\d+)?$", p.stem)
-        out.append({"name": p.name, "path": p, "step": step, "final": final, "size": p.stat().st_size})
+        out.append({"name": p.name, "path": p, "step": step, "scored_step": scored_step(p, header), "final": final,
+                    "size": p.stat().st_size})
     out.sort(key=lambda d: (not d["final"], d["step"] if d["step"] is not None else 0, d["name"]))
     return out
 
@@ -962,7 +969,7 @@ def _write_card(job_dir, opts: CardOptions, name: str | None = None, run_cfg: di
             dest = f"images/sample_{i:02d}.png"
             write_clean_image(p, card / dest)
             upload.append(dest)
-    scores = matching_scores(job_dir, _step_of(src, header), keep_row) if opts.include_scores else None
+    scores = matching_scores(job_dir, scored_step(src, header), keep_row) if opts.include_scores else None
     cfg_for_text = {**{k: cfg[k] for k in ("network_type", "dora") if k in cfg}, **cfg_json}
     header = effective_header(header, cfg_json, cfg)
     (card / "README.md").write_text(build_readme(header, cfg_for_text, opts, arch, scores, len(images)),

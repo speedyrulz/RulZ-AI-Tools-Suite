@@ -18,6 +18,7 @@ import type {
   LoraRankTableProgress,
   LoraRankTableRequest
 } from './loraMerge'
+import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
 import type { GridScores, ScoreJobState, ScoreReference } from './scores'
@@ -101,6 +102,14 @@ export interface IpcInvoke {
   'extract:cancel': (jobId: string) => ExtractJob
   /** Extracts of this session, newest first. */
   'extract:jobs': () => ExtractJob[]
+  /** Reads both models' headers and checks that they can be compared, and returns the kept result when it still fits the
+   *  files as they are now. Never loads weights. */
+  'diff:inspect': (req: DiffInspectRequest) => DiffInspection
+  /** Starts a comparison in WSL (CPU only, read only). Rejects when the check blocks or a comparison or extract runs. */
+  'diff:start': (recipe: DiffRecipe) => DiffJob
+  'diff:cancel': (jobId: string) => DiffJob
+  /** The running comparison, or the last one that ended in this session; null when there was none. */
+  'diff:state': () => DiffJob | null
   /** Reads and checks a template workflow (API-format JSON). With no path it opens a file dialog; null if cancelled. */
   'grid:loadTemplate': (path?: string) => GridTemplateInfo | null
   /** Starts a sample grid on the current server. Rejects when the request is invalid, the queue was not accepted, or a
@@ -233,6 +242,7 @@ export interface IpcEvents {
   'loraMerge:job': LoraMergeJob
   'loraMerge:tableProgress': LoraRankTableProgress
   'extract:job': ExtractJob
+  'diff:job': DiffJob
   'grid:job': GridJob
   /** The state of the scoring or reference render changed. */
   'grid:score': ScoreJobState
