@@ -3106,7 +3106,9 @@ class Trainer(RaceParallelMixin):
                 snap.stop()
             step_times.append(time.perf_counter() - t_step)
             self._clock_tick(step, step_times[-1], time.time() - start)  # (the clock never alters step_times)
-            self._slow_check(step, step_times[-1], step_elements, counts_step(compute_done, compiled_now))
+            # (Ostris MGIT: a step whose feature loss no picture took part in is a third shorter, not the run's speed)
+            fair = not self._feature_seen or any(v > 0 for v in self._feature_seen)
+            self._slow_check(step, step_times[-1], step_elements, fair and counts_step(compute_done, compiled_now))
             if self.balancer is not None:
                 if compute_done > 2 and not compiled_now:  # warm-up and compiling steps are not the GPUs' speed
                     self.balancer.observe(timed)
