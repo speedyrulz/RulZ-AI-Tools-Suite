@@ -79,6 +79,9 @@ describe('buildSshArgs', () => {
     for (const o of ['ConnectTimeout=15', 'ServerAliveInterval=15', 'ServerAliveCountMax=3', 'LogLevel=ERROR', 'StrictHostKeyChecking=accept-new', 'BatchMode=yes']) expect(a).toContain(o)
     expect(a).toContain('UserKnownHostsFile="C:/Users/u/AppData/Roaming/RulZ Studio/ssh/known_hosts_7"')
     expect(joined).not.toContain('IdentitiesOnly')
+    // The PC's own ssh settings could hand the agent or a key on to a stranger's computer.
+    expect(joined).toMatch(/^-F none -a -x /)
+    expect(buildSshArgs({ ...base, tunnel: { localPort: 50123, remotePort: 31337 } }).join(' ')).toMatch(/^-F none -a -x /)
     expect(a.slice(a.indexOf('-p'), a.indexOf('-p') + 2)).toEqual(['-p', '41022'])
     expect(a).toContain('root@203.0.113.7')
     expect(a[a.length - 1]).toBe(REMOTE_COMMAND)

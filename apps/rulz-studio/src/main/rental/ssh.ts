@@ -120,6 +120,9 @@ export function buildSshArgs({ route, knownHostsFile, tunnel, command }: SshArgO
   if (!HOST_RE.test(route.host)) throw new Error('The ssh host of this rental does not look like a host name.')
   if (!Number.isInteger(route.port) || route.port < 1 || route.port > 65535) throw new Error('The ssh port of this rental is not valid.')
   const args = [
+    // A rental is a stranger's computer: nothing from this PC's own ssh settings counts for it (they can hand on the
+    // ssh agent, X11 or variables like a key), and neither agent nor X11 is ever handed on.
+    '-F', 'none', '-a', '-x',
     '-p', String(route.port),
     '-o', 'ConnectTimeout=15',
     '-o', 'ServerAliveInterval=15',

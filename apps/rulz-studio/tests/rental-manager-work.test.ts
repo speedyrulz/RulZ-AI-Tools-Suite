@@ -180,8 +180,8 @@ describe('files for a job', () => {
   })
 
   it('refuses a file that does not fit into the limit', async () => {
-    await w.ready({ limits: { hours: 2, dollars: 0.12 } })
-    w.vast.only().downloadPerGb = 0.5
+    await w.ready({ limits: { hours: 2, dollars: 1.59 } })
+    w.vast.only().downloadPerGb = 0.05
     await w.run(MINUTE)
     const up = { folder: 'upscale_models', file: FILES.upscaler.name }
     expect(w.svc.files(w.id, [up])).toMatchObject({ state: 'refuse', reason: expect.stringContaining('Raise the limit first') })
@@ -318,8 +318,13 @@ describe('the connection', () => {
     expect(w.svc.unavailable(w.id)).toBeNull()
     // The next start of Studio asks for the same port.
     await w.restart()
+    // Nobody is sent to the old address before the new connection stands: the port may be another program's by now.
+    expect((await w.rental()).phase).toBe('ready')
+    expect(w.svc.server()).toBeUndefined()
+    expect(w.svc.unavailable(w.id)).toMatchObject({ state: 'wait' })
     await w.run(MINUTE)
     expect(w.tunnels[1].port).toBe(50099)
+    expect(w.svc.server()?.url).toBe('http://127.0.0.1:50099')
   })
 
   it('ComfyUI that went down is started again', async () => {

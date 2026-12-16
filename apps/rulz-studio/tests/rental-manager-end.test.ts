@@ -78,6 +78,17 @@ describe('the limits', () => {
     expect(w.vast.count('destroy')).toBe(0)
   })
 
+  it('nothing new is sent in the last two minutes, whose result would be lost', async () => {
+    await w.ready(short)
+    await w.run(26 * MINUTE)
+    expect(w.svc.unavailable(w.id)).toBeNull()
+    await w.run(2 * MINUTE)
+    expect(w.svc.unavailable(w.id)).toMatchObject({ state: 'wait', reason: expect.stringContaining('about to reach its limit') })
+    await w.svc.setLimits({ hours: 1, dollars: 5 })
+    await w.run(20 * SECOND)
+    expect(w.svc.unavailable(w.id)).toBeNull()
+  })
+
   it('a limit that was moved counts only once the rental has it; until then the earlier end does', async () => {
     const from = w.t
     await w.ready(short)
@@ -175,7 +186,7 @@ describe('what vast.ai says', () => {
     expect(w.tunnels[0].stopped).toBe(true)
   })
 
-  it('one answer without the rental is not enough to call it gone; two full ones are', async () => {
+  it('one answer without the rental is not enough to call it gone; only five minutes of full ones are', async () => {
     await w.ready()
     const i = w.vast.only()
     const show = w.vast.showInstance.bind(w.vast)
@@ -184,7 +195,9 @@ describe('what vast.ai says', () => {
     expect(await phase()).toBe('ready')
     w.vast.showInstance = show
     w.vast.instances.clear()
-    await w.run(2 * MINUTE)
+    await w.run(4 * MINUTE)
+    expect(await phase()).toBe('ready')
+    await w.run(3 * MINUTE)
     expect(await w.rental()).toMatchObject({ gone: true, dollarsPerHour: 0, error: expect.stringContaining('no longer has this rental') })
     expect(w.svc.unavailable(`rental:${i.label}`)).toMatchObject({ state: 'gone' })
     expect((await w.svc.dismissRent()).rental).toBeNull()

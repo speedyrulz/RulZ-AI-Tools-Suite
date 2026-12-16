@@ -401,7 +401,10 @@ export class VastApi implements VastApiClient {
     for (let i = 0; i < 2; i++) {
       const found = (await this.bundles(filter, { ask_contract_id: { eq: id } })).find((o) => o.id === id)
       if (found) {
-        if (found.machineId > 0 && (await this.machineLists()).ignored.some((m) => m.machineId === found.machineId)) {
+        const list = await this.machineLists()
+        // An ignored machine is never rented, so a list that cannot be read stops the rent.
+        if (list.error) throw new VastApiError(`It is not certain that this machine is not on your ignored list. ${list.error}`, 'client', true)
+        if (found.machineId > 0 && list.ignored.some((m) => m.machineId === found.machineId)) {
           throw new VastApiError('Hidden: this machine is on your ignored list. Un-ignore it to rent it.', 'client', true)
         }
         return found

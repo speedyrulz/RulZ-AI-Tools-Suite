@@ -77,6 +77,10 @@ const BOOT_LIMIT_MS = 10 * MINUTE
 /** A new contract can be missing from vast.ai's answers for a moment. */
 const NEW_CONTRACT_MS = 2 * MINUTE
 const MISSES_FOR_GONE = 2
+/** How long it must be missing from vast.ai's answers: one that is called gone is not looked after any more. */
+const GONE_AFTER_MS = 5 * MINUTE
+/** Nothing new is sent so shortly before the limit: its result would be lost with the stop. */
+const LAST_JOBS_MS = 2 * MINUTE
 const STOP_AGAIN_MS = 2 * MINUTE
 const DESTROY_AGAIN_MS = 10 * MINUTE
 /** A stop and start this close together is a status that flapped, not a new start by somebody. */
@@ -313,6 +317,10 @@ export class RentalManager implements RentalService, RentalDirectory {
   private nextLostAt = 0
   private nextEndAt = 0
   private lastOpenAt = 0
+  /** When vast.ai's answers began to leave the rental out. */
+  private missedSince = 0
+  /** The port on this PC that leads to the rental's ComfyUI; null until this run of Studio has opened it. */
+  private openedPort: number | null = null
   private lastTickAt = 0
   private savedAt = 0
   private dirty = false
@@ -710,12 +718,21 @@ export class RentalManager implements RentalService, RentalDirectory {
     })
   }
 
+  private async putKeyBack(old: NonNullable<Awaited<ReturnType<Secrets['vastKey']>>>): Promise<void> {
+    await this.deps.secrets.setVastKey(old.source === 'saved in this app' ? old.value : '').catch(() => undefined)
+  }
+
   /** Saves the key; one that does not show the rental is taken back. */
   private async tryKey(value: string, old: Awaited<ReturnType<Secrets['vastKey']>>, rec: RentalRecord | null): Promise<void> {
     await this.deps.secrets.setVastKey(value).catch((e) => {
       throw this.error(e)
     })
-    if (!rec || rec.instanceId === null || !old || old.value === value) return
+    if (!rec || rec.gone || !old || old.value === value) return
+    if (rec.instanceId === null) {
+      // The search would go on in the other account, find nothing there, and the rental would bill on unseen.
+      await this.putKeyBack(old)
+      throw new Error('Studio still looks for a rent that was made with the old key, so the old key was kept. Change the key when the search has ended or was dismissed.')
+    }
     // Another account does not show the rental, and "not there" would be taken for "gone" while it goes on billing.
     let inst: VastInstanceDetail | null = null
     let why = ''
@@ -725,7 +742,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       why = ` ${this.say(e)}`
     }
     if (inst?.label === rec.label) return
-    await this.deps.secrets.setVastKey(old.source === 'saved in this app' ? old.value : '').catch(() => undefined)
+    await this.putKeyBack(old)
     throw new Error(`This key does not show the rental that is there now, so the old key was kept.${why}`)
   }
 
@@ -939,6 +956,7 @@ export class RentalManager implements RentalService, RentalDirectory {
   /** Forgets what vast.ai said about another rental. */
   private fresh(): void {
     this.drop()
+    this.openedPort = null
     this.vastStatus = ''
     this.routes = []
     this.misses = 0
@@ -1140,9 +1158,8 @@ export class RentalManager implements RentalService, RentalDirectory {
     }
     const now = this.now()
     if (!rec.seenRunning && now - rec.bootAt < NEW_CONTRACT_MS) return
-    this.misses++
-    this.nextPollAt = now + POLL_FAST_MS
-    if (this.misses < MISSES_FOR_GONE) return
+    if (this.misses++ === 0) this.missedSince = now
+    if (this.misses < MISSES_FOR_GONE || now - this.missedSince < GONE_AFTER_MS) return
     this.bill(rec, 'none')
     this.drop()
     Object.assign(rec, { gone: true, phase: 'stopped', endAction: null, ask: null, armed: false, pending: null, failedAt: null, hostKeyChanged: false, problems: {} } satisfies Partial<RentalRecord>)
@@ -1838,6 +1855,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       if (this.link !== link || this.rec !== rec) return
       if (s.up && s.localPort !== null) {
         link.nextProbeAt = 0
+        this.openedPort = s.localPort
         if (rec.lastPort !== s.localPort) {
           rec.lastPort = s.localPort
           this.save()
@@ -1952,9 +1970,10 @@ export class RentalManager implements RentalService, RentalDirectory {
 
   server(): ServerConfig | undefined {
     const rec = this.rec
-    if (!rec || rec.phase !== 'ready' || rec.lastPort === null) return undefined
+    // Only an address this run of Studio has opened itself: the one of an earlier run can be another program's by now.
+    if (!rec || rec.phase !== 'ready' || this.openedPort === null) return undefined
     const id = RENTAL_SERVER_PREFIX + rec.label
-    return { id, name: `Rental ${rec.gpuName}`.trim(), url: `http://127.0.0.1:${rec.lastPort}`, source: 'rental', enabled: true, machineId: id }
+    return { id, name: `Rental ${rec.gpuName}`.trim(), url: `http://127.0.0.1:${this.openedPort}`, source: 'rental', enabled: true, machineId: id }
   }
 
   unavailable(serverId: string): { state: 'wait' | 'gone'; reason: string } | null {
@@ -1969,7 +1988,9 @@ export class RentalManager implements RentalService, RentalDirectory {
       case 'ending':
         return { state: 'gone', reason: rec.endAction === 'destroy' ? 'The rental is being destroyed.' : 'The rental is being stopped.' }
       case 'ready':
-        return this.link.connected ? null : { state: 'wait', reason: 'The connection to the rental is being made again.' }
+        if (!this.link.connected) return { state: 'wait', reason: 'The connection to the rental is being made again.' }
+        if (this.now() >= this.dueAt(rec) - LAST_JOBS_MS) return { state: 'wait', reason: 'The rental is about to reach its limit. Give it more time on the Rental page to go on.' }
+        return null
       case 'installing':
       case 'downloading':
         return { state: 'wait', reason: rec.failedAt !== null ? 'The setup of the rental stopped. Try it again on the Rental page.' : 'The rental is being set up.' }

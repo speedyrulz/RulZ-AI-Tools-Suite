@@ -114,6 +114,17 @@ describe('the rent', () => {
     expect(w.vast.count('rent')).toBe(1)
   })
 
+  it('keeps the key while a rent made with it is still looked for', async () => {
+    w.vast.rentMode = 'nothing'
+    await w.rented()
+    await expect(w.svc.setVastKey('another-key')).rejects.toThrow('still looks for a rent')
+    await w.run(11 * MINUTE)
+    await expect(w.svc.setVastKey('another-key')).rejects.toThrow('still looks for a rent')
+    expect(w.secretFile ?? '').not.toContain(Buffer.from('xanother-key').toString('base64'))
+    await w.svc.dismissRent()
+    await w.svc.setVastKey('another-key')
+  })
+
   it('an unresolved rent can be dismissed', async () => {
     w.vast.rentMode = 'nothing'
     await w.rented()

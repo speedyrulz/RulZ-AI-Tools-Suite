@@ -199,6 +199,14 @@ describe('offer search', () => {
     expect(gone.calls).toHaveLength(2)
   })
 
+  it('rents nothing while the ignored list cannot be read', async () => {
+    const broken = async (): Promise<never> => ({ ignored: [], favorites: [], error: 'The vast.ai machine list is damaged.' }) as never
+    for (const ignored of [broken, async () => Promise.reject(new Error('locked'))]) {
+      const v = new VastApi({ key: async () => 'k', ignored, fetch: (async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ offers: [offer(7)] }) })) as never })
+      await expect(v.findOffer(7, DEFAULT_RENTAL_OFFER_FILTER)).rejects.toThrow(/not certain.*ignored list/)
+    }
+  })
+
   it('accepts a single offer object and forces filter values into range', async () => {
     const t = api(() => ({ status: 200, body: { offers: offer(9) } }))
     expect((await t.api.searchOffers(DEFAULT_RENTAL_OFFER_FILTER)).offers).toHaveLength(1)
