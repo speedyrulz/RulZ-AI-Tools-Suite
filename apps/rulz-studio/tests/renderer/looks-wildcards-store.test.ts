@@ -299,6 +299,15 @@ describe('looks', () => {
     expect(create().before).toBe('first before')
     expect(create().after).toBe('')
   })
+  it('a look applied while another is being updated keeps its Undo', async () => {
+    const a = await saveBase('A', 'a before', '')
+    await saveBase('B', 'b before', '')
+    const updating = create().updateLook()
+    void create().applyLook(usePresets.getState().looks.find((l) => l.id === a)!)
+    expect(await updating).toBe(true)
+    expect(create().lookId).toBe(a)
+    expect(create().lookUndo).not.toBeNull()
+  })
   it('a name taken (any case) is refused with a sentence and nothing is saved', async () => {
     await saveBase('Same')
     expect(await create().saveLookAs('same', '', '')).toBeNull()

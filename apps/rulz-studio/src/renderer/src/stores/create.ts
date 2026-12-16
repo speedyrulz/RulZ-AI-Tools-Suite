@@ -691,8 +691,11 @@ export const useCreate = create<CreateState>()((set, get) => {
       const look = usePresets.getState().looks.find((l) => l.id === s.lookId)
       const settings = s.buildSettings()
       if (!look || !settings) return false
+      const ticket = lookTicket
       const saved = await usePresets.getState().saveLook({ id: look.id, name: look.name, settings: lookSettings(settings), before: s.before, after: s.after })
       if (!saved) return false
+      // as in saveLookAs: the Undo and notes of a look applied meanwhile stay
+      if (ticket !== lookTicket) return true
       lookTicket++
       set({ lookUndo: null, lookNotes: [] })
       return true
