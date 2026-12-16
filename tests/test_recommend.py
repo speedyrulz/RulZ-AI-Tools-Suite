@@ -62,6 +62,22 @@ def test_anima_variants():
     assert (big['sample_steps'], big['sample_cfg']) == (20, 4.5)
 
 
+def test_ostris_mgit():
+    from rulz_optimizer.knowledge import load, validate
+    from rulz_optimizer.trainer_keys import ARCH_NAMES, KEYS, MODEL_PRESETS
+    knowledge = load()
+    model = knowledge.models['ostris_mgit']
+    assert 'ostris_mgit' in ARCH_NAMES and MODEL_PRESETS[model.model_preset] == model.model_path
+    assert not validate(knowledge, set(KEYS))
+    config = recommend(knowledge, model.id, None, Goals()).config()
+    assert config['model_arch'] == 'ostris_mgit' and config['model_path'] == 'ostris/ostris_mgit_preview'
+    assert (config['optimizer'], config['learning_rate'], config['lora_rank'], config['lora_alpha']) == ('adamw8bit', 1e-4, 16, 16.0)
+    assert config['timestep_sampling'] == 'reference' and config['isolation'] is False
+    assert (config['sample_steps'], config['sample_cfg']) == (30, 3.5)
+    assert (config['probe_steps'], config['probe_cfg']) == (30, 3.5)
+    assert config['turbo_lora'] == '' and config['training_adapter'] == ''
+
+
 def test_wan22_5b():
     from rulz_optimizer.knowledge import load, validate
     from rulz_optimizer.trainer_keys import KEYS
