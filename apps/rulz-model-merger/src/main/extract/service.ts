@@ -44,6 +44,8 @@ export interface ExtractServiceDeps {
   progressMs?: number
   /** True while another heavy job (Compare models) runs: an extract does not start then. */
   otherRunning?: () => boolean
+  /** True while a merge of fine-tunes runs. */
+  combineRunning?: () => boolean
   /** Test hooks. */
   readHeader?: (uncPath: string) => Promise<SafetensorsHeader>
   newId?: () => string
@@ -154,6 +156,7 @@ export class ExtractService extends EventEmitter {
     if (this.disposed) throw new Error('The app is closing.')
     if (this.busy) throw new BusyError('An extract is already running.')
     if (this.d.otherRunning?.()) throw new BusyError('A comparison is running. Wait for it or cancel it.')
+    if (this.d.combineRunning?.()) throw new BusyError('A merge of fine-tunes is running. Wait for it or cancel it.')
     this.busy = true
     try {
       if (!isExtractRank(raw?.rank)) throw new Error(RANK_PROBLEM)

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
+import { combineMemoryProblem, DEFAULT_COMBINE_RECIPE } from '@shared/combine'
 import { DEFAULT_RECIPE } from '@shared/merge'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { memoryProblem } from '../src/main/extract/check'
@@ -12,12 +13,13 @@ interface Calls {
   scripts: string[]
 }
 
-function make(over: Partial<Record<'merge' | 'lora' | 'extract' | 'quant' | 'grids', unknown>> = {}, opts: { free?: string; record?: boolean; readFile?: (p: string) => Promise<string> } = {}) {
+function make(over: Partial<Record<'merge' | 'lora' | 'extract' | 'combine' | 'quant' | 'grids', unknown>> = {}, opts: { free?: string; record?: boolean; readFile?: (p: string) => Promise<string> } = {}) {
   const calls: Calls = { scripts: [] }
   const services = {
     merge: Object.assign(new EventEmitter(), { jobs: () => [], isBusy: () => false }, over.merge ?? {}),
     lora: Object.assign(new EventEmitter(), { jobs: () => [] }, over.lora ?? {}),
     extract: Object.assign(new EventEmitter(), { jobs: () => [] }, over.extract ?? {}),
+    combine: Object.assign(new EventEmitter(), { jobs: () => [] }, over.combine ?? {}),
     quant: Object.assign(new EventEmitter(), { jobs: () => [], cancel: () => undefined }, over.quant ?? {}),
     grids: Object.assign(new EventEmitter(), {}, over.grids ?? {}),
     wsl: {
@@ -105,6 +107,28 @@ describe('extract adapter precheck', () => {
   })
 })
 
+describe('combine adapter', () => {
+  const recipe = { ...DEFAULT_COMBINE_RECIPE, a: 'a', tunes: [{ name: 'b', weight: 1 }, { name: 'c', weight: 0.5 }], outputName: 'o' }
+  const co = (needed: number | null, free: number | null, problems: string[] = []) =>
+    make({ combine: { inspect: async (r: object) => ({ a: null, tunes: [], problems: 'outputName' in r ? ['name'] : problems, warnings: [], ramNeededBytes: needed, ramFreeBytes: free }) } }).adapters.combine
+
+  it('takes the memory sentence out of the problems and hands it over as a hard memory case', async () => {
+    const text = combineMemoryProblem(3 * GIB, 1 * GIB)
+    expect(await co(3 * GIB, 1 * GIB, ['Choose fine-tune 2.', text]).precheck(recipe)).toEqual({ problems: ['Choose fine-tune 2.'], memory: { hard: true, message: text } })
+    expect(await co(1 * GIB, 3 * GIB).precheck(recipe)).toEqual({ problems: [], memory: null })
+    expect((await co(null, null).precheck(recipe)).memory).toBeNull()
+  })
+
+  it('needs no server, names the job, and takes only a whole recipe', () => {
+    const c = co(null, null)
+    expect([c.needsTarget, c.usesWsl(null as never), c.title(recipe)]).toEqual([false, true, 'Combine: o'])
+    expect(c.validate({ ...recipe, extra: 1 })).toEqual(recipe)
+    for (const bad of [null, {}, { ...recipe, kind: 'lora' }, { ...recipe, method: 'x' }, { ...recipe, keep: 'a' }, { ...recipe, seed: NaN }, { ...recipe, textEncoder: 'b' }, { ...recipe, tunes: 'x' }, { ...recipe, tunes: [{ name: 'b' }] }, { ...recipe, tunes: Array(6).fill({ name: 'b', weight: 1 }) }]) {
+      expect(() => c.validate(bad)).toThrow()
+    }
+  })
+})
+
 describe('LoRA merge adapter precheck', () => {
   const recipe = { inputs: [{ name: 'a', weight: 1 }], mode: 'concat', rank: 8, dtype: 'source', outputName: 'o' }
   const lm = (est: number | null, free: string) => make({ lora: { inspect: async () => ({ problems: [], warnings: [], estimatedBytes: est }) } }, { free })
@@ -185,6 +209,7 @@ describe('what counts as busy', () => {
     merge: { isBusy: () => false },
     lora: { isBusy: () => false, isTableRunning: () => false },
     extract: { isBusy: false },
+    combine: { isBusy: false },
     diff: { isBusy: false },
     quant: { isBusy: () => false },
     grids: { isBusy: () => false },
@@ -196,6 +221,7 @@ describe('what counts as busy', () => {
     expect(heavyBusyWhat({ ...idle, lora: { isBusy: () => false, isTableRunning: () => true } })).toBe('the rank table')
     expect(heavyBusyWhat({ ...idle, lora: { isBusy: () => true, isTableRunning: () => false } })).toBe('a LoRA merge')
     expect(heavyBusyWhat({ ...idle, extract: { isBusy: true } })).toBe('an extract')
+    expect(heavyBusyWhat({ ...idle, combine: { isBusy: true } })).toBe('a merge of fine-tunes')
     expect(heavyBusyWhat({ ...idle, diff: { isBusy: true } })).toBe('a comparison')
     expect(heavyBusyWhat({ ...idle, quant: { isBusy: () => true } })).toBe('a quantize run')
     expect(heavyBusyWhat({ ...idle, grids: { isBusy: () => true } })).toBe('a sweep')

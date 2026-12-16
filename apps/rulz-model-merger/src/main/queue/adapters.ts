@@ -3,12 +3,14 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
+import { combineMemoryProblem, type CombineRecipe } from '@shared/combine'
 import type { ExtractRecipe } from '@shared/extract'
 import type { GridRequest } from '@shared/grid'
 import type { LoraMergeRecipe } from '@shared/loraMerge'
 import type { MergeRecipe } from '@shared/merge'
 import type { QuantMixBuildRequest, QuickQuantRecipe } from '@shared/quant'
 import type { QueueKind, QueueTarget } from '@shared/queue'
+import type { CombineService } from '../combine/service'
 import { memoryProblem } from '../extract/check'
 import { buildFreeSpaceScript, parseFreeSpace } from '../extract/scripts'
 import type { ExtractService } from '../extract/service'
@@ -23,6 +25,7 @@ import type { WslRunner } from '../server/wsl'
 import type { JobView, PrecheckResult, QueueAdapter } from './service'
 import {
   stableStringify,
+  validateCombineRecipe,
   validateExtractRecipe,
   validateGridRequest,
   validateLoraMergeRecipe,
@@ -36,6 +39,7 @@ export interface AdapterServices {
   merge: MergeRunner
   lora: LoraMergeService
   extract: ExtractService
+  combine: CombineService
   quant: QuantService
   grids: GridService
   wsl: WslRunner
@@ -219,6 +223,38 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
     onJob: subscribe(s.extract)
   }
 
+  const combine: QueueAdapter = {
+    kind: 'combine',
+    needsTarget: false,
+    usesWsl: () => true,
+    changedText: 'The merge of fine-tunes changed since this job was added. Add it again.',
+    validate: validateCombineRecipe,
+    title: (r) => `Combine: ${(r as CombineRecipe).outputName}`,
+    stamp: async () => null,
+    async precheck(r): Promise<PrecheckResult> {
+      const { outputName: _, ...req } = r as CombineRecipe
+      const check = await s.combine.inspect(req)
+      // Like the extract: the memory sentence is waited for before it fails the job.
+      let memory: PrecheckResult['memory'] = null
+      let problems = check.problems
+      if (check.ramNeededBytes !== null && check.ramFreeBytes !== null && check.ramNeededBytes > check.ramFreeBytes) {
+        const text = combineMemoryProblem(check.ramNeededBytes, check.ramFreeBytes)
+        problems = problems.filter((p) => p !== text)
+        memory = { hard: true, message: text }
+      }
+      return { problems: [...problems], memory }
+    },
+    start: (r) => s.combine.start(r as CombineRecipe).then(view),
+    find: (id) => {
+      const j = s.combine.jobs().find((x) => x.id === id)
+      return j ? view(j) : null
+    },
+    cancel: async (id) => {
+      await s.combine.cancel(id)
+    },
+    onJob: subscribe(s.combine)
+  }
+
   const quantize: QueueAdapter = {
     kind: 'quantize',
     needsTarget: false,
@@ -304,5 +340,5 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
     onJob: subscribe(s.grids, gridView)
   }
 
-  return { merge, loraMerge, extract, quantize, quantMix, grid }
+  return { merge, loraMerge, extract, combine, quantize, quantMix, grid }
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { DEFAULT_RECIPE } from '@shared/merge'
+import { DiffService } from '../src/main/diffmap/service'
 import { ExtractService } from '../src/main/extract/service'
 import { GridService } from '../src/main/grid/service'
 import { MergeRunner } from '../src/main/merge/runner'
@@ -14,6 +15,15 @@ describe('typed refusals the queue relies on', () => {
     expect(err).toBeInstanceOf(BusyError)
     expect((err as Error).message).toBe('A comparison is running. Wait for it or cancel it.')
     expect(svc.isBusy).toBe(false)
+  })
+
+  it('an extract and a comparison are refused while fine-tunes are merged', async () => {
+    const deps = { wsl: {} as never, settings: () => DEFAULT_SETTINGS.ownServer, appVersion: 'x', combineRunning: () => true }
+    const text = 'A merge of fine-tunes is running. Wait for it or cancel it.'
+    const err = await new ExtractService(deps).start({ kind: 'checkpoint', a: 'a', b: 'b', rank: 4, outputName: 'o' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(BusyError)
+    expect((err as Error).message).toBe(text)
+    await expect(new DiffService(deps as never).start({ kind: 'checkpoint', a: 'a', b: 'b' } as never)).rejects.toThrow(text)
   })
 
   it('a sweep refused because scores are being made is a BusyError', async () => {

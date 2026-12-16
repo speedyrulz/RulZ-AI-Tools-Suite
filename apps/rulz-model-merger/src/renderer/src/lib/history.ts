@@ -7,6 +7,7 @@ import { formatUsd } from './quantVast'
 import { VERIFY_JOB_STATUS, verifyJobIsActive, verifyMeanSsim, seedsText } from './quantVerify'
 import type { HistoryEntry } from '@shared/history'
 import type { MergeRecipe } from '@shared/merge'
+import { combineJobIsActive, combineRecipeSummary, combineStatusView, validCombineName } from './combine'
 import { extractJobIsActive, extractRecipeSummary, extractStatusView, validExtractName } from './extract'
 import { GRID_STATUS, formatDate, round4 } from './grid'
 import { LORA_JOB_STATUS, loraJobIsActive, recipeSummary as loraRecipeSummary, validLoraOutputName, type LoraRow } from './loraMerge'
@@ -38,7 +39,7 @@ function safe<T>(fn: () => T, fallback: T): T {
   }
 }
 
-const KINDS = ['merge', 'loraMerge', 'extract', 'quantize', 'quantMeasure', 'quantVerify', 'grid']
+const KINDS = ['merge', 'loraMerge', 'extract', 'combine', 'quantize', 'quantMeasure', 'quantVerify', 'grid']
 
 /** True when the entry has the shape the page needs at all: a known kind and a job with an id. */
 export function entryReadable(e: HistoryEntry | null | undefined): boolean {
@@ -75,6 +76,7 @@ export function entryKindLabel(e: HistoryEntry): string {
     if (e.kind === 'quantMeasure') return 'Measure'
     if (e.kind === 'quantVerify') return 'Verify'
     if (e.kind === 'extract') return 'Extract'
+    if (e.kind === 'combine') return 'Combine'
     // One LoRA shrunk to a smaller rank is not a merge: the entry says so.
     if (e.kind === 'loraMerge' && e.job.recipe.inputs.length === 1) return 'LoRA shrink'
     return e.kind === 'loraMerge' ? 'LoRA merge' : e.kind === 'quantize' ? 'Quantize' : e.kind === 'grid' ? 'Grid' : 'Entry'
@@ -88,6 +90,7 @@ export function entryStatus(e: HistoryEntry): { label: string; tone: 'ok' | 'war
     if (e.kind === 'merge') return JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'loraMerge') return LORA_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'extract') return extractStatusView(e.job)
+    if (e.kind === 'combine') return combineStatusView(e.job)
     if (e.kind === 'quantize') return QUANT_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'quantMeasure') {
       const status = MEASURE_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
@@ -176,6 +179,7 @@ export function entrySummary(e: HistoryEntry): string {
     if (e.kind === 'merge') return mergeRecipeSummary(e.job.recipe)
     if (e.kind === 'loraMerge') return loraRecipeSummary(e.job.recipe)
     if (e.kind === 'extract') return extractRecipeSummary(e.job.recipe)
+    if (e.kind === 'combine') return combineRecipeSummary(e.job.recipe)
     if (e.kind === 'quantize') return quantEntrySummary(e.job)
     if (e.kind === 'quantMeasure') return measureEntrySummary(e.job)
     if (e.kind === 'quantVerify') return verifyEntrySummary(e.job)
@@ -203,6 +207,7 @@ export function entryOutput(e: HistoryEntry): string | null {
     }
     if (e.kind === 'loraMerge') return e.job.output?.wslPath ?? null
     if (e.kind === 'extract') return e.job.output?.wslPath ?? null
+    if (e.kind === 'combine') return e.job.output?.wslPath ?? null
     if (e.kind === 'quantize') return e.job.output?.wslPath ?? null
     if (e.kind === 'quantMeasure' || e.kind === 'quantVerify') return null
     const done = asArr(e.job.cells).filter((c) => c?.status === 'done').length
@@ -227,6 +232,14 @@ export function entrySearchText(e: HistoryEntry): string {
       parts.push(e.job.recipe?.outputName ?? '', ...asArr(e.job.recipe?.inputs).map((i) => i?.name ?? ''), e.job.output?.wslPath ?? '')
     } else if (e.kind === 'extract') {
       parts.push(e.job.recipe?.a ?? '', e.job.recipe?.b ?? '', e.job.recipe?.outputName ?? '', e.job.output?.loraName ?? '', e.job.output?.wslPath ?? '')
+    } else if (e.kind === 'combine') {
+      parts.push(
+        e.job.recipe?.a ?? '',
+        ...asArr(e.job.recipe?.tunes).map((t) => t?.name ?? ''),
+        e.job.recipe?.outputName ?? '',
+        e.job.output?.modelName ?? '',
+        e.job.output?.wslPath ?? ''
+      )
     } else if (e.kind === 'quantize') {
       parts.push(e.job.recipe?.source ?? '', e.job.recipe?.outputName ?? '', e.job.output?.modelName ?? '', e.job.output?.wslPath ?? '', quantFormatLabel(e.job.recipe?.format ?? '', e.job.mix), e.job.mix?.mixName ?? '')
     } else if (e.kind === 'quantMeasure') {
@@ -244,7 +257,7 @@ export function entrySearchText(e: HistoryEntry): string {
 
 export function matchesFilter(e: HistoryEntry, filter: HistoryFilter): boolean {
   if (filter === 'all') return true
-  if (filter === 'merges') return e?.kind === 'merge'
+  if (filter === 'merges') return e?.kind === 'merge' || e?.kind === 'combine'
   if (filter === 'loraMerges') return e?.kind === 'loraMerge'
   if (filter === 'extracts') return e?.kind === 'extract'
   if (filter === 'quantize') return e?.kind === 'quantize'
@@ -391,6 +404,8 @@ export interface RerunContext {
   loraMerges: Array<{ status: Parameters<typeof loraJobIsActive>[0] }>
   /** Extracts of this session (optional so older callers keep working). */
   extracts?: Array<{ status: Parameters<typeof extractJobIsActive>[0] }>
+  /** Combines of this session. */
+  combines?: Array<{ status: Parameters<typeof combineJobIsActive>[0] }>
   /** Quantize runs of this session (optional so older callers keep working). */
   quantizes?: Array<{ status: Parameters<typeof quantJobIsActive>[0] }>
   /** Measurements of this session. */
@@ -415,7 +430,15 @@ export function rerunBlockReason(e: HistoryEntry, ctx: RerunContext): string | n
   }
   if (e.kind === 'extract') {
     if ((ctx.extracts ?? []).some((j) => extractJobIsActive(j.status))) return 'An extract is running. Wait for it or cancel it.'
+    if ((ctx.combines ?? []).some((j) => combineJobIsActive(j.status))) return 'A combine is running. Wait for it or cancel it.'
     if (!validExtractName(e.job.recipe.outputName)) return 'The output name of this extract is not valid. Reopen it and give the output a valid name.'
+    return null
+  }
+  if (e.kind === 'combine') {
+    if ((ctx.combines ?? []).some((j) => combineJobIsActive(j.status))) return 'A combine is running. Wait for it or cancel it.'
+    if ((ctx.extracts ?? []).some((j) => extractJobIsActive(j.status))) return 'An extract is running. Wait for it or cancel it.'
+    const name = e.job.recipe?.outputName
+    if (typeof name !== 'string' || !validCombineName(name)) return 'The output name of this combine is not valid. Reopen it and give the output a valid name.'
     return null
   }
   if (e.kind === 'quantVerify') {

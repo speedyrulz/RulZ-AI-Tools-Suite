@@ -1,4 +1,4 @@
-// History of finished merges, bakes, LoRA merges, extracted LoRAs and quantize runs: <folder>/history.json (HistoryFile). Grids are not stored here.
+// History of finished merges, bakes, LoRA merges, extracted LoRAs, merges of fine-tunes and quantize runs: <folder>/history.json (HistoryFile). Grids are not stored here.
 // Writes are atomic (temp file + rename) and serialised, so two jobs finishing at once cannot lose an entry.
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -17,7 +17,7 @@ export interface HistoryStoreDeps {
 function isEntry(v: unknown): v is StoredEntry {
   if (v === null || typeof v !== 'object') return false
   const e = v as { kind?: unknown; job?: unknown }
-  if (e.kind !== 'merge' && e.kind !== 'loraMerge' && e.kind !== 'extract' && e.kind !== 'quantize' && e.kind !== 'quantMeasure' && e.kind !== 'quantVerify') return false
+  if (e.kind !== 'merge' && e.kind !== 'loraMerge' && e.kind !== 'extract' && e.kind !== 'combine' && e.kind !== 'quantize' && e.kind !== 'quantMeasure' && e.kind !== 'quantVerify') return false
   // A measurement or verification carries its `request` where the other kinds carry a `recipe`.
   const job = e.job as { id?: unknown; recipe?: unknown; request?: unknown; createdAt?: unknown } | null
   const spec = e.kind === 'quantMeasure' || e.kind === 'quantVerify' ? job?.request : job?.recipe
@@ -109,7 +109,7 @@ export class HistoryStore {
     }
   }
 
-  /** Stores a merge, LoRA merge, extract, quantize, measurement or verification run that reached a final status. Returns true only when the stored history changed;
+  /** Stores a merge, LoRA merge, extract, combine, quantize, measurement or verification run that reached a final status. Returns true only when the stored history changed;
    *  false for a non-final entry or an update identical to what is stored. */
   record(entry: StoredEntry): Promise<boolean> {
     if (!isEntry(entry) || !FINAL.has(entry.job.status)) return Promise.resolve(false)
@@ -151,7 +151,7 @@ export class HistoryStore {
     })
   }
 
-  remove(kind: 'merge' | 'loraMerge' | 'extract' | 'quantize' | 'quantMeasure' | 'quantVerify', id: string): Promise<void> {
+  remove(kind: 'merge' | 'loraMerge' | 'extract' | 'combine' | 'quantize' | 'quantMeasure' | 'quantVerify', id: string): Promise<void> {
     return this.enqueue(async () => {
       await this.load()
       this.assertWritable()

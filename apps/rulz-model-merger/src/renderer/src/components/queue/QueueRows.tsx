@@ -1,6 +1,7 @@
 import { AlertTriangle, ArrowDown, ArrowUp, RotateCcw, Trash2 } from 'lucide-react'
 import { queueEntryIsBusy, type QueueEntry } from '@shared/queue'
 import { QUEUE_KIND_LABEL, QUEUE_STATUS, canRetry, queueEntrySummary, queuePosition } from '../../lib/queue'
+import { useCombine } from '../../stores/combine'
 import { useExtract } from '../../stores/extract'
 import { useGrid } from '../../stores/grid'
 import { useLoraMerge } from '../../stores/loraMerge'
@@ -24,6 +25,10 @@ function useEntryFraction(e: QueueEntry): number | null {
     const p = e.kind === 'extract' && id ? s.jobs.find((j) => j.id === id)?.progress : null
     return p && p.total > 0 ? p.done / p.total : null
   })
+  const combine = useCombine((s) => {
+    const p = e.kind === 'combine' && id ? s.jobs.find((j) => j.id === id)?.progress : null
+    return p && p.total > 0 ? p.done / p.total : null
+  })
   const quant = useQuant((s) => {
     const p = (e.kind === 'quantize' || e.kind === 'quantMix') && id ? s.jobs.find((j) => j.id === id)?.progress : null
     return p && p.total > 0 ? p.done / p.total : null
@@ -32,7 +37,7 @@ function useEntryFraction(e: QueueEntry): number | null {
     const g = e.kind === 'grid' && id ? s.grids.find((j) => j.id === id) : null
     return g && g.cells.length > 0 ? g.cells.filter((c) => c.status === 'done' || c.status === 'error').length / g.cells.length : null
   })
-  const f = merge ?? lora ?? extract ?? quant ?? grid
+  const f = merge ?? lora ?? extract ?? combine ?? quant ?? grid
   return f === null ? null : Math.min(1, Math.max(0, f))
 }
 

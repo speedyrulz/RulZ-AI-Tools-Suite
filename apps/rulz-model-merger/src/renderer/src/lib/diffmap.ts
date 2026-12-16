@@ -334,8 +334,10 @@ export function chosenNode(check: MergeCheck, blockNode: string | null): Prepare
 
 export interface StartState {
   recipe: DiffRecipe
-  /** Another heavy job (an extract) is running. */
+  /** Another heavy job (an extract, or a combine) is running. */
   otherRunning: boolean
+  /** Which one it is, for the sentence; an extract when not given. */
+  otherKind?: 'extract' | 'combine'
   running: boolean
   starting: boolean
   check: { problems: string[] } | null
@@ -350,7 +352,7 @@ export const diffKey = (r: DiffRecipe): string => [r.kind, r.a, r.b].join('\u000
 export function diffStartReason(s: StartState): string | null {
   const r = s.recipe
   if (s.running) return 'A comparison is running. Wait for it or cancel it.'
-  if (s.otherRunning) return 'An extract is running. Wait for it or cancel it.'
+  if (s.otherRunning) return `${s.otherKind === 'combine' ? 'A combine' : 'An extract'} is running. Wait for it or cancel it.`
   if (s.starting) return 'Starting.'
   if (!r.a) return 'Choose model A.'
   if (!r.b) return 'Choose model B.'

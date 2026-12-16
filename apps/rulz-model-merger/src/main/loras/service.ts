@@ -77,7 +77,7 @@ const ENOENT_OK = async (fn: () => Promise<void>): Promise<void> => {
 
 type WorkerMessageBase = { type: 'progress'; done: number; total: number } | { type: 'error'; message: string } | { type: string }
 
-function spawnWorker<Req, M extends WorkerMessageBase>(workerPath: string, req: Req, onMessage: (m: M) => void): WorkerHandle<M> {
+export function spawnWorker<Req, M extends WorkerMessageBase>(workerPath: string, req: Req, onMessage: (m: M) => void): WorkerHandle<M> {
   const worker = new Worker(workerPath, { workerData: req })
   let terminating = false
   const fail = (message: string): M => ({ type: 'error', message }) as unknown as M

@@ -14,6 +14,7 @@ import { SettingsPage } from './pages/SettingsPage'
 import { SweepPage } from './pages/SweepPage'
 import { useApp, type Page } from './stores/app'
 import { useDiff } from './stores/diffmap'
+import { useCombine } from './stores/combine'
 import { useExtract } from './stores/extract'
 import { useGrid } from './stores/grid'
 import { useScores } from './stores/scores'
@@ -61,6 +62,7 @@ export function App() {
   useEffect(() => useMerge.getState().init(), [])
   useEffect(() => useLoraMerge.getState().init(), [])
   useEffect(() => useExtract.getState().init(), [])
+  useEffect(() => useCombine.getState().init(), [])
   useEffect(() => useDiff.getState().init(), [])
   useEffect(() => useQuant.getState().init(), [])
   useEffect(() => useMeasure.getState().init(), [])
