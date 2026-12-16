@@ -389,7 +389,8 @@ to see whether a difference holds for other seeds). With a **second setting** th
 - A two-column Model file sweep (Qwen-Image 2.1 Turbo bf16 and a 5.5 GB mix, RTX 5060 Ti, own server) took 77 s for
   the first image with model loading and 16.5 s for the second.
 - **Speed** (RTX 4060 Ti, Krea 2 int8 at 1 megapixel and 8 steps, three LoRA strengths): 60 s for the first image
-  with model loading, about 40 s for each of the others.
+  with model loading, about 40 s for each of the others. A per-block merge of two Qwen-Image 2.1 int8 models at
+  768 x 768 and 12 steps: 104 s for the first image, 22 to 31 s for each of the others.
 
 ![The Sweep page with seed rows and a finished 3 × 2 grid (made-up files, drawn sample images)](docs/screenshots/09-sweep-seeds-dark.png)
 
@@ -534,6 +535,9 @@ npm test
 - On a GPU (RTX 4060 Ti) the app has run one weighted merge of two int8 models (FLUX.3 Klein, 62 s), a ratio sweep
   with two seed rows, and a sweep of one LoRA's strength. Baking has been run on the CPU only, and multiplier sweeps
   have not been tried on a GPU yet.
+- Block ratio sweeps and sweeps of two settings have run once each on an RTX 4060 Ti (Qwen-Image 2.1, 4 and 9 images).
+  Where the two sweeps describe the same mix, their images are identical. Several pages, checkpoints and the question
+  before a big sweep have only been tried with made-up images or in automatic tests.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps
