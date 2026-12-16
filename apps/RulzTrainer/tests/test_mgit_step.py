@@ -570,6 +570,19 @@ def test_a_picture_with_a_masked_part_takes_no_part_in_the_feature_loss(rig, mon
     assert all(took_part.values())
 
 
+def test_only_steps_with_the_feature_loss_are_compared_for_a_slowdown(rig, monkeypatch):
+    """The others are a third shorter: ten of the one kind after ten of the other read as a slowdown."""
+    cfg, _ = rig
+    cfg.steps, cfg.batch_size = 14, 1
+    fed = {}
+    monkeypatch.setattr(T.Trainer, "_slow_check", lambda self, step, seconds, elements, counts: fed.update({step: counts}))
+    go(cfg)
+    logged = status(cfg)["feature_losses"]
+    assert len(logged) == len(fed) == 14
+    late = [(value > 0, fed[step]) for step, value in enumerate(logged, 1) if step > 5]  # (5 steps warm up)
+    assert {took_part for took_part, _ in late} == {True, False} and all(took_part == counts for took_part, counts in late)
+
+
 def test_a_family_only_its_folder_tells_gets_its_own_timestep_buckets(rig, tmp_path, checkpoint):
     """A folder whose name says nothing: the family is known once the file in it has been read."""
     import shutil
