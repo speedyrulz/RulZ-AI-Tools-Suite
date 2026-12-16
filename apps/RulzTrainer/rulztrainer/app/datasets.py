@@ -369,7 +369,7 @@ class Datasets:
     def __init__(self, ui, api, jobs):
         self.ui, self.api, self.jobs = ui, api, jobs
         self.locks = Locks()
-        self._extras: dict = {}  # (key, control folder) -> (folder stamp, thumbnails, videos)
+        self._extras: dict = {}  # (key, control folder) -> (folder stamp, thumbnails, videos, recordings)
         self._extras_lock = threading.Lock()
         self._known: tuple | None = None  # (monotonic time, the datasets folder's change time, owned entries)
         self._known_lock = threading.Lock()
@@ -547,23 +547,24 @@ class Datasets:
             raise
 
     # ---- the list
-    def _extras_of(self, entry: dict, cdir: str) -> tuple[list[str], int]:
-        """(up to 4 picture names spread over the dataset, video clips), kept while the folder's stamp holds."""
+    def _extras_of(self, entry: dict, cdir: str) -> tuple[list[str], int, int]:
+        """(up to 4 picture names spread over the dataset, video clips, sound recordings), kept while the folder's
+        stamp holds."""
         api = self.api
         stamp = api.folder_stamp(entry["abs"])
         slot = (entry["key"], cdir)
         with self._extras_lock:
             held = self._extras.get(slot)
         if stamp is not None and held is not None and held[0] == stamp:
-            return held[1], held[2]
-        imgs, vids = api.media(entry["abs"], cdir)
+            return held[1], held[2], held[3]
+        imgs, vids, *sounds = api.media(entry["abs"], cdir)  # (a media hook may give just the pictures and the clips)
         pick = imgs[::max(1, len(imgs) // THUMBS)][:THUMBS]
         thumbs = [rel_name(p, entry["abs"]) for p in pick]
-        videos = len(vids)
+        videos, recordings = len(vids), len(sounds[0]) if sounds else 0
         if stamp is not None:
             with self._extras_lock:
-                self._extras[slot] = (stamp, thumbs, videos)
-        return thumbs, videos
+                self._extras[slot] = (stamp, thumbs, videos, recordings)
+        return thumbs, videos, recordings
 
     def listing(self) -> list[dict]:
         side = draft_side(self.ui)
@@ -587,19 +588,19 @@ class Datasets:
             row = rows.get(e["key"]) if (e["owned"] or not network) else None
             exists = (e["owned"] or not network) and Path(e["abs"]).is_dir()
             cdir = by_key.get(e["key"], "")
-            thumbs, videos = ([], None)
+            thumbs, videos, recordings = ([], None, None)
             if e["owned"] and exists:
                 try:
-                    thumbs, videos = self._extras_of(e, cdir)
+                    thumbs, videos, recordings = self._extras_of(e, cdir)
                 except OSError:
-                    thumbs, videos = [], None
+                    thumbs, videos, recordings = [], None, None
             src = e.get("hf")
             item = {"id": e["id"], "name": Path(e["abs"]).name or e["path"], "path": e["path"],
                     "source": e["source"], "owned": e["owned"],
                     "deletable": bool(e["owned"] and e["source"] == "folder" and exists and api.can_delete(e["raw"])),
                     "network": network, "exists": bool(exists),
                     "images": row.get("images") if row else None, "captions": row.get("captioned") if row else None,
-                    "videos": videos, "thumbs": thumbs, "training": e["key"] in ticked,
+                    "videos": videos, "recordings": recordings, "thumbs": thumbs, "training": e["key"] in ticked,
                     "draft_rows": [i for i, k in zip(side.get("row_index") or range(len(row_keys)), row_keys)
                                    if k == e["key"]],
                     "check": row.get("check") if row else None,
@@ -645,7 +646,7 @@ class Datasets:
                 api.clean_parts(folder)  # (an upload left unfinished more than 6 h ago, as the classic tab opens it)
             except OSError:
                 pass
-        imgs, vids = api.media(folder, cdir)  # (one walk for the pictures, the clips and the edit pairs)
+        imgs, vids, *sounds = api.media(folder, cdir)  # (one walk for the pictures, the clips, the recordings and the edit pairs)
         page = imgs[offset:offset + limit]
         wins = self.json_wins(side)
         refs = {k: {path_key(p, self.base) for p in side[k]} for k in ("face_refs", "body_refs")}
@@ -665,7 +666,7 @@ class Datasets:
         pairs = api.edit_pairs(folder, cdir, imgs)
         out = {"total": len(imgs), "offset": offset, "pictures": pics,
                "pairs": {k: pairs[k] for k in ("control_dir", "missing", "duplicates")} if pairs else None,
-               "videos": len(vids), "json_captions": wins, "family": side["family"]}
+               "videos": len(vids), "recordings": len(sounds[0]) if sounds else 0, "json_captions": wins, "family": side["family"]}
         if note:
             out["control_note"] = note
         # a folder named `control` that is not the control folder set on the row (none, or another folder): its

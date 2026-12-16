@@ -35,7 +35,7 @@ from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
 from rulztrainer.config import (AUTOMAGIC, KEEL, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
-                                MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
+                                MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN_EXPERTS,
                                 PRESET_PROBE_PROMPTS, TrainConfig, mp_to_side, side_to_mp)
@@ -8418,6 +8418,7 @@ def dataset_summary(folder: str, control_dir: str = "") -> dict | None:
             continue
     sizes.sort()
     return {"folder": folder, "images": len(images), "captioned": captioned,
+            "recordings": len(list_dataset_images(folder, control_dir, exts=set(AUDIO_EXTS))),
             "median_mp": sizes[len(sizes) // 2] if sizes else None, "sample": images[:8]}
 
 
@@ -8450,7 +8451,7 @@ def make_thumbs(images: list[Path], root: Path) -> list[Path]:
 DATASETS_ROOT = ROOT / "datasets"  # where Create dataset puts new datasets (git-ignored)
 DATASETS_REGISTRY = ".rulz_datasets.json"  # in DATASETS_ROOT: dataset folders elsewhere that were added to the list
 CAPTION_EXTS = {".txt", ".json"}
-DATASET_FILE_EXTS = IMAGE_EXTS | CAPTION_EXTS | set(VIDEO_EXTS)  # what an upload or a folder copy takes
+DATASET_FILE_EXTS = IMAGE_EXTS | CAPTION_EXTS | set(VIDEO_EXTS) | set(AUDIO_EXTS)  # what an upload or a folder copy takes
 _RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
@@ -9122,7 +9123,8 @@ def merge_loras_block(cfg, verb: str = "Not started", issues=None) -> str | None
 
 def upload_target(dest, name: str) -> Path | None:
     """Where an uploaded file goes in a dataset folder: its own file name (a same-named file is replaced), for images,
-    video clips (PAN 2 and MiniMax H3 train them) and .txt / .json captions only; None for any other kind of file.
+    video clips (PAN 2 and MiniMax H3 train them), sound recordings (MiniMax H3 trains a voice from them) and
+    .txt / .json captions only; None for any other kind of file.
     The folder is created."""
     fname = Path(str(name).replace("\\", "/")).name  # the name only: never a folder from the browser
     if not fname or fname.startswith(".") or Path(fname).suffix.lower() not in DATASET_FILE_EXTS:
@@ -9435,6 +9437,11 @@ def images_text(n) -> str:
     return f"{n} image" if n == 1 else f"{n} images"
 
 
+def recordings_text(n) -> str:
+    """"1 recording", "3 recordings" (sound files a MiniMax H3 voice trains from)."""
+    return f"{n} recording" if n == 1 else f"{n} recordings"
+
+
 def _captioned(img: Path) -> bool:
     return img.with_suffix(".txt").is_file() or img.with_suffix(".json").is_file()
 
@@ -9459,6 +9466,8 @@ def dataset_cards(paths, n_thumbs: int = 4, control_dirs: dict[str, str] | None 
         imgs = list_dataset_images(p, cdirs.get(DatasetPicker.key(p), ""))
         pick = imgs[::max(1, len(imgs) // n_thumbs)][:n_thumbs]
         out.append({"path": p, "name": Path(p).name or p, "images": len(imgs),
+                    "recordings": len(list_dataset_images(p, cdirs.get(DatasetPicker.key(p), ""),
+                                                          exts=set(AUDIO_EXTS))),
                     "captioned": sum(1 for i in imgs if _captioned(i)),
                     "thumbs": [str(t) for t in make_thumbs(pick, Path(p))] if pick else [],
                     "source": sources.get(DatasetPicker.key(p)), "here": Path(p).is_dir()})
@@ -9478,6 +9487,8 @@ def datasets_summary(paths, control_dirs: dict[str, str] | None = None) -> dict 
     share = max(1, 8 // max(1, len(found)))
     return {"folder": "|".join(paths), "images": sum(x["images"] for _, x in found),
             "counts": {p: x["images"] for p, x in found},
+            "recordings": sum(x.get("recordings", 0) for _, x in found),
+            "recording_counts": {p: x.get("recordings", 0) for p, x in found},
             "outliers": len(set().union(*[lookfilter.outliers(p) for p, _ in found])),
             "scanned": any(lookfilter.load_scores(p, k) for p, _ in found for k in lookfilter.KINDS),
             "captioned": sum(x["captioned"] for _, x in found), "median_mp": meds[len(meds) // 2] if meds else None,
@@ -10393,7 +10404,7 @@ def build_dataset_tab(f: Form):
             with ui.element("label").classes("rz-drop w-[36rem] max-w-full") as drop:
                 ui.icon("cloud_upload").classes("rz-drop-icon")
                 with ui.column().classes("gap-0 min-w-0"):
-                    ui.label("Upload images, video clips and captions").classes("text-sm font-medium")
+                    ui.label("Upload images, video clips, sound recordings and captions").classes("text-sm font-medium")
                     ui.element("span").classes("rz-drop-status")  # the script writes its progress here
                 file_in = ui.element("input").classes("hidden")
             file_in.props["type"] = "file"
@@ -10911,8 +10922,13 @@ def build_dataset_tab(f: Form):
             cdir = ""
             state["images"] = await run.io_bound(list_dataset_images, state["open"], cdir)
             missing = sum(1 for p in state["images"] if not _captioned(p))
-            info.text = (f"{images_text(len(state['images']))}, {missing} without caption" if state["images"]
-                         else "No images yet: upload some, or copy a folder.")
+            sounds = len(await run.io_bound(list_dataset_images, state["open"], cdir, set(AUDIO_EXTS)))
+            heard = f", {recordings_text(sounds)}" if sounds else ""
+            if state["images"]:
+                info.text = f"{images_text(len(state['images']))}, {missing} without caption{heard}"
+            else:
+                info.text = f"No images yet, {recordings_text(sounds)}." if sounds \
+                    else "No images yet: upload some, or copy a folder."
             pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
             pline, ptip = edit_pairs_text(pairs)
             pline = pline or unset_control_hint(state["open"])
@@ -10966,7 +10982,8 @@ def build_dataset_tab(f: Form):
                         if src and not d["here"]:
                             ui.label("on Hugging Face, not on this PC").classes("text-xs rz-hint rz-warn")
                         else:
-                            ui.label(f"{images_text(d['images'])}, {d['captioned']} captioned") \
+                            ui.label(f"{images_text(d['images'])}, {d['captioned']} captioned"
+                                     + (f", {recordings_text(d['recordings'])}" if d.get("recordings") else "")) \
                                 .classes("text-xs rz-hint")
                         ui.label(d["path"]).classes("text-xs rz-hint truncate w-full")
                         if src:
@@ -11961,6 +11978,72 @@ def datasets_line(cfg: TrainConfig, data: dict | None) -> str:
 LR_USUAL = {"lora": (5e-5, 2e-4), "finetune": (1e-5, 1e-5)}
 
 
+SOUND_NOTE_MAX_FILES, SOUND_NOTE_MAX_PROBES, SOUND_NOTE_MAX_SECONDS = 20000, 40, 5.0  # the start check's bound
+
+
+def sound_start_notes(cfg: TrainConfig, family: str | None = None) -> list[str]:
+    """Start-check notes about sound (never a block), from one bounded walk of the dataset folders (at most
+    SOUND_NOTE_MAX_FILES files, SOUND_NOTE_MAX_PROBES videos opened, SOUND_NOTE_MAX_SECONDS seconds; a bound hit
+    before an answer says nothing). MiniMax H3 with sound recordings, or with clips that train with sound (clips on,
+    Real time, a sound track), and sample_frames 1: the samples are silent pictures, so the voice cannot be heard.
+    Any other family with sound recordings in the dataset: they are left out. Experimental (not run on the real
+    weights). `family`: the arch name when the caller has it."""
+    import time
+
+    try:
+        family = family or cfg.arch_name()
+    except (ValueError, NotImplementedError):
+        return []
+    voices = capabilities.trains_recordings(family)
+    silent_samples = voices and cfg.sample_frames <= 1 and float(cfg.audio_loss_weight or 0) > 0
+    if voices and not silent_samples:
+        return []  # nothing to say: samples are clips already (or no sound trains)
+    clips_on = silent_samples and cfg.train_frames > 1 and cfg.train_video_mode == "fps"
+    sounds = left_out = probed = walked = 0
+    first_sound = ""
+    started = time.monotonic()
+    for sp in cfg.dataset_specs():
+        root = Path(sp.path) if sp.path else None
+        if root is None or not root.is_dir():
+            continue
+        for p in root.rglob("*"):
+            walked += 1
+            if walked > SOUND_NOTE_MAX_FILES or time.monotonic() - started > SOUND_NOTE_MAX_SECONDS:
+                break
+            ext = p.suffix.lower()
+            if ext in AUDIO_EXTS and p.is_file() and not dataset_skipped(p, root):
+                if voices:
+                    sounds += 1
+                    if silent_samples:
+                        break
+                else:
+                    left_out += 1
+                    first_sound = first_sound or p.name
+                    break
+            elif clips_on and not sounds and ext in VIDEO_EXTS and probed < SOUND_NOTE_MAX_PROBES \
+                    and p.is_file() and not dataset_skipped(p, root):
+                probed += 1
+                try:
+                    from rulztrainer.dataset import has_audio_stream
+
+                    if has_audio_stream(p):
+                        sounds += 1
+                        break
+                except Exception:  # noqa: BLE001  (no PyAV or an unreadable clip: no note, the run says more)
+                    clips_on = False
+        if sounds and silent_samples or left_out:
+            break
+    out = []
+    if sounds and silent_samples:
+        out.append("MiniMax H3 sound (experimental, not tested on the real weights): Frames per sample is 1, so the "
+                   "samples are silent pictures and nothing of the voice can be heard. Use 56 or more to get an .mp4 "
+                   "with sound beside the .webp.")
+    if left_out:
+        out.append(f"The dataset holds sound recordings (such as {first_sound}). Only MiniMax H3 trains from them: "
+                   "this model leaves them out.")
+    return out
+
+
 def start_warnings(cfg: TrainConfig) -> list[str]:
     """The usual mistakes, said before a run starts (never a block): images with no caption, captions that already
     hold the trigger word (RulZ AI Trainer puts it at the start of every caption, so it would be there twice) and a
@@ -12046,6 +12129,7 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
     silent = ltx_silent_warning(cfg, arch.name if arch is not None else None)  # LTX-2.3 / 2.5 with no sound anywhere
     if silent:
         out.append(silent)
+    out += sound_start_notes(cfg, arch.name if arch is not None else None)  # H3 samples that cannot be heard; recordings left out
     kind = "finetune" if cfg.finetune else "lora" if cfg.network_type == "lora" else None
     if kind and cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE and cfg.learning_rate > 0:
         lo, hi = LR_USUAL[kind]
@@ -12064,6 +12148,14 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
 
 
 NO_LIKENESS_GOALS = ("style", "object")  # the wizard goals with no likeness probes (nothing scores a look or a thing)
+
+
+def _cfg_family(cfg: TrainConfig) -> str:
+    """The config's model family ("" when it cannot be read: validate() says what is wrong)."""
+    try:
+        return cfg.arch_name()
+    except (ValueError, NotImplementedError, AttributeError):
+        return ""
 
 
 def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus: int,
@@ -12093,8 +12185,12 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         if hf_gone:  # remote here: the instance downloads those zips, so only the folders on this PC can be counted
             here = [sp.path for sp in specs if sp.path not in hf_gone]
             empty = bool(here) and not sum((data.get("counts") or {}).get(p, 0) for p in here)
+            if empty and capabilities.trains_recordings(_cfg_family(cfg)):  # (recordings alone are a dataset too)
+                empty = not sum((data.get("recording_counts") or {}).get(p, 0) for p in here)
         else:
             empty = not data["images"]
+            if empty and capabilities.trains_recordings(_cfg_family(cfg)):  # (a voice dataset: recordings only)
+                empty = not data.get("recordings")
         if empty:
             out.append(("error", "The datasets have no images (png, jpg, webp or bmp)."))
         else:
@@ -13596,8 +13692,13 @@ class Wizard(Guide):
                                               ("Typical size", f"{mp:.2f} MP" if mp else "-", "median image area")):
                         v, s = stat_tile(label)
                         v.text, s.text = value, sub
+                voices = self.data.get("recordings", 0) if capabilities.trains_recordings(self.family) else 0
                 if not n and zips:
                     pass  # only zips that are not on this PC: nothing to count here
+                elif not n and voices:  # a folder of recordings only is a voice dataset, not an empty one
+                    ui.label(f"No photos, {recordings_text(voices)}: a voice trains from these (experimental, not "
+                             "tested on the real weights). Give each one a .txt of the same name with the exact "
+                             "words said.").classes("rz-banner info")
                 elif not n:
                     ui.label("No photos in these datasets yet. Add them on the Dataset tab (upload them, or copy a "
                              "folder), then check again.").classes("rz-banner warning")
@@ -22856,7 +22957,10 @@ def build_page(local: bool = True):
                                          "its caption file beside it, as for a picture; pictures in the same "
                                          "dataset still train as stills. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 "
                                          "(49 is 2 seconds), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 seconds; clips with sound "
-                                         "train video and audio together), MiniMax H3 up to 17n + 5 (39, 56, ...). "
+                                         "train video and audio together), MiniMax H3 up to 17n + 5 (39, 56, ...; clips with "
+                                         "sound train their sound too, experimental). Sound recordings "
+                                         "(.wav, .mp3, .flac, .m4a, .aac, .ogg, .opus) train MiniMax H3's voice "
+                                         "without any video, so this can stay at 1 for pictures and recordings only. "
                                          "Face crops, region weights and the identity loss work on pictures only.")
                             w["train_video_mode"] = ui.select(
                                 {"fps": "Real time from the start", "spread": "Spread over the whole video"},
@@ -22864,7 +22968,7 @@ def build_page(local: bool = True):
                                 .tooltip("Real time keeps motion at its speed: the clip is the first seconds of "
                                          "the video at 24 fps (a video too short for it is spread instead). Spread "
                                          "squeezes the whole video onto the clip's frames, which speeds motion up "
-                                         "(on LTX-2.3 and LTX-2.5, Spread clips train video only without sound). "
+                                         "(on LTX-2.3, LTX-2.5 and MiniMax H3, Spread clips train video only without sound). "
                                          "Trim your videos to the part you want for real time.")
                             w["video_resolution"] = ui.number("Clip size (px, 0 = training resolution)",
                                                               value=d.video_resolution, min=0, step=64,
@@ -22875,11 +22979,13 @@ def build_page(local: bool = True):
                                          "2 second clip near a 4 MP picture's memory.")
                             w["audio_loss_weight"] = ui.number("Audio loss weight", value=d.audio_loss_weight,
                                                                min=0.0, step=0.1).classes("w-44") \
-                                .tooltip("LTX-2.3 and LTX-2.5 only. Weight of the audio loss on clips with sound "
+                                .tooltip("LTX-2.3, LTX-2.5 and MiniMax H3 only. Weight of the audio loss on clips with sound "
                                          "(loss = video + audio_loss_weight x audio, default 1.0; 0 trains video "
-                                         "only). Clips without a sound track, clips in Spread over the whole video "
-                                         "mode, and pictures train video only and leave the audio layers untouched.") \
-                                .bind_visibility_from(model_view, "state", lambda m: is_ltx_arch(m.family))
+                                         "only). On MiniMax H3 it also weights sound recordings (0 leaves them out). "
+                                         "Clips without a sound track, clips in Spread over the whole video "
+                                         "mode, and pictures train video only and leave the audio layers untouched. "
+                                         "MiniMax H3 sound is experimental and not tested on the real weights.") \
+                                .bind_visibility_from(model_view, "state", lambda m: capabilities.trains_sound(m.family))
                         video_row.bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                         hint("LTX-2.5: trained on long single-paragraph audio-visual captions (describing the scene, "
                              "motion, camera and sound together) and does worse on short ones. Write full "
@@ -28606,12 +28712,14 @@ def ds_api(root: Path | None = None, dispose=None, fetch=None, hf_check: bool = 
         look_body_drop=lambda device: lookfilter.drop_body("models", device))
 
 
-def _ds_media(folder, cdir: str = "") -> tuple[list[Path], list[Path]]:
-    """(list_dataset_images(folder, cdir), the same for VIDEO_EXTS) from one walk of the folder (the new UI's list and
-    pictures page)."""
-    both = list_dataset_images(str(folder), cdir, exts=set(IMAGE_EXTS) | set(VIDEO_EXTS))
-    images = {e.lower() for e in IMAGE_EXTS}
-    return [p for p in both if p.suffix.lower() in images], [p for p in both if p.suffix.lower() not in images]
+def _ds_media(folder, cdir: str = "") -> tuple[list[Path], list[Path], list[Path]]:
+    """(list_dataset_images(folder, cdir), the same for VIDEO_EXTS, the same for AUDIO_EXTS) from one walk of the
+    folder (the new UI's list and pictures page)."""
+    both = list_dataset_images(str(folder), cdir, exts=set(IMAGE_EXTS) | set(VIDEO_EXTS) | set(AUDIO_EXTS))
+    images, sounds = {e.lower() for e in IMAGE_EXTS}, {e.lower() for e in AUDIO_EXTS}
+    return ([p for p in both if p.suffix.lower() in images],
+            [p for p in both if p.suffix.lower() not in images and p.suffix.lower() not in sounds],
+            [p for p in both if p.suffix.lower() in sounds])
 
 
 def look_gpu_claim(device: str) -> tuple[str | None, str | None]:

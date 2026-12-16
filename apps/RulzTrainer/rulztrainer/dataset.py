@@ -18,7 +18,7 @@ from safetensors.torch import load_file
 
 from .archs import get_arch
 from .atomic import save_safetensors
-from .config import VIDEO_EXTS, TrainConfig
+from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
 from .pictures import file_colour_tag, file_has_alpha, has_alpha, to_rgb
 
@@ -77,6 +77,14 @@ class Item:
     # audio_window = (start s, duration s). Stills, silent clips and clips spread over the whole video have none
     has_audio: bool = False
     audio_window: tuple | None = None
+    # where the sound's latents are when not in latent_path (MiniMax H3 keeps its clips' video latent files as they were
+    # and writes the sound beside them, its name holding the window); None: in latent_path (LTX), or no sound
+    audio_path: Path | None = None
+    # a sound recording (a family with Arch.trains_recordings: MiniMax H3), category "audio": `image` is the sound file,
+    # latent_path holds its audio latents alone ("audio" [2 * A, 32]), its video side is zeros (load_batch) and only
+    # the sound's loss trains. frames / latent_frames are the clip length it was fitted to (h3/audio.recording_frames)
+    audio_only: bool = False
+    audio_seconds: float = 0.0  # a recording: the seconds of the file that train
 
     def all_text_paths(self) -> set[str]:
         """Every cached text this picture can train on (caption dropout's aside)."""
@@ -320,6 +328,9 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                  "(video_resolution)", clip_frames, arch.video_fps, cfg.train_frames,
                  "real time from the start" if cfg.train_video_mode == "fps" else "spread over the whole video",
                  arch.latent_frames(clip_frames), cfg.video_resolution or cfg.resolution)
+    # sound recordings (MiniMax H3): trained when the family takes them and the sound's loss is on
+    rec_family = bool(getattr(arch, "trains_recordings", False))
+    rec_on = rec_family and float(getattr(cfg, "audio_loss_weight", 1.0)) > 0.0
     items = []
     summary = []
     for spec in specs:
@@ -336,6 +347,8 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         sides = cfg.dataset_sides(spec)
         n_images = 0
         n_skipped_videos = 0
+        rec_files: list[tuple[Path, int, str]] = []  # (sound file, folder repeats, folder): decided after the walk
+        n_sound_left = 0
         folders: dict[str, list[int]] = {}  # folder_repeats: folder -> [its N, pictures]
         first_item = len(items)
         controls = {}
@@ -365,6 +378,14 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                         n_images += 1
                 else:
                     n_skipped_videos += 1
+                continue
+            if p.suffix.lower() in AUDIO_EXTS and not skipped(p, root) and p.is_file():  # a sound recording
+                if control:
+                    raise ValueError("edit datasets are pictures only")
+                if rec_on:
+                    rec_files.append((p, mult, folder))
+                else:
+                    n_sound_left += 1
                 continue
             if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS or skipped(p, root):
                 continue
@@ -412,6 +433,8 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                     ref=ref, ref_latent_path=(cache / "latents" / f"{_hash(latent_key(ref))}_{bw}x{bh}{tag}.safetensors") if ref else None,
                     loss_scale=float(spec.weight),
                 ))
+        if rec_files:
+            n_images += _add_recordings(items, rec_files, first_item, cfg, spec, root, cache, tag, arch, folders)
         if missing:
             raise ValueError(f"{len(missing)} target picture(s) missing control pictures (a control picture has the "
                              "same subfolder and file name as its picture, letter case included, any image type): "
@@ -435,7 +458,17 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
             log.info("Dataset %s: %d video file(s) left out: %s", root, n_skipped_videos,
                      "set train_frames above 1 to train them as clips" if getattr(arch, "supports_video", False)
                      else f"{arch.label} trains on pictures (video clips need PAN 2, MiniMax H3, Wan 2.2 TI2V-5B, LTX-2.3 or LTX-2.5)")
+        if n_sound_left:
+            if rec_family:
+                log.warning("Dataset %s: %d sound file(s) left out: audio_loss_weight is 0, so a recording would "
+                            "train nothing (set it above 0 to train a voice from recordings)", root, n_sound_left)
+            else:
+                log.info("Dataset %s: %d sound file(s) left out: %s does not train on sound recordings (MiniMax H3 "
+                         "does)", root, n_sound_left, arch.label)
         if not n_images:
+            if n_sound_left and rec_family:
+                raise ValueError(f"No images found in {root}: its {n_sound_left} sound recording(s) are left out "
+                                 "because audio_loss_weight is 0 (set it above 0 to train a voice from them)")
             raise ValueError(f"No images found in {root}")
         summary.append((root, n_images, sides, spec.repeats))
     if len(specs) > 1:
@@ -447,9 +480,9 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
     elif len(summary[0][2]) > 1:
         log.info("Training resolutions: %s (%d items = %d images x %d resolutions)", describe_sides(cfg), len(items),
                  summary[0][1], len(summary[0][2]))
-    n_clips = sum(1 for it in items if it.frames > 1)
+    n_clips = sum(1 for it in items if it.frames > 1 and not it.audio_only)
     if getattr(arch, "trains_audio", False) and n_clips:
-        n_sound = sum(1 for it in items if it.has_audio)
+        n_sound = sum(1 for it in items if it.has_audio and not it.audio_only)
         log.info("Clips with sound: %d of %d (they train the sound too; %s)", n_sound, n_clips,
                  "the others have no sound stream" if cfg.train_video_mode == "fps"
                  else "train_video_mode spread picks frames over the whole video, which no sound can follow")
@@ -746,16 +779,81 @@ def _clip_item(p: Path, cfg: TrainConfig, spec, root: Path, cache: Path, tag: st
     caption = arch.render_prompt(read_caption(p, cfg, spec.trigger or cfg.trigger_word), frames)
     key = _file_key(p) + f"|clip{frames}:{cfg.train_video_mode}:{arch.video_fps:g}"
     window = clip_audio_window(p, n_frames, fps, frames, cfg, arch) if getattr(arch, "trains_audio", False) else None
-    if window is not None:  # a clip with its sound: another cache file (the plain one holds no audio latents)
+    side_file = getattr(arch, "audio_in_latent_file", True) is False
+    if window is not None and not side_file:  # LTX: another cache file (the plain one holds no audio latents)
         key += f"|audio{window[0]:g}+{window[1]:g}"
     stem = _hash(key) + f"_{bw}x{bh}"
+    audio_path = None
+    if window is not None and side_file:  # MiniMax H3: the video latents stay where they were; the sound beside them
+        audio_path = cache / "latents" / f"{stem}_snd{window[0]:g}+{window[1]:g}{tag}.safetensors"
     return Item(
         image=p, caption=caption, width=bw, height=bh,
         latent_path=cache / "latents" / f"{stem}{tag}.safetensors",
         latent_flip_path=(cache / "latents" / f"{stem}_flip{tag}.safetensors") if cfg.flip_augment else None,
         text_path=text_cache_path(cfg, caption), region_path=None, category="clip", side=side,
         repeats=spec.repeats, dataset=str(root), frames=frames, latent_frames=arch.latent_frames(frames),
-        has_audio=window is not None, audio_window=window)
+        has_audio=window is not None, audio_window=window, audio_path=audio_path)
+
+
+def _add_recordings(items: list, rec_files: list, first_item: int, cfg: TrainConfig, spec, root: Path, cache: Path,
+                    tag: str, arch, folders: dict) -> int:
+    """The dataset's sound recordings as items (appended to `items`); returns how many. A recording that cannot be read,
+    has no sound stream or is under h3.audio.MIN_SECONDS is left out with a warning; one that shares its folder and
+    stem with a video clip the dataset trains is left out too (the clip brings its own sound); one longer than the
+    longest clip length trains its first 15.083 s, with a warning naming the file and its length."""
+    from .h3 import audio as HA
+    from .regions import _file_key
+
+    clip_stems = {(it.image.parent, it.image.stem) for it in items[first_item:] if it.frames > 1 and not it.audio_only}
+    side = int(cfg.video_resolution or 0) or cfg.dataset_sides(spec)[0]
+    made: list[Item] = []
+    padded: list[str] = []
+    same_stem = 0
+    for p, mult, folder in rec_files:
+        if (p.parent, p.stem) in clip_stems:
+            same_stem += 1
+            log.info("Sound recording %s left out: the video clip %s beside it brings its own sound", p.name,
+                     next(it.image.name for it in items[first_item:] if it.image.parent == p.parent
+                          and it.image.stem == p.stem and it.frames > 1 and not it.audio_only))
+            continue
+        try:
+            seconds = HA.recording_length(p)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Skipping unreadable sound file %s: %s", p, e)
+            continue
+        if seconds is None:
+            log.warning("Skipping %s: the file holds no sound stream", p)
+            continue
+        rec = HA.plan_recording(seconds)
+        if rec is None:
+            log.warning("Skipping %s: %.2f s long, under the %g s a recording needs", p, seconds, HA.MIN_SECONDS)
+            continue
+        if rec.capped:
+            log.warning("Sound recording %s is %.1f s long: only its first %.3f s train (the longest clip is %d "
+                        "frames)", p, seconds, rec.frames / 24.0, rec.frames)
+        if rec.pad >= 0.0005:
+            padded.append(f"{p.name} +{rec.pad:.2f}s")
+        caption = read_caption(p, cfg, spec.trigger or cfg.trigger_word)
+        stem = _hash(_file_key(p) + f"|rec{rec.frames}") + f"_{HA.RECORDING_SIDE}x{HA.RECORDING_SIDE}"
+        path = cache / "latents" / f"{stem}_snd{tag}.safetensors"
+        it = Item(
+            image=p, caption=caption, width=HA.RECORDING_SIDE, height=HA.RECORDING_SIDE, latent_path=path,
+            latent_flip_path=None, text_path=text_cache_path(cfg, caption), region_path=None, category="audio",
+            side=side, repeats=spec.repeats * mult, dataset=str(root), repeat_mult=mult, loss_scale=float(spec.weight),
+            frames=rec.frames, latent_frames=arch.latent_frames(rec.frames), has_audio=True,
+            audio_window=(0.0, float(rec.trained)), audio_path=path, audio_only=True)
+        it.audio_seconds = float(rec.trained)
+        made.append(it)
+        if folder:
+            folders.setdefault(folder, [mult, 0])[1] += 1
+    items.extend(made)
+    if made:
+        total = sum(it.audio_seconds for it in made)
+        log.info("Sound recordings: %d file%s, %.1f s in all, each a clip of 17n + 5 frames (audio loss only, no "
+                 "picture)%s", len(made), "" if len(made) == 1 else "s", total,
+                 "; padded with silence: " + ", ".join(padded[:12]) + (f" and {len(padded) - 12} more"
+                                                                      if len(padded) > 12 else "") if padded else "")
+    return len(made)
 
 
 def has_audio_stream(path: Path) -> bool:
@@ -913,12 +1011,27 @@ def conditions_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
     return any(not condition_path(p).exists() for p in paths)
 
 
+def audio_missing(it: Item) -> bool:
+    """A clip whose sound sits in a side file of its own (MiniMax H3) and that file is not there yet."""
+    return it.audio_path is not None and it.audio_path != it.latent_path and not it.audio_path.exists()
+
+
+def video_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
+    """Does the item's picture side need encoding (a sound recording has none)?"""
+    if it.audio_only:
+        return False
+    return bool(cfg.recache or not it.latent_path.exists()
+                or (it.latent_flip_path and not it.latent_flip_path.exists())
+                or (it.ref_latent_path and not it.ref_latent_path.exists())
+                or conditions_missing(it, cfg, arch if arch is not None else get_arch(cfg)))
+
+
 def latents_todo(items: list[Item], cfg: TrainConfig) -> list[Item]:
     arch = get_arch(cfg)
     return [it for it in items if cfg.recache or not it.latent_path.exists()
             or (it.latent_flip_path and not it.latent_flip_path.exists())
             or (it.ref_latent_path and not it.ref_latent_path.exists())
-            or conditions_missing(it, cfg, arch)]
+            or conditions_missing(it, cfg, arch) or audio_missing(it)]
 
 
 def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes: list | None = None) -> None:
@@ -933,6 +1046,8 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
              f" (split across {', '.join(str(d) for _, d in workers)})" if len(workers) > 1 else "")
 
     def prepare(it):
+        if it.audio_only or not video_missing(it, cfg, arch):  # a recording has no picture; a clip may need its sound only
+            return None
         if it.frames > 1:  # a video clip: [3, F, H, W]
             return load_clip_fit(it.image, it.frames, it.width, it.height, cfg, arch.video_fps,
                                  sound=bool(getattr(it, "has_audio", False)))
@@ -966,28 +1081,35 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
         v = worker[0]
         it = todo[i]
         t = prefetch.get(i)
-        wrote = cfg.recache or not it.latent_path.exists()
-        if wrote:  # (picked for its missing flip latent alone: keep the plain one)
-            lat = enc(v, t)
-            tensors = {"latent": lat.contiguous()}
-            if getattr(it, "has_audio", False):  # its sound, beside the video latents (load_batch reads it from here)
-                tensors["audio"] = encode_clip_audio(it, v, arch).contiguous()
-            save_safetensors(tensors, it.latent_path)
-        # an I2V condition is encoded with its latent every time that one is (a new source must not keep an old start
-        # picture), and alone when only it is missing (a T2V cache of the same latents has none)
-        if i2v and (wrote or not condition_path(it.latent_path).exists()):
-            condition(v, t, it.latent_path)
-        if it.latent_flip_path:
-            wrote_flip = cfg.recache or not it.latent_flip_path.exists() or not i2v
-            if wrote_flip:  # (re-encoded as before for the others)
-                lat_f = enc(v, t.flip(-1))
-                save_safetensors({"latent": lat_f.contiguous()}, it.latent_flip_path)
-            if i2v and (wrote_flip or not condition_path(it.latent_flip_path).exists()):
-                condition(v, t.flip(-1), it.latent_flip_path)
-        if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
-            img = load_image_fit(it.ref, it.width, it.height)
-            ref_tensor = torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
-            save_safetensors({"latent": enc(v, ref_tensor).contiguous()}, it.ref_latent_path)
+        if it.audio_only:  # a sound recording: its audio rows alone (no picture, no flip)
+            save_safetensors({"audio": encode_recording_audio(it, v, arch).contiguous()}, it.latent_path)
+            return
+        if t is not None:  # (None: only the clip's sound is missing: the video latents stay as they are)
+            wrote = cfg.recache or not it.latent_path.exists()
+            if wrote:  # (picked for its missing flip latent alone: keep the plain one)
+                lat = enc(v, t)
+                tensors = {"latent": lat.contiguous()}
+                if getattr(it, "has_audio", False) and it.audio_path is None:  # LTX: its sound, beside the video
+                    tensors["audio"] = encode_clip_audio(it, v, arch).contiguous()  # latents (load_batch reads it here)
+                save_safetensors(tensors, it.latent_path)
+            # an I2V condition is encoded with its latent every time that one is (a new source must not keep an old
+            # start picture), and alone when only it is missing (a T2V cache of the same latents has none)
+            if i2v and (wrote or not condition_path(it.latent_path).exists()):
+                condition(v, t, it.latent_path)
+            if it.latent_flip_path:
+                wrote_flip = cfg.recache or not it.latent_flip_path.exists() or not i2v
+                if wrote_flip:  # (re-encoded as before for the others)
+                    lat_f = enc(v, t.flip(-1))
+                    save_safetensors({"latent": lat_f.contiguous()}, it.latent_flip_path)
+                if i2v and (wrote_flip or not condition_path(it.latent_flip_path).exists()):
+                    condition(v, t.flip(-1), it.latent_flip_path)
+            if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
+                img = load_image_fit(it.ref, it.width, it.height)
+                ref_tensor = torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
+                save_safetensors({"latent": enc(v, ref_tensor).contiguous()}, it.ref_latent_path)
+        if it.audio_path is not None and (cfg.recache or not it.audio_path.exists()):
+            # MiniMax H3: the clip's sound beside its video latents (written last: the video side is whole when it is there)
+            save_safetensors({"audio": encode_clip_audio(it, v, arch).contiguous()}, it.audio_path)
 
     count = [0]
 
@@ -1006,14 +1128,26 @@ def encode_clip_audio(it: Item, vae, arch) -> torch.Tensor:
     """A clip's sound over its audio_window, encoded: [t, 128] audio latents, t = the window's audio latent frames.
     Raises when the file's sound stream is gone (has_audio was read from it when the dataset was scanned)."""
     from .ltx2.audio import read_clip_audio
-    from .ltx2.sampler import audio_latent_frames
 
     start, duration = it.audio_window
-    wave = read_clip_audio(it.image, start, duration)
+    rate = int(getattr(arch, "audio_read_rate", 16000))
+    wave = read_clip_audio(it.image, start, duration) if rate == 16000 else read_clip_audio(
+        it.image, start, duration, sample_rate=rate)
     if wave is None:
         raise ValueError(f"{it.image} has no sound stream any more (it had one when the dataset was scanned): "
                          "start the run again")
-    return arch.encode_audio(vae, wave, audio_latent_frames(duration)).float().cpu()
+    return arch.encode_audio(vae, wave, arch.audio_latents(getattr(it, "frames", 0), duration)).float().cpu()
+
+
+def encode_recording_audio(it: Item, vae, arch) -> torch.Tensor:
+    """A sound recording's audio rows [2 * A, 32]: the file read at the audio VAE's rate, the part that trains (its
+    audio_window), cut or zero-padded to the item's length and encoded. Digital silence is refused by name."""
+    from .h3 import audio as HA
+
+    wave = HA.read_recording(it.image)
+    wave = wave[:, :int(round(float(it.audio_window[1]) * HA.RATE))]
+    HA.check_not_silent(wave, it.image.name)
+    return arch.encode_audio(vae, wave, arch.audio_latents(it.frames)).float().cpu()
 
 
 PREFETCH_AHEAD = 2  # pictures prepared ahead of the encoders, plus one per encoder
@@ -1260,7 +1394,7 @@ class BucketBatcher:
         self.bucket_sizes = {k: len(v) - sum(sum(1 for it in v if it.dataset == ds) - self.cap_quota[(k, ds)]
                                              for ds in self.capped if (k, ds) in self.cap_quota)
                              for k, v in self.buckets.items()}
-        log.info("Buckets: %s", {f"{k[0]}x{k[1]}" + (f"x{k[2]}f" if k[2] > 1 else ""): len(v)
+        log.info("Buckets: %s", {f"{k[0]}x{k[1]}" + (f"x{k[2]}f" if k[2] > 1 else "") + (" (recordings)" if len(k) > 5 else ""): len(v)
                                  for k, v in self.buckets.items()})
         if self.capped:
             log.info("Per-epoch caps: %s", {ds: f"{sum(q for (k, d), q in self.cap_quota.items() if d == ds)} per epoch"
@@ -1398,8 +1532,12 @@ class BucketBatcher:
 
 def bucket_key(it: Item, ref: bool | None = None) -> tuple:
     """A batch bucket: the size, the frame count and whether the items carry a reference picture; a clip with its sound
-    (has_audio) adds True, so a batch is all with sound or all without (the families without sound keep their keys)."""
+    (has_audio) adds True, so a batch is all with sound or all without (the families without sound keep their keys); a
+    sound recording (audio_only) adds a second True: its batches are recordings only, so no batch mixes a picture whose
+    video loss trains with one whose does not."""
     key = (it.width, it.height, it.frames, it.ref is not None if ref is None else ref)
+    if getattr(it, "audio_only", False):  # a recording batches with recordings of its length alone
+        return key + (True, True)
     return key + (True,) if getattr(it, "has_audio", False) else key
 
 
@@ -1440,14 +1578,17 @@ def batch_loss_mask(batch: list[Item]) -> torch.Tensor | None:
 
 class LoadedBatch(tuple):
     """(latents, embeds, mask, regions), with the edit batch's reference latents (ref_latents), a batch with sound's
-    audio latents [B, t, 128] (audio; None for a batch without sound) and an image-to-video family's first-frame
-    conditions [B, 20, T, h, w] (pictures [B, 20, h, w]; condition, None for the others) as attributes."""
+    audio latents [B, t, 128] (LTX) or rows [B, 2 * A, 32] (MiniMax H3) (audio; None for a batch without sound) and an
+    image-to-video family's first-frame conditions [B, 20, T, h, w] (pictures [B, 20, h, w]; condition, None for the
+    others) as attributes. audio_only: the batch is sound recordings (its latents are zeros, only the sound's loss
+    trains)."""
 
-    def __new__(cls, values, ref_latents=None, audio=None, condition=None):
+    def __new__(cls, values, ref_latents=None, audio=None, condition=None, audio_only=False):
         result = super().__new__(cls, values)
         result.ref_latents = ref_latents
         result.audio = audio
         result.condition = condition
+        result.audio_only = audio_only
         result.loss_mask = None  # [B, 1, h, w] (load_batch: LoRA Isolation's pairs), None for a batch without one
         return result
 
@@ -1463,6 +1604,9 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
     sound = [bool(getattr(it, "has_audio", False)) for it in batch]
     if any(sound) and not all(sound):
         raise ValueError("A batch cannot mix clips with and without sound")
+    only = [bool(getattr(it, "audio_only", False)) for it in batch]
+    if any(only) and not all(only):  # (the bucket key keeps them apart: the video loss must never reach a recording)
+        raise ValueError("A batch cannot mix sound recordings with pictures or clips")
     from .regions import flip_region_map, load_region_map, uniform_region_map
 
     arch = get_arch(cfg)
@@ -1480,14 +1624,30 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
         if it.latent_flip_path and rng.random() < 0.5:
             path, flipped = it.latent_flip_path, True
         cached = load_file(str(path))
-        latents.append(cached["latent"])
+        if getattr(it, "audio_only", False):  # a recording: its video side is zeros (the model sizes its rows by it)
+            latents.append(torch.zeros(int(getattr(arch, "video_latent_channels", 24)), it.latent_frames,
+                                       it.height // 16, it.width // 16))
+        else:
+            latents.append(cached["latent"])
         if i2v:  # the start picture of the latent picked (a flipped latent has its flipped condition)
             cpath = condition_path(path)
             if not cpath.exists():
                 raise ValueError(f"The first-frame condition of {it.image} is not cached ({cpath.name}): start the run "
                                  "again to cache it")
             conds.append(load_file(str(cpath))["condition"])
-        if getattr(it, "has_audio", False):  # the sound is the same either way: kept in the plain file
+        if getattr(it, "audio_only", False):
+            if "audio" not in cached:
+                raise ValueError(f"The cached sound of {it.image} holds no audio: recache (recache: true)")
+            audio.append(cached["audio"])
+        elif getattr(it, "has_audio", False) and getattr(it, "audio_path", None) is not None:
+            # MiniMax H3: the sound sits beside the video latents, as the clip is unflipped; a mirrored clip swaps its
+            # left and right rows (the model pins the two channels to the ends of the picture's width)
+            if not it.audio_path.exists():
+                raise ValueError(f"The cached sound of {it.image} is missing ({it.audio_path.name}): start the run "
+                                 "again to cache it")
+            rows_a = load_file(str(it.audio_path))["audio"]
+            audio.append(arch.flip_audio(rows_a) if flipped else rows_a)
+        elif getattr(it, "has_audio", False):  # the sound is the same either way: kept in the plain file
             stored = cached if not flipped else load_file(str(it.latent_path))
             if "audio" not in stored:
                 raise ValueError(f"The cached latents of {it.image} hold no audio: recache (recache: true)")
@@ -1515,6 +1675,6 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
                               [str(p) for p in paths])
     refs = torch.stack([load_file(str(it.ref_latent_path))["latent"] for it in batch]) if batch[0].ref else None
     out = LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
-                      torch.stack(conds) if conds else None)
+                      torch.stack(conds) if conds else None, audio_only=bool(batch) and all(only))
     out.loss_mask = batch_loss_mask(batch)
     return out

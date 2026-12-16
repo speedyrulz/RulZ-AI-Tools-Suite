@@ -769,7 +769,7 @@ VISIBLE: dict[str, dict] = {
     "train_frames": _VIDEO,
     "train_video_mode": _VIDEO,
     "video_resolution": _VIDEO,
-    "audio_loss_weight": _ALL(_VIDEO, {"family": list(LTX_ARCHS)}),
+    "audio_loss_weight": _ALL(_VIDEO, {"family": list(capabilities.SOUND_FAMILIES)}),  # LTX-2.3 / 2.5 and MiniMax H3
     **{k: _NOT_IN("crop_augment", "none") for k in (
         "crop_augment_min_px", "crop_face_scale", "crop_bust_scale", "crop_augment_weight", "crop_face_caption",
         "crop_bust_caption", "crop_skip_face_frac", "crop_skip_cover")},

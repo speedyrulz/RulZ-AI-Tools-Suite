@@ -47,6 +47,22 @@ def edit_training(family: str) -> bool:
     """True when the model family can train edit LoRAs from control + target picture pairs."""
     return family in EDIT_FAMILIES
 
+
+# families that learn voices from clips with their own sound (Arch.trains_audio): LTX-2.3, LTX-2.5 and MiniMax H3
+SOUND_FAMILIES = ("ltx2", "ltx25", "minimax_h3")
+# families that also learn a voice from plain sound recordings in the dataset folder (Arch.trains_recordings)
+RECORDING_FAMILIES = ("minimax_h3",)
+
+
+def trains_sound(family: str) -> bool:
+    """True when the model family trains on the sound of video clips (audio_loss_weight applies)."""
+    return family in SOUND_FAMILIES
+
+
+def trains_recordings(family: str) -> bool:
+    """True when the model family trains on plain sound recordings (wav, mp3, ...) in the dataset folder."""
+    return family in RECORDING_FAMILIES
+
 _NAMES = {"sdxl": "SDXL"}
 
 

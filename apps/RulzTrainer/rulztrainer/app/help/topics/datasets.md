@@ -103,7 +103,11 @@ Each dataset caches its latents in its own `.rulz_cache`, so it trains again wit
 
 ## Video clips
 
-For video models, [Frames per training clip](setting:train_frames) turns video files into clips. [Clip frames](setting:train_video_mode) chooses real time or spread over the whole video. [Clip size](setting:video_resolution) sets a clip's size. LTX-2.3 and LTX-2.5 also have [Audio loss weight](setting:audio_loss_weight).
+For video models, [Frames per training clip](setting:train_frames) turns video files into clips. [Clip frames](setting:train_video_mode) chooses real time or spread over the whole video. [Clip size](setting:video_resolution) sets a clip's size. LTX-2.3, LTX-2.5 and MiniMax H3 also have [Audio loss weight](setting:audio_loss_weight): clips in real time train with their own sound.
+
+## Sound recordings
+
+MiniMax H3 can also learn a voice from plain sound files in the dataset folder (`.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`). They need no video. Put a `.txt` of the same name beside each one with the exact words said. The Dataset page counts recordings beside video clips, and a folder of recordings only is a valid dataset. Other model families leave recordings out. This is experimental and not tested on the real weights. See [MiniMax H3](topic:minimax-h3).
 
 ## Caches
 

@@ -34,7 +34,7 @@ def uses_distilled_schedule(model) -> bool:
 
 @torch.no_grad()
 def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=30, cfg=1.0, shift=None,
-           seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None, frames=1) -> torch.Tensor:
+           seed=0, skip_layer=-1, device="cuda", progress=None, sigmas=None, frames=1, with_audio=False):
     """Returns normalized latents [1, 24, H/16, W/16] (fp32), the trainer's layout. `shift` (the trainer's sample_shift)
     and `skip_layer` are accepted for the shared signature and ignored: H3's shifts are its own (12 video, 3 audio).
     Width and height are rounded down to whole 32 px (each token covers 2 x 2 latent cells). sigmas: the video schedule
@@ -42,7 +42,11 @@ def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, 
 
     frames above 1 (snapped up to 17n + 5): a text-to-video clip [1, 24, 5n + 2, H/16, W/16] at 24 fps, its audio rows
     (40 latents per second per channel) stepped along and never decoded, as for a still. The released model makes
-    5-15 s clips (121-360 frames); shorter ones are what the trainer's clip samples and probes can afford."""
+    5-15 s clips (121-360 frames); shorter ones are what the trainer's clip samples and probes can afford.
+
+    with_audio (a clip's sound is kept, for the sample's MP4): returns (latents, audio [1, 2 * A, 32] fp32, the
+    normalized audio latents, channel-major) instead of the latents alone. The noise, the steps and the RNG are the
+    same either way."""
     gen = torch.Generator("cpu").manual_seed(seed)
     h, w = max(2, height // 32 * 2), max(2, width // 32 * 2)
     t = video_latent_frames(snap_frames(frames))
@@ -69,4 +73,4 @@ def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, 
         audio = audio + (a_next - a) * pred_audio.float()
         if progress:
             progress(i + 1, n)
-    return latents
+    return (latents, audio.float()) if with_audio else latents

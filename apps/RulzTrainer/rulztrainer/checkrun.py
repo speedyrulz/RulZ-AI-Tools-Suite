@@ -353,6 +353,27 @@ CASES: tuple[Case, ...] = (
               "on long single-paragraph audio-visual captions: short captions give weaker samples. The sample is a "
               "9-frame clip: its .mp4 beside the .webp carries the sound (needs PyAV with an H.264 and AAC "
               "encoder)."),
+    Case("h3_clips_audio", "MiniMax H3 short video LoRA run on clips with sound: the sound of each real-time clip "
+                           "trained beside its video, the sample clip saved as an MP4 with sound",
+         overrides={"train_frames": 22, "sample_frames": 56, "train_video_mode": "fps", "network_type": "lora"},
+         families=("minimax_h3",),
+         expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames",
+                         r"Clips with sound: [1-9]\d* of \d+"]},
+         note="Experimental: H3 sound has not run on the real weights. Needs a MiniMax H3 base config and video "
+              "files with a sound stream in its dataset (at least 22 frames at 24 fps read in real time); a dataset "
+              "of silent clips fails on the clips-with-sound line. The sample is a 56-frame clip: its .mp4 beside "
+              "the .webp carries the sound (needs PyAV with an H.264 and AAC encoder). Listen to it: the check "
+              "cannot hear it."),
+    Case("h3_recordings", "MiniMax H3 short voice LoRA run on sound recordings (no video, train_frames 1): the "
+                          "sound of each recording trained, the sample clip saved as an MP4 with sound",
+         overrides={"train_frames": 1, "sample_frames": 56, "network_type": "lora"},
+         families=("minimax_h3",),
+         expect={"log": [r"Sound recordings: [1-9]\d* files?, [\d.]+ s in all"]},
+         note="Experimental: H3 sound has not run on the real weights. Needs a MiniMax H3 base config whose dataset "
+              "holds sound recordings (.wav, .mp3, .flac, .m4a, .aac, .ogg or .opus; one spoken line each, with a "
+              ".txt of the same name holding the exact words, 0.3 to 15 s), alone or beside pictures. The check "
+              "only sees the dataset log's recordings line, that the run finished and that a sample was rendered: "
+              "listen to the sample's .mp4 beside the .webp."),
     Case("run_report", "The run report written when a training ends (run_report, 3.5.0); needs matplotlib",
          overrides={"run_report": True},
          expect={"log": [r"Run report: .*_report\.(png|pdf)"]}),

@@ -10,14 +10,17 @@ settings:
 - sample_end_images
 - sample_reference_images
 - sample_frames
+- train_frames
+- train_video_mode
+- audio_loss_weight
 replaces:
 - MiniMax H3
 dropped:
 - item: Setting keys reward_lr, training_maps_images and experiment that the pack attached
   reason: they matched unrelated words
-summary: Train image LoRAs on MiniMax H3 (33B video + audio) as one-frame videos. Needs two 16 GB cards in model split or block swap. Experimental. Licence needed in some regions.
+summary: Train image LoRAs on MiniMax H3 (33B video + audio) as one-frame videos. Needs two 16 GB cards in model split or block swap. Can learn voices from clips with sound and from sound recordings (experimental, not tested on the real weights). Experimental. Licence needed in some regions.
 ---
-MiniMax H3 is a 33B video + audio model. Pick **MiniMax-H3-FL2VA**: your pictures train as one-frame videos (one video latent frame and a silent audio placeholder, the loss on the video alone), as musubi-tuner's one-frame mode does. A character or style LoRA trained on stills then loads into H3 video generation (ComfyUI, diffusers, musubi-tuner).
+MiniMax H3 is a 33B video + audio model. Pick **MiniMax-H3-FL2VA**: your pictures train as one-frame videos (one video latent frame and a silent audio placeholder, the loss on the video alone), as musubi-tuner's one-frame mode does. Clips with sound and sound recordings can also train a voice: see Voices and sound below. A character or style LoRA trained on stills then loads into H3 video generation (ComfyUI, diffusers, musubi-tuner).
 
 This is experimental: how well a stills LoRA carries into motion is not known yet. For the image-only variants see [P-H3-Image](topic:p-h3-image) and [MiniMax-H3-Image](topic:minimax-h3-image).
 
@@ -29,7 +32,7 @@ The single files come from Comfy-Org/MiniMax-H3. Pick:
 - the Qwen3-VL-32B text encoder cut to 50 layers (int8 27.1 GB or NVFP4 15.7 GB, used for caching and then unloaded)
 - the video VAE (5.2 GB)
 
-The 0.6 GB audio VAE is fetched by itself for the silence placeholder.
+The 0.6 GB audio VAE is fetched by itself: for the silence placeholder, and to read the sound of clips and recordings.
 
 Nothing fits one 16 GB card whole. Estimates, not measured:
 
@@ -69,6 +72,54 @@ Clip samples on the Ref2VA base can be made from reference pictures: **Sample re
 - Name them in the prompt as `<Picture 1>` / `<Picture 2>`.
 - Each picture is read by the text encoder's vision tower (loaded at the start for this, then freed) and packed as reference rows, as ComfyUI's *MiniMax H3 Reference to Video* node does.
 - Samples only; off when empty. Not yet run on the real weights.
+
+## Voices and sound
+
+This is experimental and has not been tested on the real weights. Nothing here is a result yet.
+
+H3 makes sound with its video, so a LoRA can learn a voice. Two kinds of file teach it:
+
+- **Video clips with sound.** Set [Frames per training clip](setting:train_frames) above 1. A clip in *Real time from the start* ([Clip frames](setting:train_video_mode)) trains with its own sound. *Spread* clips, clips with no sound track and pictures train no sound.
+- **Sound recordings.** Plain audio files need no video: `.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg` or `.opus`. Frames per training clip can stay at 1.
+
+Train only your own voice or a voice you have permission to use.
+
+### Preparing recordings
+
+- One spoken line per file.
+- Put a `.txt` of the same name beside it. It holds the exact words that are said.
+- A file can be up to 15.083 s (362 frames at 24 fps). A longer file trains on its first 15.083 s only, with a warning.
+- The end is padded with silence to the next length H3 takes: 0.917, 1.625, 2.333, 3.042, 3.750, 4.458, 5.167 s, and on in steps of 0.708 s.
+- A file under 0.3 s is skipped. A file that is digitally silent stops the run and the message names it.
+- If a recording has the same name as a video clip in the same folder, the recording is left out.
+- Only the sound of a recording is learned. Its empty video side is not in the loss.
+
+### Mixing with pictures
+
+Recordings, clips and pictures can share a folder. Pictures plus recordings train blocks 20 to 49 by default, as pictures alone do. Video clips train all blocks.
+
+### The weight
+
+[Audio loss weight](setting:audio_loss_weight) (default 1.0) sets how much sound counts: `loss = video + audio_loss_weight x audio`. At 0, an H3 clip trains on silence as before and recordings are left out.
+
+### Hearing the samples
+
+Clip samples (*Frames per sample* above 1) save an `.mp4` with sound beside the `.webp`. With *Frames per sample* at 1 nothing can be heard: use 56 or more.
+
+### What others report
+
+These are reports from saved Discord logs, not results from this app:
+
+- Voice is often learned faster than looks.
+- Many pictures beside few clips can keep the voice from coming through. More speaking clips, or repeats, helped.
+- Some lowered the audio weight to 0.5 to 0.7 when the voice overtrained. Others raised it to 2 to 3, with mixed results.
+- Reports differ on whether the training adapter slows voice learning.
+
+### Limits
+
+- A training state saved before this version keeps sound off when you resume it.
+- Other model families leave recordings out.
+- Not run on the real model yet.
 
 ## Using the LoRA
 
