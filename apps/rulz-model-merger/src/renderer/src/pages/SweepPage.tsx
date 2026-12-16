@@ -1,9 +1,10 @@
 import { LayoutGrid } from 'lucide-react'
 import { useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { GridResultCard } from '../components/grid/ResultCards'
-import { MergeCard, PromptsCard, TemplateCard, ValuesCard } from '../components/grid/SetupCards'
-import { Button, PageTitle, Tooltip } from '../components/ui'
-import { gridBlockReason, resolveAxisOption } from '../lib/grid'
+import { MergeCard, PromptsCard, SecondSettingCard, TemplateCard, ValuesCard } from '../components/grid/SetupCards'
+import { Button, Dialog, PageTitle, Tooltip } from '../components/ui'
+import { buildBlockState, estimateText, gridBlockReason } from '../lib/grid'
 import { useApp } from '../stores/app'
 import { useGrid } from '../stores/grid'
 import { useMerge } from '../stores/merge'
@@ -11,16 +12,27 @@ import { useMerge } from '../stores/merge'
 export function SweepPage() {
   const status = useApp((s) => s.status)
   const recipe = useMerge((s) => s.recipe)
-  const template = useGrid((s) => s.template)
-  const axisKey = useGrid((s) => s.axisKey)
-  const valuesText = useGrid((s) => s.valuesText)
-  const models = useGrid((s) => s.models)
-  const rowKind = useGrid((s) => s.rowKind)
-  const prompts = useGrid((s) => s.prompts)
-  const seed = useGrid((s) => s.seed)
-  const seeds = useGrid((s) => s.seeds)
-  const grids = useGrid((s) => s.grids)
-  const starting = useGrid((s) => s.starting)
+  const check = useMerge((s) => s.check)
+  // Only what the Start check reads: the page does not redraw for every cell image that comes in.
+  const form = useGrid(
+    useShallow((s) => ({
+      template: s.template,
+      axisKey: s.axisKey,
+      valuesText: s.valuesText,
+      models: s.models,
+      blockKeys: s.blockKeys,
+      axisYKey: s.axisYKey,
+      valuesTextY: s.valuesTextY,
+      blockKeysY: s.blockKeysY,
+      rowKind: s.rowKind,
+      prompts: s.prompts,
+      seed: s.seed,
+      seeds: s.seeds,
+      grids: s.grids,
+      starting: s.starting
+    }))
+  )
+  const pending = useGrid((s) => s.pendingStart)
   const start = useGrid((s) => s.start)
 
   // Earlier grids (for the running check) and the last workflow are read each time the page opens.
@@ -30,20 +42,7 @@ export function SweepPage() {
   }, [])
 
   const connected = !!status?.reachable && (status.own || status.sharedQueueAccepted)
-  const reason = gridBlockReason({
-    connected,
-    template,
-    recipe,
-    axis: resolveAxisOption(recipe, axisKey),
-    valuesText,
-    models,
-    rowKind,
-    prompts,
-    seed,
-    seeds,
-    grids,
-    starting
-  })
+  const reason = gridBlockReason(buildBlockState(connected, form, recipe, check))
   const button = (
     <Button variant="primary" size="lg" disabled={reason !== null} onClick={() => void start()}>
       <LayoutGrid size={18} />
@@ -54,12 +53,13 @@ export function SweepPage() {
   return (
     <div className="space-y-6">
       <PageTitle title="Sweep">
-        Renders the merge from the Merge page at several values of one setting, for up to four prompts or four seeds, so you can compare them side by
+        Renders the merge from the Merge page at several values of one setting, or of two settings (one across, one down), for up to four prompts or four seeds, so you can compare them side by
         side, or renders one workflow with several model files (a model and its quantized copies). Nothing is saved as a model. Finished sweeps open in Results and are listed in History.
       </PageTitle>
       <TemplateCard />
       <MergeCard />
       <ValuesCard />
+      <SecondSettingCard />
       <PromptsCard />
       <div className="flex items-center gap-4">
         {reason ? (
@@ -74,6 +74,28 @@ export function SweepPage() {
         {reason && <span className="text-[13px] text-muted">{reason}</span>}
       </div>
       <GridResultCard />
+      <Dialog
+        open={pending !== null}
+        onOpenChange={(o) => {
+          if (!o) useGrid.getState().cancelStart()
+        }}
+        title="Start a big sweep?"
+        footer={
+          <>
+            <Button onClick={() => useGrid.getState().cancelStart()}>Cancel</Button>
+            <Button variant="primary" onClick={() => void useGrid.getState().confirmStart()}>
+              Start sweep
+            </Button>
+          </>
+        }
+      >
+        {pending && (
+          <p className="text-[13px] text-muted">
+            This sweep makes {pending.cells} images. {pending.estimate ? `${estimateText(pending.estimate)}.` : 'There is no earlier sweep to estimate the time from.'} Nothing is saved as a model, but the ComfyUI
+            server is busy until it is done. You can cancel it while it runs.
+          </p>
+        )}
+      </Dialog>
     </div>
   )
 }

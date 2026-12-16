@@ -6,19 +6,26 @@ import {
   GRID_MIN_VALUES,
   GRID_PROMPT_MAX,
   axisLabel,
+  axisPairProblem,
+  blockKeysLabel,
+  gridPageCount,
   gridRowCount,
   gridRowKind,
+  gridRowParts,
+  gridYCount,
+  ratioHasEffect,
   type GridAxis,
   type GridAxisKind,
   type GridCell,
+  type GridCellRef,
   type GridJob,
   type GridRequest,
   type GridRowKind,
   type GridStatus,
   type GridTemplateInfo
 } from '@shared/grid'
-import type { MergeRecipe } from '@shared/merge'
-import { loraSummary, splitName } from './merge'
+import type { MergeCheck, MergeRecipe } from '@shared/merge'
+import { groupBlockInputs, loraSummary, splitName } from './merge'
 
 export const TEMPLATE_STORAGE_KEY = 'rulz-merger.grid.template'
 /** Widest composed grid image (pixels). */
@@ -43,12 +50,19 @@ const stem = (name: string): string => splitName(name).file.replace(/\.safetenso
 export function axisOptions(recipe: MergeRecipe): AxisOption[] {
   const out: AxisOption[] = []
   if (recipe.mode === 'weighted' || recipe.mode === 'blocks') out.push({ key: 'ratio', axis: { kind: 'ratio', loraIndex: null }, label: 'Ratio (share of A)' })
+  if (recipe.mode === 'blocks' && recipe.blockNode) out.push(BLOCK_RATIO_OPTION)
   if (recipe.mode === 'addDifference') out.push({ key: 'multiplier', axis: { kind: 'multiplier', loraIndex: null }, label: 'Multiplier' })
   recipe.loras.forEach((l, i) => {
     if (l.name) out.push({ key: `lora:${i}`, axis: { kind: 'loraStrength', loraIndex: i }, label: `Strength of ${stem(l.name)}` })
   })
   return out
 }
+
+/** The per-block sweep: the value goes into the blocks the user chooses (mode Per block, a block node chosen). */
+export const BLOCK_RATIO_OPTION: AxisOption = { key: 'blockRatio', axis: { kind: 'blockRatio', loraIndex: null }, label: 'Block ratio (chosen blocks)' }
+
+/** Key of "no second setting". */
+export const NO_AXIS_KEY = 'none'
 
 /** The Model file sweep: one diffusion-model file per column, no merge (works whatever the Merge page holds). */
 export const MODEL_FILE_OPTION: AxisOption = { key: 'modelFile', axis: { kind: 'modelFile', loraIndex: null }, label: 'Model file' }
@@ -65,11 +79,27 @@ export function resolveAxisOption(recipe: MergeRecipe, key: string): AxisOption 
   return opts.find((o) => o.key === key) ?? opts[0] ?? null
 }
 
+/** The choices of "Second setting (down)": the merge's own settings (never Model file). */
+export function axisPickerOptionsY(recipe: MergeRecipe): AxisOption[] {
+  return axisOptions(recipe)
+}
+
+/**
+ * The second setting for a key, or null (no second setting). Unlike resolveAxisOption there is no fallback to the first
+ * option: a setting that no longer applies becomes None, so it can never turn into the same setting as the first one or
+ * into one the user did not choose. Always null while the first setting is Model file.
+ */
+export function resolveAxisOptionY(recipe: MergeRecipe, key: string, xKey?: string): AxisOption | null {
+  if (!key || key === NO_AXIS_KEY || key === 'modelFile' || xKey === 'modelFile') return null
+  return axisOptions(recipe).find((o) => o.key === key) ?? null
+}
+
 export const AXIS_RANGE: Record<GridAxisKind, { min: number; max: number }> = {
   ratio: { min: 0, max: 1 },
   multiplier: { min: 0, max: 2 },
   loraStrength: { min: -10, max: 10 },
-  modelFile: { min: 0, max: GRID_MAX_VALUES - 1 }
+  modelFile: { min: 0, max: GRID_MAX_VALUES - 1 },
+  blockRatio: { min: 0, max: 1 }
 }
 
 /** Starting from / to for a fresh axis. */
@@ -77,7 +107,8 @@ export const AXIS_DEFAULT: Record<GridAxisKind, { from: number; to: number }> = 
   ratio: { from: 0, to: 1 },
   multiplier: { from: 0.5, to: 1.5 },
   loraStrength: { from: 0, to: 1 },
-  modelFile: { from: 0, to: 1 }
+  modelFile: { from: 0, to: 1 },
+  blockRatio: { from: 0, to: 1 }
 }
 
 export const round4 = (v: number): number => Math.round(v * 10000) / 10000
@@ -108,6 +139,40 @@ export function generatedValuesText(s: { axisKey: string; models: string[]; from
  *  false once the user typed their own values. */
 export function valuesAreGenerated(s: { axisKey: string; models: string[]; from: number; to: number; steps: number; valuesText: string }): boolean {
   return s.valuesText === generatedValuesText(s)
+}
+
+/** What the values editor of one setting holds. The first setting and the second one use the same rules on their own copy. */
+export interface ValuesForm {
+  axisKey: string
+  models: string[]
+  from: number
+  to: number
+  steps: number
+  valuesText: string
+}
+
+/** The change to a values form when another setting is chosen: the range boxes show the new setting's defaults, and the
+ *  value list is rewritten only while it is still the one the app wrote (the user's own values stay). */
+export function valuesPatchForAxis(f: ValuesForm, opt: AxisOption): Partial<ValuesForm> {
+  const d = AXIS_DEFAULT[opt.axis.kind]
+  if (opt.axis.kind === 'modelFile') return { axisKey: opt.key, valuesText: formatValues(modelFileValues(f.models)) }
+  const keep = !valuesAreGenerated(f)
+  return { axisKey: opt.key, from: d.from, to: d.to, ...(keep ? {} : { valuesText: formatValues(generateValues(d.from, d.to, f.steps)) }) }
+}
+
+/** The change to a values form when the range changes (the user's own values are kept). */
+export function valuesPatchForRange(f: ValuesForm, patch: Partial<{ from: number; to: number; steps: number }>): Partial<ValuesForm> {
+  const from = patch.from ?? f.from
+  const to = patch.to ?? f.to
+  const steps = clampSteps(patch.steps ?? f.steps)
+  const keep = !valuesAreGenerated(f)
+  return { from, to, steps, ...(keep ? {} : { valuesText: generatedValuesText({ axisKey: f.axisKey, models: f.models, from, to, steps }) }) }
+}
+
+/** The change to a values form when the user types a value list. */
+export function valuesPatchForText(valuesText: string): { valuesText: string; steps?: number } {
+  const { values, error } = parseValues(valuesText)
+  return { valuesText, ...(error === null && values.length >= 2 ? { steps: clampSteps(values.length) } : {}) }
 }
 
 /** Parses "0, 0.25 0.5; 1" into numbers (rounded to 4 decimals). error is set when a part is not a number. */
@@ -186,6 +251,73 @@ export function columnValueUnavailable(job: Pick<GridJob, 'request'>): string | 
     : null
 }
 
+// ---- blocks (the Block ratio setting) ----
+
+/** The blocks this model really has for the chosen block node, from the Merge page's check; null while that is not known. */
+export function activeBlockInputs(check: Pick<MergeCheck, 'blockNodes'> | null | undefined, recipe: MergeRecipe): string[] | null {
+  if (recipe.mode !== 'blocks' || !recipe.blockNode || !check) return null
+  const node = (check.blockNodes ?? []).find((n) => n.node === recipe.blockNode)
+  return node ? node.activeInputs.slice() : null
+}
+
+/** Groups of the blocks, as the Merge page lists them. */
+export function blockGroups(active: string[]): Array<{ name: string; inputs: string[] }> {
+  return groupBlockInputs(active)
+}
+
+/** Short name of a block inside its group ("double_blocks.3." -> "3"). */
+export function blockShortName(input: string, groupName: string): string {
+  const rest = input.startsWith(groupName) ? input.slice(groupName.length) : input
+  const clean = rest.replace(/^[._]+/, '').replace(/[._]+$/, '')
+  return clean || input
+}
+
+/** The chosen keys in the order of the model's blocks, without repeats; keys the model does not have come last. */
+export function orderBlockKeys(keys: string[], active: string[]): string[] {
+  const set = new Set(keys)
+  const known = active.filter((k) => set.has(k))
+  const rest = keys.filter((k, i) => !active.includes(k) && keys.indexOf(k) === i)
+  return [...known, ...rest]
+}
+
+/** The chosen keys that the model does not have. */
+export function staleBlockKeys(keys: string[], active: string[]): string[] {
+  return keys.filter((k) => !active.includes(k))
+}
+
+/** The chosen keys the model has. */
+export function dropStaleBlockKeys(keys: string[], active: string[]): string[] {
+  return keys.filter((k) => active.includes(k))
+}
+
+/** Adds or removes one block. */
+export function toggleBlockKey(keys: string[], key: string, active: string[]): string[] {
+  return orderBlockKeys(keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key], active)
+}
+
+/** Adds all of `inputs` (on) or removes them (off): a whole group with one click. */
+export function setBlockKeys(keys: string[], inputs: string[], on: boolean, active: string[], taken: string[] = []): string[] {
+  const skip = new Set(taken)
+  const next = on ? [...keys, ...inputs.filter((k) => !skip.has(k))] : keys.filter((k) => !inputs.includes(k))
+  return orderBlockKeys(next, active)
+}
+
+/** The blocks of a group from position `from` to position `to` (both counted from 0, either order). */
+export function blockRange(inputs: string[], from: number, to: number): string[] {
+  const lo = Math.max(0, Math.min(from, to))
+  const hi = Math.min(inputs.length - 1, Math.max(from, to))
+  return inputs.slice(lo, hi + 1)
+}
+
+/** Why the chosen blocks cannot be used, or null. `active` null: the blocks are not known yet. */
+export function blockKeysProblem(keys: string[], active: string[] | null | undefined): string | null {
+  if (!active) return 'The blocks of this model are not known yet. Choose A and B on the Merge page and let it check the files.'
+  if (keys.length === 0) return 'Choose the blocks to vary.'
+  const stale = staleBlockKeys(keys, active)
+  if (stale.length > 0) return `${blockKeysLabel(stale)} ${stale.length === 1 ? 'is' : 'are'} not in this model any more. Remove ${stale.length === 1 ? 'it' : 'them'} from the choice.`
+  return null
+}
+
 // ---- prompts and seed ----
 
 /** Prompt texts that count (trimmed, non-empty). */
@@ -215,6 +347,59 @@ export function cellCount(valueCount: number, promptCount: number): number {
 
 export function cellCountText(n: number): string {
   return `${n} image${n === 1 ? '' : 's'}`
+}
+
+/** "96 images (4 x 6 x 4 prompts)" with a second setting; "20 images (5 columns x 4 rows)" without. */
+export function sweepSummaryText(columns: number, ydown: number | null, pages: number, kind: GridRowKind): string {
+  const noun = kind === 'seeds' ? 'seed' : 'prompt'
+  if (ydown === null) return `${cellCountText(cellCount(columns, pages))} (${columns} columns x ${pages} row${pages === 1 ? '' : 's'})`
+  return `${cellCountText(columns * ydown * pages)} (${columns} x ${ydown} x ${pages} ${noun}${pages === 1 ? '' : 's'})`
+}
+
+/** "45 s", "12 min" or "1 h 5 min". */
+export function durationText(seconds: number): string {
+  if (seconds > 0 && seconds < 10) return `${Math.round(seconds * 10) / 10} s`
+  const s = Math.max(0, Math.round(seconds))
+  if (s < 60) return `${s} s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  return `${h} h${m % 60 ? ` ${m % 60} min` : ''}`
+}
+
+export interface SweepEstimate {
+  /** Median seconds one image took in the sweep the estimate comes from. */
+  perCell: number
+  /** perCell times the number of images. */
+  total: number
+  /** The sweep it comes from (its date). */
+  from: string
+}
+
+/** Median seconds of the finished images (done, with a time) of a grid; null when there are none. */
+export function medianCellSeconds(job: GridJob): number | null {
+  const s = (job.cells ?? [])
+    .filter((c) => c.status === 'done' && typeof c.seconds === 'number' && Number.isFinite(c.seconds) && c.seconds > 0)
+    .map((c) => c.seconds as number)
+    .sort((a, b) => a - b)
+  if (s.length === 0) return null
+  const mid = Math.floor(s.length / 2)
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2
+}
+
+/** How long `cells` images take, from the newest sweep that is no longer running and has finished images. null when there is none. */
+export function estimateSweep(grids: GridJob[], cells: number): SweepEstimate | null {
+  const finished = grids.filter((g) => g.status !== 'running').sort((a, b) => b.createdAt - a.createdAt)
+  for (const g of finished) {
+    const perCell = medianCellSeconds(g)
+    if (perCell !== null) return { perCell, total: perCell * cells, from: formatDate(g.createdAt) }
+  }
+  return null
+}
+
+/** "About 9 min (6 s per image, from the sweep of 2026-12-14 10:31)". */
+export function estimateText(e: SweepEstimate): string {
+  return `About ${durationText(e.total)} (${durationText(e.perCell)} per image, from the sweep of ${e.from})`
 }
 
 /** Row header: the first `max` characters of the prompt. */
@@ -298,20 +483,33 @@ export interface GridFormState {
   seeds: number[]
   seed: number
   templatePath: string
+  /** Block ratio as the first setting: the blocks that take the value. */
+  blockKeys?: string[]
+  /** The second setting (down), or null / absent for one setting. Never together with a Model file first setting. */
+  axisY?: AxisOption | null
+  valuesTextY?: string
+  blockKeysY?: string[]
+}
+
+/** The axis the request carries for a setting and its value list (Model file lists its files instead). */
+function requestAxis(opt: AxisOption, valuesText: string, models: string[], blockKeys: string[]): GridAxis {
+  if (opt.axis.kind === 'modelFile') return { kind: 'modelFile', loraIndex: null, values: modelFileValues(models), models: models.slice() }
+  const axis: GridAxis = { ...opt.axis, values: parseValues(valuesText).values }
+  if (opt.axis.kind === 'blockRatio') axis.blockKeys = blockKeys.slice()
+  return axis
 }
 
 /** The request the Start button sends (the caller has checked gridBlockReason). Seed rows send one prompt and the seeds. */
 export function buildGridRequest(s: GridFormState): GridRequest {
-  const models = s.models ?? []
-  const axis: GridAxis =
-    s.axis.axis.kind === 'modelFile'
-      ? { kind: 'modelFile', loraIndex: null, values: modelFileValues(models), models: models.slice() }
-      : { ...s.axis.axis, values: parseValues(s.valuesText).values }
+  const axis = requestAxis(s.axis, s.valuesText, s.models ?? [], s.blockKeys ?? [])
+  // A Model file sweep never carries a second setting.
+  const axisY = s.axisY && s.axis.axis.kind !== 'modelFile' ? requestAxis(s.axisY, s.valuesTextY ?? '', [], s.blockKeysY ?? []) : null
+  const second = axisY ? { axisY } : {}
   if (s.rowKind === 'seeds') {
     const prompt = (s.prompts[0] ?? '').trim()
-    return { recipe: s.recipe, axis, rowKind: 'seeds', prompts: [prompt], seed: s.seeds[0] ?? s.seed, seeds: s.seeds.slice(), templatePath: s.templatePath }
+    return { recipe: s.recipe, axis, ...second, rowKind: 'seeds', prompts: [prompt], seed: s.seeds[0] ?? s.seed, seeds: s.seeds.slice(), templatePath: s.templatePath }
   }
-  return { recipe: s.recipe, axis, rowKind: 'prompts', prompts: activePrompts(s.prompts), seed: s.seed, templatePath: s.templatePath }
+  return { recipe: s.recipe, axis, ...second, rowKind: 'prompts', prompts: activePrompts(s.prompts), seed: s.seed, templatePath: s.templatePath }
 }
 
 /** What the Sweep form holds after Reopen of a request. `seeds` is null when the request has none (the form keeps its own). */
@@ -323,10 +521,28 @@ export interface GridFormFields {
   valuesText: string
   /** Model file sweeps: the files (null for the other settings; the form keeps its own list). */
   models: string[] | null
+  /** Block ratio as the first setting: its blocks (null for the other settings; the form keeps its own). */
+  blockKeys: string[] | null
+  /** The second setting: its key, or NO_AXIS_KEY when the sweep had none (the form then clears it). */
+  axisYKey: string
+  fromY: number
+  toY: number
+  stepsY: number
+  valuesTextY: string
+  /** The blocks of the second setting; empty when it is not Block ratio. */
+  blockKeysY: string[]
   rowKind: GridRowKind
   prompts: string[]
   seeds: number[] | null
   seed: number
+}
+
+/** What a form holds for a second setting that is off: the defaults of a fresh one. */
+export const EMPTY_Y_FORM = {
+  from: AXIS_DEFAULT.ratio.from,
+  to: AXIS_DEFAULT.ratio.to,
+  steps: 5,
+  valuesText: formatValues(generateValues(AXIS_DEFAULT.ratio.from, AXIS_DEFAULT.ratio.to, 5))
 }
 
 export function formFromRequest(req: GridRequest): GridFormFields {
@@ -335,6 +551,9 @@ export function formFromRequest(req: GridRequest): GridFormFields {
   const seeds = kind === 'seeds' ? (req.seeds ?? []).slice(0, GRID_MAX_SEEDS) : null
   const prompts = req.prompts.slice(0, kind === 'seeds' ? 1 : GRID_MAX_PROMPTS)
   const d = AXIS_DEFAULT[req.axis.kind]
+  const y = req.axisY
+  const yValues = y?.values ?? []
+  const yd = y ? AXIS_DEFAULT[y.kind] : null
   return {
     axisKey: axisKeyOf(req.axis),
     from: values[0] ?? d.from,
@@ -342,6 +561,14 @@ export function formFromRequest(req: GridRequest): GridFormFields {
     steps: clampSteps(values.length),
     valuesText: formatValues(values),
     models: req.axis.kind === 'modelFile' ? (req.axis.models ?? []).slice(0, GRID_MAX_VALUES) : null,
+    blockKeys: req.axis.kind === 'blockRatio' ? (req.axis.blockKeys ?? []).slice() : null,
+    // A sweep with one setting clears the second one: it must not stay from an earlier form.
+    axisYKey: y ? axisKeyOf(y) : NO_AXIS_KEY,
+    fromY: y ? (yValues[0] ?? yd!.from) : EMPTY_Y_FORM.from,
+    toY: y ? (yValues[yValues.length - 1] ?? yd!.to) : EMPTY_Y_FORM.to,
+    stepsY: y ? clampSteps(yValues.length) : EMPTY_Y_FORM.steps,
+    valuesTextY: y ? formatValues(yValues) : EMPTY_Y_FORM.valuesText,
+    blockKeysY: y?.kind === 'blockRatio' ? (y.blockKeys ?? []).slice() : [],
     rowKind: kind,
     prompts: prompts.length > 0 ? prompts : [''],
     seeds: seeds && seeds.length > 0 ? seeds : null,
@@ -428,10 +655,73 @@ export interface GridBlockState {
   starting: boolean
   /** Model file sweeps: the chosen files. */
   models?: string[]
+  /** The second setting (down), already resolved (null or absent: none). */
+  axisY?: AxisOption | null
+  valuesTextY?: string
+  /** Block ratio: the chosen blocks of the first and of the second setting. */
+  blockKeys?: string[]
+  blockKeysY?: string[]
+  /** The blocks this model has for the chosen block node, from the Merge page's check; null or absent while not known. */
+  activeInputs?: string[] | null
+}
+
+/** The fields of the Sweep form that gridBlockReason looks at (the grid store holds all of them). */
+export interface GridFormSlice {
+  template: GridTemplateInfo | null
+  axisKey: string
+  valuesText: string
+  models: string[]
+  blockKeys: string[]
+  axisYKey: string
+  valuesTextY: string
+  blockKeysY: string[]
+  rowKind: GridRowKind
+  prompts: string[]
+  seed: number
+  seeds: number[]
+  grids: GridJob[]
+  starting: boolean
+}
+
+/** What gridBlockReason needs, from the form, the Merge page's recipe and its check. The Sweep page and Re-run both use
+ *  it, so neither can leave out a field of the form. */
+export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: MergeRecipe, check: Pick<MergeCheck, 'blockNodes'> | null): GridBlockState {
+  const axis = resolveAxisOption(recipe, f.axisKey)
+  return {
+    connected,
+    template: f.template,
+    recipe,
+    axis,
+    axisY: resolveAxisOptionY(recipe, f.axisYKey, axis?.key ?? f.axisKey),
+    valuesText: f.valuesText,
+    valuesTextY: f.valuesTextY,
+    models: f.models,
+    blockKeys: f.blockKeys,
+    blockKeysY: f.blockKeysY,
+    activeInputs: activeBlockInputs(check, recipe),
+    rowKind: f.rowKind,
+    prompts: f.prompts,
+    seed: f.seed,
+    seeds: f.seeds,
+    grids: f.grids,
+    starting: f.starting
+  }
 }
 
 export function gridIsActive(status: GridStatus): boolean {
   return status === 'running'
+}
+
+/** The axis of a setting with what the checks need (kind, LoRA index, blocks); values are not needed. */
+function checkAxis(opt: AxisOption, blockKeys: string[] | undefined): GridAxis {
+  return { ...opt.axis, values: [], ...(opt.axis.kind === 'blockRatio' ? { blockKeys: blockKeys ?? [] } : {}) }
+}
+
+/** Why one setting's own values or blocks cannot be used, or null. */
+function settingProblem(opt: AxisOption, valuesText: string, blockKeys: string[] | undefined, active: string[] | null | undefined): string | null {
+  const ve = valuesError(opt.axis.kind, valuesText)
+  if (ve) return ve
+  return opt.axis.kind === 'blockRatio' ? blockKeysProblem(blockKeys ?? [], active) : null
 }
 
 /** Why Start sweep is off, most useful reason first; null when it can start. */
@@ -446,8 +736,22 @@ export function gridBlockReason(s: GridBlockState): string | null {
   const fit = templateFit(s.template, s.recipe, modelFile ? 'modelFile' : null)
   if (fit) return modelFile ? 'The workflow needs a Load Diffusion Model node.' : 'The workflow does not fit the merge.'
   if (!s.axis) return 'The merge has nothing to vary. Use a ratio, a multiplier or a LoRA.'
-  const ve = modelFile ? modelsError(s.models ?? []) : valuesError(s.axis.axis.kind, s.valuesText)
+  const ve = modelFile ? modelsError(s.models ?? []) : settingProblem(s.axis, s.valuesText, s.blockKeys, s.activeInputs)
   if (ve) return ve
+  // A second setting never goes with a Model file sweep.
+  const y = modelFile ? null : (s.axisY ?? null)
+  if (y) {
+    const ye = settingProblem(y, s.valuesTextY ?? '', s.blockKeysY, s.activeInputs)
+    if (ye) return `Second setting: ${ye}`
+    const pair = axisPairProblem(checkAxis(s.axis, s.blockKeys), checkAxis(y, s.blockKeysY))
+    if (pair) return pair
+  }
+  if (!modelFile) {
+    const axes = [checkAxis(s.axis, s.blockKeys), ...(y ? [checkAxis(y, s.blockKeysY)] : [])]
+    if (axes.some((a) => a.kind === 'ratio') && !ratioHasEffect(s.recipe, axes, s.activeInputs ?? [])) {
+      return 'The ratio changes nothing here: every block has its own value on the Merge page or in the block setting. Choose another setting, or reset the blocks on the Merge page.'
+    }
+  }
   const kind = s.rowKind ?? 'prompts'
   const pe = rowsError(kind, s.prompts, s.seeds ?? [])
   if (pe) return pe
@@ -508,6 +812,39 @@ export function gridDims(job: GridJob): { cols: number; rows: number } {
   return { cols: job.request.axis.values.length, rows: gridRowCount(job.request) }
 }
 
+/** "4 x 6 x 2" with a second setting (columns x Y rows x pages), "4 x 2" without (columns x rows). */
+export function gridDimsText(req: GridRequest): string {
+  const cols = req.axis.values.length
+  return req.axisY ? `${cols} x ${gridYCount(req)} x ${gridPageCount(req)}` : `${cols} x ${gridRowCount(req)}`
+}
+
+/** The first row of a page, and how many rows it holds (the whole grid without a second setting). */
+export function pageRowSpan(req: GridRequest, page: number): { first: number; count: number } {
+  if (!req.axisY) return { first: 0, count: gridRowCount(req) }
+  const ny = gridYCount(req)
+  return { first: page * ny, count: ny }
+}
+
+/** The page to show: the wanted one kept inside the grid's pages (always 0 without a second setting). */
+export function clampPage(req: GridRequest, page: number): number {
+  if (!req.axisY) return 0
+  return Math.min(Math.max(0, Math.floor(Number.isFinite(page) ? page : 0)), Math.max(0, gridPageCount(req) - 1))
+}
+
+/** True when row `row` belongs to the page shown. Without a second setting every row is shown. */
+export function rowOnPage(req: GridRequest, page: number, row: number): boolean {
+  if (!req.axisY) return true
+  return gridRowParts(req, row).page === page
+}
+
+/** "page 2, column 3, row 1" for a cell; the page is left out when the grid has one. Without a second setting: "column 3, row 1". */
+export function cellPlaceText(req: GridRequest, c: GridCellRef): string {
+  if (!req.axisY) return `column ${c.col + 1}, row ${c.row + 1}`
+  const { page, yi } = gridRowParts(req, c.row)
+  const where = `column ${c.col + 1}, row ${yi + 1}`
+  return gridPageCount(req) > 1 ? `page ${page + 1}, ${where}` : where
+}
+
 /** Fraction 0..1 of the running cell, null when unknown. */
 export function cellFraction(p: GridJob['progress']): number | null {
   if (!p || !(p.max > 0)) return null
@@ -521,6 +858,17 @@ export function cellsDone(job: GridJob): number {
 /** "Ratio", "Multiplier" or "<lora> strength" without a value. */
 export function axisLabelShort(job: GridJob): string {
   return axisLabel(job.request.axis, job.request.recipe, Number.NaN).replace(/ NaN$/, '')
+}
+
+/** The name of the second setting without a value, or null. */
+export function axisYLabelShort(job: GridJob): string | null {
+  return job.request.axisY ? axisLabel(job.request.axisY, job.request.recipe, Number.NaN).replace(/ NaN$/, '') : null
+}
+
+/** "Ratio" or "Ratio and Strength of my_lora": every setting the sweep varies. */
+export function axesLabelShort(job: GridJob): string {
+  const y = axisYLabelShort(job)
+  return y ? `${axisLabelShort(job)} and ${y}` : axisLabelShort(job)
 }
 
 export function formatDate(ms: number): string {
@@ -597,22 +945,58 @@ export function hasFailedImages(failed: Record<string, true>, gridId: string): b
   return Object.keys(failed).some((k) => k.startsWith(`${gridId}/`))
 }
 
-/** Files of a grid that are done and not yet cached. */
-export function missingImages(job: GridJob, images: Record<string, string>): string[] {
-  return job.cells.filter((c) => c.status === 'done' && c.file && !(imageKey(job.id, c.file) in images)).map((c) => c.file as string)
+/** `only`: the cells that count (absent: every cell). */
+const wanted = (only: GridCellRef[] | undefined): ((c: GridCell) => boolean) => {
+  if (!only) return () => true
+  const set = new Set(only.map((c) => `${c.col}/${c.row}`))
+  return (c) => set.has(`${c.col}/${c.row}`)
 }
 
-/** Done cells whose image is not cached yet (column, row, file), in row-major order. */
-export function doneCellsMissing(job: GridJob, images: Record<string, string>): Array<{ col: number; row: number; file: string }> {
+/** Files of a grid that are done and not yet cached (only those of the cells in `only`, when given). */
+export function missingImages(job: GridJob, images: Record<string, string>, only?: GridCellRef[]): string[] {
+  const keep = wanted(only)
+  return job.cells.filter((c) => keep(c) && c.status === 'done' && c.file && !(imageKey(job.id, c.file) in images)).map((c) => c.file as string)
+}
+
+/** Done cells whose image is not cached yet (column, row, file), in row-major order (only the cells in `only`, when given). */
+export function doneCellsMissing(job: GridJob, images: Record<string, string>, only?: GridCellRef[]): Array<{ col: number; row: number; file: string }> {
+  const keep = wanted(only)
   return job.cells
-    .filter((c) => c.status === 'done' && c.file && !(imageKey(job.id, c.file) in images))
+    .filter((c) => keep(c) && c.status === 'done' && c.file && !(imageKey(job.id, c.file) in images))
     .map((c) => ({ col: c.col, row: c.row, file: c.file as string }))
     .sort((a, b) => a.row - b.row || a.col - b.col)
 }
 
-/** "column 2, row 1; column 3, row 1" for the cells that could not be fetched. */
-export function cellListText(cells: Array<{ col: number; row: number }>): string {
-  return cells.map((c) => `column ${c.col + 1}, row ${c.row + 1}`).join('; ')
+/** The cells of one page, in row-major order (all cells without a second setting). */
+export function pageCells(req: GridRequest, page: number): GridCellRef[] {
+  const { first, count } = pageRowSpan(req, page)
+  const out: GridCellRef[] = []
+  for (let row = first; row < first + count; row++) for (let col = 0; col < req.axis.values.length; col++) out.push({ col, row })
+  return out
+}
+
+/**
+ * The cells whose images the screen needs: the page shown (or, in stars-only view, the starred cells), plus the cells
+ * picked for comparing and the one open at full size. A sweep can have 256 full-size images, kept as base64: the
+ * others are not fetched.
+ */
+export function cellsToFetch(req: GridRequest, view: { page: number; starredOnly?: boolean; stars?: GridCellRef[]; picks?: GridCellRef[]; open?: GridCellRef | null }): GridCellRef[] {
+  const base = view.starredOnly ? (view.stars ?? []) : pageCells(req, view.page)
+  const seen = new Set<string>()
+  const out: GridCellRef[] = []
+  for (const c of [...base, ...(view.picks ?? []), ...(view.open ? [view.open] : [])]) {
+    const id = `${c.col}/${c.row}`
+    if (seen.has(id)) continue
+    seen.add(id)
+    out.push({ col: c.col, row: c.row })
+  }
+  return out
+}
+
+/** "column 2, row 1; column 3, row 1" for the cells that could not be fetched. With a second setting the cells are named
+ *  as the page shows them: "page 2, column 3, row 1". */
+export function cellListText(cells: Array<{ col: number; row: number }>, req?: GridRequest): string {
+  return cells.map((c) => (req ? cellPlaceText(req, c) : `column ${c.col + 1}, row ${c.row + 1}`)).join('; ')
 }
 
 // ---- composed image ----
@@ -622,14 +1006,17 @@ export interface GridLayout {
   gap: number
   labelW: number
   headerH: number
+  /** Height of the title line above the column headers (the page's prompt or seed); 0 when there is none. */
+  titleH: number
   cellW: number
   cellH: number
   width: number
   height: number
 }
 
-/** Sizes of the composed picture: cells scaled down (never up) so the whole picture is at most `maxWidth` wide. */
-export function layoutGrid(cols: number, rows: number, naturalW: number, naturalH: number, maxWidth = GRID_IMAGE_MAX_WIDTH): GridLayout {
+/** Sizes of the composed picture: cells scaled down (never up) so the whole picture is at most `maxWidth` wide.
+ *  `titleH`: room for a title above the headers (a sweep page names its prompt or seed there). */
+export function layoutGrid(cols: number, rows: number, naturalW: number, naturalH: number, maxWidth = GRID_IMAGE_MAX_WIDTH, titleH = 0): GridLayout {
   const pad = 24
   const gap = 8
   const labelW = 240
@@ -642,16 +1029,21 @@ export function layoutGrid(cols: number, rows: number, naturalW: number, natural
     gap,
     labelW,
     headerH,
+    titleH,
     cellW,
     cellH,
     width: pad * 2 + labelW + gap + cols * cellW + gap * (cols - 1),
-    height: pad * 2 + headerH + rows * cellH + gap * (rows - 1)
+    height: pad * 2 + titleH + headerH + rows * cellH + gap * (rows - 1)
   }
 }
 
-export function gridImageName(job: GridJob): string {
+/** File name of the saved grid picture. With a second setting both settings and the page (0-based) are in it, so the
+ *  pictures of different pages never share a name. */
+export function gridImageName(job: GridJob, page = 0): string {
   const day = formatDate(job.createdAt).slice(0, 10)
-  return `grid_${axisLabelShort(job).replace(/[^A-Za-z0-9_-]+/g, '_')}_${day}.png`
+  const clean = (t: string): string => t.replace(/[^A-Za-z0-9_-]+/g, '_')
+  if (!job.request.axisY) return `grid_${clean(axisLabelShort(job))}_${day}.png`
+  return `grid_${clean(axisLabelShort(job))}_by_${clean(axisYLabelShort(job) ?? '')}_page${clampPage(job.request, page) + 1}_${day}.png`
 }
 
 // ---- remembered template ----

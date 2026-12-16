@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GridJob, GridRecord, GridRequest, GridTemplateInfo } from '@shared/grid'
+import type { GridAxis, GridJob, GridRecord, GridRequest, GridTemplateInfo } from '@shared/grid'
 import { DEFAULT_RECIPE, type MergeRecipe } from '@shared/merge'
 import type { ComfyEventHandlers, HistoryEntry, HistoryImage } from '../src/main/comfy/client'
 import { GridService, type GridClient } from '../src/main/grid/service'
@@ -13,8 +13,10 @@ vi.mock('../src/main/merge/graph', () => ({
   validateRecipe: (...a: unknown[]) => validate(...a),
   completeBlocks: (r: MergeRecipe, inputs: string[]) => ({ ...r, blocks: { ...Object.fromEntries(inputs.map((i) => [i, r.ratio])), ...r.blocks } })
 }))
+// The inputs of the block node the server reports; null = the server gives none (the node is not listed).
+let blockInputsReported: string[] | null = ['input', 'middle', 'out']
 vi.mock('../src/main/merge/inspect', () => ({
-  blockNodeOptions: () => [{ node: 'ModelMergeBlocks', inputs: ['input', 'middle', 'out'] }]
+  blockNodeOptions: () => (blockInputsReported ? [{ node: 'ModelMergeBlocks', inputs: blockInputsReported }] : [])
 }))
 
 const recipe: MergeRecipe = { ...DEFAULT_RECIPE, a: 'a.safetensors', b: 'b.safetensors' }
@@ -188,6 +190,7 @@ beforeEach(async () => {
   picked = null
   tplCheck = null
   built.length = 0
+  blockInputsReported = ['input', 'middle', 'out']
   validate.mockReset()
   validate.mockImplementation(() => [])
 })
@@ -1099,5 +1102,346 @@ describe('model file sweeps', () => {
   it('lists the model files through the dependency', async () => {
     expect(await withMf().listModelFiles()).toEqual(files)
     await expect(service().listModelFiles()).rejects.toThrow(/not available/)
+  })
+})
+
+// ------------------------------------------------------------------ 0.22.0: block ratio and a second setting
+
+const blocksRecipe = (b: Record<string, number> = {}): MergeRecipe => ({ ...recipe, mode: 'blocks', blockNode: 'ModelMergeBlocks', blocks: b })
+const ratioAxis = (values = [0.2, 0.8]): GridAxis => ({ kind: 'ratio', loraIndex: null, values })
+const blockAxis = (blockKeys: string[], values = [0, 1]): GridAxis => ({ kind: 'blockRatio', loraIndex: null, values, blockKeys })
+const loraAxis = (loraIndex: number, values = [0.5, 1]): GridAxis => ({ kind: 'loraStrength', loraIndex, values })
+const twoLoras = [
+  { name: 'l.safetensors', strength: 1, clipStrength: 1 },
+  { name: 'm.safetensors', strength: 1, clipStrength: 1 }
+]
+
+describe('block ratio and second setting: validation', () => {
+  const bad = async (over: Partial<GridRequest>, re: RegExp): Promise<void> => {
+    await expect(service().start(req(over))).rejects.toThrow(re)
+    expect(fake.client.queued).toHaveLength(0)
+  }
+  it('checks a block ratio setting', async () => {
+    const r = blocksRecipe()
+    await bad({ recipe: r, axis: blockAxis([], [0, 1]) }, /Choose which blocks/)
+    await bad({ recipe: r, axis: { kind: 'blockRatio', loraIndex: null, values: [0, 1] } }, /Choose which blocks/)
+    await bad({ recipe: r, axis: blockAxis(['input', 'input']) }, /blocks must all be different/)
+    await bad({ recipe: r, axis: blockAxis(['input', ''] ) }, /needs a name/)
+    await bad({ recipe: r, axis: blockAxis([7 as unknown as string]) }, /needs a name/)
+    await bad({ recipe: r, axis: blockAxis('input' as unknown as string[]) }, /Choose which blocks/)
+    await bad({ recipe: r, axis: blockAxis(['input'], [0, 1.5]) }, /block ratio must be between 0 and 1/)
+    await bad({ recipe: recipe, axis: blockAxis(['input']) }, /only vary in blocks mode/)
+  })
+  it('turns away block names the node does not have, naming up to five', async () => {
+    await expect(service().start(req({ recipe: blocksRecipe(), axis: blockAxis(['input', 'nope']) }))).rejects.toThrow(/not inputs of ModelMergeBlocks: nope\./)
+    const many = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
+    await expect(service().start(req({ recipe: blocksRecipe(), axis: blockAxis(many, [0, 1]) }))).rejects.toThrow(/: a, b, c, d, e and 2 more\./)
+    // Both settings are looked at, and a name that is only on the prototype is not an input.
+    await expect(service().start(req({ recipe: blocksRecipe(), axis: ratioAxis(), axisY: blockAxis(['toString']) }))).rejects.toThrow(/not inputs.*toString/)
+    await expect(service().start(req({ recipe: blocksRecipe(), axis: ratioAxis(), axisY: blockAxis(['__proto__']) }))).rejects.toThrow(/needs a name/)
+    expect(fake.client.queued).toHaveLength(0)
+  })
+  it('does not check block names when the server gives no inputs (as for other block checks)', async () => {
+    blockInputsReported = null
+    const svc = service()
+    const job = await svc.start(req({ recipe: blocksRecipe(), axis: blockAxis(['whatever']), prompts: ['one'] }))
+    await waitDone(svc, job.id)
+  })
+  it('checks the second setting like the first and says which one is wrong', async () => {
+    await bad({ axisY: ratioAxis([0.5]) }, /^Down setting: Use 2 to 8 values/)
+    await bad({ axis: ratioAxis([0.1, 2]), axisY: { kind: 'multiplier', loraIndex: null, values: [0, 1] } }, /Across setting: The ratio must be between/)
+    await bad({ recipe: { ...recipe, mode: 'addDifference', c: 'c.safetensors' }, axisY: ratioAxis() , axis: { kind: 'multiplier', loraIndex: null, values: [0, 1] } }, /Down setting: The ratio can only vary in weighted or blocks/)
+    await bad({ axisY: { kind: 'multiplier', loraIndex: null, values: [0, 3] } }, /Down setting: .*multiplier/)
+    await bad({ axisY: loraAxis(0) }, /Down setting: Choose which LoRA/)
+    await bad({ axisY: loraAxis(5, [0, 20]) }, /Down setting: A LoRA strength must be between -10 and 10/)
+    await bad({ axisY: { kind: 'ratio', loraIndex: null, values: [0.1, Number.NaN] } }, /Down setting: Every value must be a number/)
+    await bad({ axisY: blockAxis(['input']) }, /Down setting: A block ratio can only vary in blocks mode/)
+    await bad({ axisY: { kind: 'sideways' as unknown as 'ratio', loraIndex: null, values: [0, 1] } }, /Down setting: Unknown setting/)
+  })
+  it('refuses axisY that is null or garbage with a message, never a crash', async () => {
+    for (const y of [null, 7, 'x', [], true, {}]) {
+      await bad({ axisY: y as unknown as GridAxis }, /./)
+    }
+    await bad({ axisY: null as unknown as GridAxis }, /second setting is not valid/)
+  })
+  it('refuses pairs that do not work together', async () => {
+    await bad({ axisY: ratioAxis([0.1, 0.9]) }, /two different settings/)
+    await bad({ recipe: { ...recipe, loras: twoLoras }, axis: loraAxis(0), axisY: loraAxis(0) }, /two different LoRAs/)
+    await bad({ recipe: blocksRecipe(), axis: blockAxis(['input', 'out']), axisY: blockAxis(['out']) }, /share a block/)
+    await bad({ axis: { kind: 'modelFile', loraIndex: null, values: [0, 1], models: ['a.safetensors', 'b.safetensors'] }, axisY: ratioAxis() }, /Model file sweep cannot vary a second setting/)
+    await bad({ axisY: { kind: 'modelFile', loraIndex: null, values: [0, 1], models: ['a.safetensors', 'b.safetensors'] } }, /Model file sweep cannot vary a second setting/)
+  })
+  it('refuses a ratio setting when every block is set, by the Merge page or by the other setting', async () => {
+    const all = blocksRecipe({ input: 0.1, middle: 0.2 })
+    await expect(service().start(req({ recipe: all, axis: ratioAxis(), axisY: blockAxis(['out']) }))).rejects.toThrow(
+      /Every block has its own value.*the other setting.*Clear some block values or sweep a LoRA strength\./
+    )
+    // The ratio on the second setting counts too.
+    await expect(service().start(req({ recipe: all, axis: blockAxis(['out']), axisY: ratioAxis() }))).rejects.toThrow(/Every block has its own value/)
+    expect(fake.client.queued).toHaveLength(0)
+    // A block that nothing sets keeps the ratio working.
+    const svc = service()
+    const job = await svc.start(req({ recipe: all, axis: ratioAxis(), axisY: blockAxis(['input']), prompts: ['one'] }))
+    await waitDone(svc, job.id)
+  })
+  it('allows a ratio setting next to a block ratio when some block is still free', async () => {
+    const svc = service()
+    const job = await svc.start(req({ recipe: blocksRecipe(), axis: ratioAxis(), axisY: blockAxis(['input']), prompts: ['one'] }))
+    await waitDone(svc, job.id)
+  })
+})
+
+describe('second setting: cells, order and recipes', () => {
+  const xy = (over: Partial<GridRequest> = {}): GridRequest =>
+    req({
+      recipe: { ...recipe, loras: twoLoras },
+      axis: ratioAxis([0.1, 0.9]),
+      axisY: loraAxis(1, [0.25, 0.5, 0.75]),
+      prompts: ['one', 'two'],
+      ...over
+    })
+
+  it('makes columns x (pages x Y values) cells, row-major, and rounds the Y values', async () => {
+    const svc = service()
+    const job = await svc.start(xy({ axisY: loraAxis(1, [0.123456, 0.5, 0.75]) }))
+    expect(job.request.axisY?.values).toEqual([0.1235, 0.5, 0.75])
+    expect(job.cells).toHaveLength(2 * 3 * 2)
+    expect(job.cells.map((c) => [c.col, c.row])).toEqual(
+      [0, 1, 2, 3, 4, 5].flatMap((row) => [0, 1].map((col) => [col, row]))
+    )
+    await waitDone(svc, job.id)
+  })
+
+  it('runs column by column, then Y value, then page, so one merge runs for all its prompts in a row', async () => {
+    const svc = service()
+    const job = await svc.start(xy())
+    await waitDone(svc, job.id)
+    expect(built.map((b) => [b.recipe.ratio, b.recipe.loras[1].strength, b.prompt])).toEqual([
+      [0.1, 0.25, 'one'], [0.1, 0.25, 'two'],
+      [0.1, 0.5, 'one'], [0.1, 0.5, 'two'],
+      [0.1, 0.75, 'one'], [0.1, 0.75, 'two'],
+      [0.9, 0.25, 'one'], [0.9, 0.25, 'two'],
+      [0.9, 0.5, 'one'], [0.9, 0.5, 'two'],
+      [0.9, 0.75, 'one'], [0.9, 0.75, 'two']
+    ])
+    // The queued prompts follow the same order, and the images keep their own cell names.
+    expect(fake.client.queued).toHaveLength(12)
+    const done = await waitDone(svc, job.id)
+    expect(done.cells.every((c) => c.status === 'done' && c.file === `c${c.col}-r${c.row}.png`)).toBe(true)
+  })
+
+  it('runs seed pages the same way and gives each page its seed', async () => {
+    const svc = service()
+    const job = await svc.start(xy({ rowKind: 'seeds', prompts: ['one'], seeds: [11, 22] }))
+    await waitDone(svc, job.id)
+    expect(built.slice(0, 6).map((b) => [b.recipe.loras[1].strength, b.seed])).toEqual([[0.25, 11], [0.25, 22], [0.5, 11], [0.5, 22], [0.75, 11], [0.75, 22]])
+    expect(built.every((b) => b.prompt === 'one')).toBe(true)
+  })
+
+  it('sends the right recipe for each cell with either setting first, and applies block ratios on top of completeBlocks', async () => {
+    const svc = service()
+    const job = await svc.start(
+      req({ recipe: blocksRecipe({ out: 0.3 }), axis: blockAxis(['input'], [0, 1]), axisY: ratioAxis([0.25, 0.75]), prompts: ['one'] })
+    )
+    await waitDone(svc, job.id)
+    // Columns: block ratio 0 then 1; rows: ratio 0.25 then 0.75 (the unset block takes the ratio).
+    expect(built.map((b) => b.recipe.blocks)).toEqual([
+      { input: 0, middle: 0.25, out: 0.3 },
+      { input: 0, middle: 0.75, out: 0.3 },
+      { input: 1, middle: 0.25, out: 0.3 },
+      { input: 1, middle: 0.75, out: 0.3 }
+    ])
+    built.length = 0
+    const j2 = await svc.start(
+      req({ recipe: blocksRecipe({}), axis: ratioAxis([0.25, 0.75]), axisY: blockAxis(['input'], [0, 1]), prompts: ['one'] })
+    )
+    await waitDone(svc, j2.id)
+    expect(built.map((b) => b.recipe.blocks)).toEqual([
+      { input: 0, middle: 0.25, out: 0.25 },
+      { input: 1, middle: 0.25, out: 0.25 },
+      { input: 0, middle: 0.75, out: 0.75 },
+      { input: 1, middle: 0.75, out: 0.75 }
+    ])
+  })
+
+  it('keeps the old order without a second setting', async () => {
+    const svc = service()
+    const job = await svc.start(req({ prompts: ['one', 'two', 'three'] }))
+    await waitDone(svc, job.id)
+    expect(built.map((b) => [b.recipe.ratio, b.prompt])).toEqual([
+      [0.2, 'one'], [0.2, 'two'], [0.2, 'three'],
+      [0.8, 'one'], [0.8, 'two'], [0.8, 'three']
+    ])
+  })
+
+  it('fails a cell, not the run, when its Y or X value is missing', async () => {
+    const svc = service()
+    const job = await svc.start(xy({ prompts: ['one'] }))
+    // A damaged value list (after the check): the cells that need the value fail one by one.
+    const ctxJob = (svc as unknown as { jobs: Array<{ job: GridJob }> }).jobs[0].job
+    ctxJob.request.axisY!.values[2] = undefined as unknown as number
+    ctxJob.request.axis.values[1] = undefined as unknown as number
+    const done = await waitDone(svc, job.id)
+    expect(done.cells.filter((c) => c.status === 'error').map((c) => [c.col, c.row])).toEqual([[1, 0], [1, 1], [0, 2], [1, 2]])
+    expect(done.cells.filter((c) => c.status === 'error').every((c) => /no value/.test(c.error ?? ''))).toBe(true)
+    expect(done.cells.filter((c) => c.status === 'done').map((c) => [c.col, c.row])).toEqual([[0, 0], [0, 1]])
+    expect(done.status).toBe('done')
+  })
+})
+
+describe('second setting: grid.json', () => {
+  const read = async (id: string): Promise<Record<string, unknown>> => JSON.parse(await readFile(join(gridsDir, id, 'grid.json'), 'utf8')) as Record<string, unknown>
+
+  it('writes version 2 only for a second setting or a block ratio', async () => {
+    const svc = service()
+    const plain = await svc.start(req({ prompts: ['one'] }))
+    await waitDone(svc, plain.id)
+    expect('version' in (await read(plain.id))).toBe(false)
+    const withY = await svc.start(req({ recipe: { ...recipe, loras: twoLoras }, axisY: loraAxis(0), prompts: ['one'] }))
+    await waitDone(svc, withY.id)
+    expect((await read(withY.id)).version).toBe(2)
+    const block = await svc.start(req({ recipe: blocksRecipe(), axis: blockAxis(['input']), prompts: ['one'] }))
+    await waitDone(svc, block.id)
+    expect((await read(block.id)).version).toBe(2)
+    // The first write (while running) has it too.
+    const slow = service()
+    fake.client.script = () => undefined
+    const j = await slow.start(req({ recipe: { ...recipe, loras: twoLoras }, axisY: loraAxis(0), prompts: ['one'] }))
+    expect((await read(j.id)).version).toBe(2)
+    await slow.cancel(j.id)
+    expect((await read(j.id)).version).toBe(2)
+  })
+
+  it('keeps the version when a grid of an earlier session is starred', async () => {
+    const first = service()
+    const job = await first.start(req({ recipe: { ...recipe, loras: twoLoras }, axisY: loraAxis(0), prompts: ['one', 'two'] }))
+    await waitDone(first, job.id)
+    const out = await service().setFavourites(job.id, [{ col: 1, row: 3 }])
+    expect(out.favourites).toEqual([{ col: 1, row: 3 }])
+    const rec = await read(job.id)
+    expect(rec.version).toBe(2)
+    expect((rec.job as GridJob).favourites).toEqual([{ col: 1, row: 3 }])
+  })
+
+  it('keeps stars on later pages, in this session and later, and drops those past the last row', async () => {
+    const svc = service()
+    // 2 columns, 2 prompts x 2 Y values = 4 rows.
+    const job = await svc.start(req({ recipe: { ...recipe, loras: twoLoras }, axisY: loraAxis(0), prompts: ['one', 'two'] }))
+    await waitDone(svc, job.id)
+    const stars = [{ col: 1, row: 3 }, { col: 0, row: 2 }, { col: 0, row: 4 }, { col: 2, row: 0 }]
+    const mine = await svc.setFavourites(job.id, stars)
+    expect(mine.favourites).toEqual([{ col: 0, row: 2 }, { col: 1, row: 3 }])
+    const later = await service().setFavourites(job.id, stars)
+    expect(later.favourites).toEqual(mine.favourites)
+    expect((await service().list())[0].favourites).toEqual(mine.favourites)
+  })
+
+  it('also counts seed pages times Y values', async () => {
+    const svc = service()
+    const job = await svc.start(req({ recipe: { ...recipe, loras: twoLoras }, axisY: loraAxis(0, [0, 1, 2]), rowKind: 'seeds', prompts: ['one'], seeds: [1, 2] }))
+    await waitDone(svc, job.id)
+    const out = await svc.setFavourites(job.id, [{ col: 0, row: 5 }, { col: 0, row: 6 }])
+    expect(out.favourites).toEqual([{ col: 0, row: 5 }])
+  })
+})
+
+describe('second setting: reading records', () => {
+  const put = async (id: string, rec: unknown): Promise<void> => {
+    await mkdir(join(gridsDir, id), { recursive: true })
+    await writeFile(join(gridsDir, id, 'grid.json'), JSON.stringify(rec))
+  }
+  const cellsFor = (cols: number, rows: number): GridJob['cells'] =>
+    Array.from({ length: rows }, (_, row) => Array.from({ length: cols }, (_, col) => ({ col, row, status: 'done' as const, file: `c${col}-r${row}.png`, error: null, seconds: 1 }))).flat()
+  const record = (id: string, over: Partial<GridRequest> = {}, extra: Record<string, unknown> = {}, cells?: GridJob['cells']): Record<string, unknown> => {
+    const request = req({ recipe: { ...recipe, loras: twoLoras }, axisY: loraAxis(0, [0, 1, 2]), prompts: ['one', 'two'], ...over })
+    const yv = (request.axisY as GridAxis | undefined)?.values
+    const ny = request.axisY === undefined ? 1 : Array.isArray(yv) ? yv.length : 3 // cells match the list; 3 when a case ruins it
+    const rows = (request.rowKind === 'seeds' ? (request.seeds ?? []).length : request.prompts.length) * ny
+    const job: GridJob = {
+      id, request, templateName: 't.json', status: 'done', serverUrl: 'http://x', own: true, createdAt: 10, finishedAt: 11,
+      cells: cells ?? cellsFor(request.axis.values.length, rows), progress: null, error: null
+    }
+    return { version: 2, app: 'RulZ Model Merger', appVersion: '0.22.0', serverVersion: null, job, ...extra }
+  }
+  const ids = async (): Promise<string[]> => (await service().list()).map((j) => j.id)
+
+  it('reads a good grid with a second setting', async () => {
+    await put('good', record('good'))
+    expect(await ids()).toEqual(['good'])
+  })
+
+  it('skips a grid with a version newer than this app or a version that is not a number', async () => {
+    await put('future', record('future', {}, { version: 3 }))
+    await put('text', record('text', {}, { version: '2' }))
+    await put('nul', record('nul', {}, { version: null }))
+    await put('obj', record('obj', {}, { version: {} }))
+    await put('same', record('same'))
+    await put('old', record('old', {}, { version: 1 }))
+    expect((await ids()).sort()).toEqual(['old', 'same'])
+    await expect(service().setFavourites('future', [])).rejects.toThrow(/not known/)
+  })
+
+  it('skips a grid with a second setting that lacks what the pages rely on', async () => {
+    const cases: Record<string, Partial<GridRequest>> = {
+      ykind: { axisY: { kind: 'nope' as unknown as 'ratio', loraIndex: null, values: [0, 1, 2] } },
+      ymodelfile: { axisY: { kind: 'modelFile', loraIndex: null, values: [0, 1], models: ['a', 'b'] } },
+      yfew: { axisY: loraAxis(0, [1]) },
+      ymany: { axisY: loraAxis(0, [0, 1, 2, 3, 4, 5, 6, 7, 8]) },
+      ynan: { axisY: loraAxis(0, [0, '1' as unknown as number, 2]) },
+      ynull: { axisY: null as unknown as GridAxis },
+      ytext: { axisY: 'x' as unknown as GridAxis },
+      samekind: { axisY: { kind: 'ratio', loraIndex: null, values: [0, 1] } },
+      samelora: { axis: loraAxis(0), axisY: loraAxis(0) },
+      xmodelfile: { axis: { kind: 'modelFile', loraIndex: null, values: [0, 1], models: ['a', 'b'] } },
+      xkind: { axis: { kind: 'nope' as unknown as 'ratio', loraIndex: null, values: [0, 1] } },
+      noblocks: { axis: { kind: 'blockRatio', loraIndex: null, values: [0, 1] } },
+      badblocks: { axis: { kind: 'blockRatio', loraIndex: null, values: [0, 1], blockKeys: [3 as unknown as string] } },
+      yblocks: { axisY: { kind: 'blockRatio', loraIndex: null, values: [0, 1], blockKeys: 'x' as unknown as string[] } }
+    }
+    await put('good', record('good'))
+    for (const [name, over] of Object.entries(cases)) await put(name, record(name, over))
+    expect(await ids()).toEqual(['good'])
+  })
+
+  it('skips a grid whose cells do not match columns x rows', async () => {
+    await put('good', record('good'))
+    const full = cellsFor(2, 6)
+    await put('short', record('short', {}, {}, full.slice(0, 11)))
+    await put('long', record('long', {}, {}, [...full, { ...full[0], row: 6 }]))
+    await put('dup', record('dup', {}, {}, [...full.slice(0, 11), full[0]]))
+    await put('outcol', record('outcol', {}, {}, [...full.slice(0, 11), { ...full[0], col: 2, row: 5 }]))
+    await put('outrow', record('outrow', {}, {}, [...full.slice(0, 11), { ...full[0], col: 1, row: 7 }]))
+    await put('frac', record('frac', {}, {}, [...full.slice(0, 11), { ...full[0], col: 1, row: 5.5 }]))
+    await put('nocol', record('nocol', {}, {}, [...full.slice(0, 11), { row: 5 } as unknown as GridJob['cells'][number]]))
+    // As if the pages were counted without the Y values (a 0.21 reader's layout).
+    await put('flat', record('flat', {}, {}, cellsFor(2, 2)))
+    expect(await ids()).toEqual(['good'])
+  })
+
+  it('decides by the fields, not the version', async () => {
+    // A second setting with no version still has to pass; a block ratio without a second setting needs only block names.
+    await put('yNoVersion', record('yNoVersion', {}, { version: undefined }))
+    await put('yBad', record('yBad', { axisY: loraAxis(0, [1]) }, { version: undefined }))
+    await put('blk', record('blk', { axis: blockAxis(['input']), axisY: undefined, recipe: blocksRecipe() }, { version: undefined }))
+    await put('blkBad', record('blkBad', { axis: { kind: 'blockRatio', loraIndex: null, values: [0, 1] }, axisY: undefined }, { version: undefined }))
+    await put('blkEmpty', record('blkEmpty', { axis: blockAxis([]), axisY: undefined }, { version: undefined }))
+    expect((await ids()).sort()).toEqual(['blk', 'yNoVersion'])
+  })
+
+  it('reads a 0.5.0 record exactly as before (no version, no rowKind) and stars it unchanged', async () => {
+    const old = req()
+    const job: GridJob = {
+      id: 'v05', request: old, templateName: 't.json', status: 'done', serverUrl: 'http://x', own: true, createdAt: 5, finishedAt: 6,
+      cells: cellsFor(2, 2), progress: null, error: null
+    }
+    // A cell list that is shorter than the grid is still shown for a grid with one setting (no stricter check than before).
+    const short: GridJob = { ...job, id: 'v05short', cells: cellsFor(2, 2).slice(0, 3) }
+    for (const j of [job, short]) await put(j.id, { app: 'RulZ Model Merger', appVersion: '0.5.0', serverVersion: null, job: j })
+    expect((await ids()).sort()).toEqual(['v05', 'v05short'])
+    const out = await service().setFavourites('v05', [{ col: 1, row: 1 }])
+    expect(out.favourites).toEqual([{ col: 1, row: 1 }])
+    const rec = JSON.parse(await readFile(join(gridsDir, 'v05', 'grid.json'), 'utf8')) as Record<string, unknown>
+    expect('version' in rec).toBe(false)
+    expect(Object.keys((rec.job as GridJob).request)).toEqual(Object.keys(old))
   })
 })

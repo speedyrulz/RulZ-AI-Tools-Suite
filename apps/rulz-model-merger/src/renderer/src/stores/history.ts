@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 import type { HistoryEntry } from '@shared/history'
 import { call, errText, invoke } from '../lib/api'
 import { extractStartReason } from '../lib/extract'
-import { gridBlockReason, resolveAxisOption } from '../lib/grid'
+import { buildBlockState, gridBlockReason } from '../lib/grid'
 import { entryId, mergeStartReason, onlyFavouritesChanged, rerunBlockReason, snapshotChanged, snapshotOf, sortEntries, type HistoryFilter } from '../lib/history'
 import { loraMergeBlockReason } from '../lib/loraMerge'
 import { useApp, type Page } from './app'
@@ -86,6 +86,10 @@ function gridForm(): unknown {
     axisKey: g.axisKey,
     valuesText: g.valuesText,
     models: g.models,
+    blockKeys: g.blockKeys,
+    axisYKey: g.axisYKey,
+    valuesTextY: g.valuesTextY,
+    blockKeysY: g.blockKeysY,
     rowKind: g.rowKind,
     prompts: g.prompts,
     seed: g.seed,
@@ -265,6 +269,8 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       return
     }
     if (!ok) return // the workflow could not be loaded; a toast said so
+    // The Merge page checks the files after Reopen and that tells which blocks the model has: wait for it.
+    await settled(useMerge)
     const snap = snapshotOf(gridForm())
     await useGrid.getState().loadList()
     if (snapshotChanged(snap, gridForm())) {
@@ -272,21 +278,8 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       return
     }
     const g = useGrid.getState()
-    const recipe = useMerge.getState().recipe
-    const reason = gridBlockReason({
-      connected: connected(),
-      template: g.template,
-      recipe,
-      axis: resolveAxisOption(recipe, g.axisKey),
-      valuesText: g.valuesText,
-      models: g.models,
-      rowKind: g.rowKind,
-      prompts: g.prompts,
-      seed: g.seed,
-      seeds: g.seeds,
-      grids: g.grids,
-      starting: g.starting
-    })
+    const m = useMerge.getState()
+    const reason = gridBlockReason(buildBlockState(connected(), g, m.recipe, m.check))
     if (reason) {
       toast.error(reason)
       return

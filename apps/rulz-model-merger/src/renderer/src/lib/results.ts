@@ -1,7 +1,7 @@
 // Pure helpers for the Results page (no React, no IPC): picking a grid, moving between cells, the A/B selection, stars
 // and the zoom/pan maths shared by the compared images.
-import { axisLabel, gridRowCount, gridRowLabel, type GridCellRef, type GridJob } from '@shared/grid'
-import { axisLabelShort, formatDate, promptHeader } from './grid'
+import { axisLabel, gridPageCount, gridPageLabel, gridRowCount, gridRowLabel, gridRowOf, gridRowParts, gridYCount, type GridCellRef, type GridJob } from '@shared/grid'
+import { axesLabelShort, axisLabelShort, axisYLabelShort, formatDate, gridDimsText, promptHeader } from './grid'
 
 // ---- which grid ----
 
@@ -25,10 +25,57 @@ export function gridDimensions(job: GridJob): { cols: number; rows: number } {
   return { cols: job.request.axis.values.length, rows: gridRowCount(job.request) }
 }
 
-/** One line for the picker: date, template, axis, size. */
+/** One line for the picker: date, template, settings, size. */
 export function pickerLabel(job: GridJob): string {
-  const { cols, rows } = gridDimensions(job)
-  return `${formatDate(job.createdAt)} · ${job.templateName} · ${axisLabelShort(job)} · ${cols} x ${rows}`
+  return `${formatDate(job.createdAt)} · ${job.templateName} · ${axesLabelShort(job)} · ${gridDimsText(job.request)}`
+}
+
+/** True when the grid has pages (a second setting): X across, Y down, one page per prompt or seed. */
+export function hasPages(job: GridJob): boolean {
+  return !!job.request.axisY
+}
+
+/** How many pages the grid has to show (1 without a second setting). */
+export function pageTotal(job: GridJob): number {
+  return job.request.axisY ? Math.max(1, gridPageCount(job.request)) : 1
+}
+
+/** Name of a page's button: "Prompt 2" or "Seed 1234". */
+export function pageButtonLabel(job: GridJob, page: number): string {
+  return gridRowKindIsSeeds(job) ? gridPageLabel(job.request, page) : `Prompt ${page + 1}`
+}
+
+function gridRowKindIsSeeds(job: GridJob): boolean {
+  return job.request.rowKind === 'seeds'
+}
+
+/** The prompt or seed of a page, in words: "Seed 1234" or the prompt text. */
+export function pageTitle(job: GridJob, page: number): string {
+  return gridPageLabel(job.request, page)
+}
+
+/** Label of a Y row inside its page (just the value, the page is named by the page switch). */
+export function yRowLabel(job: GridJob, row: number): string {
+  const req = job.request
+  if (!req.axisY) return gridRowLabel(req, row)
+  return axisLabel(req.axisY, req.recipe, req.axisY.values[gridRowParts(req, row).yi] ?? Number.NaN)
+}
+
+/** The grid's rows as they are drawn for the page shown: the row numbers (global) of that page. Without a second setting: all rows. */
+export function pageRows(job: GridJob, page: number): number[] {
+  const req = job.request
+  if (!req.axisY) return Array.from({ length: gridRowCount(req) }, (_, r) => r)
+  const ny = gridYCount(req)
+  return Array.from({ length: ny }, (_, yi) => gridRowOf(req, page, yi))
+}
+
+/** "Page 2 of 4, column 3 of 6, row 1 of 4" (page only with a second setting) for the full size view. */
+export function cellWhereText(job: GridJob, c: GridCellRef): string {
+  const req = job.request
+  const cols = req.axis.values.length
+  if (!req.axisY) return `Column ${c.col + 1} of ${cols}, row ${c.row + 1} of ${gridRowCount(req)}`
+  const { page, yi } = gridRowParts(req, c.row)
+  return `Page ${page + 1} of ${pageTotal(job)}, column ${c.col + 1} of ${cols}, row ${yi + 1} of ${gridYCount(req)}`
 }
 
 // ---- cells ----
@@ -53,10 +100,14 @@ export function cellTitle(job: GridJob, c: GridCellRef): string {
   return `${columnLabel(job, c.col)}, ${rowLabel(job, c.row)}`
 }
 
-/** File name for saving one cell image. */
+/** File name for saving one cell image. With a second setting it names both settings and the cell's page, column and
+ *  row, so cells of different pages never share a name. */
 export function cellImageName(job: GridJob, c: GridCellRef): string {
   const day = formatDate(job.createdAt).slice(0, 10)
-  return `${axisLabelShort(job).replace(/[^A-Za-z0-9_-]+/g, '_')}_col${c.col + 1}_row${c.row + 1}_${day}.png`
+  const clean = (t: string): string => t.replace(/[^A-Za-z0-9_-]+/g, '_')
+  if (!job.request.axisY) return `${clean(axisLabelShort(job))}_col${c.col + 1}_row${c.row + 1}_${day}.png`
+  const { page, yi } = gridRowParts(job.request, c.row)
+  return `${clean(axisLabelShort(job))}_by_${clean(axisYLabelShort(job) ?? '')}_page${page + 1}_col${c.col + 1}_row${yi + 1}_${day}.png`
 }
 
 export type Direction = 'left' | 'right' | 'up' | 'down'
@@ -67,6 +118,20 @@ export function neighbour(cols: number, rows: number, from: GridCellRef, dir: Di
   const row = dir === 'up' ? from.row - 1 : dir === 'down' ? from.row + 1 : from.row
   if (col < 0 || row < 0 || col >= cols || row >= rows) return { col: from.col, row: from.row }
   return { col, row }
+}
+
+/**
+ * The cell next to `from` in full size view. Without a second setting this is `neighbour` over the whole grid. With one,
+ * the arrows stay on the page: left and right move along X, up and down along Y, and at the edge of the page the cell
+ * stays where it is.
+ */
+export function neighbourOnPage(job: GridJob, from: GridCellRef, dir: Direction): GridCellRef {
+  const req = job.request
+  const cols = req.axis.values.length
+  if (!req.axisY) return neighbour(cols, gridRowCount(req), from, dir)
+  const { page, yi } = gridRowParts(req, from.row)
+  const next = neighbour(cols, gridYCount(req), { col: from.col, row: yi }, dir)
+  return { col: next.col, row: gridRowOf(req, page, next.row) }
 }
 
 /** The direction a keyboard key means, or null. */
