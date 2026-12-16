@@ -237,6 +237,8 @@ export interface RentalView {
   ask: RentalAsk | null
   /** Set while phase is `ending`. */
   endAction: 'stop' | 'destroy' | null
+  /** vast.ai no longer has it, and Studio did not destroy it: there is nothing left to start. Phase is `stopped`. */
+  gone?: true
 }
 
 export interface RentalState {
@@ -246,6 +248,8 @@ export interface RentalState {
   /** vast.ai credit in dollars; null = not known. */
   credit: number | null
   rental: RentalView | null
+  /** A sentence that belongs to no rental: notes about one that could not be read, or how the last one ended. */
+  notice?: string | null
 }
 
 /** Window only: none of these is open to the phone. Calls that change something resolve with the new state. */
