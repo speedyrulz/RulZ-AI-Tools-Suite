@@ -114,13 +114,16 @@ export function scopeOptions(
   const families = [...new Set(recipes.map((r) => r.family))]
   for (const f of families) out.push({ value: `family:${f}`, label: `Family: ${f}` })
   for (const r of recipes) out.push({ value: `recipe:${r.id}`, label: r.label })
+  // Pictures of saved ComfyUI workflows (Workflows page) carry the family 'workflow'.
+  out.push({ value: 'family:workflow', label: 'Workflows' })
   return out
 }
 
 /** One short line for a thumbnail's title. */
 export function itemTitle(item: LibraryItem): string {
   const p = item.settings.values.prompt
-  return typeof p === 'string' && p ? p : item.id
+  // The name of the workflow stands in for a prompt it does not have; a raw id is the last resort.
+  return typeof p === 'string' && p ? p : (item.settings.workflow?.name ?? item.id)
 }
 
 /** Model files the picture used, for the detail view: the diffusion file first. */
@@ -140,7 +143,8 @@ export function detailRows(item: LibraryItem): DetailRow[] {
   const add = (label: string, value: string | number | undefined): void => {
     if (value !== undefined && value !== '') rows.push({ label, value: String(value) })
   }
-  add('Recipe', `${item.recipeLabel} (${item.settings.variantId})`)
+  if (item.settings.workflow) add('Workflow', item.settings.workflow.name)
+  else add('Recipe', `${item.recipeLabel} (${item.settings.variantId})`)
   add('Prompt', v.prompt)
   add('Prompt sent', item.sentPrompt)
   add('Prompt pattern', item.promptPattern?.text)

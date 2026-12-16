@@ -61,6 +61,9 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
   const cancel = useJobs((s) => s.cancel)
   const video = useCatalog((s) => isVideoTask(s.recipes.find((r) => r.id === job.settings.recipeId)?.task))
   const [now, setNow] = useState(() => Date.now())
+  // A workflow's first file may be a video, which has no thumbnail: the tile then shows a film icon.
+  const [thumbFailed, setThumbFailed] = useState(false)
+  const workflow = job.settings.workflow
   const running = video && job.state === 'running'
   useEffect(() => {
     if (!running) return
@@ -69,18 +72,32 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
   }, [running])
   const left = video ? videoTimeLeft(job, now) : null
   // A finished clip has no thumbnail file: the tile shows a film icon instead.
-  const thumb = preview ?? (!video && job.state === 'done' && job.resultIds[0] ? api().library.mediaUrl(job.resultIds[0], true) : undefined)
+  const thumb = preview ?? (!video && !thumbFailed && job.state === 'done' && job.resultIds[0] ? api().library.mediaUrl(job.resultIds[0], true) : undefined)
   return (
     <li className="flex items-center gap-3 rounded-lg border border-border bg-panel-2 p-2">
       <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-md bg-media">
-        {thumb ? <img src={thumb} alt="" loading="lazy" decoding="async" className="size-full object-contain" /> : video && <Film size={20} className="text-faint" />}
+        {thumb ? (
+          <img src={thumb} alt="" loading="lazy" decoding="async" onError={() => setThumbFailed(true)} className="size-full object-contain" />
+        ) : (
+          (video || workflow) && <Film size={20} className="text-faint" />
+        )}
       </div>
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>
-          <span className="text-xs text-faint tabular-nums">
-            {video ? 'Clip' : 'Picture'} {job.index + 1}
-          </span>
+          {workflow ? (
+            <>
+              <Badge>Workflow</Badge>
+              <span className="min-w-0 truncate text-xs font-medium text-body" title={workflow.name}>
+                {workflow.name}
+              </span>
+              <span className="text-xs text-faint tabular-nums">Run {job.index + 1}</span>
+            </>
+          ) : (
+            <span className="text-xs text-faint tabular-nums">
+              {video ? 'Clip' : 'Picture'} {job.index + 1}
+            </span>
+          )}
           {serverName && <span className="text-xs text-faint">{serverName}</span>}
           {left && <span className="text-xs text-muted tabular-nums">{left}</span>}
         </div>
@@ -94,7 +111,7 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
         {job.error && <p className="truncate text-xs text-danger-text">{job.error}</p>}
       </div>
       {isActive(job) && (
-        <Button size="sm" variant="ghost" aria-label={`Cancel picture ${job.index + 1}`} onClick={() => void cancel(job.id)}>
+        <Button size="sm" variant="ghost" aria-label={`Cancel ${workflow ? 'run' : 'picture'} ${job.index + 1}`} onClick={() => void cancel(job.id)}>
           <X size={14} />
           Cancel
         </Button>
@@ -149,7 +166,11 @@ export function QueuePage() {
           {groups.map((g) => (
             <Card
               key={g.batchId}
-              title={batchTitle(g.jobs.length, isVideoTask(recipes.find((r) => r.id === g.jobs[0].settings.recipeId)?.task))}
+              title={
+                g.jobs[0].settings.workflow
+                  ? `${g.jobs[0].settings.workflow.name}: ${g.jobs.length} ${g.jobs.length === 1 ? 'run' : 'runs'}`
+                  : batchTitle(g.jobs.length, isVideoTask(recipes.find((r) => r.id === g.jobs[0].settings.recipeId)?.task))
+              }
               description={
                 String(g.jobs[0].settings.values.prompt ?? '').slice(0, 120) ||
                 `${g.done} done, ${g.active} active${g.failed ? `, ${g.failed} failed` : ''}`

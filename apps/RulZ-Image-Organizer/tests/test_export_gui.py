@@ -620,3 +620,171 @@ def test_copy_to_folder_never_takes_a_sidecar_along(qapp, window, tmp_path, monk
     _wait(qapp, lambda: not window.scanner.running)
     assert sorted(os.listdir(out)) == ["p0.jpg"]
     assert _sidecar_names(tmp_path / "pics") == ["p0.xmp", "p1.xmp"]
+
+
+# ---- 2.0.1: a network folder that doesn't answer ---------------------------------------------------------------------
+class SlowFolder:
+    """Stands in for a folder on a drive that doesn't answer until ``answer`` is set."""
+
+    def __init__(self, monkeypatch):
+        import threading
+
+        from rulz.ui.dialogs import FolderCheck
+
+        monkeypatch.setattr(FolderCheck, "QUICK", 0.01)
+        self.answer, self.asked, self.threads = threading.Event(), 0, set()
+
+    def wait(self):
+        import threading
+
+        self.asked += 1
+        self.threads.add(threading.current_thread())
+        assert self.answer.wait(30)
+
+    def let_go(self, qapp):
+        """The drive answers: every look ends and what it sent is delivered."""
+        self.answer.set()
+        for t in self.threads:
+            t.join(30)
+        for _ in range(5):
+            qapp.processEvents()
+
+
+@pytest.fixture
+def slow(qapp, monkeypatch):
+    s = SlowFolder(monkeypatch)
+    yield s
+    s.let_go(qapp)
+
+
+def _export_dialogs():
+    from rulz.ui.dialogs import FamilyExportDialog, TrainingExportDialog
+
+    return TrainingExportDialog, FamilyExportDialog
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_export_window_opens_while_the_last_folder_does_not_answer(qapp, window, tmp_path, monkeypatch, slow, which):
+    from rulz.ui import dialogs
+
+    person, _ = _library(window, tmp_path, "Anna", 2)
+    monkeypatch.setattr(dialogs, "_export_base", lambda db: slow.wait() or str(tmp_path / "exp"))
+    dlg = _export_dialogs()[which](None, window.db, window.db.person(person))   # doesn't wait
+    assert dlg.path.text() == "" and dlg.path.placeholderText() == dialogs.LOOKING
+    assert not dlg.ok.isEnabled() and dlg.browse_btn.isEnabled()
+    slow.let_go(qapp)
+    assert os.path.normcase(dlg.path.text()) == os.path.normcase(str(tmp_path / "exp" / "Anna"))
+    assert dlg.ok.isEnabled()
+
+
+def test_a_folder_chosen_meanwhile_is_not_replaced_by_the_late_answer(qapp, window, tmp_path, monkeypatch, slow):
+    from rulz.ui import dialogs
+
+    person, _ = _library(window, tmp_path, "Anna", 2)
+    monkeypatch.setattr(dialogs, "_export_base", lambda db: slow.wait() or str(tmp_path / "late"))
+    starts = []
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory",
+                        lambda parent, title, start: starts.append(start) or str(tmp_path / "mine"))
+    dlg = _export_dialogs()[0](None, window.db, window.db.person(person))
+    dlg.browse_btn.click()
+    assert dlg.ok.isEnabled()
+    slow.let_go(qapp)
+    assert dlg.path.text() == str(tmp_path / "mine") and starts == [os.path.expanduser("~")]
+    dlg.ok.click()
+    _wait(qapp, lambda: dlg.result_value is not None)
+    assert dlg.result_value[0] == str(tmp_path / "mine")
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_export_waits_for_the_folder_without_holding_the_window(qapp, window, tmp_path, monkeypatch, slow, inside):
+    from rulz import transfer
+    from rulz.ui import dialogs
+
+    person, _ = _library(window, tmp_path, "Anna", 2)
+    monkeypatch.setattr(dialogs, "_export_base", lambda db: "")   # only the look for Export is slow (and counted)
+    for cls in _export_dialogs():
+        slow.answer.clear()
+        monkeypatch.setattr(transfer, "inside_library", lambda db, p: slow.wait() or inside)
+        dlg = cls(None, window.db, window.db.person(person))
+        dlg.path.setText(str(tmp_path / "share" / "Anna"))
+        asked = slow.asked
+        dlg.ok.click()                                             # doesn't wait
+        assert not dlg.checking.isHidden() and not dlg.ok.isEnabled() and dlg.result_value is None
+        dlg.ok.click()
+        dlg._accept()
+        if hasattr(dlg, "crop"):
+            dlg.crop.set_current(1)                                # an option doesn't wake the button either
+            dlg.crop.changed.emit(1)
+        assert not dlg.ok.isEnabled()
+        _wait(qapp, lambda: slow.asked > asked)
+        slow.let_go(qapp)
+        assert dlg.checking.isHidden() and slow.asked == asked + 1   # one look for one press
+        if inside:
+            assert dlg.result_value is None and not dlg.path_error.isHidden() and dlg.ok.isEnabled()
+        else:
+            assert dlg.result_value is not None
+
+
+def test_cancel_or_another_folder_while_the_folder_is_checked(qapp, window, tmp_path, monkeypatch, slow):
+    from PySide6.QtWidgets import QDialog
+
+    from rulz import transfer
+
+    person, _ = _library(window, tmp_path, "Anna", 2)
+    window.db.set_setting("export_dir", "before")
+    monkeypatch.setattr(transfer, "inside_library", lambda db, p: slow.wait() or False)
+    closed, other = (_export_dialogs()[0](None, window.db, window.db.person(person)) for _ in range(2))
+    for dlg in (closed, other):
+        dlg.path.setText(str(tmp_path / "share" / "Anna"))
+        dlg.ok.click()
+    closed.reject()
+    other.path.setText(str(tmp_path / "here"))
+    assert other.checking.isHidden() and other.ok.isEnabled()      # the new folder can be exported to at once
+    slow.let_go(qapp)
+    assert closed.result() == QDialog.Rejected and closed.result_value is None
+    assert other.result_value is None and window.db.get_setting("export_dir") == "before"
+
+
+def test_browse_calls_off_an_export_that_waits_for_its_folder(qapp, window, tmp_path, monkeypatch, slow):
+    from rulz import transfer
+
+    person, _ = _library(window, tmp_path, "Anna", 2)
+    monkeypatch.setattr(transfer, "inside_library", lambda db, p: slow.wait() or False)
+    dlg = _export_dialogs()[0](None, window.db, window.db.person(person))
+    dlg.path.setText(str(tmp_path / "share" / "Anna"))
+    dlg.ok.click()
+    # The folder answers while the folder window is open; the user then closes that window without choosing.
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: slow.let_go(qapp) or "")
+    dlg.browse_btn.click()
+    assert dlg.result_value is None and dlg.checking.isHidden()
+    assert dlg.path.text() == str(tmp_path / "share" / "Anna") and dlg.ok.isEnabled()
+
+
+def test_copy_window_opens_while_the_last_folder_does_not_answer(qapp, window, tmp_path, monkeypatch, slow):
+    from rulz.ui import dialogs
+
+    share = str(tmp_path / "share")
+    window.db.set_setting("transfer_dir", share)
+    real = os.path.isdir
+    monkeypatch.setattr(os.path, "isdir", lambda p: (slow.wait() or True) if p == share else real(p))
+    dlg, closed = (dialogs.TransferDialog(None, window.db, 2) for _ in range(2))
+    assert dlg.path.text() == "" and not dlg.ok.isEnabled() and dlg.browse_btn.isEnabled()
+    closed.reject()
+    slow.let_go(qapp)
+    assert dlg.path.text() == share and dlg.ok.isEnabled()
+    assert closed.path.text() == ""
+
+
+def test_a_folder_look_that_fails_leaves_the_window_usable(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    person, _ = _library(window, tmp_path, "Anna", 2)
+
+    def broken(db):
+        raise OSError("no such drive")
+
+    monkeypatch.setattr(dialogs, "_export_base", broken)
+    dlg = _export_dialogs()[1](None, window.db, window.db.person(person))
+    assert dlg.path.text() == "" and dlg.path.placeholderText() == "Choose a folder…" and not dlg.ok.isEnabled()
+    dlg.path.setText(str(tmp_path / "out"))
+    assert dlg.ok.isEnabled()

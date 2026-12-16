@@ -1,7 +1,7 @@
 {
   "name": "rulz-studio-android",
   "productName": "RulZ Studio for Android",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Start pictures and videos in RulZ Studio on your computer, and look through the Gallery, from an Android phone, over Tailscale.",
   "author": "RulZ",
   "license": "MIT",

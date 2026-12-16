@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
+from typing import Callable
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget)
@@ -116,6 +118,58 @@ def info_dialog(parent, title: str, text: str, *, send: tuple[str, object] | Non
     return dlg
 
 
+class FolderCheck(QObject):
+    """Looks at a folder on a thread of its own: one on a network drive that doesn't answer can take a minute, and the
+    window must stay usable. ``start(look, callback)`` runs ``look()`` there and ``callback(answer)`` on the GUI thread
+    (None when ``look`` failed). A folder that answers within ``QUICK`` seconds, as one on this PC does, is delivered
+    before ``start`` returns, so nothing flickers. After ``cancel`` the answer is dropped."""
+
+    QUICK = 0.2
+    _done = Signal(int, object)  # which look, its answer
+
+    def __init__(self, parent: QObject):
+        super().__init__(parent)
+        self.busy = False
+        self._gen = 0
+        self._callback: Callable[[object], None] | None = None
+        self._done.connect(self._deliver)
+
+    def start(self, look: Callable[[], object], callback: Callable[[object], None]) -> None:
+        self._gen += 1
+        gen, self._callback, self.busy = self._gen, callback, True
+        answer: list = []
+
+        def work():
+            try:
+                found = look()
+            except Exception:  # a busy library, a path Windows can't read: the job itself looks again
+                found = None
+            answer.append(found)
+            try:
+                self._done.emit(gen, found)
+            except RuntimeError:
+                pass  # the dialog is gone
+
+        t = threading.Thread(target=work, name="folder-look", daemon=True)
+        t.start()
+        t.join(self.QUICK)
+        if answer:
+            self._deliver(gen, answer[0])
+
+    def cancel(self) -> None:
+        self._gen += 1
+        self.busy = False
+
+    def _deliver(self, gen: int, found) -> None:
+        if gen != self._gen:
+            return  # cancelled, or delivered already
+        self.cancel()
+        self._callback(found)
+
+
+LOOKING = "Looking for the folder you used last…"
+
+
 class TransferDialog(_Base):
     """Choose a folder for Copy to folder, and copy or move. ``result_value`` is (folder, keep_originals)."""
 
@@ -130,10 +184,11 @@ class TransferDialog(_Base):
         self.noun = "item" if has_videos else "photo"  # in a library with videos, a count includes them
         self.result_value = None
         start = db.get_setting("transfer_dir", "") or ""
-        self.path = QLineEdit(start if start and os.path.isdir(start) else "")
+        self.path = QLineEdit()
         self.path.setReadOnly(True)
         self.path.setProperty("plain", True)
         self.path.setPlaceholderText("Choose a folder…")
+        self._check = FolderCheck(self)
         self.browse_btn = button("Browse…", "open_folder")
         self.browse_btn.clicked.connect(self._browse)
         row = QHBoxLayout()
@@ -153,13 +208,25 @@ class TransferDialog(_Base):
         self.ok.clicked.disconnect()
         self.ok.clicked.connect(self._accept)
         self._update()
+        if start:  # offered again when it is still there
+            self.path.setPlaceholderText(LOOKING)
+            self._check.start(lambda: os.path.isdir(start), lambda there: self._found(start if there else ""))
+
+    def _found(self, folder: str):
+        self.path.setPlaceholderText("Choose a folder…")
+        self.path.setText(folder)
+        self._update()
+
+    def done(self, result: int):
+        self._check.cancel()
+        super().done(result)
 
     def _browse(self):
         start = self.path.text() or os.path.expanduser("~")
         folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the photos", start)
         if folder:
-            self.path.setText(os.path.normpath(folder))
-            self._update()
+            self._check.cancel()  # the folder of last time isn't needed any more
+            self._found(os.path.normpath(folder))
 
     def _update(self):
         n = self.count
@@ -197,6 +264,22 @@ def _has_videos(db: Database) -> bool:
 EXPORT_DIR = "export_dir"   # the folder the last export went into (its parent: the next default goes beside it)
 
 
+def _with_library(path: str, look: Callable[[Database], object]):
+    """``look(db)`` on a connection of its own: for a FolderCheck, whose thread can't use the window's."""
+    db = Database(path, timeout=5)
+    try:
+        return look(db)
+    finally:
+        db.close()
+
+
+def _path_problem(db: Database, folder: str) -> str:
+    """Why an export can't go into ``folder``, or "": exported copies inside a library folder would be scanned in as
+    new photos, so such a folder is refused (checked before anything starts)."""
+    return ("That folder is part of your library: the exported copies would be added to it as new photos. "
+            "Choose a folder outside your library folders.") if transfer.inside_library(db, folder) else ""
+
+
 def _outside_library(db: Database, folder: str) -> bool:
     try:
         return not transfer.inside_library(db, folder)
@@ -220,16 +303,20 @@ def _export_base(db: Database) -> str:
 class _ExportDialog(_Base):
     """The folder row shared by the two export dialogs; the person's own folder under the last export folder is the
     default. A folder can be on an unreachable network drive, so it is looked at (is it in the library?) only when
-    the dialog opens (the default, once) and when Export is pressed, never while options change."""
+    the dialog opens (the default, once) and when Export is pressed, never while options change, and always by a
+    FolderCheck: meanwhile another folder can be chosen, or the dialog closed."""
+
+    CHECKING = ("Checking the folder… A network folder that doesn't answer can take a minute. You can wait, choose "
+                "another folder, or cancel.")
 
     def __init__(self, parent, db: Database, person: Person, title: str, width: int = 520):
         super().__init__(parent, title, width)
         self.db = db
         self.person = person
         self.result_value = None
-        self._base = base = _export_base(db)
-        who = export.safe_name(person.name, "Unnamed")
-        self.path = QLineEdit(os.path.normpath(os.path.join(base, who)) if base else "")
+        self._check = FolderCheck(self)
+        self._base = ""
+        self.path = QLineEdit()
         self.path.setReadOnly(True)
         self.path.setProperty("plain", True)
         self.path.setPlaceholderText("Choose a folder…")
@@ -246,47 +333,77 @@ class _ExportDialog(_Base):
         self.path_error.setStyleSheet(f"color: {theme.C['danger']};")
         self.path_error.hide()
         self.lay.addWidget(self.path_error)
+        self.checking = label(self.CHECKING, "Muted", wrap=True)
+        self.checking.hide()
+        self.lay.addWidget(self.checking)
 
-    def path_problem(self) -> str:
-        """Why the chosen folder can't be used, or "": exported copies inside a library folder would be scanned in
-        as new photos, so such a folder is refused (checked before anything starts)."""
-        text = self.path.text().strip()
-        if not text:
-            return ""
-        try:
-            inside = transfer.inside_library(self.db, text)
-        except sqlite3.Error:
-            return ""
-        return ("That folder is part of your library: the exported copies would be added to it as new photos. "
-                "Choose a folder outside your library folders.") if inside else ""
+    def _find_default(self):
+        """The last step of opening: offer the person's own folder where the last export went."""
+        self.path.setPlaceholderText(LOOKING)
+        library = self.db.path
+        self._check.start(lambda: _with_library(library, _export_base), self._default_found)
+        self._update()
+
+    def _default_found(self, base):
+        self.path.setPlaceholderText("Choose a folder…")
+        self._base = base or ""
+        if self._base:
+            who = export.safe_name(self.person.name, "Unnamed")
+            self.path.setText(os.path.normpath(os.path.join(self._base, who)))
+        self._update()
+
+    def done(self, result: int):
+        self._check.cancel()
+        super().done(result)
 
     def _has_path(self) -> bool:
         return bool(self.path.text().strip())
 
+    def _ready(self) -> bool:
+        """A folder is chosen, and it isn't being looked at right now."""
+        return self._has_path() and not self._check.busy
+
     def _path_changed(self):
+        self._check.cancel()    # whatever was being looked at is not the folder any more
+        self.checking.hide()
         self.path_error.hide()  # looked at again when Export is pressed
         self._update()
 
-    def _check_path(self) -> bool:
-        """Export was pressed: the folder must be outside the library. Looked at once, with a wait cursor (a
-        network folder can take a while to answer)."""
-        if not self._has_path():
-            return False
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            problem = self.path_problem()
-        finally:
-            QApplication.restoreOverrideCursor()
-        self.path_error.setText(problem)
+    def _accept(self):
+        """Export was pressed: the folder must be outside the library. Looked at once; _finish runs when it is."""
+        if not self._ready():
+            return
+        self.path_error.hide()
+        library, dest = self.db.path, self.path.text().strip()
+        self._check.start(lambda: _with_library(library, lambda db: _path_problem(db, dest)),
+                          lambda problem: self._checked(dest, problem))
+        if self._check.busy:  # no answer yet
+            self.checking.show()
+            self._update()
+
+    def _checked(self, dest: str, problem):
+        self.checking.hide()
+        self._update()
+        self.path_error.setText(problem or "")
         self.path_error.setVisible(bool(problem))
-        return not problem
+        if not problem and self.ok.isEnabled():  # options changed meanwhile may have left nothing to export
+            self._remember(dest)
+            self._finish(dest)
+
+    def _finish(self, dest: str):
+        raise NotImplementedError
 
     def _browse(self):
-        start = self.path.text().strip() or self._base or os.path.expanduser("~")
-        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the export", start)
+        # Not at a folder that is being looked at: the folder window would wait for it too.
+        start = "" if self._check.busy else self.path.text().strip() or self._base
+        if not self.checking.isHidden():
+            self._path_changed()  # Export was pressed: a late answer must not start it behind the folder window
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the export",
+                                                  start or os.path.expanduser("~"))
         if folder:
+            self.path.setPlaceholderText("Choose a folder…")
             self.path.setText(os.path.normpath(folder))
-            self._update()
+            self._path_changed()  # also when it is the same folder again
 
     def _update(self):
         pass
@@ -337,7 +454,7 @@ class TrainingExportDialog(_ExportDialog):
         self.ok = self.add_buttons("Export")
         self.ok.clicked.disconnect()
         self.ok.clicked.connect(self._accept)
-        self._update()
+        self._find_default()
 
     def options(self) -> export.TrainingOptions:
         return export.TrainingOptions(
@@ -356,13 +473,9 @@ class TrainingExportDialog(_ExportDialog):
             n = 0
         self.count.setText(f"About {plural(n, 'image')} will be made.")
         self.ok.setText("Export")
-        self.ok.setEnabled(self._has_path() and n > 0)
+        self.ok.setEnabled(self._ready() and n > 0)
 
-    def _accept(self):
-        dest = self.path.text().strip()
-        if not dest or not self._check_path():
-            return
-        self._remember(dest)
+    def _finish(self, dest: str):
         self.result_value = (dest, self.options())
         self.accept()
 
@@ -386,20 +499,16 @@ class FamilyExportDialog(_ExportDialog):
         self.ok = self.add_buttons("Export")
         self.ok.clicked.disconnect()
         self.ok.clicked.connect(self._accept)
-        self._update()
+        self._find_default()
 
     def _update(self, *_):
         n = self.person.photo_count
         what = "item" if _has_videos(self.db) else "photo"  # the copies include the person's videos
         self.count.setText(f"{plural(n, what)} will be copied.")
         self.ok.setText(f"Copy {plural(n, what)}")
-        self.ok.setEnabled(self._has_path() and n > 0)
+        self.ok.setEnabled(self._ready() and n > 0)
 
-    def _accept(self):
-        dest = self.path.text().strip()
-        if not dest or not self._check_path():
-            return
-        self._remember(dest)
+    def _finish(self, dest: str):
         self.result_value = dest
         self.accept()
 

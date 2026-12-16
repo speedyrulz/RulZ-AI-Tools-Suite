@@ -6,6 +6,7 @@ import type { Look, LookInput } from './looks'
 import type { PhonePairing, PhoneStatus } from './phone'
 import type { SendArrival } from './sendTo'
 import type { WildcardList } from './wildcards'
+import type { WorkflowsApi } from './workflows'
 import type {
   BatchRequest,
   CheckpointGroup,
@@ -149,6 +150,8 @@ export interface StudioApi {
     save(list: { id?: string; name: string; lines: string[] }): Promise<WildcardList[]>
     remove(id: string): Promise<WildcardList[]>
   }
+  /** Saved ComfyUI workflows as forms (src/shared/workflows.ts). Window only: none of these is open to the phone. */
+  workflows: WorkflowsApi
   /** M5: the prompt helper (RulZ LLM Suite on this PC). Requests run in the main process. */
   promptHelper: {
     /** Asks LLM Suite which models it shares (never throws: a down server is a status). */

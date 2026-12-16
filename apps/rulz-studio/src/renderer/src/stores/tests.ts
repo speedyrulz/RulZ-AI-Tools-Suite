@@ -355,6 +355,11 @@ export const useTests = create<TestsState>()((set, get) => ({
   },
 
   openWithItem: (item) => {
+    // The Test page knows recipes only.
+    if (item.settings.workflow) {
+      notifyError(new Error('A picture made by a workflow cannot be tested here. Open it on the Workflows page.'))
+      return
+    }
     const online = selectOnlineIds(useServers.getState())
     get().setBase(planFromItem(item, online).settings, item.kind === 'grid' ? 'a test grid' : 'a picture in the Gallery')
     useGallery.getState().closeDetail()

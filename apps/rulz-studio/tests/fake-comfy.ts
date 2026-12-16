@@ -49,6 +49,11 @@ export interface FakeComfyOptions {
   previewFrames?: 'type1' | 'type4' | 'none'
   /** Interval of the crystools.monitor broadcast, ms (default 40; 0 = off). */
   monitorEveryMs?: number
+  /** The user's saved workflows: path in the workflows folder -> the file's JSON (a string is served as it is). Read at
+   *  each request, so a test can change one while the server runs. Without it the folder does not exist (404). */
+  workflows?: Record<string, unknown>
+  /** What a save node writes as a video (default: the first bytes of an .mp4). */
+  videoBytes?: Uint8Array
 }
 
 export interface FakeJob {
@@ -228,7 +233,7 @@ export async function startFakeComfy(opts: FakeComfyOptions = {}): Promise<FakeC
         const prefix = typeof node.inputs.filename_prefix === 'string' ? node.inputs.filename_prefix : 'ComfyUI'
         const video = node.class_type !== 'SaveImage'
         const { subfolder, filename } = outputName(prefix, video ? 'mp4' : 'png')
-        state.files.set(`output/${subfolder}/${filename}`, video ? VIDEO_BYTES : TINY_PNG)
+        state.files.set(`output/${subfolder}/${filename}`, video ? (opts.videoBytes ?? VIDEO_BYTES) : TINY_PNG)
         const list = node.class_type === 'SaveImage' ? 'images' : node.class_type === 'SaveVideo' ? 'videos' : 'gifs'
         const out = { [list]: [{ filename, subfolder, type: 'output' }] }
         outputs[nodeId] = out
@@ -334,6 +339,22 @@ export async function startFakeComfy(opts: FakeComfyOptions = {}): Promise<FakeC
       })
     }
     if (method === 'GET' && path === '/object_info') return json(res, 200, objectInfo)
+    if (method === 'GET' && path === '/models') return json(res, 200, Object.keys(opts.models ?? {}))
+    if (method === 'GET' && path === '/api/userdata') {
+      if (!opts.workflows) return json(res, 404, { error: 'Directory not found' })
+      const files = Object.entries(opts.workflows).map(([p, w], i) => ({ path: p, size: JSON.stringify(w).length, modified: 1_765_000_000_000 + i }))
+      return json(res, 200, files)
+    }
+    if (method === 'GET' && path.startsWith('/api/userdata/')) {
+      // like ComfyUI's route: one path part, so the slashes of the file's path must come encoded
+      const raw = (req.url ?? '').split('?')[0].slice('/api/userdata/'.length)
+      const file = decodeURIComponent(raw)
+      const body = raw.includes('/') || !file.startsWith('workflows/') ? undefined : opts.workflows?.[file.slice('workflows/'.length)]
+      if (body === undefined) return json(res, 404, {})
+      if (typeof body !== 'string') return json(res, 200, body)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return void res.end(body)
+    }
     if (method === 'GET' && path.startsWith('/models/')) {
       const list = opts.models?.[decodeURIComponent(path.slice('/models/'.length))]
       return list ? json(res, 200, list) : json(res, 404, {})

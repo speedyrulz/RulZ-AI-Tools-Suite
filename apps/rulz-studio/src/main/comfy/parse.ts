@@ -305,3 +305,31 @@ export function parseBinaryFrame(frame: Uint8Array): ComfyEvent | null {
   }
   return null
 }
+
+// ---- saved workflows ---------------------------------------------------------------------------------------------------
+
+/** A path inside the server's workflows folder, as its list gives it: no way out of the folder, no Windows separators. */
+export function isWorkflowPath(path: unknown): path is string {
+  return (
+    typeof path === 'string' &&
+    path.length > 0 &&
+    path.length <= 1000 &&
+    !/[\\\u0000-\u001f]/.test(path) &&
+    !path.startsWith('/') &&
+    !path.split('/').some((part) => part === '' || part === '.' || part === '..')
+  )
+}
+
+/** GET /api/userdata?dir=workflows&full_info=true: { path, size, modified } per file, `modified` in ms. Only .json files
+ *  whose path can be asked for again. Older servers answer with plain paths. */
+export function parseWorkflowList(data: unknown): { path: string; modified?: number }[] {
+  const out: { path: string; modified?: number }[] = []
+  for (const entry of Array.isArray(data) ? data : []) {
+    // the server of a Windows ComfyUI lists backslashes; its own file calls take forward ones
+    const path = (typeof entry === 'string' ? entry : str(rec(entry).path))?.replace(/\\/g, '/')
+    if (!isWorkflowPath(path) || !/\.json$/i.test(path)) continue
+    const modified = num(rec(entry).modified)
+    out.push({ path, ...(modified !== undefined ? { modified } : {}) })
+  }
+  return out
+}

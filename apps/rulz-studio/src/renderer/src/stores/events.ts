@@ -11,6 +11,7 @@ import { useSendTo } from './sendTo'
 import { useServers } from './servers'
 import { useTests } from './tests'
 import { initVideo, useVideo } from './video'
+import { useWorkflows } from './workflows'
 
 /** Loads everything the pages start from. Create comes last: it reads the settings and the recipes. */
 export async function bootStores(): Promise<void> {
@@ -53,6 +54,7 @@ export function startEvents(): () => void {
     on.libraryAdded((items) => {
       useCreate.getState().onLibraryAdded(items)
       useGallery.getState().onLibraryAdded(items)
+      useWorkflows.getState().onLibraryAdded(items)
     })
   ]
   // A change made in the last 0.8 s is still waiting on its timer when the window closes.

@@ -23,6 +23,7 @@ import {
 import type { Person } from '@shared/likeness'
 import { LOOK_NAME_MAX, LOOK_TEXT_MAX, type LookInput } from '@shared/looks'
 import { PROMPT_BATCH_MAX, WILDCARD_NAME_MAX, cleanLines, wildcardLinesProblem, wildcardNameProblem } from '@shared/wildcards'
+import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 
 export const PARAM_KEYS: ParamKey[] = [
   'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift',
@@ -96,6 +97,10 @@ export function modelFolder(v: unknown): string {
 
 export function parseJobSettings(v: unknown): JobSettings {
   if (!isRecord(v)) throw new Error('The settings are missing.')
+  // also what the phone gets for "use these settings" on such a picture: its values never left this computer
+  if (v.recipeId === WORKFLOW_RECIPE_ID || v.workflow !== undefined) {
+    throw new Error('This picture was made with a workflow. Run it again from the Workflows page on the computer.')
+  }
   const values: JobSettings['values'] = {}
   if (!isRecord(v.values)) throw new Error('The settings have no values.')
   for (const [k, val] of Object.entries(v.values)) {

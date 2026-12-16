@@ -251,6 +251,10 @@ export interface JobSettings {
   /** Chosen file per model slot. */
   models: Record<string, string>
   loras: LoraPick[]
+  /** A saved ComfyUI workflow run as a form (recipeId 'workflow'): the snapshot it was made from (sha256 of its file in
+   *  <libraryDir>/Workflows), the workflow's name, and every value by field id. The job is built from this block alone;
+   *  values, models and loras above are then only copies for the gallery's search. Never sent to the phone. */
+  workflow?: { snapshot: string; name: string; values: Record<string, string | number | boolean> }
 }
 
 export interface BatchRequest {

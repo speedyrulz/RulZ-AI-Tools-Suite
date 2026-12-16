@@ -1,0 +1,121 @@
+{
+ "1": {
+  "inputs": {
+   "ckpt_name": "model.safetensors"
+  },
+  "class_type": "CheckpointLoaderSimple",
+  "_meta": {
+   "title": "Load Checkpoint",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "2": {
+  "inputs": {
+   "text": "photo of a cat  on a {mat} ",
+   "clip": [
+    "1",
+    1
+   ]
+  },
+  "class_type": "CLIPTextEncode",
+  "_meta": {
+   "title": "Positive",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "3": {
+  "inputs": {
+   "text": "blurry",
+   "clip": [
+    "1",
+    1
+   ]
+  },
+  "class_type": "CLIPTextEncode",
+  "_meta": {
+   "title": "CLIP Text Encode (Prompt)",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "4": {
+  "inputs": {
+   "width": 512,
+   "height": 768,
+   "batch_size": 1
+  },
+  "class_type": "EmptyLatentImage",
+  "_meta": {
+   "title": "Empty Latent Image",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "5": {
+  "inputs": {
+   "seed": 123456789012345,
+   "steps": 20,
+   "cfg": 7.5,
+   "sampler_name": "euler",
+   "scheduler": "normal",
+   "denoise": 1,
+   "model": [
+    "1",
+    0
+   ],
+   "positive": [
+    "2",
+    0
+   ],
+   "negative": [
+    "3",
+    0
+   ],
+   "latent_image": [
+    "4",
+    0
+   ]
+  },
+  "class_type": "KSampler",
+  "_meta": {
+   "title": "KSampler",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "6": {
+  "inputs": {
+   "samples": [
+    "5",
+    0
+   ],
+   "vae": [
+    "1",
+    2
+   ]
+  },
+  "class_type": "VAEDecode",
+  "_meta": {
+   "title": "VAE Decode",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "7": {
+  "inputs": {
+   "filename_prefix": "123456789012345_512_photo of a {cat} __ block __ on a _{mat_} __ trailing note_%width%",
+   "images": [
+    "6",
+    0
+   ]
+  },
+  "class_type": "SaveImage",
+  "_meta": {
+   "title": "Save Image",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ }
+}

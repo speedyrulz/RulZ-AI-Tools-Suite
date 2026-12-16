@@ -1,0 +1,435 @@
+{
+ "id": "00000000-0000-4000-8000-000000000008",
+ "revision": 0,
+ "last_node_id": 32,
+ "last_link_id": 204,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "LoadImage",
+   "pos": [
+    280,
+    0
+   ],
+   "size": [
+    240,
+    120
+   ],
+   "flags": {},
+   "order": 0,
+   "mode": 0,
+   "properties": {
+    "cnr_id": "comfy-core",
+    "ver": "0.48.0",
+    "Node name for S&R": "LoadImage"
+   },
+   "inputs": [
+    {
+     "localized_name": "image",
+     "name": "image",
+     "type": "COMBO",
+     "widget": {
+      "name": "image"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "IMAGE",
+     "name": "IMAGE",
+     "type": "IMAGE",
+     "links": [
+      1,
+      3
+     ]
+    },
+    {
+     "localized_name": "MASK",
+     "name": "MASK",
+     "type": "MASK",
+     "links": []
+    }
+   ],
+   "widgets_values": [
+    "example.png",
+    "image"
+   ],
+   "widgets_values_named": {
+    "image": "example.png",
+    "upload": "image"
+   }
+  },
+  {
+   "id": 7,
+   "type": "00000000-0000-4000-8000-0000000000a2",
+   "pos": [
+    1960,
+    0
+   ],
+   "size": [
+    240,
+    120
+   ],
+   "flags": {},
+   "order": 1,
+   "mode": 4,
+   "properties": {
+    "cnr_id": "comfy-core",
+    "ver": "0.48.0",
+    "previewExposures": [
+     {
+      "name": "$$canvas-image-preview",
+      "sourceNodeId": "32",
+      "sourcePreviewName": "$$canvas-image-preview"
+     }
+    ]
+   },
+   "inputs": [
+    {
+     "name": "image",
+     "type": "IMAGE",
+     "link": 1
+    }
+   ],
+   "outputs": [
+    {
+     "name": "IMAGE",
+     "type": "IMAGE",
+     "links": [
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "type": "PreviewImage",
+   "pos": [
+    1120,
+    0
+   ],
+   "size": [
+    240,
+    120
+   ],
+   "flags": {},
+   "order": 3,
+   "mode": 0,
+   "properties": {
+    "cnr_id": "comfy-core",
+    "ver": "0.48.0",
+    "Node name for S&R": "PreviewImage"
+   },
+   "inputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "link": 2
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": null
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "type": "00000000-0000-4000-8000-0000000000a2",
+   "pos": [
+    2240,
+    0
+   ],
+   "size": [
+    240,
+    120
+   ],
+   "flags": {},
+   "order": 2,
+   "mode": 2,
+   "properties": {
+    "cnr_id": "comfy-core",
+    "ver": "0.48.0",
+    "previewExposures": [
+     {
+      "name": "$$canvas-image-preview",
+      "sourceNodeId": "32",
+      "sourcePreviewName": "$$canvas-image-preview"
+     }
+    ]
+   },
+   "inputs": [
+    {
+     "name": "image",
+     "type": "IMAGE",
+     "link": 3
+    }
+   ],
+   "outputs": [
+    {
+     "name": "IMAGE",
+     "type": "IMAGE",
+     "links": [
+      4
+     ]
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "type": "PreviewImage",
+   "pos": [
+    1400,
+    0
+   ],
+   "size": [
+    240,
+    120
+   ],
+   "flags": {},
+   "order": 4,
+   "mode": 0,
+   "properties": {
+    "cnr_id": "comfy-core",
+    "ver": "0.48.0",
+    "Node name for S&R": "PreviewImage"
+   },
+   "inputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "link": 4
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": null
+    }
+   ]
+  }
+ ],
+ "links": [
+  [
+   1,
+   1,
+   0,
+   7,
+   0,
+   "IMAGE"
+  ],
+  [
+   2,
+   7,
+   0,
+   4,
+   0,
+   "IMAGE"
+  ],
+  [
+   3,
+   1,
+   0,
+   8,
+   0,
+   "IMAGE"
+  ],
+  [
+   4,
+   8,
+   0,
+   5,
+   0,
+   "IMAGE"
+  ]
+ ],
+ "groups": [],
+ "definitions": {
+  "subgraphs": [
+   {
+    "id": "00000000-0000-4000-8000-0000000000a2",
+    "version": 1,
+    "state": {
+     "lastGroupId": 0,
+     "lastNodeId": 32,
+     "lastLinkId": 204,
+     "lastRerouteId": 0
+    },
+    "revision": 0,
+    "config": {},
+    "name": "Invert and preview",
+    "inputNode": {
+     "id": -10,
+     "bounding": [
+      0,
+      80,
+      120,
+      60
+     ]
+    },
+    "outputNode": {
+     "id": -20,
+     "bounding": [
+      880,
+      80,
+      120,
+      60
+     ]
+    },
+    "inputs": [
+     {
+      "id": "00000000-0000-4000-8000-00000000b000",
+      "name": "image",
+      "type": "IMAGE",
+      "linkIds": [
+       201
+      ],
+      "pos": [
+       100,
+       100
+      ]
+     }
+    ],
+    "outputs": [
+     {
+      "id": "00000000-0000-4000-8000-00000000c000",
+      "name": "IMAGE",
+      "type": "IMAGE",
+      "linkIds": [
+       202
+      ],
+      "pos": [
+       900,
+       100
+      ]
+     }
+    ],
+    "widgets": [],
+    "nodes": [
+     {
+      "id": 31,
+      "type": "ImageInvert",
+      "pos": [
+       280,
+       960
+      ],
+      "size": [
+       240,
+       120
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {
+       "cnr_id": "comfy-core",
+       "ver": "0.48.0",
+       "Node name for S&R": "ImageInvert"
+      },
+      "inputs": [
+       {
+        "localized_name": "image",
+        "name": "image",
+        "type": "IMAGE",
+        "link": 201
+       }
+      ],
+      "outputs": [
+       {
+        "localized_name": "IMAGE",
+        "name": "IMAGE",
+        "type": "IMAGE",
+        "links": [
+         202,
+         203
+        ]
+       }
+      ]
+     },
+     {
+      "id": 32,
+      "type": "PreviewImage",
+      "pos": [
+       560,
+       960
+      ],
+      "size": [
+       240,
+       120
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "properties": {
+       "cnr_id": "comfy-core",
+       "ver": "0.48.0",
+       "Node name for S&R": "PreviewImage"
+      },
+      "inputs": [
+       {
+        "localized_name": "images",
+        "name": "images",
+        "type": "IMAGE",
+        "link": 203
+       }
+      ],
+      "outputs": [
+       {
+        "localized_name": "images",
+        "name": "images",
+        "type": "IMAGE",
+        "links": null
+       }
+      ]
+     }
+    ],
+    "groups": [],
+    "links": [
+     {
+      "id": 202,
+      "origin_id": 31,
+      "origin_slot": 0,
+      "target_id": -20,
+      "target_slot": 0,
+      "type": "IMAGE"
+     },
+     {
+      "id": 203,
+      "origin_id": 31,
+      "origin_slot": 0,
+      "target_id": 32,
+      "target_slot": 0,
+      "type": "IMAGE"
+     },
+     {
+      "id": 201,
+      "origin_id": -10,
+      "origin_slot": 0,
+      "target_id": 31,
+      "target_slot": 0,
+      "type": "IMAGE"
+     }
+    ],
+    "extra": {}
+   }
+  ]
+ },
+ "config": {},
+ "extra": {
+  "ds": {
+   "scale": 1,
+   "offset": [
+    0,
+    0
+   ]
+  }
+ },
+ "version": 0.4
+}

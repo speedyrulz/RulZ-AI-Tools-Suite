@@ -3,6 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROMPT_STYLE_MAX, type ApiGraph, type ParamKey, type Recipe, type RecipeParam, type RecipeTask } from '@shared/types'
+import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import { isLink, isRecord } from './objectInfo'
 
 const PARAM_KEYS: ParamKey[] = [
@@ -58,6 +59,8 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
   const r = raw as unknown as Recipe
   if (typeof r.id !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(r.id)) bad.push('id must be lower-case letters, digits and dashes')
   else if (r.id !== fileId) bad.push(`id "${r.id}" must equal the file name "${fileId}"`)
+  // jobs of workflow forms carry this id, and the queue treats them differently
+  if (r.id === WORKFLOW_RECIPE_ID) bad.push(`id "${WORKFLOW_RECIPE_ID}" is kept for workflow forms`)
   if (!Number.isInteger(r.version) || r.version < 1) bad.push('version must be a whole number from 1')
   for (const k of ['family', 'label', 'source'] as const) if (typeof r[k] !== 'string' || !r[k]) bad.push(`${k} must be text`)
   if (!TASKS.includes(r.task)) bad.push('task must be one of ' + TASKS.join(', '))
