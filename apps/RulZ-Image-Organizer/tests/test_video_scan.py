@@ -754,9 +754,10 @@ def test_a_detector_that_fails_after_a_stop_is_no_failed_video(db, lib, save_alw
 def test_reading_a_video_writes_nothing_beside_it(db, lib):
     flickering(lib / "v.mp4", LONG)
     before = [(e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in os.scandir(lib)]
+    threads = set(threading.enumerate())  # earlier tests may have left some: only new ones are the scan's
     scan(db)
     assert [(e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in os.scandir(lib)] == before
-    assert threading.active_count() < 20  # the pool is gone
+    assert set(threading.enumerate()) <= threads  # the pool is gone
 
 
 def test_photos_read_before_are_not_touched_by_the_video_passes(db, lib):

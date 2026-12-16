@@ -133,14 +133,15 @@ def db(data_dir):
 
 
 @pytest.fixture(autouse=True)
-def folders_answer_at_once(monkeypatch):
+def folders_answer_at_once():
     """The copy and export windows wait a moment for a folder to answer and carry on without it. On a busy test PC that
-    moment can be too short, so here they wait longer; a test about a slow folder sets its own time."""
-    try:
-        from rulz.ui.dialogs import FolderCheck
-    except ImportError:  # no Qt here
-        return
-    monkeypatch.setattr(FolderCheck, "QUICK", 30.0)
+    moment can be too short, so here they wait longer; a test about a slow folder sets its own time.
+    (Not with the test's own ``monkeypatch``: asking for it here would undo it after no_windows_left, not before.)"""
+    from rulz.ui.dialogs import FolderCheck
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(FolderCheck, "QUICK", 30.0)
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -698,8 +698,10 @@ def test_a_folder_chosen_meanwhile_is_not_replaced_by_the_late_answer(qapp, wind
 @pytest.mark.parametrize("inside", [False, True])
 def test_export_waits_for_the_folder_without_holding_the_window(qapp, window, tmp_path, monkeypatch, slow, inside):
     from rulz import transfer
+    from rulz.ui import dialogs
 
     person, _ = _library(window, tmp_path, "Anna", 2)
+    monkeypatch.setattr(dialogs, "_export_base", lambda db: "")   # only the look for Export is slow (and counted)
     for cls in _export_dialogs():
         slow.answer.clear()
         monkeypatch.setattr(transfer, "inside_library", lambda db, p: slow.wait() or inside)
@@ -716,7 +718,7 @@ def test_export_waits_for_the_folder_without_holding_the_window(qapp, window, tm
         assert not dlg.ok.isEnabled()
         _wait(qapp, lambda: slow.asked > asked)
         slow.let_go(qapp)
-        assert dlg.checking.isHidden() and slow.asked <= asked + 1   # one look for one press
+        assert dlg.checking.isHidden() and slow.asked == asked + 1   # one look for one press
         if inside:
             assert dlg.result_value is None and not dlg.path_error.isHidden() and dlg.ok.isEnabled()
         else:
