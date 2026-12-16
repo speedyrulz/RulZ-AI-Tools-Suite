@@ -440,3 +440,9 @@ export function rerunBlockReason(e: HistoryEntry, ctx: RerunContext): string | n
   }
   return null
 }
+
+/** Why "Add to queue" is off on the Merge page: the form's reasons only, in the same order and words as the Merge button. A merge
+ *  that is running or starting does not matter here, because the queue waits for it. */
+export function mergeQueueReason(s: MergeStartState): string | null {
+  return mergeStartReason({ ...s, jobs: [], starting: false })
+}

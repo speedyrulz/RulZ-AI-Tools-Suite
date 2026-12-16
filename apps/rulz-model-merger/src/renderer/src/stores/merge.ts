@@ -6,6 +6,7 @@ import { mergeMovedIn } from '../lib/capabilities'
 import { carryRowKeys } from '../lib/rowKeys'
 import { loraNames, suggestOutputName, upsertJob } from '../lib/merge'
 import { refreshModelLists, useApp } from './app'
+import { useQueue } from './queue'
 import { useExtract } from './extract'
 
 interface MergeStore {
@@ -30,6 +31,8 @@ interface MergeStore {
   resetBlocks: () => void
   runCheck: () => void
   start: () => Promise<void>
+  /** Puts the form's job in the queue (the same recipe the start button sends). Resolves true when it was added. */
+  addToQueue: () => Promise<boolean>
   /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
   cancel: (id: string) => Promise<boolean>
   moveToModels: (id: string) => Promise<void>
@@ -156,6 +159,8 @@ export const useMerge = create<MergeStore>((set, get) => ({
       set({ starting: false })
     }
   },
+
+  addToQueue: () => useQueue.getState().add({ kind: 'merge', recipe: get().recipe }),
 
   cancel: async (id) => {
     const job = await call('merge:cancel', id)

@@ -1,7 +1,9 @@
-import { Grid3x3, History, Images, Layers, Merge, Server, Settings, Shrink } from 'lucide-react'
+import { Grid3x3, History, Images, Layers, ListOrdered, Merge, Server, Settings, Shrink } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '../../lib/format'
+import { queueNavLabel, queueWaitingCount } from '../../lib/queue'
 import { useApp, type Page } from '../../stores/app'
+import { useQueue } from '../../stores/queue'
 import { Tooltip } from '../ui'
 
 interface Item {
@@ -15,6 +17,7 @@ const TOP: Item[] = [
   { page: 'loras', label: 'LoRA merge', icon: <Layers size={16} /> },
   { page: 'quantize', label: 'Quantize', icon: <Shrink size={16} /> },
   { page: 'sweep', label: 'Sweep', icon: <Grid3x3 size={16} /> },
+  { page: 'queue', label: 'Queue', icon: <ListOrdered size={16} /> },
   { page: 'results', label: 'Results', icon: <Images size={16} /> },
   { page: 'history', label: 'History', icon: <History size={16} /> }
 ]
@@ -26,22 +29,33 @@ const BOTTOM: Item[] = [
 export function NavRail() {
   const page = useApp((s) => s.page)
   const setPage = useApp((s) => s.setPage)
+  const waiting = useQueue((s) => queueWaitingCount(s.state))
 
-  const item = (it: Item) => (
-    <Tooltip key={it.page} content={it.label} side="right">
-      <button
-        aria-label={it.label}
-        aria-current={page === it.page ? 'page' : undefined}
-        onClick={() => setPage(it.page)}
-        className={cn(
-          'flex size-10 items-center justify-center rounded-lg transition-colors',
-          page === it.page ? 'bg-accent-soft text-accent-text' : 'text-muted hover:bg-hover hover:text-text'
-        )}
-      >
-        {it.icon}
-      </button>
-    </Tooltip>
-  )
+  const item = (it: Item) => {
+    // The Queue item carries the number of waiting jobs, in its label as well as in the small count.
+    const label = it.page === 'queue' ? queueNavLabel(waiting) : it.label
+    const count = it.page === 'queue' && waiting > 0 ? waiting : 0
+    return (
+      <Tooltip key={it.page} content={label} side="right">
+        <button
+          aria-label={label}
+          aria-current={page === it.page ? 'page' : undefined}
+          onClick={() => setPage(it.page)}
+          className={cn(
+            'relative flex size-10 items-center justify-center rounded-lg transition-colors',
+            page === it.page ? 'bg-accent-soft text-accent-text' : 'text-muted hover:bg-hover hover:text-text'
+          )}
+        >
+          {it.icon}
+          {count > 0 && (
+            <span aria-hidden="true" className="absolute top-0.5 right-0.5 min-w-4 rounded-full bg-accent px-1 text-center text-[10px] leading-4 font-medium text-accent-fg">
+              {count > 99 ? '99+' : count}
+            </span>
+          )}
+        </button>
+      </Tooltip>
+    )
+  }
 
   return (
     <nav aria-label="Pages" className="flex w-15 shrink-0 flex-col items-center gap-1.5 border-r border-border bg-panel py-3">

@@ -20,6 +20,7 @@ import {
   formatValues,
   generateValues,
   gridBlockReason,
+  gridQueueReason,
   IMAGE_FETCH_LIMIT,
   Limiter,
   changedImageKeys,
@@ -50,6 +51,7 @@ import {
 import { mergePageWillChange } from '../lib/history'
 import { useApp } from './app'
 import { useMerge } from './merge'
+import { useQueue } from './queue'
 
 interface GridStore {
   template: GridTemplateInfo | null
@@ -77,7 +79,7 @@ interface GridStore {
   valuesTextY: string
   blockKeysY: string[]
   /** A sweep waiting for the user's yes because it is big (more than GRID_ASK_CELLS images). */
-  pendingStart: { req: GridRequest; cells: number; estimate: SweepEstimate | null } | null
+  pendingStart: { req: GridRequest; cells: number; estimate: SweepEstimate | null; /** The yes is for "Add to queue", not for starting now. */ queue?: boolean } | null
   /** What the rows are. Seed rows use the first prompt only. */
   rowKind: GridRowKind
   prompts: string[]
@@ -143,6 +145,8 @@ interface GridStore {
   start: () => Promise<void>
   /** The user said yes to the sweep in pendingStart. */
   confirmStart: () => Promise<void>
+  /** Puts the sweep the form describes in the queue. A sweep of more than GRID_ASK_CELLS images asks first, like Start. */
+  addToQueue: () => Promise<void>
   /** The user said no: nothing starts. */
   cancelStart: () => void
   /** Resolves true when the main process answered (the sweep is cancelling), false when it refused. */
@@ -488,9 +492,41 @@ export const useGrid = create<GridStore>((set, get) => ({
     await sendSweep(req)
   },
 
+  addToQueue: async () => {
+    if (useQueue.getState().adding) return
+    const s = get()
+    const req = requestFromForm(s, true)
+    if (!req) return
+    const cells = req.axis.values.length * gridRowCount(req)
+    if (cells > GRID_ASK_CELLS) {
+      set({ pendingStart: { req, cells, estimate: estimateSweep(s.grids, cells), queue: true } })
+      return
+    }
+    set({ pendingStart: null })
+    await useQueue.getState().add({ kind: 'grid', recipe: req })
+  },
+
   confirmStart: async () => {
     const p = get().pendingStart
-    if (!p || get().starting) return
+    if (!p) return
+    if (p.queue) {
+      // Same checks as the Add to queue button (a sweep that is running does not matter), then what the user said yes to is added.
+      set({ pendingStart: null })
+      const m = useMerge.getState()
+      const why = gridQueueReason(buildBlockState(isConnected(), get(), m.recipe, m.check))
+      if (why) {
+        toast.error(`The sweep was not added: ${why}`)
+        return
+      }
+      const now = requestFromForm(get(), false)
+      if (!now || JSON.stringify(now) !== JSON.stringify(p.req)) {
+        toast.error('The sweep was not added: the settings changed while you were asked. Press Add to queue again.')
+        return
+      }
+      await useQueue.getState().add({ kind: 'grid', recipe: p.req })
+      return
+    }
+    if (get().starting) return
     // The question was open for a while: the form, the Merge page or the connection may have changed. Apply the Start
     // button's own conditions again, and send only what the user said yes to.
     set({ pendingStart: null })

@@ -1141,3 +1141,8 @@ export function recalledTemplatePath(): string | null {
     return null
   }
 }
+
+/** Why "Add to queue" is off on the Sweep page: the form's reasons only (a grid running or starting does not matter). */
+export function gridQueueReason(s: GridBlockState): string | null {
+  return gridBlockReason({ ...s, grids: [], starting: false })
+}

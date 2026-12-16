@@ -7,6 +7,7 @@ import { HistoryPage } from './pages/HistoryPage'
 import { LoraMergePage } from './pages/LoraMergePage'
 import { MergePage } from './pages/MergePage'
 import { QuantizePage } from './pages/QuantizePage'
+import { QueuePage } from './pages/QueuePage'
 import { ResultsPage } from './pages/ResultsPage'
 import { ServerPage } from './pages/ServerPage'
 import { SettingsPage } from './pages/SettingsPage'
@@ -20,6 +21,7 @@ import { useHistory } from './stores/history'
 import { useLoraMerge } from './stores/loraMerge'
 import { useMerge } from './stores/merge'
 import { useQuant } from './stores/quant'
+import { useQueue } from './stores/queue'
 import { useMeasure } from './stores/quantMeasure'
 import { useMix } from './stores/quantMix'
 import { useVerify } from './stores/quantVerify'
@@ -34,6 +36,8 @@ function CurrentPage({ page }: { page: Page }) {
       return <QuantizePage />
     case 'sweep':
       return <SweepPage />
+    case 'queue':
+      return <QueuePage />
     case 'results':
       return <ResultsPage />
     case 'history':
@@ -65,6 +69,8 @@ export function App() {
   useEffect(() => useGrid.getState().init(), [])
   useEffect(() => useScores.getState().init(), [])
   useEffect(() => useHistory.getState().init(), [])
+  // The queue is followed for the whole session too: the count beside its icon and the buttons on the other pages need it.
+  useEffect(() => useQueue.getState().init(), [])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {

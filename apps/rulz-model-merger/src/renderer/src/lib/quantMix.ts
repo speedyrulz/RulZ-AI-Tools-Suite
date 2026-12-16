@@ -447,3 +447,8 @@ export function formatError(v: number): string {
 export function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
+
+/** Why "Add to queue" is off for a mix build: the form's reasons only (running or starting work does not matter). */
+export function mixQueueReason(args: Parameters<typeof mixBuildReason>[0]): string | null {
+  return mixBuildReason({ ...args, busy: false, starting: false })
+}

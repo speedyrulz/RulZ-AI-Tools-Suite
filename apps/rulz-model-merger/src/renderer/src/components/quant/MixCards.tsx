@@ -50,6 +50,7 @@ import { useMeasure } from '../../stores/quantMeasure'
 import { useVerify } from '../../stores/quantVerify'
 import { useMix, workingDirty, type HeatMode } from '../../stores/quantMix'
 import { ModelSelect } from '../merge/controls'
+import { AddToQueueButton } from '../queue/AddToQueueButton'
 import { Badge, Button, Card, Checkbox, DebouncedInput, Dialog, Field, Input, NumberInput, Segmented } from '../ui'
 
 const SELECT_CLASS =
@@ -754,6 +755,15 @@ function MixItem({ mix, loaded, dirty }: { mix: QuantMix; loaded: boolean; dirty
     void s.building
     return s.buildReason(mix.id)
   })
+  // "Add to queue" asks the form questions only: running work does not matter, the queue waits for it.
+  const queueReason = useMix((s) => {
+    void s.settings
+    void s.loadedMixId
+    void s.mixes
+    void s.outputNames
+    void s.meta
+    return s.queueReason(mix.id)
+  })
   // The reason also depends on running quantize and measure jobs: subscribe so it is worked out again when one starts or ends.
   const quantBusy = useQuant((s) => s.jobs.some((j) => j.status === 'running'))
   const measureBusy = useMeasure((s) => s.jobs.some((j) => j.status === 'running'))
@@ -866,6 +876,7 @@ function MixItem({ mix, loaded, dirty }: { mix: QuantMix; loaded: boolean; dirty
             <Hammer size={14} />
             Build
           </Button>
+          <AddToQueueButton size="sm" reason={queueReason} onAdd={() => store.addToQueue(mix.id)} />
         </div>
         {reason && <p className="basis-full text-xs text-muted">{reason}</p>}
       </div>

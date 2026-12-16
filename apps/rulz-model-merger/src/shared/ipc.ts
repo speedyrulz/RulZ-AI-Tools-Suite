@@ -23,6 +23,7 @@ import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } f
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
 import type { GridScores, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
+import type { QueueAddRequest, QueueState } from './queue'
 import type {
   QuantJob,
   QuantLogEvent,
@@ -231,6 +232,27 @@ export interface IpcInvoke {
   'grid:scoreCancel': (gridId: string) => ScoreJobState | null
   /** The running job, or the last one that ended in this session (for a page opened later); null when none. */
   'grid:scoreState': () => ScoreJobState | null
+  /** The job queue: its entries, whether it runs, and what it waits for. */
+  'queue:get': () => QueueState
+  /** Adds a job (the same recipe the page's start button sends). Rejects when the recipe is not valid, the queue is full or
+   *  locked, or the recipe's file cannot be read. Never starts the queue. */
+  'queue:add': (req: QueueAddRequest) => QueueState
+  /** Starts the queue: the waiting jobs run one after another until none is left, a job fails (when the queue stops then)
+   *  or "pause" is pressed. Also cancels a pending "pause after this job". */
+  'queue:start': () => QueueState
+  /** The job going now ends normally, then the queue stops. */
+  'queue:pause': () => QueueState
+  /** Cancels the job going now (the service's own cancel); the queue goes on with the next one. */
+  'queue:cancelCurrent': () => QueueState
+  /** Removes a waiting or ended entry. */
+  'queue:remove': (id: string) => QueueState
+  /** Moves a waiting entry one place up (-1) or down (1) among the waiting ones. */
+  'queue:move': (id: string, dir: -1 | 1) => QueueState
+  /** Makes an ended entry wait again, at the end of the list, with a new stamp. */
+  'queue:retry': (id: string) => QueueState
+  /** Removes every ended entry. */
+  'queue:clearFinished': () => QueueState
+  'queue:setStopOnFailure': (value: boolean) => QueueState
 }
 
 /** Push channels (main -> renderer). */
@@ -254,6 +276,8 @@ export interface IpcEvents {
   'quant:verifyJob': QuantVerifyJob
   /** The list of kept reports changed (a measurement finished, an import, a delete). */
   'quant:reportsChanged': null
+  /** The whole queue state changed (progress of the job going stays on the job's own events). */
+  'queue:state': QueueState
 }
 
 export type InvokeChannel = keyof IpcInvoke

@@ -3,8 +3,9 @@ import { useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { GridResultCard } from '../components/grid/ResultCards'
 import { MergeCard, PromptsCard, SecondSettingCard, TemplateCard, ValuesCard } from '../components/grid/SetupCards'
+import { AddToQueueButton } from '../components/queue/AddToQueueButton'
 import { Button, Dialog, PageTitle, Tooltip } from '../components/ui'
-import { buildBlockState, estimateText, gridBlockReason } from '../lib/grid'
+import { buildBlockState, estimateText, gridBlockReason, gridQueueReason } from '../lib/grid'
 import { useApp } from '../stores/app'
 import { useGrid } from '../stores/grid'
 import { useMerge } from '../stores/merge'
@@ -43,6 +44,7 @@ export function SweepPage() {
 
   const connected = !!status?.reachable && (status.own || status.sharedQueueAccepted)
   const reason = gridBlockReason(buildBlockState(connected, form, recipe, check))
+  const queueReason = gridQueueReason(buildBlockState(connected, form, recipe, check))
   const button = (
     <Button variant="primary" size="lg" disabled={reason !== null} onClick={() => void start()}>
       <LayoutGrid size={18} />
@@ -71,6 +73,7 @@ export function SweepPage() {
         ) : (
           button
         )}
+        <AddToQueueButton reason={queueReason} onAdd={() => useGrid.getState().addToQueue()} />
         {reason && <span className="text-[13px] text-muted">{reason}</span>}
       </div>
       <GridResultCard />
@@ -79,12 +82,12 @@ export function SweepPage() {
         onOpenChange={(o) => {
           if (!o) useGrid.getState().cancelStart()
         }}
-        title="Start a big sweep?"
+        title={pending?.queue ? 'Add a big sweep to the queue?' : 'Start a big sweep?'}
         footer={
           <>
             <Button onClick={() => useGrid.getState().cancelStart()}>Cancel</Button>
             <Button variant="primary" onClick={() => void useGrid.getState().confirmStart()}>
-              Start sweep
+              {pending?.queue ? 'Add to queue' : 'Start sweep'}
             </Button>
           </>
         }
@@ -92,7 +95,7 @@ export function SweepPage() {
         {pending && (
           <p className="text-[13px] text-muted">
             This sweep makes {pending.cells} images. {pending.estimate ? `${estimateText(pending.estimate)}.` : 'There is no earlier sweep to estimate the time from.'} Nothing is saved as a model, but the ComfyUI
-            server is busy until it is done. You can cancel it while it runs.
+            server is busy until it is done. You can cancel it while it runs.{pending.queue ? ' It runs when the queue gets to it.' : ''}
           </p>
         )}
       </Dialog>

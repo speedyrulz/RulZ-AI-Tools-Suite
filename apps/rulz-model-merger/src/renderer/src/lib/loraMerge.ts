@@ -247,3 +247,8 @@ export function jobFraction(p: { done: number; total: number } | null): number |
   if (!p || !(p.total > 0)) return null
   return Math.min(1, Math.max(0, p.done / p.total))
 }
+
+/** Why "Add to queue" is off on the LoRA merge page: the form's reasons only (a LoRA merge running or starting does not matter). */
+export function loraMergeQueueReason(s: BlockState): string | null {
+  return loraMergeBlockReason({ ...s, jobs: [], starting: false })
+}

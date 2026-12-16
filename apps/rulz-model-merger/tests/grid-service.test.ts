@@ -226,6 +226,25 @@ describe('start validation', () => {
     await expect(service().start(req(over))).rejects.toThrow(re)
     expect(fake.client.queued).toHaveLength(0)
   }
+  it('a sweep whose checks are running when the app closes sends nothing', async () => {
+    const svc = service()
+    const p = svc.start(req())
+    svc.close()
+    await expect(p).rejects.toThrow('The app is closing.')
+    expect(fake.client.queued).toHaveLength(0)
+  })
+  it('asks for the connection before it reads the workflow file', async () => {
+    let asked = false
+    const svc = service({
+      getConnection: async () => {
+        asked = true
+        return { url: null, reachable: false, own: true, sharedQueueAccepted: false, version: null }
+      }
+    })
+    const p = svc.start(req())
+    expect(asked).toBe(true)
+    await expect(p).rejects.toThrow(/reachable/)
+  })
   it('rejects the wrong number of values and non-finite values', async () => {
     await bad({ axis: { kind: 'ratio', loraIndex: null, values: [0.5] } }, /2 to 8 values/)
     await bad({ axis: { kind: 'ratio', loraIndex: null, values: [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8] } }, /2 to 8 values/)
