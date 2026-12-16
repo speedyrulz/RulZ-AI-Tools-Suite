@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Toaster, toast } from 'sonner'
+import { RentalDialogs } from './components/rental/Dialogs'
 import { NavRail } from './components/shell/NavRail'
 import { SendToNotices } from './components/shell/SendToNotices'
 import { TopBar } from './components/shell/TopBar'
@@ -9,6 +10,7 @@ import { CreatePage } from './pages/CreatePage'
 import { EditPage } from './pages/EditPage'
 import { GalleryPage } from './pages/GalleryPage'
 import { QueuePage } from './pages/QueuePage'
+import { RentalPage } from './pages/RentalPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { TestPage } from './pages/TestPage'
 import { VideoPage } from './pages/VideoPage'
@@ -29,6 +31,8 @@ function CurrentPage({ page }: { page: Page }) {
       return <WorkflowsPage />
     case 'test':
       return <TestPage />
+    case 'rental':
+      return <RentalPage />
     case 'queue':
       return <QueuePage />
     case 'gallery':
@@ -79,6 +83,7 @@ export function App() {
         </div>
       </div>
       <SendToNotices />
+      <RentalDialogs />
       <Toaster theme={theme ?? 'dark'} position="bottom-right" richColors />
     </TooltipProvider>
   )

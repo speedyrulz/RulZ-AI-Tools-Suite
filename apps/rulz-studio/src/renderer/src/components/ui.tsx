@@ -242,17 +242,20 @@ export function Switch({
 export function Checkbox({
   checked,
   onChange,
-  children
+  children,
+  disabled
 }: {
   checked: boolean
   onChange: (v: boolean) => void
   children: ReactNode
+  disabled?: boolean
 }) {
   return (
-    <label className="flex cursor-pointer items-center gap-2 text-[13px] select-none">
+    <label className={cn('flex items-center gap-2 text-[13px] select-none', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
         className="size-[18px] shrink-0 rounded-[4px] accent-accent"
       />

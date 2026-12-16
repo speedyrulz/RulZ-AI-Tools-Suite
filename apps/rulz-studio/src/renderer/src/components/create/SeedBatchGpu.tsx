@@ -1,11 +1,12 @@
 import { Dices } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { MAX_SEED } from '@shared/types'
-import { MAX_BATCH, SEED_MODE_LABELS, effectiveGpu, gpuOptions, parseSeed, serverSummary } from '../../lib/create'
+import { MAX_BATCH, SEED_MODE_LABELS, parseSeed } from '../../lib/create'
 import { combinationsOf } from '../../lib/wildcards'
+import { useCardView } from '../../stores/cards'
 import { useCreate } from '../../stores/create'
 import { usePresets } from '../../stores/presets'
-import { selectOnlineIds, useServers } from '../../stores/servers'
+import { RentalCardLine } from '../rental/CardLine'
 import { Card, Field, IconButton, Input, NumberInput, Segmented } from '../ui'
 
 /** What committing a typed seed does: an error, or the seed to set and whether the mode must become Fixed (a typed seed is ignored in Random mode). */
@@ -77,11 +78,7 @@ export function SeedBatchGpu() {
   const lists = usePresets((s) => s.lists)
   // Every combination: the prompt's combinations decide how many pictures there are, not this field
   const combos = combinationsOf({ prompt, before, after, wildcards, pickMode, lists })
-  const servers = useServers((s) => s.servers)
-  const statuses = useServers((s) => s.statuses)
-  const online = selectOnlineIds({ servers, statuses })
-  const options = gpuOptions(servers, statuses)
-  const sum = serverSummary(servers, statuses)
+  const { online, options, sum, effective } = useCardView(gpu)
   return (
     <Card title="Seed, batch and card">
       <div className="space-y-4">
@@ -121,10 +118,11 @@ export function SeedBatchGpu() {
         >
           <Segmented
             label="Card"
-            value={effectiveGpu(gpu, online)}
+            value={effective}
             options={options}
             onChange={setGpu}
           />
+          <RentalCardLine gpu={effective} />
         </Field>
       </div>
     </Card>

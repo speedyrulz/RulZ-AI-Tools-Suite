@@ -11,7 +11,11 @@ async function start(): Promise<void> {
   // Without the preload (a plain browser) the page runs on canned data.
   if (!window.studio) {
     const { createFakeStudio } = await import('./dev/fakeStudio')
-    const fake = createFakeStudio({ withVideo: true })
+    const { RENTAL_SCENARIOS } = await import('./dev/fakeRental')
+    // ?rental=ready|installing|ask|stopped|unresolved|none ... puts the rental page in that state
+    const asked = new URLSearchParams(location.search).get('rental')
+    const rental = RENTAL_SCENARIOS.find((s) => s === asked)
+    const fake = createFakeStudio({ withVideo: true, ...(rental ? { rental } : {}) })
     fake.fake.startAuto(1500)
     window.studio = fake
   }

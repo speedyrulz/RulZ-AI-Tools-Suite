@@ -1,7 +1,9 @@
 import type { LoraInfo, RecipeSummary } from '@shared/types'
 import { create } from 'zustand'
 import { api } from '../lib/api'
+import { onlineRentalIds, onlineServerIds } from '../lib/create'
 import { guard } from '../lib/notify'
+import { useServers } from './servers'
 
 interface CatalogState {
   recipes: RecipeSummary[]
@@ -20,13 +22,23 @@ interface CatalogState {
 /** Folders ensureFolder was called for, also the ones whose list came back empty. */
 const asked = new Set<string>()
 
+/**
+ * The server the lists are read from: none given means the first own card. With no own card online but a rental up,
+ * the rental's lists are asked for (its LoRAs are the files of this PC; its models are what it has downloaded).
+ */
+function listServer(): string | undefined {
+  const { servers, statuses } = useServers.getState()
+  if (onlineServerIds(servers, statuses).length > 0) return undefined
+  return onlineRentalIds(servers, statuses)[0]
+}
+
 export const useCatalog = create<CatalogState>()((set, get) => ({
   recipes: [],
   loras: [],
   files: {},
   loaded: false,
   load: async () => {
-    const [recipes, loras] = await Promise.all([guard(() => api().recipes.list()), guard(() => api().models.loras())])
+    const [recipes, loras] = await Promise.all([guard(() => api().recipes.list()), guard(() => api().models.loras(listServer()))])
     // An empty answer (no server up yet) never replaces a list that a server coming online filled meanwhile.
     set((s) => ({ recipes: recipes ?? s.recipes, loras: loras?.length ? loras : s.loras, loaded: true }))
   },
@@ -34,16 +46,16 @@ export const useCatalog = create<CatalogState>()((set, get) => ({
     // An empty list means no server answered yet: it is not cached, the next call asks again.
     if (get().files[folder]?.length) return
     asked.add(folder)
-    const list = await guard(() => api().models.list(folder))
+    const list = await guard(() => api().models.list(folder, listServer()))
     if (list?.length) set((s) => ({ files: { ...s.files, [folder]: list } }))
   },
   refreshLoras: async () => {
-    const loras = await guard(() => api().models.loras())
+    const loras = await guard(() => api().models.loras(listServer()))
     if (loras) set({ loras })
   },
   reloadForServers: async () => {
     await Promise.all([get().refreshLoras(), ...[...asked].map(async (folder) => {
-      const list = await guard(() => api().models.list(folder))
+      const list = await guard(() => api().models.list(folder, listServer()))
       if (list?.length) set((s) => ({ files: { ...s.files, [folder]: list } }))
     })])
   },

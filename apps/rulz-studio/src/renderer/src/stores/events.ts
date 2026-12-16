@@ -1,3 +1,4 @@
+import type { RentalState } from '@shared/rental'
 import { api } from '../lib/api'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
@@ -7,6 +8,8 @@ import { useGallery } from './gallery'
 import { useJobs } from './jobs'
 import { useLikeness } from './likeness'
 import { usePresets } from './presets'
+import { useRental } from './rental'
+import { reconcileRentalChoices } from './rentalChoice'
 import { useSendTo } from './sendTo'
 import { useServers } from './servers'
 import { useTests } from './tests'
@@ -15,15 +18,24 @@ import { useWorkflows } from './workflows'
 
 /** Loads everything the pages start from. Create comes last: it reads the settings and the recipes. */
 export async function bootStores(): Promise<void> {
-  await Promise.all([useApp.getState().init(), useServers.getState().load(), useCatalog.getState().load(), useJobs.getState().load()])
+  // The rental's state is read with the rest: Create's saved card choice is judged against it.
+  await Promise.all([useApp.getState().init(), useServers.getState().load(), useRental.getState().init(), useCatalog.getState().load(), useJobs.getState().load()])
   await useCreate.getState().init()
   initVideo()
+  // A saved choice that points at a rental that is gone goes back to the default (nothing was seen, so nothing is said).
+  reconcileRentalChoices({ silent: true })
   // After the recipes: a finished test without a grid picture is drawn as soon as its list arrives.
   await Promise.all([useLikeness.getState().load(), useTests.getState().load(), usePresets.getState().load()])
 }
 
 const RECHECK_MS = 30_000
 let lastRecheck = 0
+
+/** Changes when a rental server may have come or gone (the main process lists it while the rental is ready and reachable). */
+function rentalServerKey(s: RentalState | null): string {
+  const r = s?.rental
+  return r && !r.gone ? `${r.label}|${r.phase}|${r.connected}` : ''
+}
 
 /** Subscribes to the main process's events once; returns the unsubscribe function. */
 export function startEvents(): () => void {
@@ -46,6 +58,25 @@ export function startEvents(): () => void {
         useEdit.getState().scheduleCheck()
         void useVideo.getState().runCheck()
       }
+    }),
+    on.rental((state) => {
+      const before = rentalServerKey(useRental.getState().state)
+      useRental.getState().apply(state)
+      if (rentalServerKey(state) === before) {
+        reconcileRentalChoices()
+        return
+      }
+      // A rental server came or went: the list of servers is read again, then the choices that named it are judged and
+      // the checks of the pages asked again.
+      void useServers
+        .getState()
+        .load()
+        .then(() => {
+          reconcileRentalChoices()
+          useCreate.getState().scheduleCheck()
+          useEdit.getState().scheduleCheck()
+          void useVideo.getState().runCheck()
+        })
     }),
     on.likeness((records) => useLikeness.getState().setRecords(records)),
     on.tests((tests) => useTests.getState().setTests(tests)),

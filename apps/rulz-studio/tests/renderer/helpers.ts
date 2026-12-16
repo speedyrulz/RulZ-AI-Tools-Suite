@@ -1,3 +1,4 @@
+import type { RentalScenario } from '@renderer/dev/fakeRental'
 import { createFakeStudio, type FakeStudio } from '@renderer/dev/fakeStudio'
 import { setApi } from '@renderer/lib/api'
 import { setNotifier } from '@renderer/lib/notify'
@@ -8,6 +9,7 @@ import { bootStores } from '@renderer/stores/events'
 import { resetGalleryModule, useGallery } from '@renderer/stores/gallery'
 import { useJobs } from '@renderer/stores/jobs'
 import { usePresets } from '@renderer/stores/presets'
+import { resetRentalModule, useRental } from '@renderer/stores/rental'
 import { useServers } from '@renderer/stores/servers'
 import { resetTestsModule, useTests } from '@renderer/stores/tests'
 import { useVideo } from '@renderer/stores/video'
@@ -19,8 +21,9 @@ export interface Harness {
 }
 
 /** A fresh fake API and empty stores, loaded the way the app starts. */
-export async function boot(opts: { withVideo?: boolean } = {}): Promise<Harness> {
+export async function boot(opts: { withVideo?: boolean; rental?: RentalScenario } = {}): Promise<Harness> {
   resetCreateModule()
+  resetRentalModule()
   resetGalleryModule()
   resetTestsModule()
   const fake = createFakeStudio(opts)
@@ -30,6 +33,7 @@ export async function boot(opts: { withVideo?: boolean } = {}): Promise<Harness>
   setNotifier({ error: (m) => errors.push(m), info: (m) => infos.push(m) })
   useApp.setState(useApp.getInitialState(), true)
   useServers.setState(useServers.getInitialState(), true)
+  useRental.setState(useRental.getInitialState(), true)
   useCatalog.setState(useCatalog.getInitialState(), true)
   useJobs.setState(useJobs.getInitialState(), true)
   useCreate.setState(useCreate.getInitialState(), true)

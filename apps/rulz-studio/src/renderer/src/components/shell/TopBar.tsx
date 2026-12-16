@@ -3,6 +3,7 @@ import { serverSummary } from '../../lib/create'
 import { useApp } from '../../stores/app'
 import { useServers } from '../../stores/servers'
 import { LogoMark } from '../Logo'
+import { RentalChip } from '../rental/RentalChip'
 import { IconButton, StatusChip } from '../ui'
 
 export function ServerSummary() {
@@ -34,6 +35,7 @@ export function TopBar() {
         <span className="text-[13px] font-semibold tracking-[0.2em] text-muted uppercase">RulZ Studio</span>
       </div>
       <div className="flex-1" />
+      <RentalChip />
       <ServerSummary />
       <div className="app-no-drag flex items-center gap-1">
         <IconButton

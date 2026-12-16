@@ -5,6 +5,7 @@ import { cn } from '../../lib/format'
 import { REFUSED_TITLES, dateText, filterList, folderOf } from '../../lib/workflows'
 import { selectOnlineIds, useServers } from '../../stores/servers'
 import { useWorkflows } from '../../stores/workflows'
+import { WorkflowRentalNote } from '../rental/CardLine'
 import { Button, Card, EmptyState, Field, IconButton, Input, PageTitle, Select } from '../ui'
 
 /** The page before a workflow is open: pick a server, find a workflow, open it. */
@@ -28,6 +29,7 @@ export function WorkflowList() {
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-8">
       <PageTitle title="Workflows">Run a workflow you saved in ComfyUI as a simple form. Studio shows its prompt, size, models and seeds, and keeps every picture&apos;s settings.</PageTitle>
+      <WorkflowRentalNote />
       {noServer ? (
         <EmptyState icon={<ServerOff size={28} />} title="No server is running">
           Workflows are read from a running ComfyUI server. Start one with RulZ ComfyUI Launcher, then come back here.
