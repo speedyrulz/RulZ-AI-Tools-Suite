@@ -235,7 +235,7 @@ def test_the_link_families_come_from_the_code():
     assert len(fams) == len(set(fams))
     assert set(fams) == {"moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein",
                          "flux2_klein4b", "ideogram4", "ideogram46", "minimax_h3", "p_h3_image", "minimax_h3_image",
-                         "pan2", "sdxl", "zimage", "anima", "wan22_5b", "ltx2", "ltx25"}
+                         "pan2", "sdxl", "zimage", "anima", "ostris_mgit", "wan22_5b", "ltx2", "ltx25"}
 
 
 def test_a_link_problem_blocks_start_and_the_queue(machine):

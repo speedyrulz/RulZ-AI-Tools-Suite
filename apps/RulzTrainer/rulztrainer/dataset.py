@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from safetensors.torch import load_file
 
 from .archs import get_arch
-from .atomic import save_safetensors
+from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
 from .pictures import file_colour_tag, file_has_alpha, has_alpha, to_rgb
@@ -1012,6 +1012,55 @@ def conditions_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
     return any(not condition_path(p).exists() for p in paths)
 
 
+def wants_features(arch, cfg: TrainConfig) -> bool:
+    """The run's loss reads features of the real pictures (Ostris MGIT's decoded-picture loss), cached beside their
+    latents."""
+    wants = getattr(arch, "wants_features", None)  # (a stand-in arch has none)
+    return bool(wants(cfg)) if wants is not None else False
+
+
+def features_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
+    """An item whose cached picture features (or its flipped picture's) are not there yet, in a run that reads them."""
+    arch = arch if arch is not None else get_arch(cfg)
+    if not wants_features(arch, cfg):
+        return False
+    paths = [it.latent_path] + ([it.latent_flip_path] if it.latent_flip_path else [])
+    return any(not arch.feature_path(p).exists() for p in paths)
+
+
+LATENT_STAMP = "made_by{tag}.txt"  # in a latents folder: Arch.latent_fingerprint of what made its <tag> latents
+
+
+def drop_other_latents(items: list[Item], tag: str, fingerprint: str) -> int:
+    """Every latents folder these items use holds latents of one encoder only, for a family whose encoder ships inside
+    its checkpoint (Ostris MGIT's image tokenizer: the same picture is other codes to another one, and training on those
+    would run without an error and teach nonsense). A folder whose stamp names another encoder, or holds such latents
+    and no stamp, loses them (the cache alone: <stem><tag>.safetensors), and the caching makes them again. The whole
+    folder is cleared, not these items' files: another resolution's old latents must not pass for new ones later. The
+    stamp is written last, so an interrupted run finds the rest still to clear. Returns the files removed."""
+    removed = 0
+    for folder in sorted({it.latent_path.parent for it in items}):
+        stamp = folder / LATENT_STAMP.format(tag=tag)
+        try:
+            made_by = stamp.read_text(encoding="utf-8").strip()
+        except OSError:
+            made_by = ""
+        if made_by == fingerprint:
+            continue
+        old = sorted(folder.glob(f"*{tag}.safetensors")) if folder.is_dir() else []
+        if old:
+            log.warning("Dataset cache %s: its %d cached pictures were encoded by another image tokenizer (%s, this "
+                        "model's is %s): they are encoded again", folder, len(old), made_by or "not recorded",
+                        fingerprint)
+        for p in old:
+            p.unlink(missing_ok=True)
+        removed += len(old)
+        folder.mkdir(parents=True, exist_ok=True)
+        with writing(stamp) as tmp:
+            Path(tmp).write_text(fingerprint + "\n", encoding="utf-8")
+    return removed
+
+
 def audio_missing(it: Item) -> bool:
     """A clip whose sound sits in a side file of its own (MiniMax H3) and that file is not there yet."""
     return it.audio_path is not None and it.audio_path != it.latent_path and not it.audio_path.exists()
@@ -1024,7 +1073,8 @@ def video_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
     return bool(cfg.recache or not it.latent_path.exists()
                 or (it.latent_flip_path and not it.latent_flip_path.exists())
                 or (it.ref_latent_path and not it.ref_latent_path.exists())
-                or conditions_missing(it, cfg, arch if arch is not None else get_arch(cfg)))
+                or conditions_missing(it, cfg, arch if arch is not None else get_arch(cfg))
+                or features_missing(it, cfg, arch))
 
 
 def latents_todo(items: list[Item], cfg: TrainConfig) -> list[Item]:
@@ -1032,7 +1082,7 @@ def latents_todo(items: list[Item], cfg: TrainConfig) -> list[Item]:
     return [it for it in items if cfg.recache or not it.latent_path.exists()
             or (it.latent_flip_path and not it.latent_flip_path.exists())
             or (it.ref_latent_path and not it.ref_latent_path.exists())
-            or conditions_missing(it, cfg, arch) or audio_missing(it)]
+            or conditions_missing(it, cfg, arch) or audio_missing(it) or features_missing(it, cfg, arch)]
 
 
 def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes: list | None = None) -> None:
@@ -1077,6 +1127,18 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
             cond = cond.squeeze(1)  # a picture: [20, h, w], as its latent is [16, h, w]
         save_safetensors({"condition": cond.contiguous()}, condition_path(path))
 
+    # a family whose loss reads the real picture's features: one extractor per GPU, only for the length of the caching
+    feats = wants_features(arch, cfg)
+    extractors = {}
+    if feats and any(cfg.recache or features_missing(it, cfg, arch) for it in todo):
+        extractors = {str(d): arch.feature_extractor(cfg, d) for _, d in workers}
+
+    def features(worker, t, path):
+        """The picture's features beside its latent (Arch.feature_path), for the loss to compare the decoded guess
+        with."""
+        got = extractors[str(worker[1])](t.unsqueeze(0))[0]
+        save_safetensors({"features": got.cpu().contiguous()}, arch.feature_path(path))
+
     @torch.no_grad()
     def encode(worker, i):
         v = worker[0]
@@ -1097,13 +1159,18 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
             # start picture), and alone when only it is missing (a T2V cache of the same latents has none)
             if i2v and (wrote or not condition_path(it.latent_path).exists()):
                 condition(v, t, it.latent_path)
+            # (a picture's features do not depend on what made its latent: only a missing file is written)
+            if feats and (cfg.recache or not arch.feature_path(it.latent_path).exists()):
+                features(worker, t, it.latent_path)
             if it.latent_flip_path:
-                wrote_flip = cfg.recache or not it.latent_flip_path.exists() or not i2v
+                wrote_flip = cfg.recache or not it.latent_flip_path.exists() or not (i2v or feats)
                 if wrote_flip:  # (re-encoded as before for the others)
                     lat_f = enc(v, t.flip(-1))
                     save_safetensors({"latent": lat_f.contiguous()}, it.latent_flip_path)
                 if i2v and (wrote_flip or not condition_path(it.latent_flip_path).exists()):
                     condition(v, t.flip(-1), it.latent_flip_path)
+                if feats and (cfg.recache or not arch.feature_path(it.latent_flip_path).exists()):
+                    features(worker, t.flip(-1), it.latent_flip_path)
             if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
                 img = load_image_fit(it.ref, it.width, it.height)
                 ref_tensor = torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
@@ -1313,6 +1380,8 @@ def text_cache_path(cfg: TrainConfig, prompt: str) -> Path:
         length = 512  # the adapter's weights (Anima Turbo's adapter is not Base's: anima.loading.text_cache_tag)
     if arch in ("ltx2", "ltx25"):  # always 1024 Gemma tokens (the connectors' registers need them all)
         length = 1024
+    if arch == "ostris_mgit":  # a prompt is cut at 256 of its own tokens, the length the model was trained at: a higher
+        length = min(int(length), 256)  # max_token_length changes nothing (mgit.loading.MAX_TOKENS), a lower one cuts
     if arch == "sdxl":
         tag += _sdxl_text_tag(cfg)
     if arch == "anima":
@@ -1581,8 +1650,8 @@ class LoadedBatch(tuple):
     """(latents, embeds, mask, regions), with the edit batch's reference latents (ref_latents), a batch with sound's
     audio latents [B, t, 128] (LTX) or rows [B, 2 * A, 32] (MiniMax H3) (audio; None for a batch without sound) and an
     image-to-video family's first-frame conditions [B, 20, T, h, w] (pictures [B, 20, h, w]; condition, None for the
-    others) as attributes. audio_only: the batch is sound recordings (its latents are zeros, only the sound's loss
-    trains)."""
+    others; Ostris MGIT's picture features [B, patches, dim] ride there too) as attributes. audio_only: the batch is
+    sound recordings (its latents are zeros, only the sound's loss trains)."""
 
     def __new__(cls, values, ref_latents=None, audio=None, condition=None, audio_only=False):
         result = super().__new__(cls, values)
@@ -1615,6 +1684,7 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
 
     latents, rows, maps, paths, audio, conds = [], [], [], [], [], []
     i2v = wants_condition(arch)
+    feats = wants_features(arch, cfg)
     empty = dropout_text_path(cfg)
     # (a family whose latent cell is not the region maps' 16 px gets none: LTX-2.3, whose features on them are refused)
     want_regions = (cfg.wants_regions() and not any(it.frames > 1 for it in batch)
@@ -1636,6 +1706,12 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
                 raise ValueError(f"The first-frame condition of {it.image} is not cached ({cpath.name}): start the run "
                                  "again to cache it")
             conds.append(load_file(str(cpath))["condition"])
+        if feats:  # the real picture's features for the loss, of the latent picked (the flipped picture has its own)
+            fpath = arch.feature_path(path)
+            if not fpath.exists():
+                raise ValueError(f"The cached picture features of {it.image} are missing ({fpath.name}): start the run "
+                                 "again to cache them")
+            conds.append(load_file(str(fpath))["features"])
         if getattr(it, "audio_only", False):
             if "audio" not in cached:
                 raise ValueError(f"The cached sound of {it.image} holds no audio: recache (recache: true)")

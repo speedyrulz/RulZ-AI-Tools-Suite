@@ -359,6 +359,10 @@ def family_named_in(text: str) -> str | None:
     # word before this one is not Anima
     if re.search(r"(?<![a-z0-9])anima(?![a-z])", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
         return "anima"
+    # ostris/ostris_mgit_preview, ostris_mgit_preview.safetensors, ostris-mgit, "ostris mgit": the last path part only (a
+    # folder named after it holds the model's own files, whose names say nothing)
+    if re.search(r"(?<![a-z0-9])ostris[-_ ]?mgit(?![a-z])", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
+        return "ostris_mgit"
     if any(s in hint for s in ("flux-3", "flux3", "flux_3", "flux.3")):
         return "flux3_klein"
     if any(s in hint for s in ("flux-2", "flux2", "flux_2", "flux.2")):
@@ -1122,6 +1126,28 @@ COMFY_VAE_FILES["anima"] = "split_files/vae/qwen_image_vae.safetensors"
 COMFY_DEFAULT_QUANT["anima"] = "bf16"  # the default (int8_convrot) names no Anima file
 
 
+# Ostris MGIT (ostris/ostris_mgit_preview, rulztrainer.mgit; Apache 2.0): a masked-decode (MaskGIT) text to image model, not
+# a diffusion model. 36 Qwen3 blocks (width 4096) write the picture as a grid of discrete codes (8 per 16 px cell, each 0 to
+# 63999), and an image tokenizer inside the file turns codes into pixels and back. There is no noise and no timestep: a
+# training step hides a share of a picture's codes and takes the cross-entropy on them. It is a PREVIEW: Ostris will change
+# the weights, and a LoRA belongs to the weights it was trained on. One all-in-one .safetensors file (about 17 GB, bf16; the
+# vision tower and the decoder come with it) plus the repo's tokenizer/ folder (the Qwen3-VL prompt tokenizer). The "text
+# encoder" is the file's own word table with that tokenizer, run on the CPU. Samples: ai-toolkit's 30 steps at CFG 3.5, 1024
+# px (a multiple of 32: one image token is 2 x 2 positions of 16 px). The LoRA covers the blocks' q / k / v / o and gate / up /
+# down, as ai-toolkit's default does. ComfyUI loads the LoRA through ComfyUI-Ostris-MGIT's nodes. No turbo LoRA, sampling
+# LoRA, training adapter or ComfyUI repackage exists.
+MODEL_PRESETS["Ostris-MGIT-Preview"] = "ostris/ostris_mgit_preview"
+ARCH_NAMES += ("ostris_mgit",)
+ARCH_DEFAULT_TARGETS["ostris_mgit"] = _CORE_TARGETS
+ARCH_FULL_SAMPLE["ostris_mgit"] = (30, 3.5)
+MGIT_REPO = "ostris/ostris_mgit_preview"
+MGIT_FILE = "ostris_mgit_preview.safetensors"  # the all-in-one checkpoint downloaded when transformer_file is empty
+MGIT_TOKENIZER_FOLDER = "tokenizer"  # the repo's prompt-tokenizer folder (a bare file has none beside it)
+MGIT_MAX_TEXT_TOKENS = 256  # a prompt is cut at this many of its own tokens; max_token_length may lower it, never raise it
+MGIT_FIELDS = ("mgit_first_step_chance", "mgit_feature_weight", "mgit_feature_cutoff", "mgit_temperature",
+               "mgit_temperature_end")
+
+
 # SDXL (Stability AI's UNet, rulztrainer.sdxl): LoRA on the UNet only, as OneTrainer, ai-toolkit and Fizgig train it. Its
 # text encoders (CLIP-L and OpenCLIP bigG) read 77 tokens, so max_token_length is held at SDXL_TOKENS. The default
 # targets are Fizgig's: q/k/v/o of both attentions, the feed-forward in/out, and each Transformer2DModel's proj_in /
@@ -1328,6 +1354,18 @@ class TrainConfig:
     # epsilon | v_prediction; and whether its schedule has zero terminal SNR (a single file's ztsnr key turns it on)
     sdxl_prediction: str = "auto"
     sdxl_zero_terminal_snr: bool = False
+    # Ostris MGIT (rulztrainer.mgit; experimental): the model fills in a grid of image codes, with no noise. Training hides
+    # a share of each picture's codes and learns to guess them (the share is the run's sigma). mgit_first_step_chance: the
+    # chance that a picture hides every code (ai-toolkit's first_timestep_chance, 0.1); mgit_feature_weight: the weight of
+    # the decoded-picture loss (SigLIP 2 features of the picture the guessed codes make against the real picture's; 0 = off;
+    # ai-toolkit's code_siglip_loss_weight, 1); mgit_feature_cutoff: only pictures with at least this share of their codes
+    # known take part in it (0.2); mgit_temperature / mgit_temperature_end: how random the samples' and probes' code draws
+    # are at the first and at the last step of a render (ai-toolkit's sample_temperature 1 and sample_temperature_end 0.2)
+    mgit_first_step_chance: float = 0.1
+    mgit_feature_weight: float = 1.0
+    mgit_feature_cutoff: float = 0.2
+    mgit_temperature: float = 1.0
+    mgit_temperature_end: float = 0.2
     attention_backend: str = "auto"  # DiT attention kernel: auto (cuDNN on RTX 40 / 50 and B200, else PyTorch's pick) |
     #   torch (PyTorch picks) | cudnn | flash | efficient | math
     sample_int8_attention: bool = False  # MiniMax-H3-Image int8 files only: samples, probes and LoRA tests render with the
@@ -2567,6 +2605,7 @@ class TrainConfig:
             raise ValueError(f"sdxl_zero_terminal_snr must be true or false, got {self.sdxl_zero_terminal_snr!r}")
         if str(self.zimage_variant).lower() not in ZIMAGE_VARIANTS:
             raise ValueError(f"zimage_variant must be one of {', '.join(ZIMAGE_VARIANTS)}, got {self.zimage_variant!r}")
+        self.validate_mgit_fields()
         for key, msg in _capabilities.violations(self.family(), self).items():
             if key in _capabilities.LOOKAHEAD_STAGE_KEYS and not self.lookahead_acts():
                 continue  # (the lookahead's held-out and switch settings are ignored, never refused, when it is off)
@@ -2576,6 +2615,8 @@ class TrainConfig:
             self.validate_zimage()
         if self.family() == "anima":
             self.validate_anima()
+        if self.family() == "ostris_mgit":
+            self.validate_mgit()
         if self.family() == "sdxl":
             self.validate_sdxl()
         if self.family() in ("ltx2", "ltx25"):
@@ -2934,6 +2975,45 @@ class TrainConfig:
             log.warning("training_adapter %s is set on Z-Image Base: the Turbo training adapters de-distill Turbo and "
                         "do not belong on Base, which trains without one; set training_adapter to auto (none for "
                         "Base) unless you mean it", adapter)
+
+    def validate_mgit_fields(self) -> None:
+        """The five Ostris MGIT settings are plain numbers with a range, checked for every family (a saved config of
+        another model keeps them at their defaults; a value out of range is a typo wherever it sits)."""
+        for key in MGIT_FIELDS:
+            value = getattr(self, key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ValueError(f"{key} must be a number, got {value!r}")
+            setattr(self, key, float(value))
+        for key in ("mgit_first_step_chance", "mgit_feature_cutoff"):
+            if not 0.0 <= getattr(self, key) <= 1.0:
+                raise ValueError(f"{key} must be between 0 and 1, got {getattr(self, key)!r}")
+        if self.mgit_feature_weight < 0.0:
+            raise ValueError(f"mgit_feature_weight must be 0 (off) or more, got {self.mgit_feature_weight!r}")
+        if not self.mgit_temperature > 0.0:
+            raise ValueError(f"mgit_temperature must be above 0 (lower = less random draws), got "
+                             f"{self.mgit_temperature!r}")
+        if self.mgit_temperature_end < 0.0:
+            raise ValueError(f"mgit_temperature_end must be 0 (always the best guess) or more, got "
+                             f"{self.mgit_temperature_end!r}")
+
+    def validate_mgit(self) -> None:
+        """Ostris MGIT notes (warnings and notes, nothing is refused here: what the model cannot do is the table in
+        capabilities.py, which validate() has already applied): the model is an experimental preview, and the settings that
+        only make sense for noise are explained."""
+        import logging
+
+        log = logging.getLogger("rulztrainer")
+        log.info("Ostris MGIT is experimental: a masked-decode preview model whose weights Ostris will change. A LoRA "
+                 "trained here belongs to the weights it was trained on and may not work on a later release")
+        if self.timestep_sampling != "reference":
+            log.info("timestep_sampling %s on Ostris MGIT: the 'noise level' is the share of each picture's codes that "
+                     "is hidden (sigma 1 hides all of them); timestep_sampling: reference is ai-toolkit's recipe "
+                     "(uniform, through the run's shifts, with mgit_first_step_chance of pictures hiding every code)",
+                     self.timestep_sampling)
+        if self.mgit_feature_weight > 0:
+            log.info("mgit_feature_weight %g: the decoded-picture loss also decodes each picture's guessed codes with a "
+                     "gradient and compares SigLIP 2 features, which needs several GB more GPU memory per picture at 1 "
+                     "megapixel; 0 turns it off", self.mgit_feature_weight)
 
     def validate_anima(self) -> None:
         """What an Anima run refuses: a LoRA target on the LLM adapter (its output is cached with the text, so a LoRA there

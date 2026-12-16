@@ -85,6 +85,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
     "Timesteps & loss": (
         "timestep_sampling", "logit_mean", "logit_std", "sigmoid_scale", "timestep_shift", "resolution_shift", "clean_share",
         "logsnr_mean", "logsnr_std", "timestep_buckets",
+        "mgit_first_step_chance", "mgit_feature_weight", "mgit_feature_cutoff",
         "loss_weighting", "loss_type",
         "sigma_min", "sigma_max", "content_power", "element_boost", "element_boost_weight", "element_boost_areas",
         "element_boost_cycle_on", "element_boost_cycle_off", "element_boost_until_epochs", "element_boost_until_steps",
