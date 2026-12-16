@@ -42,9 +42,18 @@ def clock_status(clocks: dict, lead) -> dict:
     return {"clock": None, "clock_racers": {n: c.to_dict() for n, c in clocks.items()}, "clock_of": lead.name}
 
 
-def forward_backward(job):
+def forward_backward(job, k: int = 0, copy: int = 0):
     """Forward + backward of one batch of one configuration on one model copy (the trainer's `work`, with the
-    configuration's settings in the job). Returns (loss value, per-image multipliers, None)."""
+    configuration's settings in the job). Returns (loss value, per-image multipliers, None). Module dropout
+    (cfg.module_dropout, through ctx.module_drop) draws around it: k is the batch's place among its copy's batches of
+    the step, copy the copy's place among its lane's copies (not its GPU: rows with one seed then draw alike)."""
+    ctx = job[10]
+    drop = getattr(ctx, "module_drop", None)
+    with drop(ctx.cfg, job, k, copy) if drop is not None else contextlib.nullcontext():
+        return _forward_backward(job)
+
+
+def _forward_backward(job):
     from . import lora as lora_mod
     from .archs import get_arch
     from .dataset import batch_loss_mask
@@ -129,9 +138,10 @@ def forward_backward(job):
 def work_list(entry):
     """One model copy's batches of a step, one after another: [(result, seconds, image tokens)]."""
     out = []
-    for job in entry[1]:
+    for k, job in enumerate(entry[1]):
         t0 = time.perf_counter()
-        res = forward_backward(job)  # its .item() waits for the GPU, so this is the batch's own time
+        ctx = job[10]
+        res = forward_backward(job, k, getattr(ctx, "copy_of", {}).get(entry[0], 0))  # its .item() waits for the GPU, so this is the batch's own time
         out.append((res, time.perf_counter() - t0, job[2][0, 0].numel()))
     return out
 
@@ -294,7 +304,9 @@ class RaceParallelMixin:
                 if getattr(self, "look_outliers", None):  # look_warmup: this lane's weights for the outliers
                     look = (lambda batch, step, _cfg=cfg, _b=st.get("batcher"): self._look_factors(
                         batch, step, _cfg, _b, _cfg.batch_size * _cfg.gradient_accumulation))
-                ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), look=look, arch=self.arch)
+                ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), look=look, arch=self.arch,
+                                      module_drop=getattr(self, "_module_drop", None),  # module_dropout: a lane's copies are 0, 1, ...
+                                      copy_of={r: i for i, r in enumerate(reps)})
                 per_rep: list[list] = [[] for _ in reps]
                 step_sigma = None  # keel_pair_sigma: the lane's one sigma this step
                 for k in job_order(counts):

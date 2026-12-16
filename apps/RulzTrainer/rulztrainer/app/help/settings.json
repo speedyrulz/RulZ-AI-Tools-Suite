@@ -1549,6 +1549,12 @@
    "model-files"
   ]
  },
+ "module_dropout": {
+  "long": "Each training batch, every LoRA layer is skipped as a whole with this probability (that layer then gives the base model's own output), and the layers that are kept have their output multiplied by 1 / (1 - p) so the average strength stays the same. This is Drop-LoRA-Path (Samar Khanna, Nov 2026), a regularizer measured on language models only; it is not measured in RulZ AI Trainer yet. 0 (default) is off and the run is exactly the run without it; range 0 to 0.9; 0.1 to 0.3 is the range to try. It may help on a small set that is seen many times. One draw is made per batch (the paper draws per example; at batch size 1 they are the same). At least one layer is always kept. It is not LoRA dropout, which drops values at the adapter's input. It has no effect on a fine-tune, and a run that uses it trains without torch.compile.",
+  "topics": [
+   "module-dropout"
+  ]
+ },
  "multi_gpu": {
   "long": "**Multi-GPU** (`multi_gpu`) uses several GPUs. Values: `off` (default, a single GPU), `data_parallel` and `model_split`.\n\n- **Data parallel**: a model copy per GPU. Each trains its own images and the LoRA gradients are averaged. About 1.7x to 2x throughput.\n- **Model split**: blocks are divided across GPUs. With two GPUs it roughly halves the memory per GPU (about, depending on the split) and is not faster.\n\nUse **Devices** to list the GPUs. It cannot be combined with block swap (the run is refused). A full fine-tune refuses data parallel. SDXL accepts only data parallel (not model split); Wan 2.2 A14B accepts neither. With one GPU training and the other idle, leave it off and use the second-GPU switches instead.",
   "topics": [

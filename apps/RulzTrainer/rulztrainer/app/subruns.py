@@ -365,7 +365,7 @@ def is_subrun(run) -> bool:
 # does every field remoterender.RECIPE_FIELDS names as changing a render's pictures (int8_backward, nvfp4_backward).
 TEST_IGNORES_GROUPS = ("LR & optimizer", "Timesteps & loss", "LoRA start", "Data & augmentation", "LoRA Isolation",
                        "Self-training", "Seed")
-TEST_IGNORES_KEYS = ("lora_dropout", "job_name")
+TEST_IGNORES_KEYS = ("lora_dropout", "module_dropout", "job_name")
 
 
 @functools.lru_cache(maxsize=1)
