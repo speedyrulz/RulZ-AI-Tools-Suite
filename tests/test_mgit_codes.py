@@ -25,6 +25,13 @@ def vae(tmp_path_factory):
     return LD.load_tokenizer_file(tiny.write(tmp_path_factory.mktemp("mgit") / "tiny.safetensors"), "cpu")
 
 
+@pytest.fixture(scope="module")
+def exact_vae(tmp_path_factory):
+    """In fp64, as the golden pictures are: the tiny random decoder magnifies fp32's rounding, which the number of CPU
+    threads changes (other test files set it)."""
+    return LD.load_tokenizer_file(tiny.write(tmp_path_factory.mktemp("mgit") / "tiny.safetensors"), "cpu").double()
+
+
 def gen(seed=42):
     return torch.Generator().manual_seed(seed)
 
@@ -42,10 +49,13 @@ def test_pictures_become_ostris_codes(vae, golden):
         assert codes[1, slot, y, x] == golden["codes"][1, y, x, slot]
 
 
-def test_codes_become_ostris_pictures(vae, golden):
-    images = LD.decode_latents(vae, T.to_house(golden["codes"]))
+def test_codes_become_ostris_pictures(vae, exact_vae, golden):
+    exact = exact_vae.decode(golden["codes"])
+    assert exact.dtype == golden["decoded"].dtype == torch.float64
+    assert (exact[:, :, ::3, ::3] - golden["decoded"]).abs().max() < 1e-9
+    images = LD.decode_latents(vae, T.to_house(golden["codes"]))  # the trainer's way there, in fp32
     assert images.shape == (2, 3, 64, 96) and images.dtype == torch.float32
-    assert (images[:, :, ::3, ::3] - golden["decoded"]).abs().max() < 1e-4
+    assert (images - exact).abs().max() < 1e-2
 
 
 def test_the_decode_with_a_gradient_is_the_same_picture(vae, golden):

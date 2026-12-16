@@ -4,7 +4,9 @@ To (re)write mgit_golden.pt, from apps/RulzTrainer:
     python tests/fixtures/mgit/make_mgit_golden.py PATH_TO/modeling_ostris_mgit.py PATH_TO_ai-toolkit
 (the model card's file from huggingface.co/ostris/ostris_mgit_preview, and an ostris/ai-toolkit checkout). ai-toolkit's
 package needs its whole trainer, so small stand-ins take the place of `toolkit.*`; the model's own files run as they
-are, its get_llm_loss included. The tiny checkpoint of tiny.py, fp32, on the CPU."""
+are, its get_llm_loss included. The tiny checkpoint of tiny.py on the CPU: the transformer in fp32, the tiny decoder's
+pictures and the feature loss in fp64. That random decoder magnifies fp32's rounding (by 0.003 of a picture's range), which
+changes with the number of CPU threads."""
 import importlib.util
 import sys
 import types
@@ -124,6 +126,9 @@ def make(card_path: Path, aitk_root: Path, checkpoint: Path) -> dict:
         codes = m.code_tokenizer.encode(data["images"])
         assert torch.equal(codes, theirs.tokenizer_di.encode(data["images"]))
         out["codes"] = codes
+        m.code_tokenizer.double()
+        m.siglip_loss.encoder.double()
+        m.code_tokenizer.encode = lambda images: codes  # (get_llm_loss gives it fp32 pictures; the codes are these)
         out["decoded"] = m.code_tokenizer.decode(codes)[:, :, ::3, ::3]
         # the order and the mask
         gen = torch.Generator().manual_seed(SEED)
