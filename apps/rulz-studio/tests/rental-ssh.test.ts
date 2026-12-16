@@ -619,6 +619,18 @@ describe('RentalTunnel', () => {
     x.t.stop()
   })
 
+  it('does not take another program on the port for the tunnel once ssh has ended', async () => {
+    const x = make({ backoffMs: [60] })
+    x.t.start()
+    await until(() => x.made.length === 1)
+    x.made[0].drop('bind [127.0.0.1]:50001: Address already in use')
+    x.open.add(50_001)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(x.t.current().up).toBe(false)
+    expect(x.states.some((s) => s.up)).toBe(false)
+    x.t.stop()
+  })
+
   it('reports a route that never came up as failed, and one that dropped at once', async () => {
     const x = make({ upTimeoutMs: 10 })
     x.t.start()

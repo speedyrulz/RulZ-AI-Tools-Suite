@@ -103,6 +103,20 @@ export function forgetGoneRental(settings: Pick<SettingsStore, 'get' | 'set'>, u
   return true
 }
 
+/** Whether two addresses lead to the same port of this PC (localhost, 127.x and ::1 are one), or are the same. */
+function sameAddress(a: string, b: string): boolean {
+  const key = (url: string): string => {
+    try {
+      const u = new URL(url)
+      const host = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/i.test(u.hostname) ? 'this-pc' : u.hostname.toLowerCase()
+      return `${host}:${u.port || (u.protocol === 'https:' ? '443' : '80')}`
+    } catch {
+      return url
+    }
+  }
+  return key(a) === key(b)
+}
+
 const LAUNCHER_CACHE_MS = 5000
 
 export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
@@ -140,11 +154,12 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
     }
     const off = new Set(s.disabledServerIds)
     for (const c of out) c.enabled = !off.has(c.id)
-    // last, so it is never the first server of the list while there is another; its address is a tunnel on this PC, so
-    // a server added by hand may have the same one
+    // last, so it is never the first server of the list while there is another
     const rented = deps.rental?.()
-    if (rented) out.push({ ...rented, source: 'rental', enabled: true })
-    return out
+    if (!rented) return out
+    // An own entry at the rental's address would be the rental under another name: "Both" and the phone could use it.
+    const own = out.filter((c) => !sameAddress(c.url, rented.url))
+    return [...own, { ...rented, source: 'rental', enabled: true }]
   }
 
   function clientFor(c: ServerConfig, clientId: string): ComfyClient {
@@ -169,7 +184,9 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
     addManual(name, url) {
       const clean = text(name, 'The server name', 80).trim()
       const normalized = normalizeServerUrl(url)
-      if (list().some((c) => c.source !== 'rental' && c.url === normalized)) throw new Error('That server is already in the list.')
+      const rented = deps.rental?.()
+      if (rented && sameAddress(normalized, rented.url)) throw new Error('That address leads to your rental, which is in the list already.')
+      if (list().some((c) => c.url === normalized)) throw new Error('That server is already in the list.')
       const s = deps.settings.get()
       deps.settings.set({ manualServers: [...s.manualServers, { name: clean, url: normalized }] })
       return list()

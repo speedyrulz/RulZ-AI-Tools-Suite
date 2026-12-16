@@ -748,12 +748,16 @@ describe('the server list', () => {
     expect(reg.list().map((c) => [c.id, c.enabled])).toEqual([['launcher:x', true], [ID, true]])
     expect(() => reg.setEnabled(ID, false)).toThrow(/Rental page/)
     expect(() => reg.removeManual(ID)).toThrow(/Only servers added by hand/)
-    // a server by hand at the tunnel's address: both stay
-    expect(reg.addManual('Mine', 'http://127.0.0.1:40001').map((c) => c.id)).toEqual(['launcher:x', 'manual:http://127.0.0.1:40001', ID])
-    const first = reg.handles()[2].client
-    expect(reg.handles()[2].client).toBe(first)
+    const first = reg.handles()[1].client
+    expect(reg.handles()[1].client).toBe(first)
+    // a server by hand at the tunnel's address would be the rental under another name, for "Both" and the phone too
+    for (const url of ['http://127.0.0.1:40001', 'http://localhost:40001']) expect(() => reg.addManual('Mine', url)).toThrow(/leads to your rental/)
     port = 40002
-    expect(reg.handles()[2].client).not.toBe(first)
+    expect(reg.handles()[1].client).not.toBe(first)
+    expect(reg.addManual('Mine', 'http://127.0.0.1:40001').map((c) => c.id)).toEqual(['launcher:x', 'manual:http://127.0.0.1:40001', ID])
+    // the tunnel comes to its address later: out of the list until it leaves again
+    port = 40001
+    expect(reg.list().map((c) => c.id)).toEqual(['launcher:x', ID])
     there = false
     expect(reg.list().map((c) => c.id)).toEqual(['launcher:x', 'manual:http://127.0.0.1:40001'])
     expect(registry({ rental: () => config(), noServers: true }).list()).toEqual([])
@@ -859,6 +863,22 @@ describe('LoRA files of this PC', () => {
     })
     return { root, loras, folder }
   }
+
+  it('takes none of two different files of one name, but two equal ones', async () => {
+    const { root } = make()
+    for (const [d, text] of [['e', 'same'], ['f', 'same'], ['g', 'diff']]) {
+      mkdirSync(join(root, 'D', d, 'models', 'loras'), { recursive: true })
+      writeFileSync(join(root, 'D', d, 'models', 'loras', 'face.safetensors'), text)
+    }
+    const of = (...dirs: string[]) =>
+      createLocalLoras({
+        servers: () => dirs.map((d) => ({ id: d, name: d, url: `http://${d}`, source: 'launcher', enabled: true, wslDistro: 'D', wslComfyRoot: `/${d}` })),
+        uncPath: (distro, p) => join(root, distro, ...p.split('/'))
+      })
+    expect(await of('e', 'f').path('face.safetensors')).toBe(join(root, 'D', 'e', 'models', 'loras', 'face.safetensors'))
+    expect(await of('e', 'g').path('face.safetensors')).toBeNull() // equally large, not equal
+    expect(await of('c', 'g').path('face.safetensors')).toBe(join(root, 'D', 'g', 'models', 'loras', 'face.safetensors'))
+  })
 
   it('finds them in the ComfyUI folder and in the index of Model Library', async () => {
     const { root, loras, folder } = make()

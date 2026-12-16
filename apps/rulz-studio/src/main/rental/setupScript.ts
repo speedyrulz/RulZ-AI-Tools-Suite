@@ -135,7 +135,9 @@ rz_launch(){
     [ -f "$R/lock/$name/ready" ] && { echo "RZ_RESULT started"; return 0; }
     sleep 0.1
   done
-  kill "$pid" 2>/dev/null; rm -rf "$R/lock/$name"; rm -f "$R"/secret/*.curl
+  kill "$pid" 2>/dev/null; rm -rf "$R/lock/$name"
+  # the links belong to the download; another worker that fails leaves a download that runs alone
+  [ "$name" = download ] && rm -f "$R"/secret/*.curl
   echo "RZ_RESULT failed-to-start"; return 1
 }
 # The worker's first lines: it now holds the lock under its own number.
@@ -242,6 +244,7 @@ trap 'exit 143' TERM INT HUP
 rz_worker_init install
 rm -f "$ST"/*.failed
 rz_say "install: start"
+# What downloads has a time limit: one that hangs would bill on as "installing" for ever. It took 3 minutes when measured.
 # One step: skipped when its marker holds the key, otherwise run and marked. A failure stops the install here.
 step(){
   local n="$1" k="$2" why="$3"; shift 3
@@ -268,18 +271,18 @@ do_clone(){
   command -v git >/dev/null 2>&1 || { echo "git is not installed on this machine"; return 1; }
   rm -rf "$t"
   git init -q "$t" || return 1
-  git -C "$t" fetch -q --depth 1 "$url" "$c" || return 1
+  timeout -k 10 600 git -C "$t" fetch -q --depth 1 "$url" "$c" || return 1
   git -C "$t" checkout -q FETCH_HEAD || return 1
   mkdir -p "$(dirname "$dir")" && rm -rf "$dir" && mv "$t" "$dir"
 }
 do_torch(){
-  uv pip install -q --python "$PY" "torch==$TORCH" "torchvision==$TORCHVISION" "torchaudio==$TORCHAUDIO" --index-url "$TORCH_INDEX"
+  timeout -k 10 1800 uv pip install -q --python "$PY" "torch==$TORCH" "torchvision==$TORCHVISION" "torchaudio==$TORCHAUDIO" --index-url "$TORCH_INDEX"
 }
 do_requirements(){
   local args=(-r requirements.txt) n
   for n in "@{REQ_PACKS[@]}"; do args+=(-r "custom_nodes/$n/requirements.txt"); done
   cd "$R/ComfyUI" || return 1
-  uv pip install -q --python "$PY" "@{args[@]}" -c "$R/install/constraints.txt"
+  timeout -k 10 1800 uv pip install -q --python "$PY" "@{args[@]}" -c "$R/install/constraints.txt"
 }
 do_check(){
   "$PY" -c 'import sys, torch; assert torch.__version__.split("+")[0] == sys.argv[1], torch.__version__; print(torch.__version__, torch.cuda.get_device_name(0))' "$TORCH"

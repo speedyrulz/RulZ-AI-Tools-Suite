@@ -681,6 +681,8 @@ export class RentalTunnel {
     this.lastPort = port
     void proc.exited.then((r) => {
       if (gen !== this.gen) return
+      // Ends the wait for it as well: whatever answers on that port now is another program.
+      this.gen++
       this.proc = null
       if (LOCAL_PORT_RE.test(r.stderr)) this.lastPort = null
       else this.routeEnded(proc.route)

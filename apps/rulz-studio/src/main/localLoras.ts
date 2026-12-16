@@ -1,6 +1,7 @@
 // The LoRAs of this PC as files: what a rented card can be sent. They are found in the ComfyUI folders of the servers
 // in the list (over \\wsl.localhost) and in RulZ Model Library's index, so no ComfyUI has to run for it.
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, existsSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -48,6 +49,18 @@ async function isFile(path: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+async function sameContent(a: string, b: string): Promise<boolean> {
+  const [x, y] = await Promise.all([stat(a), stat(b)])
+  if (x.size !== y.size) return false
+  const hash = async (path: string): Promise<string> => {
+    const h = createHash('sha256')
+    for await (const part of createReadStream(path)) h.update(part as Buffer)
+    return h.digest('hex')
+  }
+  // LoRAs of one kind are often equally large
+  return (await hash(a)) === (await hash(b))
 }
 
 async function namesIn(dir: string, prefix = '', depth = 0): Promise<string[]> {
@@ -112,15 +125,19 @@ export function createLocalLoras(deps: LocalLorasDeps): LocalLoras {
       const name = cleanName(file)
       if (!name) return null
       const here = installs()
+      let found: string | null = null
       for (const { dir } of here) {
         const full = join(dir, name)
         const rel = relative(dir, full)
         if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) continue
-        if (await isFile(full)) return full
+        if (!(await isFile(full))) continue
+        // two different files of that name: sending the wrong one would go unnoticed, so neither is taken
+        if (found && !(await sameContent(found, full).catch(() => false))) return null
+        found ??= full
       }
+      if (found) return found
       if (!deps.modelLibraryIndexPath) return null
       const rows = indexed(deps.modelLibraryIndexPath, name)
-      // two different files of that name: sending the wrong one would go unnoticed, so neither is taken
       const same = new Set(rows.map((r) => (typeof r.sha256 === 'string' && r.sha256 ? r.sha256 : `${String(r.size)} bytes`)))
       if (same.size > 1) return null
       for (const r of rows) {
