@@ -121,6 +121,9 @@ export interface ComfyClient {
   deletePending(promptIds: string[]): Promise<void>
   /** Interrupts the running prompt only if it is the given one (checked against /queue first). */
   interruptIfRunning(promptId: string): Promise<boolean>
+  /** POST /free: the server lets go of the models it keeps, once nothing runs. Only ever sent to a rental, which runs
+   *  nothing but Studio's jobs. Optional like modelFolders. */
+  freeMemory?(): Promise<void>
   /** GET /view; resolves null on 404. */
   fetchFile(file: { filename: string; subfolder: string; type: string }): Promise<Uint8Array | null>
   /** POST /upload/image (and /upload/mask with original_ref). Not used in M1 pages but part of the client. */

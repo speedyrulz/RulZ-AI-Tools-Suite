@@ -298,6 +298,10 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
       await postJson('/queue', { delete: promptIds })
     },
 
+    async freeMemory(): Promise<void> {
+      await postJson('/free', { unload_models: true, free_memory: true })
+    },
+
     async interruptIfRunning(promptId: string): Promise<boolean> {
       const q = parseQueue(await getJson('/queue'))
       if (!q.running.some((r) => r.promptId === promptId)) return false

@@ -282,6 +282,55 @@ describe('memory', () => {
     expect(r.job(id).error).toBe(`Needs 112.0 GiB of RAM on ${NAME} (models + 12 GiB margin), more than it has in all (96.0 GiB)`)
   })
 
+  it('the models of the job before are let go when the next one needs the room', async () => {
+    let t = 1_000_000
+    const rented = new RentedComfy({ name: 'rented', clientId: 'client-test', gpuName: 'cuda:0 NVIDIA GeForce RTX 5090 : cudaMallocAsync' })
+    const r = rig({ rented, now: () => t })
+    let frees = 0
+    Object.assign(rented, { freeMemory: async () => { frees++; rented.stats.ramFreeGiB = 90 } })
+    r.rental.bytes = 20 * GIB
+    rented.stats.ramFreeGiB = 25
+    r.plug()
+    await r.scheduler.start()
+    const id = r.submit({ gpu: ID }).jobIds[0]
+    await waitFor(() => r.rented.log.queued.length === 1 || r.job(id).waitReason !== undefined)
+    t += 5_000
+    await settled(r)
+    await waitFor(() => r.rented.log.queued.length === 1)
+    expect(frees).toBe(1)
+  })
+
+  it('an emptied rental is not asked for the safety margin, and one that stays too small ends the job', async () => {
+    let t = 1_000_000
+    const rented = new RentedComfy({ name: 'rented', clientId: 'client-test', gpuName: 'cuda:0 NVIDIA GeForce RTX 5090 : cudaMallocAsync' })
+    const r = rig({ rented, now: () => t })
+    let frees = 0
+    Object.assign(rented, { freeMemory: async () => void frees++ })
+    r.rental.bytes = 20 * GIB
+    rented.stats.ramFreeGiB = 20
+    r.plug()
+    await r.scheduler.start()
+    const id = r.submit({ gpu: ID }).jobIds[0]
+    await waitFor(() => frees === 1)
+    expect(r.job(id)).toMatchObject({ state: 'waiting', waitReason: `Making room in the memory of ${NAME}` })
+    await settled(r)
+    expect(frees).toBe(1) // once a minute at most
+    for (let i = 0; i < 3; i++) {
+      t += 61_000
+      await settled(r)
+    }
+    expect(frees).toBe(3)
+    expect(r.job(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('even with no other model loaded') })
+    const next = r.submit({ gpu: ID }).jobIds[0]
+    await waitFor(() => frees === 4)
+    const need = Number(/needs ([\d.]+) GiB/.exec(r.job(id).error as string)?.[1])
+    rented.stats.ramFreeGiB = need + 3 // less than the margin of 12 asks for
+    t += 16_000
+    await settled(r)
+    await waitFor(() => rented.log.queued.length === 1)
+    expect(r.job(next).state).not.toBe('failed')
+  })
+
   it('a cancelled job on a rental that is away holds nothing back here', async () => {
     const r = rig()
     r.fakes[0].stats.ramFreeGiB = 30

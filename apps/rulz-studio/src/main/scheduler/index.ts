@@ -207,6 +207,11 @@ const WORKFLOW_LOST = 'This job has lost its workflow. Run it again from the Wor
 const WORKFLOW_ONLY_FORM = 'A workflow can only be run from its own form on the Workflows page.'
 const ON_OWN_CARD = 'You can run it again on your own card.'
 const RENTAL_AWAY = 'Waiting for the rental to be connected'
+/** How long an emptied rental gets until its numbers are believed, until it is asked again, and how often. */
+const ROOM_SETTLES_MS = 15_000
+const ROOM_AGAIN_MS = 60_000
+const ROOM_TRIES = 3
+const EMPTIED_MARGIN_GIB = 2
 /** Files looked for by name per picture output of a workflow whose history is gone. */
 const PROBE_MAX = 64
 
@@ -272,6 +277,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const uploadEpoch = new Map<string, number>()
   /** Per job whose input upload failed: not tried again before this time (ms, deps.now clock). */
   const uploadRetryAt = new Map<string, number>()
+  /** Rentals asked to let go of the models they keep, so that the next job fits: when, and how often in a row. */
+  const roomAsked = new Map<string, { at: number; times: number }>()
   let dispatchSeq = 0
   let pollsStarted = 0
   let started = false
@@ -621,7 +628,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return {
       id,
       online: rt.online,
-      error: rt.online ? undefined : rt.error,
+      // a rental that is away: what its manager says, not the bare network error of its tunnel
+      error: rt.online ? undefined : ((isRental(rt.handle.config) ? deps.rental?.unavailable(id)?.reason : undefined) ?? rt.error),
       checkedAt: rt.checkedAt,
       comfyVersion: rt.stats?.comfyVersion,
       gpuName: cleanGpuName(rt.stats?.gpuName),
@@ -1655,6 +1663,29 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
   }
 
+  /**
+   * A rental runs nothing but Studio's jobs, so what fills its memory while it is idle are the models of the job before.
+   * ComfyUI keeps those until something makes it let go: without this the next job would wait for ever, and the rental
+   * would cost money until its limit (seen live on 2026-12-16, H3 video after Krea 2). True when the job was dealt with.
+   */
+  async function makeRoom(job: Job, rt: ServerRt, c: PickCandidate, margin: number): Promise<boolean> {
+    const free = rt.handle.client.freeMemory
+    if (!free || !c.online || c.feedBusy || c.blockedBy || c.studioJobs > 0 || c.ramFreeGiB === undefined) return false
+    if (c.ramFreeGiB - c.reservedGiB >= c.ramNeedGiB + margin) return false // it waits for something else
+    const asked = roomAsked.get(c.id)
+    if (asked && now() - asked.at >= ROOM_AGAIN_MS && asked.times >= ROOM_TRIES) {
+      roomAsked.delete(c.id)
+      finish(job, 'failed', `This needs ${c.ramNeedGiB.toFixed(1)} GiB of free RAM on ${c.name}, which has only ${Math.max(0, c.ramFreeGiB).toFixed(1)}, even with no other model loaded.`)
+      return true
+    }
+    setWait(job, `Making room in the memory of ${c.name}`)
+    if (asked && now() - asked.at < ROOM_AGAIN_MS) return true
+    roomAsked.set(c.id, { at: now(), times: (asked?.times ?? 0) + 1 })
+    clearHeld(rt) // whatever it held is gone after this
+    await free.call(rt.handle.client).catch(() => undefined) // asked again in a minute
+    return true
+  }
+
   async function tryDispatch(job: Job, servers: ServerRt[]): Promise<void> {
     const plan = planOf(job.settings)
     const variant = plan?.variant
@@ -1762,9 +1793,13 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const rt = rts.get(c.id)
       if (rt && c.online) c.blockedBy = blockedBy(job, rt, fits.get(c.id))
     }
+    // emptied a moment ago: what is free now is all it can have, so the margin for other programs is not asked for
+    const emptied = rentalId ? roomAsked.get(rentalId) : undefined
+    if (emptied && now() - emptied.at >= ROOM_SETTLES_MS) req.ramMarginGiB = Math.min(req.ramMarginGiB, EMPTIED_MARGIN_GIB)
     const pick = pickServer(cands, req)
     if ('reason' in pick) {
       keepFree(job, pool, fits)
+      if (rentalId && pool.length === 1 && (await makeRoom(job, pool[0], cands[0], req.ramMarginGiB))) return
       setWait(job, /WSL RAM/.test(pick.reason) ? pick.reason + offlineNote(pool) : pick.reason)
       return
     }
@@ -1812,6 +1847,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     // this pass awaited: the rental may have been stopped, or may be losing its files, since it was asked
     if (rentalId && !rentalTakes(job, rentalId, built.models ?? [])) return
     if (fits.get(pick.id)?.alone) exclusive.add(job.id)
+    roomAsked.delete(pick.id)
     await send(job, rt, built, plan, chosen)
   }
 
