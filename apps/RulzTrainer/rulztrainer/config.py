@@ -1145,6 +1145,8 @@ SDXL_SINGLE_FILE = ("stabilityai/stable-diffusion-xl-base-1.0", "sd_xl_base_1.0_
 SDXL_TOKENS = 77
 SDXL_PREDICTIONS = ("auto", "epsilon", "v_prediction")
 VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")  # video files a dataset trains as clips
+# sound recordings a dataset trains a voice from (a family with Arch.trains_recordings: MiniMax H3)
+AUDIO_EXTS = (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus")
 
 
 # Named presets: values applied over a config (UI toggle, --preset on the CLI, or `preset:` in YAML).
@@ -1360,9 +1362,10 @@ class TrainConfig:
     # skipped, pictures only
     train_frames: int = 1
     train_video_mode: str = "fps"  # fps: real time from the clip's start (ai-toolkit's trim) | spread: the whole video
-    # LTX-2.3: the audio loss's weight beside the video loss on batches of clips with sound (Lightricks' trainer adds
-    # the two unweighted: 1.0); 0 = the sound is still cached, but a batch with sound trains as a silent one (no
-    # audio stream, the audio LoRA layers left alone)
+    # LTX-2.3 and MiniMax H3: the audio loss's weight beside the video loss on batches of clips with sound (Lightricks'
+    # trainer adds the two unweighted: 1.0); 0 = the sound is still cached (LTX), but a batch with sound trains as a
+    # silent one (no audio stream, the audio LoRA layers left alone). H3 also trains sound recordings (audio files in
+    # the dataset: only this loss, no picture); at 0 they are left out
     audio_loss_weight: float = 1.0
     # a clip's bucket side in px (area = side^2, the video's aspect kept); 0 = the run's first training resolution. A
     # clip holds a latent frame per 4 frames (PAN 2, Wan) or 5 per 17 (H3), so it costs many stills: 512 keeps a 2 s clip
@@ -2579,6 +2582,8 @@ class TrainConfig:
             self.validate_ltx2()
         if self.family() in WAN22_14B_FAMILIES:
             self.validate_wan22_14b()
+        if self.family() == "minimax_h3":  # (LTX's check is in validate_ltx2)
+            self.validate_audio_loss_weight()
         self.validate_h3_keyframes()
         self.validate_h3_references()
         if self.optimizer.lower() == "hull":
@@ -3149,13 +3154,18 @@ class TrainConfig:
         return (self.family() == "minimax_h3" and bool(self.sample_start_images)
                 and not self.h3_keyframes_ignored())
 
+    def validate_audio_loss_weight(self) -> None:
+        """audio_loss_weight is 0 or more (LTX-2.3 / 2.5 and MiniMax H3, the families that train sound)."""
+        if isinstance(self.audio_loss_weight, bool) or not (
+                isinstance(self.audio_loss_weight, (int, float)) and math.isfinite(float(self.audio_loss_weight))
+                and float(self.audio_loss_weight) >= 0.0):
+            raise ValueError(f"audio_loss_weight must be 0 or more, got {self.audio_loss_weight!r}")
+
     def validate_ltx2(self) -> None:
         """LTX-2.3 and LTX-2.5: audio_loss_weight's range, LTX-2.5's model setting (its diffusers repo only), and the
         family's own noise levels as the default (timestep_sampling logit_normal, the general default, becomes
         reference: Lightricks' shifted logit-normal over the clip's video tokens)."""
-        if not (isinstance(self.audio_loss_weight, (int, float)) and math.isfinite(float(self.audio_loss_weight))
-                and float(self.audio_loss_weight) >= 0.0):
-            raise ValueError(f"audio_loss_weight must be 0 or more, got {self.audio_loss_weight!r}")
+        self.validate_audio_loss_weight()
         from .archs import get_arch
 
         label = get_arch(self).label

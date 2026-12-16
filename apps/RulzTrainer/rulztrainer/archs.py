@@ -80,6 +80,24 @@ class Arch:
     block_token_px = 16  # pixels per latent cell (an 8x VAE, 2x2 patches)
     latent_tag = ""  # latent cache file suffix: families with another VAE must not reuse each other's latents
     size_multiple = 16  # training buckets are multiples of this many pixels
+    # sound (LTX-2.3, LTX-2.5, MiniMax H3): clips carry their own sound (dataset: has_audio, LoadedBatch.audio), the
+    # model's audio stream trains on it, and sample clips are saved with sound
+    trains_audio = False
+    # plain sound recordings (wav, mp3, ...) in the dataset folder train a voice (dataset: Item.audio_only): MiniMax H3
+    trains_recordings = False
+    audio_in_latent_file = True  # a clip's audio latents sit in its latent file (LTX); False: a side file beside it (H3)
+    audio_read_rate = 16000  # the sampling rate a clip's sound is read at for encode_audio
+    audio_rate = 48000  # what decode_audio returns
+
+    def audio_sigma(self, sigma: torch.Tensor) -> torch.Tensor:
+        """The noise level a batch's audio latents are noised to, from the video's sigma [B]: the same one (LTX), unless the
+        model runs its audio on another schedule (MiniMax H3: shift 3 beside the video's 12)."""
+        return sigma
+
+    def flip_audio(self, rows: torch.Tensor) -> torch.Tensor:
+        """A clip's audio latents as they are for the mirrored clip: unchanged (LTX's sound has no left and right pinned
+        to the picture); MiniMax H3 swaps its two channels."""
+        return rows
 
     # ---- loading / encoding (see rulztrainer.moss.loading / rulztrainer.fibo.loading)
     def resolve_for_config(self, cfg: TrainConfig) -> Path | None: ...
@@ -1313,8 +1331,10 @@ _ARCHS["ideogram46"] = Ideogram46Arch
 
 
 class MiniMaxH3Arch(Arch):
-    """MiniMax H3, the 33B video + audio model, trained on stills as one-frame videos (rulztrainer.h3): a 16x VAE with
-    24 channels read unpatched [B, 24, H/16, W/16] on a 32 px grid (the model patchifies 2x2), its own latents."""
+    """MiniMax H3, the 33B video + audio model, trained on stills as one-frame videos, on video clips with or without
+    their own sound, and on plain sound recordings (rulztrainer.h3): a 16x VAE with 24 channels read unpatched
+    [B, 24, H/16, W/16] on a 32 px grid (the model patchifies 2x2), its own latents. The audio stream is shared by
+    every LoRA layer (no audio_module): sound trains the same layers as the picture."""
     name = "minimax_h3"
     label = "MiniMax H3"
     modelspec = "minimax-h3"
@@ -1337,7 +1357,14 @@ class MiniMaxH3Arch(Arch):
     default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["minimax_h3"]
     latent_tag = "_h3vae"
     size_multiple = 32
-    supports_video = True  # clips of 17n + 5 frames at 24 fps (5n + 2 latent frames), with the silent audio stream
+    supports_video = True  # clips of 17n + 5 frames at 24 fps (5n + 2 latent frames), with their sound (or a silent stream)
+    trains_audio = True  # a clip's own sound trains (audio_loss_weight), and sample clips are saved with sound
+    trains_recordings = True  # plain sound recordings train a voice (h3/audio.py)
+    audio_in_latent_file = False  # a clip's audio latents are a side file beside its (unchanged) latent file
+    audio_read_rate = 32000  # the audio VAE's rate
+    audio_rate = 32000  # decode_audio's waveform
+    audio_fit_to_clip = True  # a sample's decoded sound is cut or padded to exactly the clip's length
+    video_latent_channels = 24
     # sample clips can start / end on a picture (sample_start_images / sample_end_images: h3/keyframes.py)
     keyframe_samples = True
     # Ref2VA sample clips on reference pictures (sample_reference_images: h3/reference.py)
@@ -1363,6 +1390,51 @@ class MiniMaxH3Arch(Arch):
 
     def decode_video(self, vae, latents):
         return self._loading.decode_video(vae, latents)
+
+    # ---- sound (h3/audio.py)
+    def audio_sigma(self, sigma):
+        """The audio stream runs on shift 3 beside the video's 12: the same base time, another sigma (the model's own
+        audio time embedding reads it, so the noised audio rows must sit at exactly that level)."""
+        from .h3.model import SHIFT_AUDIO, SHIFT_VIDEO, time_shift_sigma
+
+        return time_shift_sigma(sigma, SHIFT_VIDEO, SHIFT_AUDIO)
+
+    def audio_latents(self, frames, duration=None):
+        """Audio latent frames per channel of a clip of `frames` pixel frames (the duration is not needed)."""
+        from .h3.audio import audio_latents
+
+        return audio_latents(frames)
+
+    def flip_audio(self, rows):
+        from .h3.audio import swap_channels
+
+        return swap_channels(rows)
+
+    def encode_audio(self, vae, wave, frames=None):
+        """A waveform [2, n] at 32 kHz -> its normalized audio rows [2 * frames, 32] (frames: the audio latent frames per
+        channel; the wave is cut or zero-padded to frames * 800 samples), channel-major."""
+        from .h3.audio import encode_wave
+
+        return encode_wave(vae, wave, frames)
+
+    def decode_audio(self, vae, latents):
+        """Audio rows [2 * A, 32] -> the waveform [2, A * 800] at 32 kHz."""
+        from .h3.audio import decode_rows
+
+        return decode_rows(vae, latents)
+
+    def fit_audio(self, wave, clip_frames):
+        """A decoded waveform cut or padded to exactly the clip's length (round(frames / 24 * 32000) samples)."""
+        from .h3.audio import fit_to_clip
+
+        return fit_to_clip(wave, clip_frames)
+
+    def model_kwargs(self, ref_latents, audio=None):
+        """The model call's extra arguments: a batch's noised audio rows [B, 2 * A, 32] (at audio_sigma), whose noise-ward
+        velocities the model then returns beside the video's."""
+        if ref_latents is not None:
+            raise ValueError("reference latents are only supported for FIBO 2.0")
+        return {} if audio is None else {"audio_states": audio, "return_audio": True}
 
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
@@ -1489,6 +1561,8 @@ class PH3ImageArch(MiniMaxH3Arch):
     default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["p_h3_image"]
     latent_tag = "_ph3vae"
     supports_video = False  # an image model: H3's clip methods stay unused (the trainer reads supports_video)
+    trains_audio = False  # (H3's sound arrives with its clips and recordings: P-H3 trains stills only)
+    trains_recordings = False
     keyframe_samples = False
     reference_samples = False
 
@@ -1544,6 +1618,8 @@ class MiniMaxH3ImageArch(MiniMaxH3Arch):
     distilled_sample_steps = 6  # the checkpoint's own 6 sigmas, one output head each (h3image/sampler.py)
     latent_tag = "_h3ivae"
     supports_video = False  # no audio stream, no temporal decoder: stills only, unlike MiniMax H3
+    trains_audio = False
+    trains_recordings = False
     keyframe_samples = False
     reference_samples = False
 
@@ -2111,6 +2187,7 @@ class LtxArch(Arch):
     block_token_px = 32
     region_maps = False  # 32 px latent cells: the 16 px region maps do not fit them
     trains_audio = True  # clips carry their sound (dataset: has_audio, LoadedBatch.audio)
+    audio_read_rate = 16000  # (a clip's sound is read at the mel input's rate)
     sigma_tokens_all_frames = True  # the training sigma's shift reads every video token, not one frame's
     # the modules that see sound only: the audio stream and the cross attention between the streams. A batch without
     # sound does not run them (no gradient), so they are kept off its optimizer step (Trainer._audio_mask)
@@ -2189,6 +2266,12 @@ class LtxArch(Arch):
         return self._loading.decode_audio(vae, latents)
 
     audio_rate = 48000  # what decode_audio returns
+
+    def audio_latents(self, frames, duration=None):
+        """Audio latent frames of a clip's sound window of `duration` seconds."""
+        from .ltx2.sampler import audio_latent_frames
+
+        return audio_latent_frames(duration)
 
     def snap_frames(self, frames):
         from .ltx2.sampler import snap_frames

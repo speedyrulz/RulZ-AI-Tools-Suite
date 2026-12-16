@@ -591,7 +591,7 @@ VISIBILITY_SITES = {
         (),
     "train tab | fields().bind_visibility_from(w['resolution_step_up'], 'value')":
         ('step_up_patience', 'step_up_stop_patience'),
-    "train tab | w['audio_loss_weight'].bind_visibility_from(model_view, 'state', lambda m: is_ltx_arch(m.family))":
+    "train tab | w['audio_loss_weight'].bind_visibility_from(model_view, 'state', lambda m: capabilities.trains_sound(m.family))":
         ('audio_loss_weight',),
     "train tab | video_row.bind_visibility_from(model_view, 'state', lambda m: m.family in VIDEO_ARCHS)":
         ('audio_loss_weight', 'train_frames', 'train_video_mode', 'video_resolution'),
