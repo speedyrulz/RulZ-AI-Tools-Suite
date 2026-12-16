@@ -289,6 +289,16 @@ describe('looks', () => {
     const l = usePresets.getState().looks[0]
     expect(pageKeyOf(create())).toBe(lookKey(l, useCatalog.getState().recipes.find((r) => r.id === l.settings.recipeId)))
   })
+  it('a look applied while another is being saved stays the page\'s look, with its own text', async () => {
+    const id = await saveBase('First', 'first before', '')
+    create().setBefore('typed')
+    const saving = create().saveLookAs('Second', 'second before', 'second after')
+    void create().applyLook(usePresets.getState().looks.find((l) => l.id === id)!)
+    expect((await saving)?.name).toBe('Second')
+    expect(create().lookId).toBe(id)
+    expect(create().before).toBe('first before')
+    expect(create().after).toBe('')
+  })
   it('a name taken (any case) is refused with a sentence and nothing is saved', async () => {
     await saveBase('Same')
     expect(await create().saveLookAs('same', '', '')).toBeNull()

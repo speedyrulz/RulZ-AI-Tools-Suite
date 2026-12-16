@@ -675,8 +675,11 @@ export const useCreate = create<CreateState>()((set, get) => {
     saveLookAs: async (name, before, after) => {
       const settings = get().buildSettings()
       if (!settings) return null
+      const ticket = lookTicket
       const saved = await usePresets.getState().saveLook({ name, settings: lookSettings(settings), before, after })
       if (!saved) return null
+      // another look or a picture's settings were put on the page while the file was written: the page is not this look's
+      if (ticket !== lookTicket) return saved
       lookTicket++
       setExtras({ before: saved.before, after: saved.after, lookId: saved.id })
       set({ lookUndo: null, lookNotes: [] })
