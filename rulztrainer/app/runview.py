@@ -697,11 +697,13 @@ def saved_answer(run: Run, hooks: Hooks) -> dict:
                 st = p.stat()
             except OSError:
                 continue
-            c = ckptnames.parse(p.name)
+            c = ckptnames.parse(p.name, job=Path(folder).name)  # (a switch file is kind "switch", not a step)
             kind = c.kind if c else "other"
+            # (a switch file holds the weights after the pull: the probe of its step scored the ones before it)
+            scored = c is not None and c.step is not None and kind != "switch"
             files.append({"name": p.name, "url": _file_url(run, p.name), "size": st.st_size, "modified": st.st_mtime,
-                          "step": c.step if c else None, "kind": kind, "likeness": scores.get(c.step) if c and c.step
-                          is not None else None, "best": kind in ("best", "best_face", "best_body", "holdout_best")})
+                          "step": c.step if c else None, "kind": kind,
+                          "likeness": scores.get(c.step) if scored else None, "best": kind in ("best", "best_face", "best_body", "holdout_best")})
         if files:
             title = Path(str(row.get("key"))).name if len(files) > 1 else files[0]["name"]
             groups.append({"title": title, "files": files})

@@ -1502,7 +1502,7 @@ def saved_answer(run: Run) -> dict:
     loras = relay.entry(key)["loras"] or []
     here = relay.cached_rels(key)
     for f in loras:
-        c = ckptnames.parse(f["rel"])
+        c = ckptnames.parse(f["rel"], job=str(rec.get("job") or "") or None)  # (a job named x_switch1_y)
         kind = c.kind if c else "other"
         out["groups"].append({"title": f["rel"], "files": [{
             "name": f["rel"], "url": _url(key, f["rel"]), "size": f["size"], "modified": f["mtime"],

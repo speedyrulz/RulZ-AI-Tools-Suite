@@ -9,8 +9,11 @@ A checkpoint is one file, or one file per expert for a model with two experts (W
 
 where <stem> is what a single file would be called: <job><tag>_<6-digit step>[_r<rank>] (a step checkpoint; a
 fine-tune's extra ranks carry _r<rank>), <job><tag> (the final save), <job><tag>_best, _best_face, _best_body,
-<job>_holdout_best. The expert files of one stem are one checkpoint: pruning deletes them together, and a stem is
-complete when every expert the run trains has its file."""
+<job>_holdout_best, and <job>_switch<1|2>_<timestep type that finished>_<6-digit step> (the LoRA saved at a timestep
+switch of Keel's lookahead: kind "switch", its step the one it was saved at; a name that ends in six digits like a step
+checkpoint, so the parser reads the _switch<n>_ part first, and never prunes or trims these files). The expert files of
+one stem are one checkpoint: pruning deletes them together, and a stem is complete when every expert the run trains has
+its file."""
 from __future__ import annotations
 
 import re
@@ -23,6 +26,9 @@ EXPERTS = tuple(EXPERT_SUFFIXES)
 _EXPERT_RE = re.compile(r"_(high|low)_noise$")
 _STEP_RE = re.compile(r"_(\d{6})(?:_r(\d+))?$")
 _BEST_RE = re.compile(r"_(holdout_best|best_face|best_body|best)$")
+_SWITCH_BODY = r"_switch([12])_([A-Za-z0-9_.+-]+?)_(\d{6})"
+_SWITCH_RE = re.compile(_SWITCH_BODY + r"$")  # (the timestep type is the sampling's name: letters, digits and _)
+_NAME_SAFE = re.compile(r"[^A-Za-z0-9_.+-]")
 
 
 @dataclass(frozen=True)
@@ -30,9 +36,23 @@ class CheckpointFile:
     path: Path
     stem: str  # the name a single file would have, without .safetensors and the expert suffix
     expert: str | None  # "high" / "low" for an expert's file, None for a single file
-    kind: str  # step | final | best | best_face | best_body | holdout_best | other (no prefix given: final = other)
-    step: int | None = None  # a step checkpoint's step
+    kind: str  # step | final | best | best_face | best_body | holdout_best | switch | other (no prefix: final = other)
+    step: int | None = None  # a step checkpoint's step (a switch file's: the step it was saved at)
     rank: int | None = None  # a fine-tune's extra rank (_r<rank>)
+    switch: int | None = None  # a switch file's number: 1 (the 1st timestep switch) or 2
+    finished: str | None = None  # a switch file's timestep type that finished
+
+
+def switch_name(job: str, n: int, finished: str, step: int) -> str:
+    """The file a timestep switch's LoRA is saved as: <job>_switch<n>_<the type that finished>_<6-digit step>.safetensors
+    (a type name with an odd character loses it)."""
+    return f"{job}_switch{int(n)}_{_NAME_SAFE.sub('', str(finished)) or 'type'}_{int(step):06d}{SUFFIX}"
+
+
+def _switch_part(stem: str, job: str | None = None) -> re.Match | None:
+    """The _switch<n>_<type>_<step> end of a stem, or None. With the job's name (a stem that starts with it) only what
+    follows the name is read, so a job called "x_switch1_y" keeps its own step checkpoints (x_switch1_y_000200)."""
+    return _SWITCH_RE.search(stem[len(job):] if job and stem.startswith(job) else stem)
 
 
 def split_expert(stem: str) -> tuple[str, str | None]:
@@ -58,10 +78,11 @@ def checkpoint_files(path, experts=None) -> list[Path]:
     return [expert_file(path, e) for e in experts]
 
 
-def parse(name, prefix: str | None = None) -> CheckpointFile | None:
+def parse(name, prefix: str | None = None, job: str | None = None) -> CheckpointFile | None:
     """A LoRA file name (or path) read as a checkpoint; None for a file that is not a .safetensors. prefix: the job
     name with its tag (<job><tag>): the stem must start with it, and the stem that is the prefix alone is the final
-    save; without a prefix the kind is read from the end of the name (a final save is then "other")."""
+    save; without a prefix the kind is read from the end of the name (a final save is then "other"). job (without a
+    prefix): the job's name, so that a job called "x_switch1_y" is not read as having switch files."""
     p = Path(str(name))
     if not p.name.endswith(SUFFIX):
         return None
@@ -78,7 +99,13 @@ def parse(name, prefix: str | None = None) -> CheckpointFile | None:
         m = re.fullmatch(r"_(holdout_best|best_face|best_body|best)", rest)
         if m:
             return CheckpointFile(p, stem, expert, m.group(1))
+        m = re.fullmatch(_SWITCH_BODY, rest)
+        if m:
+            return CheckpointFile(p, stem, expert, "switch", int(m.group(3)), None, int(m.group(1)), m.group(2))
         return CheckpointFile(p, stem, expert, "other")
+    m = _switch_part(stem, job)
+    if m:  # (before the step: a switch file ends in six digits as a step checkpoint does)
+        return CheckpointFile(p, stem, expert, "switch", int(m.group(3)), None, int(m.group(1)), m.group(2))
     m = _STEP_RE.search(stem)
     if m:
         return CheckpointFile(p, stem, expert, "step", int(m.group(1)), int(m.group(2)) if m.group(2) else None)

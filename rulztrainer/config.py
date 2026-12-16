@@ -1532,6 +1532,12 @@ class TrainConfig:
     keel_lookahead_switch1_lr: float = 0.0  # keel: the 1st switch's pull lr (0 = the normal pull setting)
     keel_lookahead_switch2: str = ""  # keel: at the 2nd pull, timestep sampling changes to this (needs switch 1)
     keel_lookahead_switch2_lr: float = 0.0  # keel: the 2nd switch's pull lr (0 = the normal pull setting)
+    keel_lookahead_stage1_min: int = 0  # keel: the starting timestep type runs at least this many steps before a pull
+    #                               can switch it (0 = no limit; only with a 1st switch; counted from its first step)
+    keel_lookahead_stage1_max: int = 0  # keel: ... and at most this many: at that step the 1st switch happens even while
+    #                               the score improves (0 = no limit)
+    keel_lookahead_stage2_min: int = 0  # keel: the same for the type after the 1st switch (only with a 2nd switch)
+    keel_lookahead_stage2_max: int = 0  # keel: ... its maximum
     keel_face_gain: float = 0.0  # keel: face-token gain: a LoRA pair's step is scaled by (the share of its gradient
     #                              from the face's tokens / the median pair's share) ** this; needs region maps with
     #                              faces (face detection); 0 = off
@@ -3356,6 +3362,13 @@ class TrainConfig:
             out.append((str(self.keel_lookahead_switch2), float(self.keel_lookahead_switch2_lr)))
         return out
 
+    def lookahead_limits(self) -> list[tuple[int, int]]:
+        """The step limits of each timestep type that has a switch to come, [(min, max)] for the starting type and the
+        one after the 1st switch, aligned with lookahead_switches() (0 = no limit); the last type has none. Empty
+        unless the lookahead acts and a switch is set, so the limits are ignored (never refused) otherwise."""
+        return [tuple(int(getattr(self, f"keel_lookahead_stage{i}_{end}") or 0) for end in ("min", "max"))
+                for i in range(1, len(self.lookahead_switches()) + 1)]
+
     def validate_lookahead_stages(self) -> None:
         """keel_lookahead_holdout and the timestep switches (keel_lookahead_switch1 / 2): raises ValueError naming the
         setting. They act only with a Keel optimizer and keel_lookahead on; otherwise nothing here is checked. The
@@ -3375,6 +3388,15 @@ class TrainConfig:
                 raise ValueError(f"{key} must be below automagic_max_lr")
         if self.keel_lookahead_switch2 and not self.keel_lookahead_switch1:
             raise ValueError("keel_lookahead_switch2 needs keel_lookahead_switch1: the 2nd switch follows the 1st")
+        for i, (lo, hi) in enumerate(self.lookahead_limits(), 1):  # (a type with no switch to come has no limits)
+            for key, val in ((f"keel_lookahead_stage{i}_min", lo), (f"keel_lookahead_stage{i}_max", hi)):
+                if float(getattr(self, key) or 0) != val:
+                    raise ValueError(f"{key} must be a whole number of steps")
+                if val < 0:
+                    raise ValueError(f"{key} must be 0 or above")
+            if lo > 0 and hi > 0 and lo > hi:
+                raise ValueError(f"keel_lookahead_stage{i}_min ({lo}) must not be above keel_lookahead_stage{i}_max "
+                                 f"({hi})")
         if self.keel_lookahead_holdout and self.holdout_images <= 0:
             raise ValueError("keel_lookahead_holdout follows the held-out photos' score: set holdout_images above 0")
         staged = self.keel_lookahead_holdout or self.keel_lookahead_switch1

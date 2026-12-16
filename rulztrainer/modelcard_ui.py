@@ -72,7 +72,7 @@ async def open_for_job(job_dir, name: str, image_url) -> None:
         def fill_thumbs() -> None:
             thumbs.clear()
             st["picked"] = set()
-            step = by_name[lora.value]["step"]
+            step = by_name[lora.value]["scored_step"]
             found = modelcard.sample_images(job_dir, step)
             groups = {step: found["step"]} if found["step"] else found["all"]
             with thumbs:
@@ -97,7 +97,7 @@ async def open_for_job(job_dir, name: str, image_url) -> None:
             title.value, repo_file.value, trigger.value = opts.title, opts.repo_file, opts.trigger_word
             lic.value, lic_name.value, lic_link.value = opts.license_id, opts.license_name, opts.license_link
             widget.value = ""
-            sc = modelcard.matching_scores(job_dir, d["step"])
+            sc = modelcard.matching_scores(job_dir, d["scored_step"])
             scores_note.text = ("Scores recorded at this step: " + ", ".join(f"{k} {v:.3g}" for k, v in sc.items())
                                 if sc else "None recorded for this step.")
             fill_thumbs()

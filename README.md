@@ -2598,7 +2598,13 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   on three levels), and `keel_lookahead_switch1` / `keel_lookahead_switch2` (with `keel_lookahead_switch1_lr` /
   `keel_lookahead_switch2_lr`) change the timestep sampling at the first and second pull, for example style, then
   logit_normal, then identity with a falling learning rate. The early stops wait for the last type; only a resume from
-  a training state keeps the stage.
+  a training state keeps the stage. `keel_lookahead_stage1_min` / `_max` and `keel_lookahead_stage2_min` / `_max` (0 =
+  no limit) bound the steps each timestep type runs: before its minimum nothing is pulled, and at its maximum the
+  switch happens even while the score improves (with a pull back first), which is also the only way the timesteps
+  switch when there are no probes or held-out sweeps to follow. At each switch a LoRA is saved as
+  `<job>_switch1_<type that finished>_<step>.safetensors` (`switch2` for the second): the weights after the pull, the
+  weight average when that is on, so a new run started from it starts from the average. `keep_checkpoints` and trimming
+  never delete these files.
 - **Face-token gain** (`keel_face_gain` off, `keel_face_gain_max` 2, `keel_face_gain_beta` 0.9): weights whose
   gradient mostly flows through the face's tokens take a larger step, weights serving the background a smaller one.
   A tap in every LoRA layer (armed per micro-batch with each sample's face box from its region map, so it needs

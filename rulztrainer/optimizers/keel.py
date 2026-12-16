@@ -121,7 +121,9 @@ lookahead_holdout), and the trainer may change the timestep sampling at a pull (
 of stage calls start_stage(): the progress mark (the anchor's own score unless a stage cleared it), the misses and the
 last score start over, the next score sets the mark and a score above mark + band is progress (no miss) even when it
 is below the anchor's. The anchor stays the pull target and is replaced only by a score above anchor + band. on_probe's
-lr_to gives one pull its own lr, and rise_band widens what "rising" means; drop_anchor() forgets the anchor.
+lr_to gives one pull its own lr, and rise_band widens what "rising" means; drop_anchor() forgets the anchor. no_pull
+(the trainer's minimum steps of a timestep type) turns the pull that would have come into a "hold" that keeps the misses,
+and pull_back() is the same pull on the trainer's word (its maximum steps of a type), whatever the score.
 
 Face-token gain (keel_face_gain, keel_face_gain_max, keel_face_gain_beta)
 -------------------------------------------------------------------------
@@ -929,6 +931,18 @@ class _KeelMixin:
     def mark_pending(self, value: bool) -> None:
         self._mark_pending = bool(value)
 
+    @property
+    def stall(self) -> dict:
+        """The miss count and the last score, for a training state saved while the trainer holds a pull back (its
+        minimum steps of a timestep type): load_state_dict starts both over, and the trainer sets them again."""
+        return {"misses": int(self._misses), "last": self._last_score}
+
+    @stall.setter
+    def stall(self, value: dict) -> None:
+        last = value.get("last")
+        self._misses = max(0, int(value.get("misses") or 0))
+        self._last_score = None if last is None else float(last)
+
     def start_stage(self) -> None:
         """A new stage begins (the trainer changed the timestep sampling): the mark, the misses and the last score are
         cleared; the next score sets the mark, and a score above mark + band counts as progress (no miss) even when
@@ -953,14 +967,17 @@ class _KeelMixin:
 
     @torch.no_grad()
     def on_probe(self, score, band: float, ema=None, weights: Optional[dict] = None, rise_band: float = 0.0,
-                 lr_to: Optional[float] = None) -> Optional[str]:
+                 lr_to: Optional[float] = None, no_pull: bool = False) -> Optional[str]:
         """After a likeness probe's decision: `score` the controller's smoothed decision score (None: the probe found
         no face, and nothing happens), `band` its noise band, `ema` the weight average the probe scored (a LoraEMA:
         its shadow is the weights that scored and follows a pull; None for the raw weights), `weights` the weights
         that scored when they are neither ({param: tensor}: a probe rendered elsewhere from an older copy, which a
         pull leaves alone). `rise_band`: "rising" needs the score above the last one by more than this (0: any
         rise). `lr_to`: an absolute lr for this pull, if it happens, instead of keel_lookahead_lr_to /
-        keel_lookahead_lr (same clamping and lock handling); None or 0 keeps the settings. Returns what happened:
+        keel_lookahead_lr (same clamping and lock handling); None or 0 keeps the settings. `no_pull`: everything goes
+        on as usual (anchor, accept, mark, progress, the miss count) but where the weights would be pulled the answer
+        is "hold" and the misses are kept, so the first miss after no_pull ends (and not rising) pulls at once (the
+        trainer's minimum steps per timestep type). Returns what happened:
         "anchor" (the first), "accept" (a new anchor), "mark" (the first score after start_stage(): it sets the
         progress mark), "progress" (below the anchor's, but above the mark by more than the band: the mark rises, the
         misses start over, no pull), "rising" (no gain, but up since the previous probe: no pull), "hold" (a miss
@@ -1000,18 +1017,43 @@ class _KeelMixin:
             return "rising"
         if self._misses <= self.lookahead_grace:
             return "hold"
+        if no_pull:
+            log.info("Keel lookahead: a pull is due (%d probes without a gain, score %.1f%%) but waits for the "
+                     "minimum steps of this timestep type", self._misses, score)
+            return "hold"  # (the misses stay: the next miss after the minimum pulls)
+        self._pull_back(ema, lr_to, f"after {self._misses} probes without a gain (score {score:.1f}%)")
+        return "pull"
+
+    @torch.no_grad()
+    def pull_back(self, ema=None, lr_to: Optional[float] = None, why: str = "the trainer asked for it") -> bool:
+        """Pull the weights toward the anchor now, whatever the score (the trainer's maximum steps of a timestep
+        type): the same pull as on_probe's, by keel_lookahead_pullback (the average's shadow with it), the rate set
+        (`lr_to`, else the settings', with the lock). Returns True when there was an anchor to pull toward; without
+        one the weights stay, and the rate is still set. The misses and the mark start over."""
+        anchored = self.anchor_score
+        self._pull_back(ema, lr_to, why, anchored is not None)
+        return anchored is not None
+
+    @torch.no_grad()
+    def _pull_back(self, ema, lr_to: Optional[float], why: str, weights: bool = True) -> None:
+        """The pull itself (on_probe's and pull_back's): the weights (when `weights`; else only the rate is set), the
+        log line, and the misses and the mark started over."""
         to = float(lr_to) if lr_to is not None and float(lr_to) > 0.0 else self.lookahead_lr_to
-        locked = self._pull(ema, to)
+        locked = self._pull(ema, to, weights)
         lr_desc = f"lr to {to:g}" if to > 0.0 else f"lr x{self.lookahead_lr:g}"
         if locked:
             val_str = f"{locked[0]:g}" if len(set(locked)) == 1 else "/".join(f"{v:g}" for v in locked)
             lr_desc = f"{lr_desc}, Max lr now {val_str}"
-        log.info("Keel lookahead: pull toward the anchor (%.1f%%) after %d probes without a gain (score %.1f%%): "
-                 "weights %.0f%% of the way back, %s (optimizer step %d)", anchored, self._misses, score,
-                 100.0 * self.lookahead_pullback, lr_desc, self._steps)
+        anchored = self.anchor_score
+        if weights:
+            log.info("Keel lookahead: pull toward the anchor (%.1f%%) %s: weights %.0f%% of the way back, %s "
+                     "(optimizer step %d)", anchored if anchored is not None else float("nan"), why,
+                     100.0 * self.lookahead_pullback, lr_desc, self._steps)
+        else:
+            log.info("Keel lookahead: no anchor to pull toward yet (%s): the weights stay, %s (optimizer step %d)",
+                     why, lr_desc, self._steps)
         self._misses = 0
         self._mark = None  # after a pull the anchor's score is the reference again
-        return "pull"
 
     @torch.no_grad()
     def _set_anchor(self, score: float, ema, weights: Optional[dict] = None) -> None:
@@ -1033,7 +1075,9 @@ class _KeelMixin:
                 st["anchor_score"] = torch.tensor(score, dtype=torch.float32, device=p.device)
 
     @torch.no_grad()
-    def _pull(self, ema, lr_to: Optional[float] = None) -> List[float]:
+    def _pull(self, ema, lr_to: Optional[float] = None, weights: bool = True) -> List[float]:
+        """Move every anchored tensor toward its anchor and set the rates (`weights` False, with no anchor: only the
+        rates, on every tensor that has state). Returns the locked Max lr per group (empty without the lock)."""
         pull = self.lookahead_pullback
         lr_to = self.lookahead_lr_to if lr_to is None else float(lr_to)
         shadow = dict(zip(ema.params, ema.shadow)) if ema is not None else {}
@@ -1045,12 +1089,15 @@ class _KeelMixin:
             for p in group["params"]:
                 st = self.state.get(p)
                 a = st.get("anchor") if st else None
-                if not isinstance(a, torch.Tensor):
+                if weights and not isinstance(a, torch.Tensor):
                     continue
-                p.copy_(torch.lerp(p.detach().to(torch.float32), a, pull))
-                s = shadow.get(p)
-                if s is not None:
-                    s.lerp_(a.to(s.device), pull)  # (the average may be in system memory: LoraEMA ema_on_cpu)
+                if not weights and not st:
+                    continue
+                if weights:
+                    p.copy_(torch.lerp(p.detach().to(torch.float32), a, pull))
+                    s = shadow.get(p)
+                    if s is not None:
+                        s.lerp_(a.to(s.device), pull)  # (the average may be in system memory: LoraEMA ema_on_cpu)
                 lr = st.get("lr")
                 if isinstance(lr, torch.Tensor):
                     if lr_to > 0.0:

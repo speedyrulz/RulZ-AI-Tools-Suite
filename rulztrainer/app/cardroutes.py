@@ -235,8 +235,8 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
             opts = MC.default_options(folder, lora["name"], settings_of(run))
         except MC.CardError as e:
             raise ApiError(409, "refused", redact(str(e))) from e
-        pics, at_step = pictures(run, folder, lora["step"])
-        scores = MC.matching_scores(folder, lora["step"], row_keep(run))
+        pics, at_step = pictures(run, folder, lora["scored_step"])
+        scores = MC.matching_scores(folder, lora["scored_step"], row_keep(run))
         try:
             sc = MC._Scanner(folder)
             warn = any(level == "warn" for level, _ in sc.hits("\n".join([opts.title, opts.repo_file,
@@ -287,7 +287,7 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
             raise bad("license_id: one of the licences GET /card lists.")
         if fields["license_id"] == "other" and not fields["license_name"].strip():
             raise bad("Give the licence a name, or pick another licence choice.")
-        offered = {p["key"] for p in pictures(run, folder, lora["step"])[0]} | {
+        offered = {p["key"] for p in pictures(run, folder, lora["scored_step"])[0]} | {
             p["key"] for p in pictures(run, folder, None)[0]}
         images = b.get("images", [])
         if not isinstance(images, list) or not all(isinstance(k, str) for k in images) or len(images) > 64:

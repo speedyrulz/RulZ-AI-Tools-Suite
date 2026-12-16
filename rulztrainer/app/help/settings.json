@@ -1112,8 +1112,36 @@
    "optimizers"
   ]
  },
+ "keel_lookahead_stage1_max": {
+  "long": "The most steps the starting timestep type runs, counted from its first step. Default 0 (no limit). At the maximum the first timestep switch happens even while the score improves: the weights are pulled back toward the anchor as a pull does (by Pull-back, with the pull rate), then the timesteps change. It works whichever source the lookahead follows, and with no probes or held-out sweeps to follow it is the only way the type switches (the early stops then wait for the switch). Needs the first timestep switch and Lookahead on; otherwise it is ignored. A resume past the maximum switches at the first step after the resume.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_stage1_min": {
+  "long": "The fewest steps the starting timestep type runs before a lookahead pull can switch it, counted from its first step. Default 0 (no limit). Before it, nothing is pulled: a pull that is due waits, and the first check after the minimum that is still a miss (and not rising) pulls at once. Needs the first timestep switch and Lookahead on; otherwise it is ignored. Must not be above the maximum when both are set.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_stage2_max": {
+  "long": "The most steps the second timestep type runs, counted from the step it began. Default 0 (no limit). At the maximum the second timestep switch happens even while the score improves, with a pull back toward the anchor first, as the first one does. Needs the second timestep switch and Lookahead on; otherwise it is ignored. The last type has no limits.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_stage2_min": {
+  "long": "The fewest steps the second timestep type (the one after the first switch) runs before a lookahead pull can switch it, counted from the step it began. Default 0 (no limit). Before it, nothing is pulled: a pull that is due waits, and the first check after the minimum that is still a miss (and not rising) pulls at once. Needs the second timestep switch and Lookahead on; otherwise it is ignored. Must not be above the maximum when both are set.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
  "keel_lookahead_switch1": {
-  "long": "At the lookahead's first pull, changes the timestep sampling to this type (logit_normal, sigmoid, uniform, identity, content, style, logsnr or reference); empty means no switch. For example style, then logit_normal, then identity, with a falling learning rate. Acts only with a Keel optimizer and Lookahead on; otherwise it is ignored. Refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. Only a resume from a training state keeps the stage; a new run started from a LoRA file begins at the first type. On SDXL and LTX the target means exactly what it names (logit_normal does not become the family's reference curve).",
+  "long": "At the lookahead's first pull, changes the timestep sampling to this type (logit_normal, sigmoid, uniform, identity, content, style, logsnr or reference); empty means no switch. For example style, then logit_normal, then identity, with a falling learning rate. Acts only with a Keel optimizer and Lookahead on; otherwise it is ignored. Refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. Only a resume from a training state keeps the stage; a new run started from a LoRA file begins at the first type. On SDXL and LTX the target means exactly what it names (logit_normal does not become the family's reference curve). A LoRA is saved at each switch, as `<job>_switch1_<type that finished>_<step>.safetensors` (`switch2` for the second): it is the weights after the pull, the weight average when that is on, so a new run started from it starts from the average. These files are never deleted by Keep checkpoints or trimming.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1127,7 +1155,7 @@
   ]
  },
  "keel_lookahead_switch2": {
-  "long": "At the lookahead's second pull, changes the timestep sampling to this type (logit_normal, sigmoid, uniform, identity, content, style, logsnr or reference); empty means no switch. Needs the first switch. Pulls after that work as they do without switches. Acts only with a Keel optimizer and Lookahead on; otherwise it is ignored. Refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. Only a resume from a training state keeps the stage; a new run started from a LoRA file begins at the first type. On SDXL and LTX the target means exactly what it names (logit_normal does not become the family's reference curve).",
+  "long": "At the lookahead's second pull, changes the timestep sampling to this type (logit_normal, sigmoid, uniform, identity, content, style, logsnr or reference); empty means no switch. Needs the first switch. Pulls after that work as they do without switches. Acts only with a Keel optimizer and Lookahead on; otherwise it is ignored. Refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. Only a resume from a training state keeps the stage; a new run started from a LoRA file begins at the first type. On SDXL and LTX the target means exactly what it names (logit_normal does not become the family's reference curve). A LoRA is saved at this switch too (`switch2`), as for the first.",
   "topics": [
    "optimizers-keel",
    "optimizers"

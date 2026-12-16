@@ -521,3 +521,14 @@ def test_only_card_files_are_uploadable(job):
         assert modelcard.privacy_scan(card, job)
     (card / "card.json").write_text(json.dumps(good), encoding="utf-8")
     assert modelcard.upload_list(card)
+
+
+def test_a_lora_saved_at_a_timestep_switch_claims_no_probe_of_its_step(tmp_path):
+    folder = tmp_path / "myjob"
+    folder.mkdir()
+    _lora(folder / "myjob_000500.safetensors", 500)
+    _lora(folder / "myjob_switch1_style_000500.safetensors", 500, extra={"rulztrainer_switch": "1"})
+    rows = {d["name"]: d for d in modelcard.list_loras(folder)}
+    assert rows["myjob_000500.safetensors"]["scored_step"] == 500
+    switch = rows["myjob_switch1_style_000500.safetensors"]
+    assert switch["step"] == 500 and switch["scored_step"] is None
