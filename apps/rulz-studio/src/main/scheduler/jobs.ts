@@ -49,8 +49,6 @@ export interface PersistedStop {
   name?: string
   /** The prompt was a job that must be alone on its machine: nothing starts there until it is gone. */
   exclusive?: true
-  /** When the stop was made, ms epoch. Missing (an older file) counts as long ago. */
-  at?: number
 }
 
 function validStop(x: unknown): x is PersistedStop {
@@ -126,8 +124,7 @@ export function loadState(file: string): Persisted {
         ? raw.stops.filter(validStop).map((st) => ({
             ...st,
             since: 0,
-            notBefore: typeof st.notBefore === 'number' ? st.notBefore : undefined,
-            at: typeof st.at === 'number' ? st.at : undefined
+            notBefore: typeof st.notBefore === 'number' ? st.notBefore : undefined
           }))
         : [],
       reserve: Array.isArray(raw.reserve)

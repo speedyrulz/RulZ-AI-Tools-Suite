@@ -454,6 +454,12 @@ describe('nodes a server lacks', () => {
   })
 })
 
+/** Polls until the first server counts as offline. */
+async function goneOffline(r: Rig): Promise<void> {
+  for (let i = 0; i < 10 && r.scheduler.status()[0].online; i++) await r.scheduler.refresh()
+  expect(r.scheduler.status()[0].online).toBe(false)
+}
+
 describe('restarts and cancelling', () => {
   for (const old of [false, true]) {
     it(`a running job that must be alone still is after a restart${old ? ', also from a file that does not say so' : ''}`, async () => {
@@ -511,14 +517,74 @@ describe('restarts and cancelling', () => {
     const [own] = r.run(snapshot({ alone: true }), { gpu: 'manual:0' })
     await state(r, own, 'queued')
     a.startNext()
+    a.online = false
     r.handles.splice(0, 1) // its server was taken out of the list
     await r.scheduler.refresh()
     const next = recipe(r, 'manual:1')
     await waitFor(() => /does not answer: cancel that job/.test(r.job(next).waitReason ?? ''))
     await r.scheduler.cancel(own)
     await r.scheduler.refresh()
+    clock += 290_000
+    await r.scheduler.refresh()
     expect(r.job(next).state).toBe('waiting') // it may only be slow to answer
-    clock += 121_000
+    clock += 11_000
+    await r.scheduler.refresh()
+    await state(r, next, 'queued')
+  })
+
+  it('a cancelled job counts again when its silent server answers, and the silence is counted from its start', async () => {
+    const [a, b] = [new FlowComfy(), new FlowComfy()]
+    let clock = Date.now()
+    const r = rig([a, b], { now: () => clock })
+    await r.scheduler.start()
+    const [own] = r.run(snapshot({ alone: true }), { gpu: 'manual:0' })
+    await state(r, own, 'queued')
+    a.startNext()
+    a.failStops = true
+    const next = recipe(r, 'manual:1')
+    await r.scheduler.cancel(own)
+    clock += 3_600_000 // an hour in which the server answers and is still at it
+    await r.scheduler.refresh()
+    expect(r.job(next).state).toBe('waiting')
+    a.online = false
+    await goneOffline(r)
+    clock += 200_000
+    await r.scheduler.refresh()
+    expect(r.job(next).state).toBe('waiting')
+    a.online = true // back in time: the five minutes start over at the next silence
+    await r.scheduler.refresh()
+    a.online = false
+    await goneOffline(r)
+    clock += 200_000
+    await r.scheduler.refresh()
+    expect(r.job(next).state).toBe('waiting')
+    a.online = true
+    a.failStops = false
+    await r.scheduler.refresh()
+    await r.scheduler.refresh()
+    await state(r, next, 'queued')
+  })
+
+  it('a server switched off in Studio is still told to stop, and holds the machine as long as it is at work', async () => {
+    const [a, b] = [new FlowComfy(), new FlowComfy()]
+    let clock = Date.now()
+    const r = rig([a, b], { now: () => clock })
+    await r.scheduler.start()
+    const [own] = r.run(snapshot({ alone: true }), { gpu: 'manual:0' })
+    await state(r, own, 'queued')
+    a.startNext()
+    a.failStops = true
+    r.handles.splice(0, 1)
+    await r.scheduler.refresh()
+    const next = recipe(r, 'manual:1')
+    await r.scheduler.cancel(own)
+    clock += 3_600_000
+    await r.scheduler.refresh()
+    await r.scheduler.refresh()
+    expect(r.job(next).state).toBe('waiting')
+    a.failStops = false
+    await r.scheduler.refresh()
+    expect(a.running).toEqual([])
     await r.scheduler.refresh()
     await state(r, next, 'queued')
   })

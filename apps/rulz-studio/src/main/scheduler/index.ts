@@ -181,9 +181,9 @@ const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 const MISS_LIMIT = 3
 const LOST = 'Lost: the server restarted before this job finished'
 const SIZE_RETRY_MS = 30_000
-/** How long a cancelled prompt keeps a machine free of (or for) a job that must run alone while its server does not
- *  answer. A server that is gone for good never confirms the stop, and the queue would wait for it for ever. */
-const SILENT_STOP_MS = 120_000
+/** A stop whose server has not answered for this long without a break no longer holds its machine: a server that is gone
+ *  for good never confirms it, and the queue would wait for ever. By then a load that went on shows in the free RAM. */
+const SILENT_STOP_MS = 300_000
 const EMA_ALPHA = 0.3
 const MAX_ORPHANS = 100
 /** A job whose POST keeps getting no usable answer (5xx, not JSON, nothing) is failed after this many resends. */
@@ -234,6 +234,10 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const collecting = new Set<string>()
   const queuedSeq = new Map<string, number>()
   const stops: Stop[] = []
+  /** Servers that were switched off or removed while Studio runs: one may still be at work on a prompt of ours. */
+  const formerHandles = new Map<string, ServerHandle>()
+  /** Since when the server of a stop has not answered, without a break. Counted anew after a restart of Studio. */
+  const silentSince = new WeakMap<Stop, number>()
   /** Jobs sent with their own prompt id whose POST got no answer yet (persisted). */
   const unconfirmed = new Set<string>()
   /** Jobs whose POST /prompt is in flight right now. */
@@ -460,6 +464,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       rt.disconnect?.()
       rts.delete(id)
       forgetUploads(id)
+      formerHandles.set(id, rt.handle)
     }
     return out
   }
@@ -1174,7 +1179,6 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         jobId: job.id,
         gib: r && liveReserve(r) ? r.gib : 0,
         since: pollsStarted,
-        at: now(),
         notBefore: now() + postTimeoutMs + 2 * pollMs,
         ...serverInfo(job.serverId),
         ...(exclusive.has(job.id) ? { exclusive: true as const } : {})
@@ -1224,10 +1228,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** Asks the server to drop a prompt of Studio's; on failure the next poll tries again. */
   async function tryStop(stop: Stop): Promise<void> {
     const rt = rts.get(stop.serverId)
-    if (!rt) return
+    // a server switched off in Studio may still be at work on it
+    const client = (rt?.handle ?? formerHandles.get(stop.serverId))?.client
+    if (!client) return
     try {
-      await rt.handle.client.deletePending([stop.promptId])
-      if (await rt.handle.client.interruptIfRunning(stop.promptId)) clearHeld(rt)
+      await client.deletePending([stop.promptId])
+      if ((await client.interruptIfRunning(stop.promptId)) && rt) clearHeld(rt)
     } catch {
       // unreachable: retried at the next poll
     }
@@ -1250,11 +1256,45 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
   }
 
+  /** Notes which stops wait for a server that does not answer. One that was switched off or removed is asked here, as
+   *  no poll reaches it. */
+  async function watchSilence(): Promise<void> {
+    await Promise.all(
+      [...stops].map(async (st) => {
+        const rt = rts.get(st.serverId)
+        let answers = rt?.online === true
+        const former = rt ? undefined : formerHandles.get(st.serverId)
+        if (former && !inflight.has(st.jobId)) {
+          try {
+            const queue = await former.client.queue()
+            answers = true
+            if (inQueue(queue, st.promptId)) await tryStop(st)
+            else if (now() >= (st.notBefore ?? 0) && stops.includes(st)) {
+              stops.splice(stops.indexOf(st), 1)
+              writeNow()
+            }
+          } catch {
+            // gone, or only slow: the silence is counted
+          }
+        }
+        if (answers) silentSince.delete(st)
+        else if (!silentSince.has(st)) silentSince.set(st, now())
+      })
+    )
+  }
+
+  /** Whether a stop still holds its machine. It stays on the list either way, and counts again once its server answers. */
+  function holds(st: Stop): boolean {
+    const since = silentSince.get(st)
+    return since === undefined || now() - since < SILENT_STOP_MS || now() < (st.notBefore ?? 0)
+  }
+
   async function pollOnce(): Promise<void> {
     const servers = syncServers()
     const seq = dispatchSeq
     const mine = ++pollsStarted
     await Promise.all(servers.map((rt) => pollServer(rt, seq, mine).catch(() => undefined)))
+    await watchSilence()
     emitServers()
   }
 
@@ -1302,7 +1342,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       add(r.serverId, r.machine, r.name, r.gib)
     }
     // cancelled or abandoned prompts the server may still be loading
-    for (const st of stops) add(st.serverId, st.machine, st.name ?? st.serverId, st.gib)
+    for (const st of stops) if (holds(st)) add(st.serverId, st.machine, st.name ?? st.serverId, st.gib)
     let gib = 0
     for (const v of by.values()) gib += v.gib
     return { gib, by }
@@ -1434,7 +1474,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const others = jobs.filter(
       (j) => j !== job && j.serverId !== undefined && (j.state === 'queued' || j.state === 'running') && here(reserve.get(j.id)?.machine ?? serverInfo(j.serverId).machine)
     )
-    const stopping = stops.filter((st) => here(st.machine) && (answers(st.serverId) || now() - (st.at ?? 0) < SILENT_STOP_MS))
+    const stopping = stops.filter((st) => here(st.machine) && holds(st))
     const own = others.find((j) => exclusive.has(j.id))
     if (own || stopping.some((st) => st.exclusive)) {
       const silent = own?.serverId !== undefined && !answers(own.serverId) ? `, on ${serverInfo(own.serverId).name}, which does not answer: cancel that job to go on` : ''
@@ -1926,7 +1966,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const rt = serverId ? rts.get(serverId) : undefined
     if (wasRunning && rt) clearHeld(rt) // stopped part-way: what is loaded is unknown
     if (!serverId || !promptId) return
-    const stop: Stop = { serverId, promptId, jobId: job.id, gib, since: pollsStarted, at: now(), ...serverInfo(serverId), ...alone }
+    const stop: Stop = { serverId, promptId, jobId: job.id, gib, since: pollsStarted, ...serverInfo(serverId), ...alone }
     stops.push(stop)
     writeNow()
     await tryStop(stop)
