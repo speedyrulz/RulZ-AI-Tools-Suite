@@ -2459,13 +2459,13 @@
   ]
  },
  "mgit_temperature": {
-  "long": "**Preview temperature (first step)** (`mgit_temperature`) is how sharply previews and probes pick a hidden code on the first step: lower is sharper. Default 1.0 (ostris' value); above 0.\n\nThe temperature goes in a line to [the last-step value](setting:mgit_temperature_end). Only Ostris MGIT has this option; it changes previews and probes, never training. Experimental: not measured in RulZ AI Trainer.",
+  "long": "**Preview temperature (first step)** (`mgit_temperature`) is how sharply previews and probes pick a hidden code on the first step: lower is sharper. Default 1.0 (ostris' value); above 0.\n\nThe temperature goes in a line to [the last-step value](setting:mgit_temperature_end). Only Ostris MGIT has this option; it changes previews, probes and the pictures self-training renders, nothing else. Experimental: not measured in RulZ AI Trainer.",
   "topics": [
    "ostris-mgit"
   ]
  },
  "mgit_temperature_end": {
-  "long": "**Preview temperature (last step)** (`mgit_temperature_end`) is the temperature on the last preview step. Default 0.2 (ostris' value); 0 or more, and 0 takes the most likely code each time.\n\nThe steps between go in a line from [the first-step value](setting:mgit_temperature). Only Ostris MGIT has this option; it changes previews and probes, never training. Experimental: not measured in RulZ AI Trainer.",
+  "long": "**Preview temperature (last step)** (`mgit_temperature_end`) is the temperature on the last preview step. Default 0.2 (ostris' value); 0 or more, and 0 takes the most likely code each time.\n\nThe steps between go in a line from [the first-step value](setting:mgit_temperature). Only Ostris MGIT has this option; it changes previews, probes and the pictures self-training renders, nothing else. Experimental: not measured in RulZ AI Trainer.",
   "topics": [
    "ostris-mgit"
   ]
