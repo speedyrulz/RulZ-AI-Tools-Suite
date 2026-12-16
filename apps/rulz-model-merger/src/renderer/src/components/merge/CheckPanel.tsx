@@ -3,7 +3,7 @@ import type { LoraFileInfo, MergeCheck, MergeRecipe, ModelFileInfo } from '@shar
 import { formatBytesGiB, splitName } from '../../lib/merge'
 import { Badge, Card } from '../ui'
 
-function SourceLine({ letter, info }: { letter: string; info: ModelFileInfo }) {
+export function SourceLine({ letter, info }: { letter: string; info: ModelFileInfo }) {
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
       <span className="w-4 font-semibold">{letter}</span>

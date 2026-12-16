@@ -23,8 +23,9 @@ export function toUncPath(distro: string, absWslPath: string): string {
 
 /** `<models>/<checkpoints|diffusion_models|loras>/<name>`. Names may hold sub-folders; ".." and absolute names are refused. */
 export function sourcePath(modelsAbs: string, kind: ModelKind, name: string): string {
-  const n = name.trim()
-  if (!n) throw new Error('No model file name was given.')
+  // Not trimmed: " a.safetensors" and "a.safetensors" can both exist.
+  const n = name
+  if (!n.trim()) throw new Error('No model file name was given.')
   if (n.startsWith('/') || n.startsWith('\\') || /^[A-Za-z]:/.test(n)) throw new Error(`"${name}" is not a name inside the models folder.`)
   const parts = n.split(/[\\/]+/)
   if (parts.some((p) => p === '..' || p === '.' || p === '')) throw new Error(`"${name}" is not a name inside the models folder.`)
