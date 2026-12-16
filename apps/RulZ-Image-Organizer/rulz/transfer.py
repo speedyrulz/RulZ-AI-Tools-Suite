@@ -19,6 +19,18 @@ from .db import Database
 Progress = Callable[[int, int, str], None]
 
 
+class Stopped(Exception):
+    """The user stopped the job in the middle of a file; nothing of that file is left behind."""
+
+
+def photos_and_videos(total: int, videos: int) -> str:
+    """"3 photos and 1 video" of 4 files; just "4 photos" without any video."""
+    photos = total - videos
+    parts = [f"{n:,} {noun}{'s' if n != 1 else ''}"
+             for n, noun in ((photos, "photo"), (videos, "video")) if n or (noun == "photo" and not videos)]
+    return " and ".join(parts)
+
+
 @dataclass
 class TransferResult:
     copied: int = 0
@@ -30,16 +42,15 @@ class TransferResult:
     stopped: bool = False
     total: int = 0
     keep_originals: bool = True
+    videos_copied: int = 0          # how many of ``copied`` are videos
+    videos_moved: int = 0
 
     def summary(self) -> str:
-        def photos(n: int) -> str:
-            return f"{n:,} photo{'s' if n != 1 else ''}"
-
         parts = []
         if self.moved:
-            parts.append(f"{photos(self.moved)} moved")
+            parts.append(f"{photos_and_videos(self.moved, self.videos_moved)} moved")
         if self.copied:
-            parts.append(f"{photos(self.copied)} copied")
+            parts.append(f"{photos_and_videos(self.copied, self.videos_copied)} copied")
         if not parts:
             parts.append("No photos copied" if self.keep_originals else "No photos moved")
         if self.skipped:
@@ -142,13 +153,46 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
-def _copy_in(src: str, dest: str, name: str, taken: set[str], sidecars: set[str] | None = None) -> str:
+_PIECE = 4 << 20
+
+
+def _copy_stoppable(src: str, dest: str, should_stop: Callable[[], bool]) -> None:
+    """``shutil.copy2`` in pieces, for a video: one can take minutes, and Cancel has to work in between. Stopped."""
+    with open(src, "rb") as a, open(dest, "wb") as b:
+        while piece := a.read(_PIECE):
+            b.write(piece)
+            if should_stop():
+                raise Stopped
+    shutil.copystat(src, dest)
+
+
+def _same_contents(a: str, b: str, should_stop: Callable[[], bool] | None) -> bool:
+    """Both files read back the same byte for byte; with ``should_stop`` (a video) Stopped in between."""
+    if should_stop is None:
+        return filecmp.cmp(a, b, shallow=False)
+    with open(a, "rb") as f, open(b, "rb") as g:
+        while True:
+            one, two = f.read(_PIECE), g.read(_PIECE)
+            if one != two:
+                return False
+            if not one:
+                return True
+            if should_stop():
+                raise Stopped
+
+
+def _copy_in(src: str, dest: str, name: str, taken: set[str], sidecars: set[str] | None = None,
+             should_stop: Callable[[], bool] | None = None) -> str:
     """Copy ``src`` into ``dest`` under a free name; returns the final path. The copy is complete (same
-    size) before it gets its name; on any failure nothing is left behind."""
+    size) before it gets its name; on any failure nothing is left behind. ``should_stop``: given for a video, which
+    is then copied in pieces (Stopped)."""
     size = os.path.getsize(src)
     tmp = _new_temp(dest, name)
     try:
-        shutil.copy2(src, tmp)
+        if should_stop is None:
+            shutil.copy2(src, tmp)
+        else:
+            _copy_stoppable(src, tmp, should_stop)
         if os.path.getsize(tmp) != size:
             raise OSError("the copy came out a different size than the original")
         return _take_name(tmp, dest, name, taken, sidecars)
@@ -231,14 +275,15 @@ def transfer_photos(db: Database, photo_ids: list[int], dest_dir: str, keep_orig
             target = _scan_view(*located)
 
     verb = "Copying" if keep_originals else "Moving"
+    what = "photos" if db.video_ids().isdisjoint(ids) else "photos and videos"
     for n, pid in enumerate(ids):
         if should_stop():
             res.stopped = True
             res.skipped += len(ids) - n
             break
         if progress is not None:
-            progress(n, len(ids), f"{verb} photos… {n + 1:,} of {len(ids):,}")
-        row = db.one("SELECT id, path, size, mtime FROM photos WHERE id=?", (pid,))
+            progress(n, len(ids), f"{verb} {what}… {n + 1:,} of {len(ids):,}")
+        row = db.one("SELECT id, path, size, mtime, kind FROM photos WHERE id=?", (pid,))
         if row is None:
             res.skipped += 1
             res.problems.append((f"photo {pid}", "it is no longer in your library"))
@@ -265,13 +310,22 @@ def transfer_photos(db: Database, photo_ids: list[int], dest_dir: str, keep_orig
             res.skipped += 1
             res.problems.append((src, "changed since the last scan; scan first"))
             continue
+        copied, moved = res.copied, res.moved
         try:
-            _one(db, res, row, src, name, dest_dir, keep_originals, target, taken, sidecars)
+            _one(db, res, row, src, name, dest_dir, keep_originals, target, taken, sidecars,
+                 should_stop if row["kind"] else None)
+            if row["kind"]:
+                res.videos_copied += res.copied - copied
+                res.videos_moved += res.moved - moved
+        except Stopped:
+            res.stopped = True
+            res.skipped += len(ids) - n
+            break
         except Exception as e:  # this photo stays as it was; the rest carry on
             res.skipped += 1
             res.problems.append((src, _why(e)))
     if progress is not None and not res.stopped:
-        progress(len(ids), len(ids), f"{verb} photos… {len(ids):,} of {len(ids):,}")
+        progress(len(ids), len(ids), f"{verb} {what}… {len(ids):,} of {len(ids):,}")
     if res.deleted_photos:
         db.cleanup_people()
     return res
@@ -282,9 +336,9 @@ def _why(e: BaseException) -> str:
 
 
 def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: str, keep: bool,
-         target, taken: set[str], sidecars: set[str]) -> None:
+         target, taken: set[str], sidecars: set[str], should_stop: Callable[[], bool] | None = None) -> None:
     if keep:
-        _copy_in(src, dest_dir, name, taken, sidecars)
+        _copy_in(src, dest_dir, name, taken, sidecars, should_stop)
         res.copied += 1
         return
     # A move into a library folder must update the photo's row: the scan only recognizes a move inside one
@@ -308,12 +362,15 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
                 return
         res.moved += 1
     else:
-        final = _copy_in(src, dest_dir, name, taken, sidecars)
+        final = _copy_in(src, dest_dir, name, taken, sidecars, should_stop)
         # The original goes only once the copy reads back the same byte for byte (a flaky drive can write
         # a copy of the right size with wrong contents). A copy that doesn't match is removed again.
         try:
-            same = filecmp.cmp(src, final, shallow=False)
+            same = _same_contents(src, final, should_stop)
             why = "the copy does not match the original"
+        except Stopped:
+            _remove_quietly(final)
+            raise
         except OSError as e:
             same, why = False, f"the copy could not be checked ({_why(e)})"
         if not same:

@@ -5,8 +5,11 @@ Rules that keep the user's corrections intact:
   * A face is never auto-assigned to a person it was rejected from.
   * Faces the user removed from a group may join an *existing* person automatically, but are
     never used to start a brand-new group (otherwise an "ungrouped" cluster would reappear).
+  * Videos never change how the faces in photos are grouped (see ``cluster``).
 """
 from __future__ import annotations
+
+from typing import Callable
 
 import numpy as np
 
@@ -61,20 +64,80 @@ def _union(parent: np.ndarray, u: np.ndarray, v: np.ndarray) -> None:
             parent[:] = up
 
 
+# What says what someone looks like: their faces in photos, and the ones in videos the user put there.
+_SURE = "(from_ms IS NULL OR assigned_by='user')"
+# For people without any of those: their best face of each video.
+_BEST_OF_VIDEOS = """id IN (SELECT id FROM (
+    SELECT id, MAX(score * w * h) FROM faces WHERE from_ms IS NOT NULL AND ignored=0 AND embedding IS NOT NULL
+        AND person_id IN (
+            SELECT person_id FROM faces WHERE from_ms IS NOT NULL AND person_id IS NOT NULL
+            EXCEPT SELECT person_id FROM faces WHERE ignored=0 AND (from_ms IS NULL OR assigned_by='user'))
+    GROUP BY person_id, photo_id))"""
+MIN_ON_SCREEN_MS = 30_000  # someone seen in one video only, for less than this in total, gets no group of their own
+
+
+def _in_videos(db: Database) -> bool:
+    return db.one("SELECT 1 FROM faces WHERE from_ms IS NOT NULL LIMIT 1") is not None
+
+
 def cluster(db: Database, threshold: float | None = None) -> dict:
-    t_assign = threshold if threshold is not None else db.match_threshold()
+    """Give the faces without a person one: someone the library knows, or a new group.
+
+    The faces in photos first, as if there were no videos (but for the faces in them the user put to someone). Then
+    the ones in videos: they go to the people there are, or make groups of their own. They are many and often soft or
+    turned away, so they are never what photos are compared with."""
+    t = threshold if threshold is not None else db.match_threshold()
+    if not _in_videos(db):
+        passes = [("person_id IS NULL", "person_id IS NOT NULL", _two_faces)]
+    else:
+        passes = [("person_id IS NULL AND from_ms IS NULL", f"person_id IS NOT NULL AND {_SURE}", _two_faces),
+                  ("person_id IS NULL AND from_ms IS NOT NULL",
+                   f"person_id IS NOT NULL AND ({_SURE} OR {_BEST_OF_VIDEOS})", _seen_enough)]
+    assigned = new_people = 0
+    for candidates, known, enough in passes:
+        a, n = _cluster_pass(db, t, candidates, known, enough)
+        assigned, new_people = assigned + a, new_people + n
+    db.cleanup_people()
+    return {"assigned": assigned, "new_people": new_people}
+
+
+def _two_faces(_db: Database, face_ids: list[int]) -> bool:
+    return len(face_ids) >= 2
+
+
+def _seen_enough(db: Database, face_ids: list[int]) -> bool:
+    """Faces in videos make a new person when they are from two different videos (a copy of one isn't another), or
+    when the person is in the one video for a while. Otherwise every passer-by would show up under People."""
+    files: dict[str, list[tuple[int, int]]] = {}
+    for lo in range(0, len(face_ids), 500):
+        part = face_ids[lo:lo + 500]
+        for fp, start, end in db.q("SELECT COALESCE(p.fp, p.id), f.from_ms, f.to_ms FROM faces f JOIN photos p "
+                                   f"ON p.id=f.photo_id WHERE f.id IN ({','.join('?' * len(part))})", part):
+            files.setdefault(fp, []).append((start, end))
+    if len(files) != 1:
+        return len(files) > 1
+    total, until = 0, -1
+    for start, end in sorted(next(iter(files.values()))):  # time they are there twice (a mirror) counts once
+        total += max(0, end - max(start, until))
+        until = max(until, end)
+    return total >= MIN_ON_SCREEN_MS
+
+
+def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: str,
+                  enough: Callable[[Database, list[int]], bool]) -> tuple[int, int]:
+    """(faces that got a person, new people). ``candidates`` and ``known_where``: which faces to place, and which to
+    compare them with. ``enough``: whether these faces may be a new person."""
     t_link = t_assign + 0.05  # stricter for building new groups, to avoid chaining strangers together
 
-    cand_ids, _, cand = db.embeddings("person_id IS NULL")
+    cand_ids, _, cand = db.embeddings(candidates)
     if len(cand_ids) == 0:
-        db.cleanup_people()
-        return {"assigned": 0, "new_people": 0}
+        return 0, 0
     fresh = {r[0] for r in db.q("SELECT id FROM faces WHERE person_id IS NULL AND assigned_by IS NULL")}
     rejected = db.rejected_pairs()
 
     # ---- 1. match against existing people ------------------------------------
     assignments: dict[int, int] = {}
-    known_ids, known_pids, known = db.embeddings("person_id IS NOT NULL")
+    known_ids, known_pids, known = db.embeddings(known_where)
     if len(known_ids):
         order = np.argsort(known_pids, kind="stable")
         known_pids, known = known_pids[order], known[order]
@@ -111,22 +174,22 @@ def cluster(db: Database, threshold: float | None = None) -> dict:
     # ---- 2. group remaining never-touched faces into new people --------------
     rest = [i for i, fid in enumerate(cand_ids) if int(fid) not in assignments and int(fid) in fresh]
     new_groups: list[list[int]] = []
-    if len(rest) >= 2:
+    if rest:
         sub = cand[rest]
         label = _components(sub, t_link)
         # Components in order of their smallest member, members ascending (as the old union-find gave them).
         order = np.argsort(label, kind="stable")
         bounds = np.flatnonzero(np.diff(label[order])) + 1
         for members in np.split(order, bounds):
-            if len(members) < 2:
+            if enough is _two_faces and len(members) < 2:
                 continue
             # Drop outliers that only joined through a chain of look-alikes.
             vecs = sub[members]
             cen = vecs.sum(0)
             cen /= max(float(np.linalg.norm(cen)), 1e-6)
-            keep = members[vecs @ cen >= t_assign]
-            if len(keep) >= 2:
-                new_groups.append([int(cand_ids[rest[m]]) for m in keep])
+            group = [int(cand_ids[rest[m]]) for m in members[vecs @ cen >= t_assign]]
+            if enough(db, group):
+                new_groups.append(group)
 
     # ---- 3. write -------------------------------------------------------------
     # The user may have edited faces while this was computed (the UI writes on its own connection), so each
@@ -145,14 +208,13 @@ def cluster(db: Database, threshold: float | None = None) -> dict:
                 part = group[lo:lo + 500]
                 still += [r[0] for r in db.q(f"SELECT id FROM faces WHERE id IN ({','.join('?' * len(part))}) "
                                              "AND person_id IS NULL AND ignored=0 AND assigned_by IS NULL", part)]
-            if len(still) < 2:
-                continue  # edits since left fewer than two faces: not a group any more
+            if not enough(db, still):
+                continue  # edits since left too few faces: not a group any more
             pid = db.create_person()
             n_new += 1
             n_assigned += db.conn.executemany("UPDATE faces SET person_id=?, assigned_by='auto' WHERE id=?",
                                               [(pid, fid) for fid in still]).rowcount
-    db.cleanup_people()
-    return {"assigned": n_assigned, "new_people": n_new}
+    return n_assigned, n_new
 
 
 def regroup(db: Database, threshold: float | None = None) -> dict:
@@ -173,7 +235,9 @@ def suggestions(db: Database, person_id: int, limit: int = 200, threshold: float
     from . import config
 
     t = threshold if threshold is not None else config.SUGGEST_THRESHOLD
-    _, _, mine = db.embeddings("person_id=?", (person_id,))
+    _, _, mine = db.embeddings(f"person_id=? AND {_SURE}", (person_id,))
+    if len(mine) == 0:  # only in videos so far
+        _, _, mine = db.embeddings(f"person_id=? AND {_BEST_OF_VIDEOS}", (person_id,))
     if len(mine) == 0:
         return []
     cand_ids, _, cand = db.embeddings("person_id IS NULL")

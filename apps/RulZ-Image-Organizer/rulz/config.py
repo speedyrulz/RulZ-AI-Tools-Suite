@@ -21,6 +21,11 @@ MIN_FACE_PX = 32
 # YuNet confidence needed to keep a detection.
 DETECT_SCORE = 0.82
 
+# Videos (see video.py): one frame is looked at every so many milliseconds ...
+VIDEO_EVERY_MS = 2000
+# ... and only faces of at least this many pixels (at detection scale) count in it.
+MIN_VIDEO_FACE_PX = 40
+
 # Cosine-similarity thresholds for SFace embeddings (see clustering.py).
 DEFAULT_MATCH_THRESHOLD = 0.40
 SUGGEST_THRESHOLD = 0.28

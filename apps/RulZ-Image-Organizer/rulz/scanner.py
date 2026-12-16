@@ -5,18 +5,21 @@ UI-independent; the Qt worker in ``ui/worker.py`` drives it with callbacks.
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime
+from io import BytesIO
 from typing import Callable
 
 import numpy as np
 
-from . import clustering, config, imaging, recycle
+from . import clustering, config, imaging, recycle, video
 from .db import Database, from_blob
-from .faces import FaceEngine
+from .faces import DetectedFace, FaceAttrs, FaceEngine
 
 Progress = Callable[[int, int, str], None]
 
@@ -32,7 +35,7 @@ class Cancelled(Exception):
 
 
 def _walk(root: str, should_stop: Callable[[], bool], unreadable: set[str] | None = None):
-    """Yield (path, size, mtime) of every image under ``root``.
+    """Yield (path, size, mtime) of every image and video under ``root``.
 
     Folders and files that can't be read right now (access denied, a network hiccup) are added to
     ``unreadable``, so the caller can tell "gone" from "couldn't look".
@@ -51,7 +54,7 @@ def _walk(root: str, should_stop: Callable[[], bool], unreadable: set[str] | Non
                     try:
                         if e.is_dir(follow_symlinks=False):
                             stack.append(e.path)
-                        elif os.path.splitext(name)[1].lower() in config.IMAGE_EXTS:
+                        elif os.path.splitext(name)[1].lower() in config.IMAGE_EXTS or video.is_video(name):
                             st = e.stat()
                             yield e.path, st.st_size, st.st_mtime
                     except OSError:
@@ -76,6 +79,69 @@ def _under(path: str, roots: set[str]) -> bool:
     return False
 
 
+LIVE_CLIP_MS = 5000
+LIVE_CLIP_BYTES = 30 << 20
+
+
+def _leave_out(db: Database, root: str, found: dict[str, tuple[int, float]], known: dict,
+               unreadable: set[str], should_stop: Callable[[], bool]) -> None:
+    """Take out of ``found`` what has a video's name but isn't a video to show: TypeScript modules called .mts, and the
+    clip of a few seconds an iPhone keeps beside each Live Photo (same name, .mov): everyone would see each of those
+    photos twice."""
+    videos = [p for p in found if video.is_video(p)]
+    clips = {r["path"]: r for r in db.q("SELECT path, size, mtime FROM live_clips") if _under(r["path"], {root})}
+    if not videos and not clips:
+        return
+
+    def same(r, path: str) -> bool:
+        return r is not None and r["size"] == found[path][0] and abs((r["mtime"] or 0) - found[path][1]) <= 1
+
+    pictures = {os.path.splitext(p)[0].lower() for p in found if not video.is_video(p)}
+    # A clip the user did something with stays in the library: also when it is found under another name now.
+    kept_sizes = {r["size"] for p, r in known.items() if r["kind"] == 1 and p not in found and _has_work(db, r["id"])}
+    new: list[tuple] = []
+    for path in videos:
+        if should_stop():
+            raise Cancelled
+        size, mtime = found[path]
+        stem, ext = os.path.splitext(path)
+        row = known.get(path)
+        unchanged = same(row, path)
+        try:
+            if not unchanged and not video.is_video_file(path):
+                del found[path]
+                continue
+            if ext.lower() != ".mov" or size >= LIVE_CLIP_BYTES or stem.lower() not in pictures:
+                continue
+            if same(clips.get(path), path):
+                del found[path], clips[path]
+                continue
+            if unchanged and (row["duration_ms"] or 0) > LIVE_CLIP_MS:
+                continue  # a video already: most are, so the file isn't opened on every scan
+            if _has_work(db, row["id"]) if row else size in kept_sizes:
+                continue
+            length = video.read_mp4(path).duration_ms
+        except OSError:
+            continue  # can't be read now: the caller finds that out too, and leaves it for the next scan
+        if length is None or length > LIVE_CLIP_MS:
+            continue
+        del found[path]
+        new.append((path, size, mtime))
+    gone = [(p,) for p in clips if not _under(p, unreadable)]
+    if new or gone:
+        with db.transaction():
+            db.conn.executemany("DELETE FROM live_clips WHERE path=?", gone)
+            db.conn.executemany("INSERT OR REPLACE INTO live_clips(path, size, mtime) VALUES(?,?,?)", new)
+
+
+def _has_work(db: Database, photo_id: int) -> bool:
+    """True when the user did something with it that would be lost with its row."""
+    return bool(db.one("""SELECT EXISTS(SELECT 1 FROM photos WHERE id=?1 AND favorite=1)
+        OR EXISTS(SELECT 1 FROM album_photos WHERE photo_id=?1)
+        OR EXISTS(SELECT 1 FROM faces WHERE photo_id=?1 AND (assigned_by='user' OR manual=1 OR ignored=1))
+        OR EXISTS(SELECT 1 FROM faces f JOIN rejections r ON r.face_id=f.id WHERE f.photo_id=?1)""", (photo_id,))[0])
+
+
 def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool],
                rewritten: Rewritten | None = None) -> int:
     """Bring the photos table in line with what's on disk. Returns number of new/changed photos.
@@ -90,23 +156,26 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
         fid, root = folder["id"], folder["path"]
         if not os.path.isdir(root):
             continue  # drive unplugged? keep what we have
-        progress(0, 0, f"Looking for photos in {root}")
-        known = {r["path"]: r for r in db.q("SELECT id, path, size, mtime, fp FROM photos WHERE folder_id=?", (fid,))}
+        progress(0, 0, f"Looking for photos and videos in {root}")
+        known = {r["path"]: r for r in db.q("SELECT id, path, size, mtime, fp, kind, duration_ms FROM photos "
+                                         "WHERE folder_id=?", (fid,))}
         found: dict[str, tuple[int, float]] = {}
         unreadable: set[str] = set()
         for path, size, mtime in _walk(root, should_stop, unreadable):
             found[path] = (size, mtime)
             if len(found) % 500 == 0:
-                progress(0, 0, f"Looking for photos… {len(found):,} found")
+                progress(0, 0, f"Looking for photos and videos… {len(found):,} found")
+        _leave_out(db, root, found, known, unreadable, should_stop)
 
         missing = {p: r for p, r in known.items() if p not in found and r["id"] not in held}
         if unreadable:
             # A folder we couldn't list this time is not a deleted folder: keep its photos and their tags.
             missing = {p: r for p, r in missing.items() if not _under(p, unreadable)}
-        missing_by_fp: dict[str, list] = {}
+        # By kind as well: a photo that got a video's name (or the reverse) is something else now, not a moved photo.
+        missing_by_fp: dict[tuple[int, str], list] = {}
         for r in missing.values():
             if r["fp"]:
-                missing_by_fp.setdefault(r["fp"], []).append(r)
+                missing_by_fp.setdefault((r["kind"], r["fp"]), []).append(r)
         # name -> sizes of the new files with that name (a duplicate's moved copy keeps its name and size)
         new_names: dict[str, set[int]] = {}
         if missing_by_fp:
@@ -128,12 +197,12 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                 # moves over to the new detection (_replace_faces).
                 # Its hashes and position are of the old picture: they are read again with the faces.
                 db.conn.executemany("UPDATE photos SET size=?, mtime=?, fp=?, faces_done=0, error=NULL, phash=NULL, "
-                                    "dhash=NULL, lat=NULL, lon=NULL, meta_done=0 WHERE id=?",
+                                    "dhash=NULL, lat=NULL, lon=NULL, duration_ms=NULL, meta_done=0 WHERE id=?",
                                     [(size, mtime, fp, photo_id) for photo_id, size, mtime, fp in updated])
                 db.conn.executemany("UPDATE photos SET mtime=? WHERE id=?", touched)
                 db.conn.executemany("UPDATE photos SET path=?, mtime=? WHERE id=?", moved)
-                db.conn.executemany("INSERT OR IGNORE INTO photos(folder_id, path, size, mtime, fp, taken_at) "
-                                    "VALUES(?,?,?,?,?,?)", new_rows)
+                db.conn.executemany("INSERT OR IGNORE INTO photos(folder_id, path, size, mtime, fp, taken_at, kind) "
+                                    "VALUES(?,?,?,?,?,?,?)", new_rows)
             changed += len(updated) + len(new_rows)
             updated.clear()
             touched.clear()
@@ -147,7 +216,7 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                 flush()  # keep what's done; the next scan carries on from here
                 raise Cancelled
             if n % 250 == 0:
-                progress(n, total, f"Checking photos… {n:,} of {total:,}")
+                progress(n, total, f"Checking files… {n:,} of {total:,}")
             row = known.get(path)
             if row is not None:
                 if row["id"] in held:
@@ -167,13 +236,14 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                 if not fp:
                     unsure_sizes.add(size)
                     continue  # added on a later scan, once it can be read
-                moved_row = _take_moved(missing_by_fp, fp, path, new_names)
+                kind = int(video.is_video(path))
+                moved_row = _take_moved(missing_by_fp, (kind, fp), path, new_names)
                 if moved_row is not None:
                     # Same file, new name/location: keep its faces and people.
                     moved.append((path, mtime, moved_row["id"]))
                     missing.pop(moved_row["path"], None)
                 else:
-                    new_rows.append((fid, path, size, mtime, fp, mtime))
+                    new_rows.append((fid, path, size, mtime, fp, mtime, kind))
             if len(updated) + len(touched) + len(moved) + len(new_rows) >= BATCH:
                 flush()
         flush()
@@ -305,8 +375,9 @@ def _uncompressed(path: str) -> bool:
     return os.path.splitext(path)[1].lower() in (".bmp", ".tif", ".tiff")
 
 
-def _take_moved(missing_by_fp: dict[str, list], fp: str, path: str, new_names: dict[str, set[int]]):
-    """Pick (and remove) the missing photo a new file at ``path`` was moved from, or None.
+def _take_moved(missing_by_fp: dict[tuple[int, str], list], fp: tuple[int, str], path: str,
+                new_names: dict[str, set[int]]):
+    """Pick (and remove) the missing photo a new file at ``path`` was moved from, or None. ``fp``: (kind, fingerprint).
 
     Several missing photos can share a fingerprint (duplicate copies): prefer the one with the same file
     name, so each renamed or moved copy keeps its own row and tags. Rows whose name and size another new
@@ -383,7 +454,7 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
     """Analyze photos that need it. ``rewritten(photo_ids, face_ids)`` hears which thumbnails and face
     crops were (re)written, so the UI can drop stale cached copies: an edited photo keeps its id, and
     SQLite hands a deleted face's id to the next new face."""
-    pending = db.q("SELECT id, path, mtime, width, height FROM photos WHERE faces_done=0 "
+    pending = db.q("SELECT id, path, mtime, width, height FROM photos WHERE faces_done=0 AND kind=0 "
                    f"AND id NOT IN ({recycle.HELD}) ORDER BY id")
     total = len(pending)
     if not total:
@@ -474,7 +545,7 @@ def backfill_attributes(db: Database, engine: FaceEngine | Callable[[], FaceEngi
     want_body = engine.body is not None
     pending = "f.attrs_done=0" + (" OR f.body_done=0" if want_body else "")
     rows = db.q(f"SELECT DISTINCT p.id, p.path FROM photos p JOIN faces f ON f.photo_id=p.id "
-                f"WHERE ({pending}) AND p.id NOT IN ({recycle.HELD}) ORDER BY p.id")
+                f"WHERE ({pending}) AND p.kind=0 AND p.id NOT IN ({recycle.HELD}) ORDER BY p.id")
     total = len(rows)
     last_notify = time.monotonic()
     for n, row in enumerate(rows, 1):
@@ -532,7 +603,7 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
     about (the next scan sees the change), or that can't be read now (it is tried again)."""
     away = {f["id"] for f in db.folders() if not os.path.isdir(f["path"])}
     rows = [r for r in db.q("SELECT id, folder_id, path, size, mtime FROM photos WHERE faces_done=1 AND meta_done=0 "
-                            f"AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY id")
+                            f"AND kind=0 AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY id")
             if r["folder_id"] not in away]
     total = len(rows)
     if not total:
@@ -615,6 +686,378 @@ def _read_meta(path: str, size, mtime) -> tuple | None:
     return result if seen() == before else None
 
 
+# ---- videos --------------------------------------------------------------------------------------------------------
+VIDEO_SAVE_EVERY = 30       # seconds of work between the points a stopped RulZ can go on from in the middle of a video
+VIDEO_GROUP_EVERY = 180     # seconds between the grouping passes while videos are read
+DIED_TWICE = "RulZ stopped twice while reading this video"
+# Videos this RulZ itself began to read, as (library, photo id): when one of those wasn't ended properly (the library
+# was locked just then), RulZ is still here, so it wasn't the video that brought it down.
+_begun_here: set[tuple[str, int]] = set()
+
+
+class _Later(Exception):
+    """This video can't be read now (its drive is away, or the file is another one by now): a later scan does it."""
+
+
+def _as_known(row) -> tuple | None:
+    """(size, date) of the file the row is about; None when it can't be reached, or is another file by now."""
+    try:
+        st = os.stat(row["path"])
+    except OSError:
+        return None
+    if st.st_size != row["size"] or row["mtime"] is None or abs(st.st_mtime - row["mtime"]) > 1:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def _videos_todo(db: Database, where: str, order: str) -> list:
+    """The videos a pass has to do, without those on a drive that is away."""
+    away = {f["id"] for f in db.folders() if not os.path.isdir(f["path"])}
+    return [r for r in db.q("SELECT id, folder_id, path, size, mtime, fp, duration_ms FROM photos WHERE kind=1 AND "
+                            f"{where} AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY {order}")
+            if r["folder_id"] not in away]
+
+
+def _find_crashes(db: Database) -> None:
+    """A damaged video can bring the decoder down, and RulZ with it, on every scan. So the library says which video is
+    being read (``_attempt``): one that still says so now is one RulZ died on. When that happened twice in a row
+    without getting any further in between, the video is left alone until its file changes."""
+    for r in db.q("SELECT photo_id, fp, pos_ms, tries, tried_pos FROM video_state WHERE tried_pos IS NOT NULL"):
+        if (str(db.path), r["photo_id"]) in _begun_here:
+            continue
+        got_on = r["tried_pos"] != (-1 if r["pos_ms"] is None else r["pos_ms"])
+        tries = 0 if got_on else r["tries"] + 1
+        with db.transaction():
+            if tries >= 2:
+                db.x("UPDATE photos SET faces_done=1, error=? WHERE id=? AND fp IS ?",
+                     (DIED_TWICE, r["photo_id"], r["fp"]))
+                db.x("DELETE FROM video_state WHERE photo_id=?", (r["photo_id"],))
+            else:
+                db.x("UPDATE video_state SET tries=?, tried_pos=NULL WHERE photo_id=?", (tries, r["photo_id"]))
+
+
+@contextmanager
+def _attempt(db: Database, row):
+    """Around everything that decodes a video: says so in the library before, and takes it back after, however it
+    ended. What is saved about an older file of that name is forgotten."""
+    db.x("INSERT INTO video_state(photo_id, fp, tried_pos) VALUES(?,?,-1) ON CONFLICT(photo_id) DO UPDATE SET "
+         "tries=CASE WHEN fp IS excluded.fp THEN tries ELSE 0 END, "
+         "tried_pos=CASE WHEN fp IS excluded.fp THEN COALESCE(pos_ms, -1) ELSE -1 END, "
+         "pos_ms=CASE WHEN fp IS excluded.fp THEN pos_ms END, data=CASE WHEN fp IS excluded.fp THEN data END, "
+         "fp=excluded.fp", (row["id"], row["fp"]))
+    _begun_here.add((str(db.path), row["id"]))
+    try:
+        yield
+    finally:
+        try:
+            with db.transaction():
+                db.x("DELETE FROM video_state WHERE photo_id=? AND pos_ms IS NULL", (row["id"],))
+                db.x("UPDATE video_state SET tries=0, tried_pos=NULL WHERE photo_id=?", (row["id"],))
+        except sqlite3.OperationalError:  # locked: see _begun_here
+            pass
+
+
+def list_videos(db: Database, progress: Progress, changed: Callable[[], None], should_stop: Callable[[], bool],
+                rewritten: Rewritten | None = None) -> int:
+    """Get what the pages show of each new video: a picture, its length, when and where it was taken. Quick, so it is
+    done for all of them before the first one is searched for people."""
+    _find_crashes(db)
+    rows = _videos_todo(db, "meta_done=0", "id")
+    last_notify = time.monotonic()
+    done = 0
+    for n, row in enumerate(rows, 1):
+        if should_stop():
+            raise Cancelled
+        progress(n - 1, len(rows), f"Reading videos… {n:,} of {len(rows):,}")
+        before = _as_known(row)
+        if before is None:
+            continue
+        with _attempt(db, row):
+            about = err = None
+            try:
+                about, picture = video.look(row["path"], should_stop)
+            except video.Stopped:
+                raise Cancelled from None
+            except video.NotAVideo as e:
+                err = str(e)
+            except OSError:
+                continue
+            if _as_known(row) != before or (err and _unreachable(row["path"])):
+                continue
+            if err:
+                db.x("UPDATE photos SET faces_done=1, error=? WHERE id=? AND size IS ? AND mtime IS ?",
+                     (err, row["id"], row["size"], row["mtime"]))
+            else:
+                try:
+                    imaging.save_thumbnail(picture, config.thumb_path(row["id"]))
+                except OSError:
+                    continue
+                db.x("UPDATE photos SET width=?, height=?, duration_ms=?, taken_at=?, lat=?, lon=?, meta_done=1 "
+                     "WHERE id=? AND size IS ? AND mtime IS ?",
+                     (about.width, about.height, about.duration_ms,
+                      row["mtime"] if about.taken_at is None else about.taken_at, *(about.position or (None, None)),
+                      row["id"], row["size"], row["mtime"]))
+                if rewritten is not None:
+                    rewritten([row["id"]], [])
+            done += 1
+        if time.monotonic() - last_notify > 1.5:
+            changed()
+            last_notify = time.monotonic()
+    return done
+
+
+def _video_faces(ms: int, bgr: np.ndarray, engine_factory: Callable[[], FaceEngine]) -> list[video.Sighting] | None:
+    """Runs on a pool thread: the faces in one frame. None: the detector failed on it."""
+    engine = getattr(_local, "engine", None)
+    if engine is None:  # model loading errors are real failures: let them end the scan
+        engine = _local.engine = engine_factory()
+    H, W = bgr.shape[:2]
+    out = []
+    try:
+        found = [f for f in engine.detect(bgr) if min(f.box[2] * W, f.box[3] * H) >= config.MIN_VIDEO_FACE_PX]
+        picture = video.to_image(bgr) if found else None
+        for f in found:
+            a = f.attrs
+            # The crop is a JPEG from here on, so that a video read in two goes ends up with the same files.
+            jpeg = BytesIO()
+            imaging.face_crop(picture, f.box).save(jpeg, "JPEG", quality=88)
+            out.append(video.Sighting(ms, tuple(map(float, f.box)), float(f.score), f.embedding,
+                                      float(min(f.box[2] * W, f.box[3] * H)), video.sharpness(bgr, f.box),
+                                      jpeg.getvalue(), a.expression, a.expr_conf, a.yaw, a.pitch, a.roll, a.pose,
+                                      a.arms_up))
+    except Exception:  # noqa: BLE001 - one frame the detector can't take: the next one will do
+        return None
+    return out
+
+
+def _replace_appearances(db: Database, photo_id: int, found: list[video.Appearance]) -> list[int]:
+    """Store the faces of a video that was read (inside the caller's transaction); returns the new face ids.
+
+    When a changed video is read again, the user's work on its old faces (who it is, "not a face", the "not this
+    person" answers, profile pictures) goes to the new face that looks most like the old one, and to the nearest in
+    time of equal ones. Not to the one at the same time: after a cut, someone else is there. What finds no face
+    that looks like it is dropped with it."""
+    old = db.q("SELECT id, person_id, assigned_by, ignored, frame_ms, embedding FROM faces WHERE photo_id=? "
+               "ORDER BY id", (photo_id,))
+    new_ids = []
+    for a in found:
+        b = a.best
+        face = DetectedFace(b.box, b.score, b.embedding, FaceAttrs(b.expression, b.expr_conf, b.yaw, b.pitch, b.roll,
+                                                                   b.pose, b.arms_up))
+        face_id = db.insert_face(photo_id, face, when=(b.ms, a.from_ms, a.to_ms))
+        new_ids.append(face_id)
+        try:
+            path = config.face_crop_path(face_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b.crop)
+        except OSError:
+            pass
+    if old and found:
+        _carry_over(db, photo_id, old, found, new_ids)
+    db.delete_faces([o["id"] for o in old])
+    return new_ids
+
+
+def _carry_over(db: Database, photo_id: int, old: list, found: list[video.Appearance], new_ids: list[int]) -> None:
+    least = db.match_threshold()
+    vecs = np.stack([a.best.embedding for a in found])
+    rejected: dict[int, list[int]] = {}
+    for f, p in db.q("SELECT r.face_id, r.person_id FROM rejections r JOIN faces f ON f.id=r.face_id "
+                     "WHERE f.photo_id=?", (photo_id,)):
+        rejected.setdefault(f, []).append(p)
+    taken: dict[int, int | None] = {}  # new face -> the person it got
+    # The user's own decisions first: an automatic one never takes their place.
+    for o in sorted(old, key=lambda o: not (o["assigned_by"] == "user" or o["ignored"] or o["id"] in rejected)):
+        if o["embedding"] is None:
+            continue
+        sims = vecs @ from_blob(o["embedding"])
+        i = min((i for i in range(len(found)) if sims[i] >= least), default=None,
+                key=lambda i: (-round(float(sims[i]), 2), abs(found[i].best.ms - (o["frame_ms"] or 0))))
+        if i is None:
+            continue
+        if i not in taken:
+            taken[i] = o["person_id"]
+            db.x("UPDATE faces SET person_id=?, assigned_by=?, ignored=? WHERE id=?",
+                 (o["person_id"], o["assigned_by"], o["ignored"], new_ids[i]))
+        # A second old face of the same new one only adds what doesn't speak against the first.
+        db.conn.executemany("INSERT OR IGNORE INTO rejections(face_id, person_id) VALUES(?,?)",
+                            [(new_ids[i], p) for p in rejected.get(o["id"], ()) if p != taken[i]])
+        db.x("UPDATE people SET cover_face_id=? WHERE cover_face_id=? AND id IS ?", (new_ids[i], o["id"], taken[i]))
+
+
+class _VideoRead:
+    """Reading one video for faces: from where an earlier scan got to, to the end."""
+
+    def __init__(self, db: Database, row, pool: ThreadPoolExecutor, in_flight: int,
+                 engine_factory: Callable[[], FaceEngine], should_stop: Callable[[], bool],
+                 say: Callable[[int], None]):
+        self.db, self.row, self.pool, self.in_flight = db, row, pool, in_flight
+        self.engine_factory, self.should_stop, self.say = engine_factory, should_stop, say
+        self.jobs: deque = deque()
+        self.looked = self.failed = 0
+        self.before = _as_known(row)
+        if self.before is None:
+            raise _Later
+        state = db.one("SELECT pos_ms, data FROM video_state WHERE photo_id=? AND fp IS ?", (row["id"], row["fp"]))
+        self.pos: int | None = state["pos_ms"] if state is not None else None  # the last frame whose faces are in
+        self.tracker = video.Tracker.load(state["data"] or "") if self.pos is not None else None
+        if self.tracker is None:
+            self.pos = None
+            self.tracker = video.Tracker(db.match_threshold())
+            db.x("UPDATE video_state SET pos_ms=NULL, data=NULL WHERE photo_id=? AND pos_ms IS NOT NULL", (row["id"],))
+        self.save_every = VIDEO_SAVE_EVERY
+
+    def _take(self) -> None:
+        """Put the faces of the oldest frame that is being looked at in place."""
+        ms, job = self.jobs.popleft()
+        faces = job.result()
+        self.looked += 1
+        if faces is None:
+            self.failed += 1
+        else:
+            self.tracker.add(ms, faces)
+        self.pos = ms
+
+    def _save(self) -> None:
+        """Keep what is found so far. Not when the file isn't the same any more: it belongs to neither then."""
+        if _as_known(self.row) != self.before:
+            raise _Later
+        try:
+            self.db.x("UPDATE video_state SET pos_ms=?, data=? WHERE photo_id=? AND fp IS ?",
+                      (self.pos, self.tracker.dump(), self.row["id"], self.row["fp"]))
+        except sqlite3.OperationalError:  # locked: the next time will do
+            pass
+
+    def _frames(self) -> int:
+        """Read on from ``pos`` to the end; returns the time of the last frame there was."""
+        frames = video.Sampler(self.row["path"], should_stop=self.should_stop, after_ms=self.pos)
+        saved, last_save = self.pos, time.monotonic()
+        for ms, bgr in frames:
+            self.jobs.append((ms, self.pool.submit(_video_faces, ms, bgr, self.engine_factory)))
+            while self.jobs and (len(self.jobs) >= self.in_flight or self.jobs[0][1].done()):
+                self._take()
+            self.say(ms)
+            now = time.monotonic()
+            if self.pos != saved and now - last_save >= self.save_every:
+                self._save()
+                saved, last_save = self.pos, time.monotonic()
+                # A long video with many people is a lot to save: never more than a fifth of the time.
+                self.save_every = max(VIDEO_SAVE_EVERY, 5 * (last_save - now))
+        while self.jobs:
+            if self.should_stop():
+                raise video.Stopped
+            self._take()
+        return frames.last_ms
+
+    def read(self) -> list[int]:
+        """The ids of the faces it has now, all stored at once at the very end. _Later, Cancelled."""
+        row = self.row
+        try:
+            last = self._frames()
+            # Less than there should be: the drive may have been gone for a moment, so look once more from here. A
+            # damaged video ends at the same place again.
+            while row["duration_ms"] and last < row["duration_ms"] * 0.95 - 5000:
+                again = self._frames()
+                if again <= last:
+                    break
+                last = again
+        except video.Stopped:
+            while self.jobs and not self.jobs[0][1].cancel():  # the ones that are nearly done
+                self._take()
+            if self.pos is not None:
+                self._save()
+            raise Cancelled from None
+        except OSError as e:
+            raise _Later from e
+        except video.NotAVideo as e:
+            return self._failed(str(e))
+        finally:
+            for _, job in self.jobs:
+                job.cancel()
+        if self.pos is None:
+            return self._failed("RulZ can't get a picture out of this video")
+        if self.looked and self.looked == self.failed and not (self.tracker.open or self.tracker.done):
+            return self._failed("Face detection failed")
+        if _as_known(row) != self.before:
+            raise _Later
+        db = self.db
+        with db.transaction():
+            cur = db.x("UPDATE photos SET faces_done=1, duration_ms=COALESCE(duration_ms, ?) WHERE id=? AND size IS ? "
+                       "AND mtime IS ? AND faces_done=0", (last or None, row["id"], row["size"], row["mtime"]))
+            if not cur.rowcount:
+                raise _Later
+            new_ids = _replace_appearances(db, row["id"], self.tracker.finish())
+            db.x("DELETE FROM video_state WHERE photo_id=?", (row["id"],))
+        return new_ids
+
+    def _failed(self, why: str) -> list[int]:
+        """It can't be read: it says so, and keeps the faces it had (and the user's work on them)."""
+        if _as_known(self.row) != self.before or _unreachable(self.row["path"]):
+            raise _Later
+        with self.db.transaction():
+            self.db.x("UPDATE photos SET faces_done=1, error=? WHERE id=? AND size IS ? AND mtime IS ?",
+                      (why, self.row["id"], self.row["size"], self.row["mtime"]))
+            self.db.x("DELETE FROM video_state WHERE photo_id=?", (self.row["id"],))
+        return []
+
+
+def process_videos(db: Database, progress: Progress, changed: Callable[[], None], should_stop: Callable[[], bool],
+                   engine_factory: Callable[[], FaceEngine] = FaceEngine, rewritten: Rewritten | None = None) -> int:
+    """Look for people in the videos that still need it, one after the other, the shortest first (so a folder of clips
+    isn't behind a two-hour recording). It can take hours: each video is stored when it is done, and a video that was
+    stopped half-way goes on from there on the next scan. Nothing while "Find people in videos" is off."""
+    if not db.video_faces_on():
+        return 0
+    _find_crashes(db)
+    rows = _videos_todo(db, "faces_done=0 AND meta_done=1", "duration_ms IS NULL, duration_ms, id")
+    if not rows:
+        return 0
+    seconds = [(r["duration_ms"] or 60_000) // 1000 + 1 for r in rows]
+    total, before, done = sum(seconds), 0, 0
+    last_group, group_every, ungrouped = time.monotonic(), VIDEO_GROUP_EVERY, False
+
+    def stop() -> bool:
+        return should_stop() or not db.video_faces_on()
+
+    workers = max(2, min(4, (os.cpu_count() or 4) // 2))
+    pool = ThreadPoolExecutor(workers)
+    try:
+        for n, row in enumerate(rows, 1):
+            if should_stop():
+                raise Cancelled
+            name = os.path.basename(row["path"])
+
+            def say(ms: int) -> None:
+                at = video.clock(ms) + (f" of {video.clock(row['duration_ms'])}" if row["duration_ms"] else "")
+                progress(before + min(ms // 1000, seconds[n - 1]), total,
+                         f"Looking for people in videos… {n:,} of {len(rows):,} · {name} · {at}")
+
+            try:
+                with _attempt(db, row):
+                    new_faces = _VideoRead(db, row, pool, workers * 2, engine_factory, stop, say).read()
+            except _Later:
+                pass
+            except Cancelled:
+                if should_stop():
+                    raise
+                break  # "Find people in videos" was switched off
+            else:
+                done += 1
+                ungrouped = ungrouped or bool(new_faces)
+                if rewritten is not None and new_faces:
+                    rewritten([], new_faces)
+                if ungrouped and time.monotonic() - last_group > group_every:
+                    began = time.monotonic()
+                    clustering.cluster(db)
+                    last_group, ungrouped = time.monotonic(), False
+                    group_every = max(VIDEO_GROUP_EVERY, 5 * (last_group - began))
+                changed()
+            before += seconds[n - 1]
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    return done
+
+
 def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progress: Progress,
               changed: Callable[[], None], should_stop: Callable[[], bool],
               rewritten: Rewritten | None = None) -> str:
@@ -630,11 +1073,28 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     # Last, so that People never waits for it (an older library has every photo to read once).
     if backfill_meta(db, progress, changed, should_stop):
         changed()
+    if list_videos(db, progress, changed, should_stop, rewritten):
+        changed()
+    n_videos = process_videos(db, progress, changed, should_stop, engine if callable(engine) else FaceEngine, rewritten)
+    if n_videos:
+        progress(0, 0, "Grouping faces…")
+        clustering.cluster(db)
+        changed()
     s = db.stats()
-    msg = f"{s['photos']:,} photos · {s['people']:,} people"
-    if n:
-        msg = f"Analyzed {n:,} photos. " + msg
-    if s["pending"]:  # files that couldn't be opened this time (a drive or share away): tried again next scan
-        msg += (f" · {s['pending']:,} photo{'s' if s['pending'] != 1 else ''} couldn't be opened and will be "
-                "tried again on the next scan")
+
+    def count(n: int, what: str) -> str:
+        return f"{n:,} {what}{'s' if n != 1 else ''}"
+
+    msg = f"{s['photos'] - s['videos']:,} photos · " + (f"{count(s['videos'], 'video')} · " if s["videos"] else "") \
+        + f"{s['people']:,} people"
+    if n or n_videos:
+        msg = "Analyzed " + " and ".join(([f"{n:,} photos"] if n else []) +
+                                         ([count(n_videos, "video")] if n_videos else [])) + ". " + msg
+    # Files that couldn't be opened this time (a drive or share away): tried again next scan. A video that only waits
+    # for "Find people in videos" isn't one.
+    photos, videos = db.one("SELECT SUM(kind=0 AND faces_done=0), SUM(kind=1 AND error IS NULL AND (meta_done=0 OR "
+                            "(faces_done=0 AND ?))) FROM photos", (db.video_faces_on(),))
+    away = " and ".join(([count(photos, "photo")] if photos else []) + ([count(videos, "video")] if videos else []))
+    if away:
+        msg += f" · {away} couldn't be opened and will be tried again on the next scan"
     return msg

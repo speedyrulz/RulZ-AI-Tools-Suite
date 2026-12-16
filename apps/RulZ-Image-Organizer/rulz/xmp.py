@@ -347,7 +347,7 @@ class SidecarResult:
 
 # ---- what the library says ---------------------------------------------------------------------------------------
 _CHUNK = 500
-_PHOTO_COLS = "p.id, p.path, p.size, p.mtime, p.faces_done, p.error, p.width, p.height, p.favorite"
+_PHOTO_COLS = "p.id, p.path, p.size, p.mtime, p.faces_done, p.error, p.width, p.height, p.favorite, p.kind"
 
 
 def _scope_ids(db: Database, scope) -> list[int] | None:
@@ -430,7 +430,8 @@ def write_sidecars(db: Database, scope=None, progress: Progress | None = None,
     is skipped (and listed) when its file is missing or changed since the last scan, its faces aren't read from
     the file as it is now, the last read failed, it is a link, its folder can't be listed, or another picture or
     video in the folder has the same name (the sidecar would belong to both). Everything else goes through
-    ``write_sidecar``."""
+    ``write_sidecar``. Videos get none: the other programs don't read faces from one, and its name is often a photo's
+    as well. They are only counted."""
     res = SidecarResult()
     should_stop = should_stop or (lambda: False)
     got = _read(db, scope, should_stop)
@@ -438,6 +439,11 @@ def write_sidecars(db: Database, scope=None, progress: Progress | None = None,
         res.stopped = True
         return res
     photos, by_photo, records = got
+    videos = sum(1 for r in photos if r["kind"] and (r["favorite"] or by_photo.get(r["id"])))
+    if videos:
+        res.skipped += videos
+        res.reasons["video" if videos == 1 else "videos"] += videos
+    photos = [r for r in photos if not r["kind"]]
     todo = [r for r in photos if r["favorite"] or by_photo.get(r["id"])
             or os.path.normcase(sidecar_path(r["path"])) in records]
     res.total = total = len(todo)
