@@ -316,6 +316,8 @@ class RegionSweep:
         self.job_dir = Path(job_dir)
         self.sigmas = tuple(float(x) for x in sigmas)  # the fixed noise levels every picture is read at
         self.hold_stop = False  # the trainer holds the held-out stop back (Keel's lookahead has a switch to come)
+        self.count_after = -1  # a sweep of this step or earlier (it came in late, from before a timestep switch) is
+        #                        recorded, but is no count toward the stop
         self.tag = str(tag or "")
         self.extra = dict(extra or {})
         self.state_name, self.log_name = file_names(self.tag)
@@ -424,6 +426,11 @@ class RegionSweep:
         self.next_step = step + self.every
         return chosen
 
+    def restart_patience(self) -> None:
+        """The sweeps without a better score count from zero again, in the saved state too (a resume reads it)."""
+        self.since_best = 0
+        self._save()
+
     def fail(self, step: int, e) -> None:
         """A sweep failed: the sweeps are off for the rest of the run, training goes on."""
         self.failed = True
@@ -499,7 +506,7 @@ class RegionSweep:
                 self.best, new_best = (score, int(step)), True
             if self.mark is None or score > self.mark + STALL:
                 self.mark, self.since_best = score, 0
-            else:
+            elif step > self.count_after:
                 self.since_best += 1
         for c in REGIONS:  # per region: has the held-out reading stopped getting better?
             v = held.get(c)
@@ -515,7 +522,7 @@ class RegionSweep:
                 "new_best": new_best, "best": list(self.best) if self.best else None, "since_best": self.since_best,
                 "flat": dict(self.held_flat), "late": self.late,
                 "stop": bool(self.patience and self.best is not None and self.since_best >= self.patience
-                             and not self.hold_stop)}
+                             and not self.hold_stop and step > self.count_after)}
 
     # ------------------------------------------------------------ for the region watch and its steering
     def contrasts(self) -> dict[str, dict[str, float]]:

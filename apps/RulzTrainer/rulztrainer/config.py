@@ -1199,7 +1199,7 @@ TIMESTEP_SAMPLINGS = ("logit_normal", "sigmoid", "uniform", "identity", "content
                       "shift")
 LOSS_WEIGHTINGS = ("none", "min_snr", "sigma_sqrt")
 # what the classic page's Timestep sampling offers, and so what keel_lookahead_switch1 / 2 offer ("shift" is the legacy
-# alias, accepted in a file but not offered)
+# alias of uniform, which timestep_sampling still accepts in a file)
 KEEL_SWITCH_SAMPLINGS = ("logit_normal", "sigmoid", "uniform", "identity", "content", "style", "logsnr", "reference")
 
 
@@ -1528,7 +1528,7 @@ class TrainConfig:
     keel_lookahead_holdout: bool = False  # keel: the lookahead follows the held-out photos' subject score (a sweep's,
     #                               mean over four noise levels) instead of the probes' likeness; needs holdout_images
     keel_lookahead_switch1: str = ""  # keel: at the 1st pull, timestep sampling changes to this ("" = no switch; one
-    #                               of TIMESTEP_SAMPLINGS, taken exactly as named on every family)
+    #                               of KEEL_SWITCH_SAMPLINGS, taken exactly as named on every family)
     keel_lookahead_switch1_lr: float = 0.0  # keel: the 1st switch's pull lr (0 = the normal pull setting)
     keel_lookahead_switch2: str = ""  # keel: at the 2nd pull, timestep sampling changes to this (needs switch 1)
     keel_lookahead_switch2_lr: float = 0.0  # keel: the 2nd switch's pull lr (0 = the normal pull setting)
@@ -3363,9 +3363,11 @@ class TrainConfig:
         if not self.lookahead_acts():
             return
         for key in ("keel_lookahead_switch1", "keel_lookahead_switch2"):
-            if getattr(self, key) and getattr(self, key) not in TIMESTEP_SAMPLINGS:
-                raise ValueError(f"{key} must be one of {', '.join(TIMESTEP_SAMPLINGS)} (or empty for no switch), "
-                                 f"got {getattr(self, key)!r}")
+            if getattr(self, key) and getattr(self, key) not in KEEL_SWITCH_SAMPLINGS:
+                raise ValueError(f"{key} must be one of {', '.join(KEEL_SWITCH_SAMPLINGS)} (or empty for no "
+                                 f"switch), got {getattr(self, key)!r}")
+            if getattr(self, key) == "logsnr" and self.logsnr_std <= 0:
+                raise ValueError(f"{key}: logsnr needs logsnr_std above 0")
         for key in ("keel_lookahead_switch1_lr", "keel_lookahead_switch2_lr"):
             if getattr(self, key) < 0:
                 raise ValueError(f"{key} must be 0 or above")

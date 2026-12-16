@@ -464,6 +464,7 @@
   ["rank_alpha", ["lora_rank"]],
   ["alpha_scale", ["learning_rate", "optimizer", "lora_rank", "lora_alpha", "network_type", "finetune", "lr_alpha_scale"]],
   ["start_lr", ["learning_rate"]],
+  ["optimizer_family", ["keel_lookahead"]],
   ["weight_noise", ["network_type", "finetune"]],
   ["schedule", ["optimizer", "learning_rate"]],
   ["prodigyplus", ["optimizer"]],
