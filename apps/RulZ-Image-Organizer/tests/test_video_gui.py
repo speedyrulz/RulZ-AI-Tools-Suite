@@ -585,6 +585,25 @@ def test_the_volume_and_mute_are_kept(qapp, window, lib, fake):
 
 
 # ---- the real player, in the viewer --------------------------------------------------------------------------------
+def test_turning_the_volume_up_ends_the_mute_for_good(qapp, window, lib, fake):
+    v = _open(qapp, window, [11])
+    v._toggle_mute()
+    assert config.settings().value("video_muted") == "1"
+    v.volume.setValue(40)
+    assert not fake.muted() and config.settings().value("video_muted") == "0"
+
+
+def test_a_copy_that_starts_lets_go_of_a_video_and_leaves_a_photo_alone(qapp, window, lib, fake):
+    v = _open(qapp, window, [1, 11])
+    gen = v._gen
+    v.release_video()
+    assert v._gen == gen  # the photo that is being read still arrives
+    v.step(1)
+    n = fake.releases
+    v.release_video()
+    assert fake.releases == n + 1 and v._video is None
+
+
 def test_a_real_clip_plays_in_the_viewer(qapp, window, lib, tmp_path):
     if player_module.multimedia() is None:
         pytest.skip("Qt Multimedia is not available here")

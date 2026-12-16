@@ -936,6 +936,8 @@ class ViewerPage(QWidget):
 
     def release_video(self) -> None:
         """Let go of the video file now (a copy or move of files is about to start)."""
+        if self._video is None:
+            return
         self._gen += 1
         self._leave_video()
 
@@ -1114,6 +1116,7 @@ class ViewerPage(QWidget):
             self._player.set_volume(v / 100)
             if v and self._player.muted():
                 self._player.set_muted(False)
+                config.settings().setValue("video_muted", "0")
         config.settings().setValue("video_volume", v)
         self._show_mute()
 

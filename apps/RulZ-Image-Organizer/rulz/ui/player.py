@@ -369,6 +369,8 @@ class Player(QObject):
         if s.media.playbackState() == mm.QMediaPlayer.PlaybackState.StoppedState:
             s.ended = False
             s.media.pause()  # a stopped player shows no frame after a jump
+        if s.seek_to is not None:  # still loading: this is where to go now, not where it was to start
+            s.seek_to = ms
         s.media.setPosition(ms)
 
     def position(self) -> int:
