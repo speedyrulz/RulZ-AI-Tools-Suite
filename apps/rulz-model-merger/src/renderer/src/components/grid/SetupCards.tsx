@@ -18,6 +18,7 @@ import {
   valuesAreGenerated
 } from '../../lib/grid'
 import { useApp } from '../../stores/app'
+import { useExtract } from '../../stores/extract'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { ModelFilesEditor } from './ModelFilesEditor'
@@ -102,7 +103,13 @@ export function MergeCard() {
       title="Merge"
       description="The merge set up on the Merge page. Nothing is saved as a model."
       actions={
-        <Button size="sm" onClick={() => setPage('merge')}>
+        <Button
+          size="sm"
+          onClick={() => {
+            useExtract.getState().setMode('merge')
+            setPage('merge')
+          }}
+        >
           Edit on Merge page
         </Button>
       }

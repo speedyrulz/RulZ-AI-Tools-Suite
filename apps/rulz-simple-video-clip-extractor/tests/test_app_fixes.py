@@ -7,12 +7,17 @@ Run with:  python -m pytest tests   (from the app folder, inside its .venv).
 import os
 import subprocess
 import time
+import warnings
+from types import SimpleNamespace
 
+import av
+import numpy as np
 import pytest
 
 from test_core import APP, make_video  # noqa: F401  (sets up Qt, the settings file and sys.path)
 
 from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from simplecut.defaults import settings  # noqa: E402
@@ -810,3 +815,19 @@ def test_a_failed_open_keeps_the_end_view_of_the_video_that_stays(window, clip, 
         APP.processEvents()
     assert w.info is not None and w.info.path == clip and w.b_fixed.isChecked()
     assert not w.end_view.isHidden() and w.end_dec is not None and w.end_view._pix is not None
+
+
+# ------------------------------------------------------------------ the mirrored preview
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_the_preview_is_rotated_then_mirrored_without_an_outdated_call(rotation):
+    from simplecut.app import MainWindow
+    rgb = np.random.default_rng(3).integers(0, 256, (48, 64, 3), dtype=np.uint8)
+    frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+    view = SimpleNamespace(repair=None, color_tables=None, total_rotation=rotation, flip=True)
+    with warnings.catch_warnings():
+        if hasattr(QImage, "flipped"):
+            warnings.simplefilter("error", DeprecationWarning)
+        img = MainWindow._frame_image(view, frame).convertToFormat(QImage.Format_RGB888)
+    shown = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.bytesPerLine())
+    shown = shown[:, :img.width() * 3].reshape(img.height(), img.width(), 3)
+    assert np.array_equal(shown, np.rot90(rgb, -rotation // 90)[:, ::-1])      # (clockwise, then left to right)

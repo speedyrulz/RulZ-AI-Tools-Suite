@@ -85,10 +85,11 @@ def _menu_into(monkeypatch, module, pick=None):
 
 
 # ---- the Albums page ------------------------------------------------------------------------------------
-def test_albums_sit_between_people_and_library(qapp, window):
-    assert [b.text().strip() for b in window.nav_buttons] == ["Photos", "People", "Albums", "Library"]
-    assert (window.PHOTOS, window.PEOPLE, window.ALBUMS, window.LIBRARY) == (0, 1, 2, 3)
-    assert [window.pages.widget(i) for i in range(4)] == [window.photos, window.people, window.albums, window.library]
+def test_albums_sit_between_people_and_places(qapp, window):
+    assert [b.text().strip() for b in window.nav_buttons] == ["Photos", "People", "Albums", "Places", "Library"]
+    assert (window.PHOTOS, window.PEOPLE, window.ALBUMS, window.PLACES, window.LIBRARY) == (0, 1, 2, 3, 4)
+    assert [window.pages.widget(i) for i in range(5)] == [window.photos, window.people, window.albums, window.places,
+                                                          window.library]
     assert all(not b.icon().isNull() for b in window.nav_buttons)
     window.navigate(window.ALBUMS)
     assert window.pages.currentWidget() is window.albums and window.nav_buttons[2].isChecked()

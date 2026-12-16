@@ -6,6 +6,7 @@ import { mergeMovedIn } from '../lib/capabilities'
 import { carryRowKeys } from '../lib/rowKeys'
 import { loraNames, suggestOutputName, upsertJob } from '../lib/merge'
 import { refreshModelLists } from './app'
+import { useExtract } from './extract'
 
 interface MergeStore {
   recipe: MergeRecipe
@@ -77,6 +78,8 @@ export const useMerge = create<MergeStore>((set, get) => ({
   },
 
   replaceRecipe: (recipe) => {
+    // The Merge page may still show its Extract half.
+    useExtract.getState().setMode('merge')
     set({ recipe, nameTouched: true, check: null, checkError: null })
     get().runCheck()
   },

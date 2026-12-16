@@ -32,8 +32,8 @@ SAMPLE = os.path.join(ROOT, "samples", "test_pattern_10s.mp4")
 def make_video(path, n=75, fps=25, gop=12, codec="mpeg4", **opts):
     with av.open(path, "w") as out:
         st = out.add_stream(codec, rate=fps)
-        st.width, st.height, st.pix_fmt = 160, 96, "yuv420p"
-        st.codec_context.gop_size = gop
+        cc = st.codec_context
+        cc.width, cc.height, cc.pix_fmt, cc.gop_size = 160, 96, "yuv420p", gop
         for k, v in opts.items():
             setattr(st.codec_context, k, v)
         for i in range(n):

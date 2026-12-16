@@ -9,7 +9,7 @@ from PySide6.QtCore import QStringListModel, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget
 
-from .. import attributes, rulz_sendto
+from .. import attributes, places, rulz_sendto
 from .. import search as search_module
 from ..search import search
 from . import theme
@@ -57,6 +57,7 @@ class PhotosPage(QWidget):
         self._cache_photos: list = []
         self._cache_tiles: dict = {}
         self._cache_all = None  # the unfiltered month sections
+        self._waiting_places = False  # a search is waiting for the background work that works out the places
         # On this day is read on a pool thread; these say what it was last read for and what it found.
         self._otd_key = None
         self._otd_groups: list = []
@@ -109,6 +110,11 @@ class PhotosPage(QWidget):
         self.ai_btn.setMenu(self.ai_menu)
         top.addWidget(self.ai_btn)
         lay.addLayout(top)
+
+        self.note = label("", "Muted", wrap=True)  # what the search did that may surprise: a name taken as a person
+        self.note.setContentsMargins(30, 0, 30, 8)
+        self.note.hide()
+        lay.addWidget(self.note)
 
         self.filters = QWidget()
         fl = QVBoxLayout(self.filters)
@@ -224,16 +230,30 @@ class PhotosPage(QWidget):
     def refresh(self):
         self.dirty = False
         db = self.ctx.db
-        names = {p.name for p in db.people(include_hidden=True) if p.name}
-        names |= {s["text"] for s in db.ai_searches()}  # earlier Look for searches complete too
-        names |= {"favourites", "on this day"} | {_album_term(a.name) for a in db.albums()}
-        self.names.setStringList(sorted(names, key=str.lower))
+        self.update_names()
         photos, tiles = self._photos_and_tiles()
         text = self.search.text().strip()
         phrases = self._active_phrases()
         self.filter_btn.setText(f"Filters ({len(phrases)})" if phrases else "Filters")
-        result = search(db, text, [attributes.SEARCH_TERMS[p] for p in phrases])
+        try:
+            result = search(db, text, [attributes.SEARCH_TERMS[p] for p in phrases], places_limit=places.WINDOW_LIMIT)
+        except places.NotReady:
+            # A big library whose places are not worked out yet: the background work does it (not this thread), and
+            # this search is made again when it is done.
+            self._waiting_places = True
+            self.note.setVisible(False)
+            self.grid.set_sections([])
+            self.count.setText("")
+            self.grid.set_empty("Working out where your photos were taken…",
+                                "This search needs the places of your photos. It can take a moment the first time; "
+                                "the result appears by itself.")
+            self._update_on_this_day(False)
+            self.ctx.ensure_places()
+            return
+        self._waiting_places = False
         wanted = result.photo_ids
+        self.note.setText(result.note or "")
+        self.note.setVisible(bool(result.note))
         if wanted is not None:
             photos = [p for p in photos if p.id in wanted]
         # A new search starts at the top; the same search refreshed (AI results coming in) stays where it was.
@@ -249,7 +269,8 @@ class PhotosPage(QWidget):
         self.count.setText(plural(len(photos), "photo") if photos else "")
         if not photos:
             if result.problem:
-                self.grid.set_empty("No matching photos", result.problem)
+                self.grid.set_empty("No matching photos", f"{result.problem} {result.hint}" if result.hint
+                                    else result.problem)
             elif result.hint:
                 self.grid.set_empty("No matching photos", result.hint)
             elif wanted is not None:
@@ -264,6 +285,45 @@ class PhotosPage(QWidget):
                 self.grid.set_empty("Looking for photos…", "Photos will appear here as soon as they're found.")
         self._otd_wanted = wanted is None and not text and bool(photos)
         self._update_on_this_day(self._otd_wanted)
+
+    def places_ready(self) -> bool:
+        """The places are worked out (or can't be): search again if a search was waiting for them. Whatever goes
+        wrong in that search, the waiting message does not stay. True: a search was waiting."""
+        if not self._waiting_places:
+            return False
+        self._waiting_places = False
+        try:
+            self.refresh()
+        except Exception:  # a busy library: say so; the next refresh tries again
+            self._waiting_places = True
+            self.places_failed()
+        return True
+
+    def places_failed(self):
+        """The background work could not work the places out (a busy library): say so. The next refresh tries again."""
+        if self._waiting_places:
+            self._waiting_places = False
+            self.grid.set_sections([])
+            self.grid.set_empty("Could not work out the places",
+                                "RulZ could not read your library just now. Change the search or press F5 to try again.")
+
+    def update_names(self):
+        """The words the search box offers: people, earlier Look for searches, favourites, albums and the places the
+        library has photos from (the window reads those in the background and calls this when they are in)."""
+        db = self.ctx.db
+        people = {p.name for p in db.people(include_hidden=True) if p.name}
+        searches = {s["text"] for s in db.ai_searches()}  # earlier Look for searches complete too
+        albums = [a.name for a in db.albums()]
+        names = people | searches | {"favourites", "on this day"} | {_album_term(a) for a in albums}
+        # A place named like a person, an album, an expression or a date word is offered as place:Name, which
+        # always means the place.
+        taken = {places.norm(n) for n in people | set(albums)} | {w for n in people for w in places.norm(n).split()}
+        taken |= {places.norm(p) for p in attributes.SEARCH_TERMS} | set(search_module.FAVOURITE_WORDS) | search_module.MONTH_NAMES
+        taken |= {"on this day"}
+        phrases = [places.norm(n) for n in people | set(albums) | searches]
+        for name in getattr(self.ctx, "place_names", ()):
+            names.add(search_module.place_suggestion(name, taken, phrases))
+        self.names.setStringList(sorted(names, key=str.lower))
 
     # ---- on this day ---------------------------------------------------------------
     def _update_on_this_day(self, wanted: bool):

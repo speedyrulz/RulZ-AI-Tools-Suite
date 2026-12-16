@@ -1,15 +1,19 @@
 import { GitMerge, RefreshCw } from 'lucide-react'
 import { useEffect } from 'react'
+import { ExtractSection } from '../components/extract/ExtractSection'
 import { CheckPanel } from '../components/merge/CheckPanel'
 import { JobsCard } from '../components/merge/JobsCard'
 import { LorasCard } from '../components/merge/LorasCard'
 import { BakeOutputCard, MixCard, SourcesCard } from '../components/merge/RecipeCards'
-import { Button, Card, PageTitle, Tooltip } from '../components/ui'
+import { Button, Card, PageTitle, Segmented, Tooltip } from '../components/ui'
 import { mergeStartReason } from '../lib/history'
 import { useApp } from '../stores/app'
+import { useExtract } from '../stores/extract'
 import { useMerge } from '../stores/merge'
+import type { MergePageMode } from '../lib/extract'
 
-export function MergePage() {
+/** The merge half of the page: it needs a connection to ComfyUI. */
+function MergeSection() {
   const status = useApp((s) => s.status)
   const caps = useApp((s) => s.capabilities)
   const capsError = useApp((s) => s.capabilitiesError)
@@ -35,7 +39,6 @@ export function MergePage() {
     const sharedNotAccepted = !!status?.reachable && !status.own && !status.sharedQueueAccepted
     return (
       <div>
-        <PageTitle title="Merge" />
         <Card title="Connect to ComfyUI first">
           <p className="text-[13px] text-muted">
             {sharedNotAccepted
@@ -75,9 +78,6 @@ export function MergePage() {
 
   return (
     <div className="space-y-6">
-      <PageTitle title="Merge">
-        Mix two or three models into one new file, or bake LoRAs into one. ComfyUI does the work and saves it in its output folder.
-      </PageTitle>
       <SourcesCard caps={caps} />
       {recipe.mode === 'bake' ? <BakeOutputCard /> : <MixCard check={check} />}
       <LorasCard caps={caps} />
@@ -100,6 +100,30 @@ export function MergePage() {
         )}
       </div>
       <JobsCard />
+    </div>
+  )
+}
+
+export function MergePage() {
+  const mode = useExtract((s) => s.mode)
+  const setMode = useExtract((s) => s.setMode)
+  return (
+    <div className="space-y-6">
+      <PageTitle title="Merge">
+        {mode === 'extract'
+          ? 'Saves what one model changed from another as a LoRA. It runs in the app on the CPU; ComfyUI is not needed.'
+          : 'Mix two or three models into one new file, or bake LoRAs into one. ComfyUI does the work and saves it in its output folder.'}
+      </PageTitle>
+      <Segmented<MergePageMode>
+        label="What to do"
+        value={mode}
+        onChange={setMode}
+        options={[
+          { value: 'merge', label: 'Merge models' },
+          { value: 'extract', label: 'Extract a LoRA' }
+        ]}
+      />
+      {mode === 'extract' ? <ExtractSection /> : <MergeSection />}
     </div>
   )
 }

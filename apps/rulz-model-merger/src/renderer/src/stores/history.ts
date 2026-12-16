@@ -2,10 +2,12 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { HistoryEntry } from '@shared/history'
 import { call, errText, invoke } from '../lib/api'
+import { extractStartReason } from '../lib/extract'
 import { gridBlockReason, resolveAxisOption } from '../lib/grid'
 import { entryId, mergeStartReason, onlyFavouritesChanged, rerunBlockReason, snapshotChanged, snapshotOf, sortEntries, type HistoryFilter } from '../lib/history'
 import { loraMergeBlockReason } from '../lib/loraMerge'
 import { useApp, type Page } from './app'
+import { useExtract } from './extract'
 import { useGrid } from './grid'
 import { useLoraMerge } from './loraMerge'
 import { useMerge } from './merge'
@@ -30,7 +32,7 @@ interface HistoryStore {
   reopen: (e: HistoryEntry) => Promise<boolean>
   /** Reopen, then press that page's start through its store (so the store's and the main process's checks apply). */
   rerun: (e: HistoryEntry) => Promise<void>
-  /** Merge, LoRA merge and quantize entries only (the saved file stays). */
+  /** Merge, LoRA merge, extract and quantize entries only (the saved file stays). */
   remove: (e: HistoryEntry) => Promise<void>
   openInResults: (gridId: string) => Promise<void>
   init: () => () => void
@@ -69,6 +71,11 @@ const CHANGED_TEXT = 'Re-run stopped: the recipe was changed.'
 /** What the LoRA merge form holds (compared before Re-run starts). */
 function loraForm(l: ReturnType<typeof useLoraMerge.getState>): unknown {
   return { rows: l.rows, mode: l.mode, rank: l.rank, dtype: l.dtype, outputName: l.outputName }
+}
+
+/** What the Extract form holds (compared before Re-run starts). */
+function extractForm(x: ReturnType<typeof useExtract.getState>): unknown {
+  return { recipe: x.recipe }
 }
 
 /** What the Sweep form and the Merge recipe hold (compared before Re-run starts a grid). */
@@ -118,6 +125,11 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       openPage('loras')
       return true
     }
+    if (e.kind === 'extract') {
+      useExtract.getState().replaceRecipe(e.job.recipe)
+      openPage('merge')
+      return true
+    }
     if (e.kind === 'quantize') {
       if (e.job.recipe.format === 'mix') {
         // A mix build has no quick recipe to fill: open the Mixes section on its report and mix.
@@ -148,6 +160,7 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       connected: connected(),
       merges: useMerge.getState().jobs,
       loraMerges: useLoraMerge.getState().jobs,
+      extracts: useExtract.getState().jobs,
       quantizes: useQuant.getState().jobs,
       measures: useMeasure.getState().jobs,
       verifies: useVerify.getState().jobs
@@ -199,6 +212,31 @@ export const useHistory = create<HistoryStore>((set, get) => ({
         return
       }
       await m.start()
+      return
+    }
+    if (e.kind === 'extract') {
+      const snap = snapshotOf(extractForm(useExtract.getState()))
+      // The page checks the two files when the recipe changes; wait for it, then apply the button's own conditions.
+      await settled(useExtract)
+      const x = useExtract.getState()
+      if (snapshotChanged(snap, extractForm(x))) {
+        toast.error(CHANGED_TEXT)
+        return
+      }
+      const reason = extractStartReason({
+        recipe: x.recipe,
+        jobs: x.jobs,
+        check: x.check,
+        checkKey: x.checkKey,
+        checking: x.checking,
+        checkError: x.checkError,
+        starting: x.starting
+      })
+      if (reason) {
+        toast.error(`Re-run did not start: ${reason}`)
+        return
+      }
+      await x.start()
       return
     }
     if (e.kind === 'loraMerge') {
