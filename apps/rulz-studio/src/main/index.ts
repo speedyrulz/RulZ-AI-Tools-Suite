@@ -19,6 +19,9 @@ import { createLoraCatalog } from './integrations/loras'
 import { modelLibraryIndexPath } from './integrations/modelLibrary'
 import { createHandlers, registerIpc } from './ipc'
 import { createModelService } from './models'
+import { createLikenessHandlers } from './likeness/handlers'
+import { createLikenessService, type LikenessService } from './likeness/service'
+import type { ChildLike } from './likeness/runner'
 import { createPromptHelper } from './promptHelper'
 import { createServerRegistry, detectWsl } from './servers'
 import { loadSettings } from './settings'
@@ -46,6 +49,8 @@ let serverUrls: () => string[] = () => []
 let inputStore: { whenCopied(): Promise<void> } | undefined
 let phoneHost: StudioPhoneHost | undefined
 let phoneAccess: PhoneAccess | undefined
+/** Likeness scores of LoRA tests (RulZ AI Trainer's scoring command on the CPU). */
+let likeness: LikenessService | undefined
 /** "Send to": looks in this app's inbox of the launcher for a LoRA that another RulZ app handed over. */
 let sendReceiver: SendReceiver | undefined
 /** Whether phone access is on (closing the window then hides it to the tray), and the one-time tray note. */
@@ -365,13 +370,46 @@ async function main(): Promise<void> {
     isOnline: (id) => sched.status().some((s) => s.id === id && s.online)
   })
 
+  // The likeness service and the test service need each other: this one is made first and reaches the tests lazily.
+  const likenessService = createLikenessService({
+    appDataDir: userData,
+    appData,
+    packaged: app.isPackaged,
+    env: process.env,
+    spawn: (command, args, opts) => spawn(command, args, opts) as unknown as ChildLike,
+    timers: { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
+    listTests: () => tests?.list() ?? [],
+    filePath: (itemId) => lib.filePath(itemId),
+    // the wrapped trash below, so the test service hears about the picture that went
+    trash: (ids) => ipcLibrary.trash(ids),
+    pick: async (kind) => {
+      const opts =
+        kind === 'folder'
+          ? { title: 'Choose a folder of photos', properties: ['openDirectory' as const] }
+          : {
+              title: 'Choose photos',
+              properties: ['openFile' as const, 'multiSelections' as const],
+              filters: [{ name: 'Pictures (PNG, JPEG, WebP)', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+            }
+      const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled ? [] : r.filePaths
+    },
+    onRecords: (records) => send('likeness', records),
+    refresh: () => tests?.refresh()
+  })
+  likeness = likenessService
+
   tests = createTestService({
     appDataDir: userData,
     recipes,
     scheduler: sched,
     library: lib,
     loras: (serverId) => models.loras(serverId),
-    onTests: (list) => send('tests', list),
+    holdGrid: (testId) => likenessService.holdGrid(testId),
+    onTests: (list) => {
+      send('tests', list)
+      likenessService.testsChanged(list)
+    },
     onLibraryAdded: (items) => {
       send('libraryAdded', items)
       phoneHost?.libraryAdded(items)
@@ -398,6 +436,7 @@ async function main(): Promise<void> {
     servers,
     scheduler: sched,
     tests: testService,
+    likeness: likenessService,
     recipes,
     models,
     loras,
@@ -481,7 +520,9 @@ async function main(): Promise<void> {
       return models.loras(sid)
     }
   })
-  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers }, (e) =>
+  // The likeness calls are the window's alone, like the send-to ones: they are spread into registerIpc and nothing else.
+  const likenessHandlers = createLikenessHandlers(likenessService)
+  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)
@@ -490,6 +531,8 @@ async function main(): Promise<void> {
   // Once the page is loaded the launcher can hand something over; a second load (a reload) changes nothing.
   mainWindow?.webContents.once('did-finish-load', () => sendTo.start())
   await sched.start()
+  // the scheduler has its jobs back: records are checked against the tests, unfinished scorings start again
+  likenessService.start()
   void access.start().catch((e) => console.error('RulZ Studio: phone access could not start:', e instanceof Error ? e.message : e))
   // WSL detection takes a few seconds at worst: it runs after the window is up, and the servers pick it up when done.
   if (!noServers) {
@@ -521,7 +564,12 @@ app.on('before-quit', (event) => {
     Promise.all([phoneAccess?.dispose(), phoneHost?.dispose()]).catch(() => undefined),
     new Promise<void>((r) => setTimeout(r, 3000))
   ])
-  const stopped = phoneStopped.then(() => (scheduler ? scheduler.stop() : Promise.resolve())).then(() =>
+  // the scoring child is ended with the scheduler; its record stays as it is, so the next start scores again
+  const likenessStopped = Promise.race([
+    (likeness ? likeness.stop() : Promise.resolve()).catch(() => undefined),
+    new Promise<void>((r) => setTimeout(r, 2500))
+  ])
+  const stopped = phoneStopped.then(() => Promise.all([scheduler ? scheduler.stop() : Promise.resolve(), likenessStopped])).then(() =>
     // an unfinished copy of stored edit pictures is resumed at the next start
     inputStore ? Promise.race([inputStore.whenCopied(), new Promise<void>((r) => setTimeout(r, 5000))]) : undefined
   )

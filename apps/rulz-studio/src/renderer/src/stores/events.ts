@@ -5,6 +5,7 @@ import { flushPendingSave, useCreate } from './create'
 import { useEdit } from './edit'
 import { useGallery } from './gallery'
 import { useJobs } from './jobs'
+import { useLikeness } from './likeness'
 import { useSendTo } from './sendTo'
 import { useServers } from './servers'
 import { useTests } from './tests'
@@ -16,7 +17,7 @@ export async function bootStores(): Promise<void> {
   await useCreate.getState().init()
   initVideo()
   // After the recipes: a finished test without a grid picture is drawn as soon as its list arrives.
-  await useTests.getState().load()
+  await Promise.all([useLikeness.getState().load(), useTests.getState().load()])
 }
 
 const RECHECK_MS = 30_000
@@ -44,6 +45,7 @@ export function startEvents(): () => void {
         void useVideo.getState().runCheck()
       }
     }),
+    on.likeness((records) => useLikeness.getState().setRecords(records)),
     on.tests((tests) => useTests.getState().setTests(tests)),
     // A LoRA another RulZ app handed over (Send to): taken only after the stores are loaded (see SendTo.start)
     on.sendTo(() => void useSendTo.getState().pull()),

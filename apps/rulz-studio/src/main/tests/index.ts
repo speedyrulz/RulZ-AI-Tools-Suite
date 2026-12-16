@@ -15,6 +15,8 @@ const IHDR = [0x49, 0x48, 0x44, 0x52]
 const IEND = [0x49, 0x45, 0x4e, 0x44]
 const TERMINAL: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled', 'gone'])
 
+const HELD_MESSAGE = 'The scores for this test are still being made, so its grid picture cannot be saved yet.'
+
 function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
@@ -122,7 +124,8 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
       return item ? { state: 'done' as const, itemId: item.id } : { state: 'gone' as const }
     })
     const allEnded = cells.every((c) => TERMINAL.has(c.state))
-    const needsGrid = allEnded && cells.some((c) => c.state === 'done') && !run.gridItemId
+    // the grid also waits while the likeness scores it will show are being made (holdGrid is asked only when it has none)
+    const needsGrid = allEnded && cells.some((c) => c.state === 'done') && !run.gridItemId && !deps.holdGrid?.(run.id)
     return { run, cells, needsGrid }
   }
 
@@ -332,6 +335,7 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
         emit(true)
         return saved.id
       }
+      if (deps.holdGrid?.(testId)) throw new Error(HELD_MESSAGE)
       if (!(png instanceof Uint8Array)) throw new Error('The grid picture must be PNG bytes.')
       if (png.length < 24 || PNG_SIG.some((b, i) => png[i] !== b)) throw new Error('The grid picture is not a PNG.')
       if (png.length > MAX_GRID_BYTES) throw new Error('The grid picture is larger than 256 MiB.')
@@ -348,6 +352,8 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
       const doneItem = doneId ? deps.library.get(doneId) : null
       if (!doneItem) throw new Error('The test has no finished picture to take the server from.')
       if (status.cells.some((c) => !TERMINAL.has(c.state))) throw new Error('The test is still running.')
+      // asked again: the scores may have been asked for while the checks above ran
+      if (deps.holdGrid?.(testId)) throw new Error(HELD_MESSAGE)
       const forGrid: TestRun = { ...run }
       delete forGrid.gridItemId
       const item = await deps.library.addGrid({ run: forGrid, png, width, height, server: doneItem.server })

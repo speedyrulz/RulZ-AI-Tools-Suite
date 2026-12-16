@@ -1,3 +1,4 @@
+import type { LikenessResult } from '@shared/likeness'
 import type { CheckpointGroup, GpuChoice, JobSettings, LibraryItem, PromptSet, TestSpec, TestStatus } from '@shared/types'
 import { create } from 'zustand'
 import { api } from '../lib/api'
@@ -73,7 +74,8 @@ interface TestsState {
   setSeeds: (seeds: number[]) => void
   setCard: (card: GpuChoice | null) => void
   setName: (name: string | null) => void
-  run: (spec: TestSpec) => Promise<boolean>
+  /** With a person id, the pictures are scored against that person when they are done. */
+  run: (spec: TestSpec, scorePersonId?: string) => Promise<boolean>
   cancel: (testId: string) => Promise<void>
   remove: (testId: string) => Promise<void>
   savePromptSet: (set: Omit<PromptSet, 'id'> & { id?: string }) => Promise<boolean>
@@ -99,6 +101,9 @@ const gridHandled = new Set<string>()
 const gridSaved = new Map<string, string>()
 /** Tests with a drawing in flight: a second one never starts beside it. */
 const gridDrawing = new Set<string>()
+/** Per test: how many times its list entry said "no grid needed" while it has no grid (scoring holds the grid back). A
+ *  drawing that started before such a hold is out of date, whatever needsGrid says when it is done. */
+const gridHolds = new Map<string, number>()
 
 function setDrawing(id: string, on: boolean): void {
   if (on) gridDrawing.add(id)
@@ -158,6 +163,13 @@ function ensureGrid(status: TestStatus): Promise<void> {
 
 async function drawGrid(queued: TestStatus): Promise<void> {
   const id = queued.run.id
+  const holds = gridHolds.get(id) ?? 0
+  let discarded = false
+  // true when scoring began (or began and ended) since this drawing started: it must not be saved
+  const superseded = (): boolean => {
+    const cur = useTests.getState().tests.find((t) => t.run.id === id)
+    return !cur?.needsGrid || (gridHolds.get(id) ?? 0) !== holds
+  }
   // the list may have changed while this waited: the test can be gone, or already have its grid
   const status = useTests.getState().tests.find((t) => t.run.id === id)
   if (!status?.needsGrid) {
@@ -168,17 +180,41 @@ async function drawGrid(queued: TestStatus): Promise<void> {
   }
   try {
     const recipe = useCatalog.getState().recipes.find((r) => r.id === status.run.spec.base.recipeId)
+    // The scores of the test, as they are right now: asked just before drawing, so a result that arrived while this
+    // waited in the queue is used. A call that fails draws the grid without scores.
+    let scores: LikenessResult | undefined
+    try {
+      const rec = await api().likeness.get(id)
+      if (rec?.result && (rec.phase === 'done' || rec.phase === 'failed')) scores = rec.result
+    } catch {
+      scores = undefined
+    }
     const png = await gridRenderer(status, {
       recipeLabel: recipe?.label ?? status.run.spec.base.recipeId,
-      mediaUrl: (itemId) => api().library.mediaUrl(itemId)
+      mediaUrl: (itemId) => api().library.mediaUrl(itemId),
+      ...(scores ? { scores } : {})
     })
-    gridSaved.set(id, (await api().tests.saveGrid(id, png)) || `${id}-1`)
+    if (superseded()) {
+      discarded = true
+      return
+    }
+    gridSaved.set(id, (await (scores ? api().tests.saveGrid(id, png, scores.at) : api().tests.saveGrid(id, png))) || `${id}-1`)
   } catch (e) {
+    if (superseded()) {
+      // scoring began while this drew: the grid is drawn again when the test needs one
+      discarded = true
+      return
+    }
     // nothing is saved: the test stays without a grid and offers Draw grid again
     setGridError(id, errorMessage(e))
     notifyError(new Error(`The grid picture of "${status.run.spec.name}" could not be saved: ${errorMessage(e)}`))
   } finally {
     setDrawing(id, false)
+    if (discarded) {
+      gridHandled.delete(id)
+      const cur = useTests.getState().tests.find((t) => t.run.id === id)
+      if (cur?.needsGrid && !cur.run.gridItemId) void ensureGrid(cur)
+    }
   }
 }
 
@@ -190,6 +226,7 @@ export function resetTestsModule(): void {
   gridHandled.clear()
   gridSaved.clear()
   gridDrawing.clear()
+  gridHolds.clear()
   gridQueue.length = 0
   gridBusy = false
   gridEpoch++
@@ -237,7 +274,14 @@ export const useTests = create<TestsState>()((set, get) => ({
       return { tests, gridErrors: kept.length === Object.keys(s.gridErrors).length ? s.gridErrors : Object.fromEntries(kept) }
     })
     for (const t of tests) {
-      if (!t.needsGrid) continue
+      if (!t.needsGrid) {
+        // a hold (scoring) or a gone grid: the next needsGrid period draws again, once
+        if (!t.run.gridItemId) {
+          gridHandled.delete(t.run.id)
+          if (gridDrawing.has(t.run.id)) gridHolds.set(t.run.id, (gridHolds.get(t.run.id) ?? 0) + 1)
+        }
+        continue
+      }
       // a grid saved earlier is gone from the test (its picture was trashed): it gets drawn again, once
       if (!t.run.gridItemId && gridSaved.has(t.run.id) && !gridDrawing.has(t.run.id)) {
         gridSaved.delete(t.run.id)
@@ -327,11 +371,11 @@ export const useTests = create<TestsState>()((set, get) => ({
   setCard: (card) => set({ card }),
   setName: (name) => set({ name }),
 
-  run: async (spec) => {
+  run: async (spec, scorePersonId) => {
     if (get().running) return false
     set({ running: true })
     try {
-      const status = await api().tests.run(spec)
+      const status = await (scorePersonId ? api().tests.run(spec, scorePersonId) : api().tests.run(spec))
       set((s) => ({ tests: [status, ...s.tests.filter((t) => t.run.id !== status.run.id)], focusTestId: status.run.id }))
       notifyInfo(`Started "${spec.name}": ${status.cells.length} pictures. They are in the Queue.`)
       return true

@@ -322,6 +322,8 @@ export interface TestServiceDeps {
   /** The LoRA list of a server (online, or the first online one). */
   loras: (serverId?: string) => Promise<LoraInfo[]>
   onTests: (tests: TestStatus[]) => void
+  /** True while the test's pictures wait for likeness scores: needsGrid stays false so the grid is drawn with them. */
+  holdGrid?: (testId: string) => boolean
   now?: () => number
   random?: () => number
 }

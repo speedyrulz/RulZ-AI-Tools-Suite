@@ -3,6 +3,7 @@ import { FlaskConical, Loader2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { gpuOptions, onlineServerIds } from '../../lib/create'
+import { likenessBlocker } from '../../lib/likeness'
 import { errorMessage } from '../../lib/notify'
 import {
   buildSpec,
@@ -22,6 +23,7 @@ import {
 } from '../../lib/test-spec'
 import { useCatalog } from '../../stores/catalog'
 import { useJobs } from '../../stores/jobs'
+import { useLikeness } from '../../stores/likeness'
 import { useServers } from '../../stores/servers'
 import { useTests } from '../../stores/tests'
 import { Button, Card, ConfirmDialog, Field, Input, Select } from '../ui'
@@ -210,16 +212,19 @@ export function RunPanel() {
   const statuses = useServers((s) => s.statuses)
   // a number: a job event that does not change the speed does not draw this panel again
   const secondsPerPicture = useJobs((s) => measuredSpeedCached(s.jobs))
+  // scoring is asked for only when the switch is on and the scorer can run
+  const scoring = useLikeness((s) => s.enabled && s.scorer?.state === 'ready')
+  const person = useLikeness((s) => s.people.find((p) => p.id === s.personId) ?? null)
   const [confirm, setConfirm] = useState(false)
   const options = useMemo(() => gpuOptions(servers, statuses), [servers, statuses])
-  const blocker = runBlocker({ result, preview, onlineServers: onlineCount, running: t.running })
+  const blocker = runBlocker({ result, preview, onlineServers: onlineCount, running: t.running }) ?? likenessBlocker({ on: scoring, person })
   const cells = preview.status === 'ok' ? preview.cells : 0
   const parallel = gpu === 'both' ? Math.max(1, onlineCount) : 1
   const estimate = formatEstimate(estimateSeconds(cells, secondsPerPicture, parallel))
   const suggested = t.base ? defaultTestName(t.mode, subjectFor(input), new Date()) : ''
 
   const go = (): void => {
-    if ('spec' in result) void t.run(result.spec)
+    if ('spec' in result) void (scoring && person ? t.run(result.spec, person.id) : t.run(result.spec))
   }
 
   return (

@@ -141,7 +141,8 @@ describe('B1: grids are drawn one at a time', () => {
     )
     tests().setTests(list)
     expect(Object.keys(tests().gridDrawing)).toHaveLength(3)
-    expect(drawn).toEqual([list[0].run.id])
+    // the first drawing starts after the scores of its test were asked for
+    await vi.waitFor(() => expect(drawn).toEqual([list[0].run.id]))
     // the third test is removed while the first draws
     tests().setTests(list.slice(0, 2))
     release[0]()
@@ -164,6 +165,7 @@ describe('B1: grids are drawn one at a time', () => {
         })
     )
     tests().setTests(list)
+    await vi.waitFor(() => expect(drawn).toHaveLength(1))
     // while the first draws, the third gets its grid from elsewhere: its queued draw is skipped
     tests().setTests([list[0], list[1], { ...list[2], needsGrid: false }])
     release[0]()
