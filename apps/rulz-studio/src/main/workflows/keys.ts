@@ -30,7 +30,9 @@ const VALUES: RegExp[] = [
   /[?&](?:api_?key|access_token|auth_token|token)=[^&\s]{8,}/i
 ]
 
-/** The name of an environment variable ('OPENROUTER_API_KEY') is not a key: some nodes take that instead. */
+/** Some nodes take the name of an environment variable ('OPENROUTER_API_KEY') instead of the key. Only an input that says
+ *  so may hold one: in a plain api_key input, text in capitals can be a password like any other. */
+const ENV_INPUT = /(?:^|[^a-z0-9])(?:env|environment|variable)(?:[^a-z0-9]|$)/i
 const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/
 
 /** 'apiKey' reads as 'api Key', so the name rule sees its words. */
@@ -40,11 +42,12 @@ export const isKeyName = (name: string): boolean => NAME.test(words(name))
 
 export const looksLikeKey = (text: string): boolean => VALUES.some((re) => re.test(text))
 
-const isSecretText = (v: unknown): boolean => typeof v === 'string' && v.trim() !== '' && !ENV_NAME.test(v.trim())
+const isSecretText = (name: string, v: unknown): boolean =>
+  typeof v === 'string' && v.trim() !== '' && !(ENV_INPUT.test(words(name)) && ENV_NAME.test(v.trim()))
 
 /** Whether `value`, given to an input called `name`, is a key or a password. */
 export function isKey(name: string, value: unknown): boolean {
-  return holdsKey(value) || (isKeyName(name) && isSecretText(value))
+  return holdsKey(value) || (isKeyName(name) && isSecretText(name, value))
 }
 
 /** A key anywhere in a JSON value (the names of its entries included). */
@@ -52,7 +55,7 @@ export function holdsKey(value: unknown): boolean {
   if (typeof value === 'string') return looksLikeKey(value)
   if (Array.isArray(value)) return value.some(holdsKey)
   if (typeof value !== 'object' || value === null) return false
-  return Object.entries(value).some(([k, v]) => looksLikeKey(k) || holdsKey(v) || (isKeyName(k) && isSecretText(v)))
+  return Object.entries(value).some(([k, v]) => looksLikeKey(k) || holdsKey(v) || (isKeyName(k) && isSecretText(k, v)))
 }
 
 /** Text for the user that may quote a name from the workflow: a name that looks like a key is left out. */
@@ -86,7 +89,7 @@ export function findKeys(graph: ApiGraph): KeyFinding[] {
     for (const [name, v] of Object.entries(graph[id].inputs)) {
       if (!TEXT_INPUT.test(name)) continue
       if (isLink(v)) follow(v[0], visited)
-      else if (isSecretText(v)) add(id, name)
+      else if (isSecretText(name, v)) add(id, name)
     }
   }
   for (const [id, node] of Object.entries(graph)) {

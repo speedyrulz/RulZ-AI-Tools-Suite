@@ -47,6 +47,8 @@ export interface IpcDeps {
   handoff: Handoff
   /** M3: the input store (edit pictures and masks). */
   inputs: InputStore & { libraryChanged?: () => void }
+  /** The library folder is another one now; the old folder is given. */
+  libraryMoved?: (from: string) => void
   settings: SettingsStore
   /** M5: the prompt helper client (LLM Suite). */
   promptHelper: PromptHelper
@@ -246,6 +248,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       d.inputs.libraryChanged?.() // starts copying the stored edit pictures to the new folder now
       try {
         await d.library.rebuild() // the index follows the folder
+        d.libraryMoved?.(before)
       } catch (e) {
         d.settings.set({ libraryDir: before })
         d.inputs.libraryChanged?.()

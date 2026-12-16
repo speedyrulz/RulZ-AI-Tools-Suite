@@ -68,6 +68,20 @@ export function cleanLayout(v: unknown, fields: WorkflowField[] | undefined): Wo
   return layout
 }
 
+/** A saved arrangement in the workflow's record. The form can be of an older version ("Use these settings" of an old
+ *  picture), so what is stored for fields it does not have stays; an empty one is "put everything back" and clears all. */
+export function mergeLayout(stored: WorkflowLayout, next: WorkflowLayout, fields: WorkflowField[]): WorkflowLayout {
+  if (Object.keys(next.labels).length + next.hidden.length + Object.keys(next.place).length + next.order.length === 0) return next
+  const ids = new Set(fields.map((f) => f.id))
+  const others = <T>(r: Record<string, T>): [string, T][] => Object.entries(r).filter(([id]) => !ids.has(id))
+  return {
+    labels: Object.fromEntries([...Object.entries(next.labels), ...others(stored.labels)]),
+    hidden: [...next.hidden, ...stored.hidden.filter((id) => !ids.has(id))],
+    place: Object.fromEntries([...Object.entries(next.place), ...others(stored.place)]),
+    order: [...next.order, ...stored.order.filter((id) => !ids.has(id))]
+  }
+}
+
 const isSeedMode = (m: unknown): m is SeedMode => m === 'random' || m === 'fixed' || m === 'increment'
 
 function readLast(v: unknown): LastRun | undefined {

@@ -1,5 +1,4 @@
 import type { LibraryItem } from '@shared/types'
-import { MAX_SEED } from '@shared/types'
 import type { WorkflowField, WorkflowValue } from '@shared/workflows'
 import { isInputRefValue } from '@shared/workflows'
 import { AlertTriangle, ClipboardPaste, Dices, FolderOpen, Images, Lock } from 'lucide-react'
@@ -7,9 +6,8 @@ import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'rea
 import { api } from '../../lib/api'
 import { cn } from '../../lib/format'
 import { guard, notifyError } from '../../lib/notify'
-import { CHOICE_SEARCH_MIN, SEED_LABELS, blobToPng, clipboardPicture, fieldLabel, notOnServer } from '../../lib/workflows'
+import { CHOICE_SEARCH_MIN, SEED_LABELS, blobToPng, clipboardPicture, fieldLabel, notOnServer, parseSeedOf, seedRange } from '../../lib/workflows'
 import { useWorkflows } from '../../stores/workflows'
-import { seedCommit } from '../create/SeedBatchGpu'
 import { Button, Dialog, EmptyState, Field, IconButton, Input, NumberInput, Segmented, Select, Spinner, Switch, Textarea } from '../ui'
 import { Combo } from './Combo'
 
@@ -255,14 +253,15 @@ function SeedControl({ field, label }: { field: WorkflowField; label: string }) 
     setError(false)
   }, [state?.seed])
   if (!state) return null
+  const range = seedRange(field)
   const commit = (): void => {
-    const r = seedCommit(draft, state.seed, useWorkflows.getState().seeds[field.id]?.mode ?? state.mode)
-    if (r.error) setError(true)
+    const seed = parseSeedOf(field, draft)
+    if (seed === null) setError(true)
     else {
       setError(false)
       // A seed typed in Random mode would be thrown away at once: it switches to Fixed.
-      if (r.toFixed) setMode(field.id, 'fixed')
-      setSeed(field.id, r.seed)
+      if (seed !== state.seed && useWorkflows.getState().seeds[field.id]?.mode === 'random') setMode(field.id, 'fixed')
+      setSeed(field.id, seed)
     }
   }
   return (
@@ -280,7 +279,7 @@ function SeedControl({ field, label }: { field: WorkflowField; label: string }) 
               if (e.key === 'Enter') commit()
             }}
           />
-          {error && <p className="mt-1 text-xs text-danger-text">A whole number from 0 to {MAX_SEED}</p>}
+          {error && <p className="mt-1 text-xs text-danger-text">A whole number from {range.low} to {range.top}</p>}
         </div>
         <IconButton label={`Roll a new random seed for ${label}`} className="border border-border bg-panel-2" onClick={() => roll(field.id)}>
           <Dices size={16} />

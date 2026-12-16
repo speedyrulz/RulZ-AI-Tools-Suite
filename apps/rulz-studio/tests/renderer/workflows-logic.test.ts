@@ -20,6 +20,8 @@ import {
   outputsLine,
   partOf,
   renameField,
+  parseSeedOf,
+  rollSeedOf,
   rollSeeds,
   seedsAfterBatch,
   setHidden,
@@ -37,6 +39,7 @@ function field(id: string, role: WorkflowField['role'], extra: Partial<WorkflowF
   return { id, label: id, group: 'Node', kind: 'int', role, value: 1, targets: [{ node: '1', input: id }], ...extra }
 }
 
+const seedField = (p: Partial<WorkflowField> & { id: string }): WorkflowField => ({ label: 'seed', group: 'Sampler', kind: 'int', role: 'seed', value: 0, seedMode: 'random', targets: [{ node: '1', input: 'seed' }], ...p })
 const layout = (p: Partial<WorkflowLayout> = {}): WorkflowLayout => ({ ...structuredClone(EMPTY_WORKFLOW_LAYOUT), ...p })
 
 function form(fields: WorkflowField[], extra: Partial<WorkflowForm> = {}): WorkflowForm {
@@ -184,13 +187,34 @@ describe('values and the run request', () => {
   })
 
   it('rolls a new seed only in Random mode, and One higher moves past the batch', () => {
-    const rolled = rollSeeds({ a: { seed: 1, mode: 'random' }, b: { seed: 2, mode: 'fixed' } }, () => 0.5)
+    const two = [seedField({ id: 'a' }), seedField({ id: 'b' })]
+    const rolled = rollSeeds(two, { a: { seed: 1, mode: 'random' }, b: { seed: 2, mode: 'fixed' } }, () => 0.5)
     expect(rolled.a.seed).not.toBe(1)
     expect(rolled.b.seed).toBe(2)
-    expect(seedsAfterBatch({ a: { seed: 10, mode: 'increment' }, b: { seed: 10, mode: 'fixed' } }, 4)).toEqual({
+    expect(seedsAfterBatch(two, { a: { seed: 10, mode: 'increment' }, b: { seed: 10, mode: 'fixed' } }, 4)).toEqual({
       a: { seed: 14, mode: 'increment' },
       b: { seed: 10, mode: 'fixed' }
     })
+  })
+
+  it('keeps every seed within the limits of its node', () => {
+    const small = seedField({ id: 'a', min: 0, max: 4294967295, value: 7 })
+    for (const r of [0, 0.5, 0.999999999999]) {
+      const { seed } = rollSeeds([small], { a: { seed: 1, mode: 'random' } }, () => r).a
+      expect(seed).toBeGreaterThanOrEqual(0)
+      expect(seed).toBeLessThanOrEqual(4294967295)
+    }
+    expect(parseSeedOf(small, '4294967295')).toBe(4294967295)
+    expect(parseSeedOf(small, '4294967296')).toBeNull()
+    expect(parseSeedOf(small, '-1')).toBeNull()
+    expect(parseSeedOf(small, '1.5')).toBeNull()
+    // counted on past the top it starts again at the bottom, as the jobs themselves do
+    expect(seedsAfterBatch([small], { a: { seed: 4294967295, mode: 'increment' } }, 2).a.seed).toBe(1)
+    // a node that takes -1 for "pick one" keeps it; a random one is never negative
+    const pick = seedField({ id: 'a', min: -1, max: 100, value: -1 })
+    expect(startValues(form([pick])).seeds.a.seed).toBe(-1)
+    expect(parseSeedOf(pick, '-1')).toBe(-1)
+    expect(rollSeedOf(pick, () => 0)).toBe(0)
   })
 
   it('"Update the form" keeps what the user set for fields that are still there, and says what is gone and new', () => {

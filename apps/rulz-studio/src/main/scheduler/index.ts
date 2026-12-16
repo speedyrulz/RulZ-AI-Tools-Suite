@@ -181,6 +181,9 @@ const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 const MISS_LIMIT = 3
 const LOST = 'Lost: the server restarted before this job finished'
 const SIZE_RETRY_MS = 30_000
+/** How long a cancelled prompt keeps a machine free of (or for) a job that must run alone while its server does not
+ *  answer. A server that is gone for good never confirms the stop, and the queue would wait for it for ever. */
+const SILENT_STOP_MS = 120_000
 const EMA_ALPHA = 0.3
 const MAX_ORPHANS = 100
 /** A job whose POST keeps getting no usable answer (5xx, not JSON, nothing) is failed after this many resends. */
@@ -1171,6 +1174,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         jobId: job.id,
         gib: r && liveReserve(r) ? r.gib : 0,
         since: pollsStarted,
+        at: now(),
         notBefore: now() + postTimeoutMs + 2 * pollMs,
         ...serverInfo(job.serverId),
         ...(exclusive.has(job.id) ? { exclusive: true as const } : {})
@@ -1426,11 +1430,16 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const { name } = rt.handle.config
     const machine = machineOf(rt.handle.config)
     const here = (m: string | undefined): boolean => m === undefined || m === ANY_MACHINE || m === machine
+    const answers = (serverId: string): boolean => rts.get(serverId)?.online === true
     const others = jobs.filter(
       (j) => j !== job && j.serverId !== undefined && (j.state === 'queued' || j.state === 'running') && here(reserve.get(j.id)?.machine ?? serverInfo(j.serverId).machine)
     )
-    const stopping = stops.filter((st) => here(st.machine))
-    if (others.some((j) => exclusive.has(j.id)) || stopping.some((st) => st.exclusive)) return `${name}: a workflow that must run alone is on this machine`
+    const stopping = stops.filter((st) => here(st.machine) && (answers(st.serverId) || now() - (st.at ?? 0) < SILENT_STOP_MS))
+    const own = others.find((j) => exclusive.has(j.id))
+    if (own || stopping.some((st) => st.exclusive)) {
+      const silent = own?.serverId !== undefined && !answers(own.serverId) ? `, on ${serverInfo(own.serverId).name}, which does not answer: cancel that job to go on` : ''
+      return `${name}: a workflow that must run alone is on this machine${silent}`
+    }
     if (alone && (others.length > 0 || stopping.length > 0)) return `${name}: other Studio jobs are on this machine, and this workflow must run alone (${alone})`
     return undefined
   }
@@ -1917,7 +1926,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const rt = serverId ? rts.get(serverId) : undefined
     if (wasRunning && rt) clearHeld(rt) // stopped part-way: what is loaded is unknown
     if (!serverId || !promptId) return
-    const stop: Stop = { serverId, promptId, jobId: job.id, gib, since: pollsStarted, ...serverInfo(serverId), ...alone }
+    const stop: Stop = { serverId, promptId, jobId: job.id, gib, since: pollsStarted, at: now(), ...serverInfo(serverId), ...alone }
     stops.push(stop)
     writeNow()
     await tryStop(stop)

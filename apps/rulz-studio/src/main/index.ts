@@ -467,6 +467,7 @@ async function main(): Promise<void> {
     settings,
     promptHelper: createPromptHelper({ getSettings: () => settings.get().promptHelper }),
     version: app.getVersion(),
+    libraryMoved: (from) => snapshots.bringFrom(from),
     chooseDirectory: async () => {
       const opts = { title: 'Choose the picture library folder', properties: ['openDirectory' as const, 'createDirectory' as const] }
       const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)

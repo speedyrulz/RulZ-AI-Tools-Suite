@@ -8,7 +8,7 @@ import type { WorkflowField } from '../src/shared/workflows'
 import { createComfyClient } from '../src/main/comfy/client'
 import { ComfyHttpError, type ComfyClient, type Library, type ServerHandle } from '../src/main/contracts'
 import { createLibrary } from '../src/main/library'
-import { createStudioPhoneHost } from '../src/main/phone/host'
+import { createStudioPhoneHost, phoneJob } from '../src/main/phone/host'
 import { validateRecipe } from '../src/main/recipes/load'
 import { createScheduler, type QueueDone, type StudioScheduler } from '../src/main/scheduler'
 import { parseBatchRequest, parseJobSettings } from '../src/main/validate'
@@ -112,7 +112,7 @@ const rigs: Rig[] = []
 const https: HttpComfy[] = []
 const dirs = new Set<string>()
 
-function rig(clients: ComfyClient[], o: { root?: string; urls?: string[]; gib?: number; pollMs?: number; postTimeoutMs?: number } = {}): Rig {
+function rig(clients: ComfyClient[], o: { root?: string; urls?: string[]; gib?: number; pollMs?: number; postTimeoutMs?: number; now?: () => number } = {}): Rig {
   const root = o.root ?? makeTempDir()
   dirs.add(root)
   const appData = join(root, 'appdata')
@@ -152,6 +152,7 @@ function rig(clients: ComfyClient[], o: { root?: string; urls?: string[]; gib?: 
     onQueueDone: (r) => done.push(r),
     random: seededRandom(5 + rigs.length),
     pollMs: o.pollMs ?? 600_000,
+    ...(o.now ? { now: o.now } : {}),
     ...(o.postTimeoutMs !== undefined ? { postTimeoutMs: o.postTimeoutMs } : {}),
     collectAttempts: 2,
     collectRetryMs: 10,
@@ -502,6 +503,26 @@ describe('restarts and cancelling', () => {
     expect(ids.map((id) => s.job(id).sentPrompt)).toEqual(said)
   })
 
+  it('a cancelled job on a server that is gone does not hold the queue for ever', async () => {
+    const [a, b] = [new FlowComfy(), new FlowComfy()]
+    let clock = Date.now()
+    const r = rig([a, b], { now: () => clock })
+    await r.scheduler.start()
+    const [own] = r.run(snapshot({ alone: true }), { gpu: 'manual:0' })
+    await state(r, own, 'queued')
+    a.startNext()
+    r.handles.splice(0, 1) // its server was taken out of the list
+    await r.scheduler.refresh()
+    const next = recipe(r, 'manual:1')
+    await waitFor(() => /does not answer: cancel that job/.test(r.job(next).waitReason ?? ''))
+    await r.scheduler.cancel(own)
+    await r.scheduler.refresh()
+    expect(r.job(next).state).toBe('waiting') // it may only be slow to answer
+    clock += 121_000
+    await r.scheduler.refresh()
+    await state(r, next, 'queued')
+  })
+
   it('a cancelled job keeps its machine until the server has really let it go', async () => {
     const fake = new FlowComfy()
     const r = rig([fake, new FlowComfy()])
@@ -763,6 +784,13 @@ describe('from a saved workflow to the gallery', () => {
 })
 
 describe('what the phone gets', () => {
+  it('why a workflow waits can quote the server too, so the phone is only told where to look', () => {
+    const job = { id: 'a', batchId: 'b', index: 0, state: 'waiting', createdAt: 1, resultIds: [], waitReason: 'Could not fetch secret_00001_.png' } as unknown as Job
+    const of = (settings: unknown): string | undefined => phoneJob({ ...job, settings } as Job).waitReason
+    expect(of({ recipeId: 'workflow', values: {}, workflow: { snapshot: 'x', name: 'n', values: {} } })).not.toContain('secret')
+    expect(of({ recipeId: 'krea2-txt2img', values: {} })).toContain('secret')
+  })
+
   it('no prompt, seed, model, LoRA or value of a workflow, in no list, event or search; and no way to run one', async () => {
     const fake = new FlowComfy()
     const r = rig([fake])

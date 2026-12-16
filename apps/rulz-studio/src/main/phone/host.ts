@@ -138,7 +138,8 @@ export function serverView(servers: ServerConfig[]): PhoneServerView {
 }
 
 /** What a workflow picture or job was made with stays on this computer: the phone gets the id that says so, and no
- *  value, model or LoRA. Looked for both ways, so a damaged settings file does not open a gap. */
+ *  value, model or LoRA. Looked for both ways, so a damaged settings file does not open a gap. The one exception is
+ *  phone.chunk, "save the original": that is the file as it is, with whatever ComfyUI wrote into it. */
 const isWorkflow = (s: JobSettings): boolean => s.recipeId === WORKFLOW_RECIPE_ID || s.workflow !== undefined
 const bareWorkflow = (s: JobSettings): JobSettings => ({
   recipeId: WORKFLOW_RECIPE_ID,
@@ -166,7 +167,8 @@ export function phoneJob(j: Job, view: PhoneServerView = PLAIN_VIEW): PhoneJob {
   const seed = j.settings.values.seed
   if (typeof seed === 'number' && !hidden) out.seed = seed
   if (j.serverId) out.serverId = view.serverId(j.serverId)
-  if (j.waitReason) out.waitReason = view.text(j.waitReason)
+  // a wait reason can quote the server too (a fetch that failed), so a workflow's says only where to look
+  if (j.waitReason) out.waitReason = hidden ? 'Waiting. The reason is in the queue on the computer.' : view.text(j.waitReason)
   if (j.startedAt !== undefined) out.startedAt = j.startedAt
   if (j.finishedAt !== undefined) out.finishedAt = j.finishedAt
   if (j.progress) out.progress = { value: j.progress.value, max: j.progress.max }

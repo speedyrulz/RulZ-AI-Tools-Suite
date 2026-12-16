@@ -72,26 +72,30 @@ export async function workflowNeed(
   index: ModelIndex | undefined,
   sizeOf: (folder: string, file: string) => Promise<number | undefined>
 ): Promise<WorkflowNeed> {
-  const sizes = new Map<string, number>()
+  // per file name: the sizes of the files it can stand for, largest first, and the inputs that name it
+  const sizes = new Map<string, { sizes: number[]; uses: Set<string> }>()
   let reason: string | undefined
   const title = (id: string): string => String(graph[id]._meta?.title ?? graph[id].class_type)
   for (const id of usedNodes(graph, info)) {
     const node = graph[id]
     const cls = node.class_type
     if (DEVICE_NODE.test(cls)) reason ??= `"${title(id)}" spreads the work over devices`
-    const names = [...new Set(Object.values(node.inputs).filter((v) => !isLink(v)).flatMap(modelFiles))]
+    const named = Object.entries(node.inputs).flatMap(([input, v]) => (isLink(v) ? [] : modelFiles(v).map((name) => ({ input, name }))))
+    const names = [...new Set(named.map((n) => n.name))]
     let resolved = 0
     for (const name of names) {
       const at = index?.get(norm(name)) ?? []
-      // a name can be in several lists (or in one folder listed twice): the largest counts, which is the safe side
-      let size: number | undefined
+      // a name can be in several lists (two files, or one folder listed twice)
+      const found: number[] = []
       for (const m of at) {
         const s = await sizeOf(m.folder, m.file)
-        if (s !== undefined && s > (size ?? -1)) size = s
+        if (s !== undefined) found.push(s)
       }
-      if (size === undefined) reason ??= at.length === 0 ? `"${title(id)}" names a model file the server does not list` : `the size of a model file in "${title(id)}" is not known`
+      if (found.length === 0) reason ??= at.length === 0 ? `"${title(id)}" names a model file the server does not list` : `the size of a model file in "${title(id)}" is not known`
       else {
-        sizes.set(norm(name), size)
+        const entry = sizes.get(norm(name)) ?? { sizes: found.sort((a, b) => b - a), uses: new Set<string>() }
+        for (const n of named) if (n.name === name) entry.uses.add(`${cls}|${n.input}`)
+        sizes.set(norm(name), entry)
         resolved++
       }
     }
@@ -118,7 +122,9 @@ export async function workflowNeed(
       reason ??= `"${title(id)}" loads a model of its own`
     }
   }
-  const all = [...sizes.values()]
+  // Two kinds of loader that use one name ('diffusion_pytorch_model.safetensors') can mean two files: each kind counts
+  // one of them, the largest first. One kind of loader reads one folder, so however often it runs it counts once.
+  const all = [...sizes.values()].flatMap((e) => e.sizes.slice(0, Math.max(1, e.uses.size)))
   return { bytes: all.reduce((a, b) => a + b, 0), largest: Math.max(0, ...all), ...(reason ? { exclusive: reason } : {}) }
 }
 

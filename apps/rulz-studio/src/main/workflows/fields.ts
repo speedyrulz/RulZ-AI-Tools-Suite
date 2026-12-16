@@ -132,6 +132,9 @@ const targetKey = (t: NodeInputRef): string => JSON.stringify([t.node, t.input])
 export function findFields(workflow: Workflow, defs: NodeDefinitions, graph: ApiGraph, savers: Saver[]): WorkflowField[] {
   const owned = new Set(savers.map((s) => s.node))
   const out: WorkflowField[] = []
+  /** Per group name: the nodes that carry it. Two Load LoRA nodes must not read as one. */
+  const nodesOf = new Map<string, Set<string>>()
+  const nodeOf = new Map<string, { key: string; id: string }>()
   for (const section of buildForm(workflow, defs).sections) {
     for (const field of section.fields) {
       let kind = kindOf(field)
@@ -169,9 +172,16 @@ export function findFields(workflow: Workflow, defs: NodeDefinitions, graph: Api
         if (step !== undefined && step > 0) f.step = step
         if (kind === 'int' && field.control !== null) f.seedMode = seedModeOf(workflow, field.control)
       }
+      const key = JSON.stringify([field.key.graph, field.key.nodeId])
+      nodeOf.set(f.id, { key, id: field.key.nodeId })
+      const same = nodesOf.get(f.group)
+      if (same) same.add(key)
+      else nodesOf.set(f.group, new Set([key]))
       out.push(f)
     }
   }
+  // the number ComfyUI shows on the node tells nodes of one name apart
+  for (const f of out) if ((nodesOf.get(f.group)?.size ?? 0) > 1) f.group = `${f.group} #${nodeOf.get(f.id)?.id}`
   // two fields writing one input would fight: the later one is shown only
   const taken = new Set<string>()
   for (const f of out) {

@@ -17,7 +17,7 @@ import {
   type WorkflowsApi
 } from '@shared/workflows'
 import { api } from './api'
-import { onlineServerIds, randomSeed, seedAfterBatch, serverLabel } from './create'
+import { onlineServerIds, randomSeed, serverLabel } from './create'
 import { splitFile } from './format'
 
 // Pure logic of the Workflows page: kept out of the components so it can be tested without a DOM.
@@ -197,6 +197,13 @@ export function buildView(fields: WorkflowField[], layout: WorkflowLayout, arran
   return { prompts: parts.prompt, pictures: parts.picture, sizes: parts.size, models: parts.model, loras, extras: parts.extra, seeds: parts.seed, more: [...groups.values()] }
 }
 
+/** Width and height side by side per node; with several nodes, each pair under its node's name. */
+export function sizeGroups(sizes: WorkflowField[]): { group: string; fields: WorkflowField[]; titled: boolean }[] {
+  const groups = new Map<string, WorkflowField[]>()
+  for (const f of sizes) groups.set(f.group, [...(groups.get(f.group) ?? []), f])
+  return [...groups].map(([group, fields]) => ({ group, fields, titled: groups.size > 1 && group !== '' }))
+}
+
 /** Every field the page can show, for counting what is hidden. */
 export function allViewFields(view: FormView): WorkflowField[] {
   return [
@@ -295,6 +302,28 @@ function numberOr(v: unknown, fallback: number): number {
 }
 
 /** The values a form starts with: what the workflow was saved with, then what it was last run with. Seeds are kept apart. */
+/** The seeds a field can hold: the node's own limits, within what a number can hold exactly. */
+export function seedRange(f: WorkflowField): { low: number; top: number } {
+  const top = Math.min(MAX_SEED, f.max ?? MAX_SEED)
+  return { low: Math.min(top, Math.max(-MAX_SEED, f.min ?? 0)), top }
+}
+
+/** A random seed the field accepts; never negative unless the field allows no other, as in the main process. */
+export function rollSeedOf(f: WorkflowField, rng?: () => number): number {
+  const { low, top } = seedRange(f)
+  const from = Math.min(top, Math.max(0, low))
+  return from === 0 && top === MAX_SEED ? randomSeed(rng) : Math.min(top, from + Math.floor((rng ?? Math.random)() * (top - from + 1)))
+}
+
+/** A typed seed: the number, or null when it is not a whole one the field accepts. */
+export function parseSeedOf(f: WorkflowField, text: string): number | null {
+  const t = text.trim()
+  if (!/^-?\d+$/.test(t)) return null
+  const n = Number(t)
+  const { low, top } = seedRange(f)
+  return Number.isSafeInteger(n) && n >= low && n <= top ? n : null
+}
+
 export function startValues(
   form: WorkflowForm,
   last?: Pick<RunLast, 'values' | 'seedModes'>
@@ -305,7 +334,8 @@ export function startValues(
     const typed = last?.values[f.id]
     const start = typed !== undefined ? typed : f.value
     if (isSeedField(f)) {
-      seeds[f.id] = { seed: Math.min(MAX_SEED, Math.max(0, Math.floor(numberOr(start, 0)))), mode: last?.seedModes[f.id] ?? f.seedMode ?? 'fixed' }
+      const { low, top } = seedRange(f)
+      seeds[f.id] = { seed: Math.min(top, Math.max(low, Math.floor(numberOr(start, 0)))), mode: last?.seedModes[f.id] ?? f.seedMode ?? 'fixed' }
     } else if (start !== null && start !== undefined) values[f.id] = start
   }
   return { values, seeds }
@@ -351,16 +381,25 @@ export function updateNoteText(d: { gone: string[]; added: string[] }): string {
 }
 
 /** Rolls a new seed for every field in Random mode: the number shown is the first seed of the batch, as on Create. */
-export function rollSeeds(seeds: Record<string, SeedState>, rng?: () => number): Record<string, SeedState> {
+export function rollSeeds(fields: WorkflowField[], seeds: Record<string, SeedState>, rng?: () => number): Record<string, SeedState> {
   const out: Record<string, SeedState> = {}
-  for (const [id, s] of Object.entries(seeds)) out[id] = s.mode === 'random' ? { ...s, seed: randomSeed(rng) } : { ...s }
+  for (const f of fields) {
+    const s = seeds[f.id]
+    if (s) out[f.id] = s.mode === 'random' ? { ...s, seed: rollSeedOf(f, rng) } : { ...s }
+  }
   return out
 }
 
-/** What each seed shows after a batch of `count`: One higher moves past the seeds just used. */
-export function seedsAfterBatch(seeds: Record<string, SeedState>, count: number): Record<string, SeedState> {
+/** What each seed shows after a batch of `count`: One higher moves past the seeds just used, around at the field's top. */
+export function seedsAfterBatch(fields: WorkflowField[], seeds: Record<string, SeedState>, count: number): Record<string, SeedState> {
   const out: Record<string, SeedState> = {}
-  for (const [id, s] of Object.entries(seeds)) out[id] = { ...s, seed: seedAfterBatch(s.mode, s.seed, count) }
+  for (const f of fields) {
+    const s = seeds[f.id]
+    if (!s) continue
+    const { low, top } = seedRange(f)
+    const span = BigInt(top) - BigInt(low) + 1n
+    out[f.id] = s.mode === 'increment' ? { ...s, seed: Number(BigInt(low) + ((BigInt(s.seed) - BigInt(low) + BigInt(count)) % span)) } : { ...s }
+  }
   return out
 }
 

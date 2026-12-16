@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { cn } from '../../lib/format'
 import {
   buildView,
+  sizeGroups,
   duplicateLabels,
   fieldLabel,
   isEmptyLayout,
@@ -289,9 +290,16 @@ export function FormCards() {
           {arranging ? (
             <FieldList fields={view.sizes} />
           ) : (
-            <div className="grid grid-cols-2 gap-3">
-              {view.sizes.map((f) => (
-                <FieldRow key={f.id} field={f} />
+            <div className="space-y-4">
+              {sizeGroups(view.sizes).map((g) => (
+                <div key={g.group || g.fields[0].id} className="space-y-2">
+                  {g.titled && <p className="text-xs font-medium text-muted">{g.group}</p>}
+                  <div className="grid grid-cols-2 gap-3">
+                    {g.fields.map((f) => (
+                      <FieldRow key={f.id} field={f} />
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
           )}
@@ -336,7 +344,7 @@ function SeedBatchCard({ seeds }: { seeds: WorkflowField[] }) {
   return (
     <Card title="Seed, runs and card">
       <div className="space-y-4">
-        <FieldList fields={seeds} groupCaption={false} />
+        <FieldList fields={seeds} />
         <Field label="Runs" hint={`1 to ${WORKFLOW_COUNT_MAX}. ${outputsLine(form.outputs)}.`}>
           <NumberInput ariaLabel="Runs" className="w-24" value={count} min={1} max={WORKFLOW_COUNT_MAX} step={1} onCommit={setCount} />
         </Field>

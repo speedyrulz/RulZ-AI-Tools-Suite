@@ -15,7 +15,7 @@ import type { InputStore, ServerHandle } from '../contracts'
 import { parseGpu } from '../validate'
 import { parseDefinitions, type NodeDefinitions } from './convert'
 import { choicesOf } from './fields'
-import { cleanLayout, formKey, workflowsFolderOf, type FormStore, type LastRun } from './forms'
+import { cleanLayout, formKey, mergeLayout, workflowsFolderOf, type FormStore, type LastRun } from './forms'
 import { findKeys } from './keys'
 import { missingNodes } from './needs'
 import { openWorkflow } from './open'
@@ -195,7 +195,7 @@ export function createWorkflowService(d: WorkflowServiceDeps): WorkflowsApi {
       if (typeof snapshot !== 'string' || !WORKFLOW_ID_RE.test(snapshot)) throw new Error(FORM_GONE)
       const s = d.store.read(snapshot)
       const clean = cleanLayout(layout, s.fields)
-      d.forms.update(formKey(s.origin, s.path), (r) => ({ ...r, layout: clean }))
+      d.forms.update(formKey(s.origin, s.path), (r) => ({ ...r, layout: mergeLayout(r.layout, clean, s.fields) }))
       return clean
     },
 

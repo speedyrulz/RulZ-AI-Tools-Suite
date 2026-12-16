@@ -8,7 +8,6 @@ import {
 } from '@shared/workflows'
 import { create } from 'zustand'
 import { api } from '../lib/api'
-import { randomSeed } from '../lib/create'
 import { errorMessage, notifyError, notifyInfo } from '../lib/notify'
 import {
   buildRunRequest,
@@ -22,6 +21,7 @@ import {
   moveField,
   okServerIds,
   renameField,
+  rollSeedOf,
   rollSeeds,
   seedsAfterBatch,
   setHidden,
@@ -173,6 +173,7 @@ export const useWorkflows = create<WorkflowsState>()((set, get) => {
     set({ open: { ...o, layout: next }, layoutNote: null })
     try {
       const saved = await workflowsApi().saveLayout(o.form.id, next)
+      snapshotForms.clear() // the Gallery shows the names the user gives
       const cur = get().open
       if (!cur || cur.form.id !== o.form.id) return
       // Every confirmed save is what is stored; only the newest one decides what is shown.
@@ -346,7 +347,11 @@ export const useWorkflows = create<WorkflowsState>()((set, get) => {
     },
     setSeed: (id, seed) => set((s) => (s.seeds[id] ? { seeds: { ...s.seeds, [id]: { ...s.seeds[id], seed } } } : {})),
     setSeedMode: (id, mode) => set((s) => (s.seeds[id] ? { seeds: { ...s.seeds, [id]: { ...s.seeds[id], mode } } } : {})),
-    rollSeed: (id) => set((s) => (s.seeds[id] ? { seeds: { ...s.seeds, [id]: { ...s.seeds[id], seed: randomSeed() } } } : {})),
+    rollSeed: (id) =>
+      set((s) => {
+        const f = s.open?.form.fields.find((x) => x.id === id)
+        return f && s.seeds[id] ? { seeds: { ...s.seeds, [id]: { ...s.seeds[id], seed: rollSeedOf(f) } } } : {}
+      }),
     setCount: (n) => set({ count: clampRuns(n) }),
     setGpu: (gpu) => set({ gpu }),
     setArranging: (arranging) => set({ arranging }),
@@ -389,12 +394,12 @@ export const useWorkflows = create<WorkflowsState>()((set, get) => {
           return false
         }
         const gpu = effectiveWorkflowGpu(s.gpu, ok)
-        const seeds = rollSeeds(s.seeds)
+        const seeds = rollSeeds(o.form.fields, s.seeds)
         const req = buildRunRequest(o.form, s.values, seeds, s.count, gpu)
         const res = await workflowsApi().run(req)
         const cur = get()
         const same = cur.open?.form.id === o.form.id
-        set({ batchId: res.batchId, ...(same ? { seeds: seedsAfterBatch(seeds, req.count) } : {}) })
+        set({ batchId: res.batchId, ...(same ? { seeds: seedsAfterBatch(o.form.fields, seeds, req.count) } : {}) })
         notifyInfo(`Queued ${res.jobIds.length} ${res.jobIds.length === 1 ? 'run' : 'runs'}. They are in the Queue.`)
         return true
       } catch (e) {

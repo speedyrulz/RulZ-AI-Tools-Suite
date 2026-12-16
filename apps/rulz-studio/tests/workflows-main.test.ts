@@ -12,7 +12,7 @@ import type { ServerHandle } from '../src/main/contracts'
 import { buildWorkflow } from '../src/main/workflows/build'
 import { parseDefinitions } from '../src/main/workflows/convert'
 import { choicesOf } from '../src/main/workflows/fields'
-import { cleanLayout, createFormStore, workflowsFolderOf } from '../src/main/workflows/forms'
+import { cleanLayout, createFormStore, mergeLayout, workflowsFolderOf } from '../src/main/workflows/forms'
 import { findKeys, holdsKey, isKeyName, looksLikeKey } from '../src/main/workflows/keys'
 import { readMp4Facts } from '../src/main/workflows/mp4'
 import { createServerFacts, indexModels, missingNodes, workflowNeed } from '../src/main/workflows/needs'
@@ -292,7 +292,10 @@ describe('keys', () => {
     const graph = (v: ApiGraph[string]['inputs'][string]): ApiGraph => ({ '1': { class_type: 'X', inputs: { api_key: v, max_tokens: 400, token_normalization: 'none', weight_interpretation: 'comfy' } } })
     expect(findKeys(graph('hunter2'))).toMatchObject([{ node: '1', input: 'api_key' }])
     expect(findKeys(graph(''))).toEqual([])
-    expect(findKeys(graph('OPENROUTER_API_KEY'))).toEqual([])
+    // capitals are no excuse in a plain key field; only an input that asks for a variable's name may hold one
+    expect(findKeys(graph('MY_PASSWORD_2026'))).toHaveLength(1)
+    expect(findKeys({ '1': { class_type: 'X', inputs: { api_key_env: 'OPENROUTER_API_KEY' } } })).toEqual([])
+    expect(findKeys({ '1': { class_type: 'X', inputs: { api_key_env: 'hunter2' } } })).toHaveLength(1)
     // through a wire from a text node
     expect(findKeys({ ...graph(['2', 0]), '2': { class_type: 'PrimitiveString', inputs: { value: 'hunter2' } } })).toMatchObject([{ node: '2', input: 'value' }])
   })
@@ -660,6 +663,43 @@ describe('the layout and the forms file', () => {
     expect(cleanLayout(JSON.parse(`{"labels":{"__proto__":"x"},"place":{"__proto__":"main"}}`), form.fields).labels).toEqual({})
   })
 
+  it('an arrangement of an older form leaves the fields it does not have alone', () => {
+    const fields = [{ id: 'a' }, { id: 'b' }] as WorkflowField[]
+    const stored = { labels: { a: 'A', new: 'N' }, hidden: ['new'], place: { new: 'more' as const }, order: ['new', 'a'] }
+    expect(mergeLayout(stored, { labels: {}, hidden: ['a'], place: {}, order: ['b', 'a'] }, fields)).toEqual({
+      labels: { new: 'N' },
+      hidden: ['a', 'new'],
+      place: { new: 'more' },
+      order: ['b', 'a', 'new']
+    })
+    // "put everything back" does that for all of them
+    expect(mergeLayout(stored, { labels: {}, hidden: [], place: {}, order: [] }, fields)).toEqual({ labels: {}, hidden: [], place: {}, order: [] })
+  })
+
+  it('a changed library folder gets the forms of the old one', () => {
+    const [from, to] = [tempDir(), tempDir()]
+    let dir = from
+    const store = createSnapshotStore({ libraryDir: () => dir })
+    const id = store.write(opened(flow()))
+    dir = to
+    expect(store.has(id)).toBe(false)
+    store.bringFrom(from)
+    store.bringFrom(from)
+    expect(store.read(id).name).toBe(opened(flow()).name)
+    store.bringFrom(join(from, 'nowhere'))
+  })
+
+  it('nodes of one title carry their number, others do not', () => {
+    const json = flow()
+    const plain = opened(json).fields.map((f) => f.group)
+    expect(plain).toContain('What to see')
+    expect(plain.join()).not.toContain('#')
+    const same = JSON.parse(JSON.stringify(json).split('"Not this"').join('"What to see"'))
+    const groups = new Set(opened(same).fields.map((f) => f.group))
+    expect([...groups]).toEqual(expect.arrayContaining(['What to see #4', 'What to see #5']))
+    expect(groups.has('What to see')).toBe(false)
+  })
+
   it('a damaged file is kept aside, and a good entry survives a bad one beside it', () => {
     const dir = tempDir()
     const file = join(dir, 'workflow-forms.json')
@@ -792,6 +832,15 @@ describe('the memory a job needs', () => {
   it('adds up the files named in the job, whatever the slashes', async () => {
     expect(await need(flow())).toEqual({ bytes: 17, largest: 10 })
     expect(await need(flow(), { values: { unet_name: 'sub/other.safetensors' } })).toEqual({ bytes: 27, largest: 20 })
+  })
+
+  it('counts two files of one name for two kinds of loader, and one for one kind', async () => {
+    const both = indexModels({ diffusion_models: ['model.safetensors'], text_encoders: ['model.safetensors'] })
+    const size = async (folder: string): Promise<number> => (folder === 'diffusion_models' ? 10 : 5)
+    const unet = { class_type: 'UNETLoader', inputs: { unet_name: 'model.safetensors' } }
+    const clip = { class_type: 'CLIPLoader', inputs: { clip_name: 'model.safetensors' } }
+    expect(await workflowNeed({ '1': unet, '2': clip }, objectInfo(), both, size)).toMatchObject({ bytes: 15, largest: 10 })
+    expect(await workflowNeed({ '1': unet, '2': unet }, objectInfo(), both, size)).toMatchObject({ bytes: 10, largest: 10 })
   })
 
   it('is unknown for a file it cannot measure and for nodes that load models themselves', async () => {

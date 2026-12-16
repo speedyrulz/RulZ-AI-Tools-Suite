@@ -2,7 +2,7 @@
 // fields, and it never changes: its name is the sha256 of its own text, so a job that names it always gets the same one,
 // whatever happens to the workflow in ComfyUI afterwards.
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ApiGraph, NodeInputRef } from '@shared/types'
 import { WORKFLOW_ID_RE, type WorkflowField } from '@shared/workflows'
@@ -71,6 +71,9 @@ export interface SnapshotStore {
   /** Throws one plain sentence when the file is missing, damaged or not what its name says. */
   read(id: string): Snapshot
   has(id: string): boolean
+  /** The library folder was changed: brings the snapshots of the old one along, for the jobs still waiting in the queue.
+   *  What cannot be copied is left out; its job then says that its form is gone. */
+  bringFrom(oldLibraryDir: string): void
 }
 
 const MISSING = "The form of this workflow is gone from Studio's library folder (Workflows)."
@@ -149,6 +152,23 @@ export function createSnapshotStore(deps: { libraryDir: () => string }): Snapsho
         return true
       } catch {
         return false
+      }
+    },
+    bringFrom(oldLibraryDir) {
+      const from = join(oldLibraryDir, 'Workflows')
+      if (from === dir()) return
+      try {
+        const names = readdirSync(from).filter((n) => n.endsWith('.json') && WORKFLOW_ID_RE.test(n.slice(0, -5)))
+        if (names.length > 0) mkdirSync(dir(), { recursive: true })
+        for (const n of names) {
+          try {
+            copyFileSync(join(from, n), join(dir(), n), constants.COPYFILE_EXCL)
+          } catch {
+            /* there already, or not readable */
+          }
+        }
+      } catch {
+        /* no forms in the old folder */
       }
     }
   }

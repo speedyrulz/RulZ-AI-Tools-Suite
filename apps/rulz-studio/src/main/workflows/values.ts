@@ -98,13 +98,15 @@ export function checkCount(v: unknown): number {
   return v
 }
 
-/** The seed of job `index`: random within the field's own limits, or counted on from the typed one, around at the top. */
+/** The seed of job `index`: random within the field's own limits, or counted on from the typed one, around at the top. In
+ *  Random mode the page has rolled the first one already and shows it, so the first job takes it, as on Create. */
 export function seedOf(f: WorkflowField, mode: SeedMode, base: number, index: number, random: () => number): number {
   if (mode === 'fixed') return base
   const top = Math.min(MAX_SEED, f.max ?? MAX_SEED)
   if (mode === 'random') {
     // a negative seed means "pick one" to some nodes, so a random one is never negative unless the field allows no other
     const low = Math.min(top, Math.max(0, f.min ?? 0))
+    if (index === 0 && Number.isSafeInteger(base) && base >= low && base <= top) return base
     return low + Math.min(top - low, Math.floor(random() * (top - low + 1)))
   }
   const low = Math.min(top, f.min ?? 0)
