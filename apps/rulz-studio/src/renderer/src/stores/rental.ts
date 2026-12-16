@@ -242,9 +242,11 @@ export const useRental = create<RentalStore>()((set, get) => {
       set((s) => {
         const r = next.rental
         const ask = r && !r.gone ? r.ask : null
-        if (!ask) return { state: next, loaded: true, askOpen: false }
+        // once it was gone or another one came, the same sentence is news again
+        const noticeClosed = next.notice === s.noticeClosed ? s.noticeClosed : null
+        if (!ask) return { state: next, loaded: true, askOpen: false, noticeClosed }
         // An ask opens by itself once; the same one stays closed after the user closed it (the banner stays).
-        return ask.since !== s.askSeen ? { state: next, loaded: true, askOpen: true, askSeen: ask.since } : { state: next, loaded: true }
+        return ask.since !== s.askSeen ? { state: next, loaded: true, askOpen: true, askSeen: ask.since, noticeClosed } : { state: next, loaded: true, noticeClosed }
       }),
 
     loadChoices: async () => {
@@ -457,26 +459,26 @@ export const useRental = create<RentalStore>()((set, get) => {
     },
 
     confirmStart: async (limits) => {
-      if (get().dialog?.kind !== 'start') return
+      if (get().dialog?.kind !== 'start' || get().busy !== null) return
       set({ dialog: null })
       await mutate('start', () => api().rental.start({ ...limits }))
     },
 
     confirmLimits: async (limits) => {
-      if (get().dialog?.kind !== 'limits') return
+      if (get().dialog?.kind !== 'limits' || get().busy !== null) return
       set({ dialog: null })
       await mutate('limits', () => api().rental.setLimits({ ...limits }))
     },
 
     confirmAddModels: async (choices) => {
-      if (get().dialog?.kind !== 'models' || choices.length === 0) return
+      if (get().dialog?.kind !== 'models' || choices.length === 0 || get().busy !== null) return
       set({ dialog: null })
       await mutate('models', () => api().rental.addChoices(choices.map((c) => ({ ...c }))))
     },
 
     confirmIgnore: async (note) => {
       const d = get().dialog
-      if (!d || d.kind !== 'ignore') return
+      if (!d || d.kind !== 'ignore' || get().busy !== null) return
       set({ dialog: null })
       // Beside the rental: it goes on running and costing; only the machine is not offered again.
       const lists = await mutateMachines('ignore', () => api().rental.ignoreMachine({ machineId: d.machineId, note: note.slice(0, 200), gpu: d.gpu, hostId: null, dph: null }))
@@ -490,13 +492,13 @@ export const useRental = create<RentalStore>()((set, get) => {
     },
 
     confirmForget: async () => {
-      if (get().dialog?.kind !== 'forget') return
+      if (get().dialog?.kind !== 'forget' || get().busy !== null) return
       set({ dialog: null })
       await mutate('forget', () => api().rental.forgetHostKey())
     },
 
     confirmDismiss: async () => {
-      if (get().dialog?.kind !== 'dismiss') return
+      if (get().dialog?.kind !== 'dismiss' || get().busy !== null) return
       set({ dialog: null })
       await mutate('dismiss', () => api().rental.dismissRent())
     },

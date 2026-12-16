@@ -83,7 +83,7 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
       for (const l of infos) {
         if (out.has(l.file)) continue
         // a size is only known when the file was found here
-        if (l.sizeBytes !== undefined || !localLoras || (await localLoras.path(l.file)) !== null) out.set(l.file, l)
+        if (l.sizeBytes !== undefined || !localLoras || (await localLoras.path(l.file).catch(() => '')) !== null) out.set(l.file, l)
       }
     }
     for (const h of own()) await take(h, () => lorasOf(h))

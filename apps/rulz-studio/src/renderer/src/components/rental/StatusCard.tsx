@@ -4,6 +4,7 @@ import { AlertTriangle, ExternalLink, FileText, Play, RefreshCw, Square, Trash2 
 import {
   LIVE_PHASES,
   clockTime,
+  diskPriceUnknown,
   dollars,
   duration,
   perHour,
@@ -77,7 +78,7 @@ export function StatusView({ r, now, busy, actionError, handlers }: {
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Fact label="Cost so far (estimate)">{dollars(r.spentDollars)}</Fact>
-          <Fact label={stopped ? 'Disk costs per hour' : 'Per hour now'}>{perHour(r.dollarsPerHour)}</Fact>
+          <Fact label={stopped ? 'Disk costs per hour' : 'Per hour now'}>{diskPriceUnknown(r) ? 'Unknown' : perHour(r.dollarsPerHour)}</Fact>
           <Fact label="Limits">
             {r.limits.hours} h or {dollars(r.limits.dollars)}
           </Fact>
@@ -93,7 +94,7 @@ export function StatusView({ r, now, busy, actionError, handlers }: {
         )}
         {stopped && !r.gone && (
           <p className="text-[13px] text-muted">
-            It is stopped, but its disk costs {perHour(r.dollarsPerHour)} per hour until you destroy it. Your prompts and LoRAs are still on it.
+            It is stopped, but its disk {diskPriceUnknown(r) ? 'keeps costing money' : `costs ${perHour(r.dollarsPerHour)} per hour`} until you destroy it. Your prompts and LoRAs are still on it.
           </p>
         )}
         {ending && <p className="text-[13px] text-muted">Waiting for vast.ai to confirm. Until then it may still cost money.</p>}

@@ -51,16 +51,26 @@ async function isFile(path: string): Promise<boolean> {
   }
 }
 
+/** Answers by the two files' paths, sizes and dates: a LoRA is asked about every few seconds while a job waits for it. */
+const compared = new Map<string, boolean>()
+
+/** Throws when one of them cannot be read: that is not an answer. */
 async function sameContent(a: string, b: string): Promise<boolean> {
   const [x, y] = await Promise.all([stat(a), stat(b)])
   if (x.size !== y.size) return false
+  const key = JSON.stringify([a, x.size, x.mtimeMs, b, y.mtimeMs])
+  const known = compared.get(key)
+  if (known !== undefined) return known
   const hash = async (path: string): Promise<string> => {
     const h = createHash('sha256')
     for await (const part of createReadStream(path)) h.update(part as Buffer)
     return h.digest('hex')
   }
   // LoRAs of one kind are often equally large
-  return (await hash(a)) === (await hash(b))
+  const same = (await hash(a)) === (await hash(b))
+  if (compared.size >= 500) compared.clear()
+  compared.set(key, same)
+  return same
 }
 
 async function namesIn(dir: string, prefix = '', depth = 0): Promise<string[]> {
@@ -132,7 +142,7 @@ export function createLocalLoras(deps: LocalLorasDeps): LocalLoras {
         if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) continue
         if (!(await isFile(full))) continue
         // two different files of that name: sending the wrong one would go unnoticed, so neither is taken
-        if (found && !(await sameContent(found, full).catch(() => false))) return null
+        if (found && !(await sameContent(found, full))) return null
         found ??= full
       }
       if (found) return found
@@ -147,7 +157,7 @@ export function createLocalLoras(deps: LocalLorasDeps): LocalLoras {
           if (!(await isFile(p))) continue
           if (rows.every((x) => typeof x.sha256 === 'string' && x.sha256)) return p
           // the index does not know every file's checksum: the files themselves are compared
-          if (found && !(await sameContent(found, p).catch(() => false))) return null
+          if (found && !(await sameContent(found, p))) return null
           found ??= p
         }
       }

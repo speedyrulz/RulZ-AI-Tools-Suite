@@ -615,7 +615,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       spentDollars: Math.max(0, this.spent(rec)),
       rentedAt: rec.rentedAt,
       limits: { ...(rec.held?.limits ?? DEFAULT_RENTAL_LIMITS) },
-      stopsAt: live ? (rec.held?.stopsAt ?? null) : null,
+      stopsAt: live && rec.held ? this.dueAt(rec) : null,
       selfStopArmed: live && rec.armed,
       ask: rec.ask ? { ...rec.ask } : null,
       endAction: rec.phase === 'ending' ? rec.endAction : null,
@@ -796,7 +796,8 @@ export class RentalManager implements RentalService, RentalDirectory {
     }
     // Some of the cheapest per hour charge more for the download of the models than for hours of rendering.
     if (cleanOfferFilter(filter).sort === 'price') {
-      const cost = new Map(found.offers.map((o) => [o.id, estimateRental(o, files, DEFAULT_RENTAL_LIMITS).firstHourDollars]))
+      // An offer that does not say what a download costs comes after those that do: its number leaves the fee out.
+      const cost = new Map(found.offers.map((o) => [o.id, estimateRental(o, files, DEFAULT_RENTAL_LIMITS).firstHourDollars + (o.downloadPerGb === null ? 1e6 : 0)]))
       found = { ...found, offers: [...found.offers].sort((a, b) => (cost.get(a.id) ?? 0) - (cost.get(b.id) ?? 0)) }
     }
     for (const o of [...found.offers, ...found.hidden]) {
@@ -961,7 +962,6 @@ export class RentalManager implements RentalService, RentalDirectory {
   /** Forgets what vast.ai said about another rental. */
   private fresh(): void {
     this.drop()
-    this.openedPort = null
     this.vastStatus = ''
     this.routes = []
     this.misses = 0
@@ -1560,6 +1560,7 @@ export class RentalManager implements RentalService, RentalDirectory {
   private drop(): void {
     const l = this.link
     this.link = newLink()
+    this.openedPort = null
     l.abort.abort()
     l.tunnel?.stop()
     l.keep?.end()
@@ -2022,7 +2023,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     return {
       label: rec.label,
       dollarsPerHour: rec.prices.dollarsPerHour,
-      stopsAt: live ? (rec.held?.stopsAt ?? null) : null,
+      stopsAt: live && rec.held ? this.dueAt(rec) : null,
       selfStopArmed: live && rec.armed,
       openJobs: this.rest ? this.jobsOf(rec).open : 0
     }

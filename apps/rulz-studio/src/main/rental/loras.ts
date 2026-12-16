@@ -104,8 +104,11 @@ export class LoraSender {
       try {
         path = await this.deps.local(e.file)
         stat = path === null ? null : await fs.stat(path)
-      } catch {
-        stat = null
+      } catch (err) {
+        if (this.entries.get(name) !== e) return
+        // a file that cannot be read now (its WSL is starting, a program holds it) is not a file that is not there
+        Object.assign(e, { state: 'failed', at: this.deps.now(), nextAt: this.deps.now() + FRESH_MS, reason: `${name} could not be read on this PC and is tried again: ${this.deps.say(err)}` })
+        return
       }
       if (this.entries.get(name) !== e) return
       e.at = this.deps.now()

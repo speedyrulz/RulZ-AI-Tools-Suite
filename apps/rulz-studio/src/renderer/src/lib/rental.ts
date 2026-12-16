@@ -192,6 +192,8 @@ export function headerState(r: RentalView): { label: string; tone: Tone; busy: b
   if (r.ask && (r.phase === 'ready' || r.phase === 'starting' || r.phase === 'installing' || r.phase === 'downloading')) {
     return { label: 'needs an answer', tone: 'warn', busy: false }
   }
+  // such as a limit that could not stop it: that must be seen on every page
+  if (r.error) return { label: 'needs a look', tone: 'danger', busy: false }
   const p = phaseView(r)
   switch (r.phase) {
     case 'renting':
@@ -211,9 +213,12 @@ export function headerState(r: RentalView): { label: string; tone: Tone; busy: b
   }
 }
 
+/** Stopped, and vast.ai did not say what its disk costs: never shown as $0.00. */
+export const diskPriceUnknown = (r: RentalView): boolean => r.phase === 'stopped' && !r.gone && r.storageDollarsPerHour === null
+
 /** "Rental $0.27/h, $1.43 so far" */
 export function headerText(r: RentalView): string {
-  return `Rental ${perHour(r.dollarsPerHour)}/h, ${dollars(r.spentDollars)} so far`
+  return `Rental ${diskPriceUnknown(r) ? 'price unknown' : `${perHour(r.dollarsPerHour)}/h`}, ${dollars(r.spentDollars)} so far`
 }
 
 /** Shown in the header and on the page only while there is a rental that vast.ai still has. */

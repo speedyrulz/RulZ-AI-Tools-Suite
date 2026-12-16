@@ -51,6 +51,9 @@ describe('without a rental', () => {
     const ids = async (sort: 'price' | 'down') => (await w.svc.searchOffers({ ...REQUEST.filter, sort }, REQUEST.choices)).offers.map((o) => o.id)
     expect(await ids('price')).toEqual([2, 1])
     expect(await ids('down')).toEqual([1, 2])
+    // one that does not say what a download costs is not the cheapest
+    w.vast.searchOffers = async () => ({ offers: [offer({ id: 3, dollarsPerHour: 0.1, downloadPerGb: null }), cheapHour, cheapStart], hidden: [], ignoreError: null })
+    expect(await ids('price')).toEqual([2, 1, 3])
   })
 
   it('refuses to search for a model a rental cannot get', async () => {
