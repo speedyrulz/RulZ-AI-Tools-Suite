@@ -535,7 +535,8 @@ class AIJobDialog(dialogs._Base):
         look = kind == "look"
         super().__init__(parent, "Look for something" if look else "Tag photos with AI", 500)
         self.ctx, self.db, self.kind = ctx, ctx.db, kind
-        self.total = self.db.stats()["photos"]
+        stats = self.db.stats()
+        self.total = stats["photos"] - stats["videos"]  # the AI is given pictures, not videos
         self.text: QLineEdit | None = None
         if look:
             self.lay.addWidget(label("What should the AI look for in each photo? For several things, separate them "

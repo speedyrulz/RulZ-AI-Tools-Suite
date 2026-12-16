@@ -9,7 +9,8 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import config
 from . import theme
-from .common import button, h_scroll, label, plural
+from .common import button, h_scroll, label, media_count, plural
+from .tilegrid import paint_play_mark
 from .thumbs import ThumbLoader
 
 THUMB = 72           # px, square
@@ -26,10 +27,11 @@ class Thumb(QWidget):
 
     clicked = Signal()
 
-    def __init__(self, photo_id: int, path: str):
+    def __init__(self, photo_id: int, path: str, video: bool = False):
         super().__init__()
         self.photo_id = photo_id
-        self.image, self.fallback = config.thumb_file(photo_id), path
+        self.video = video
+        self.image, self.fallback = config.thumb_file(photo_id), "" if video else path  # a video is no picture
         self.setFixedSize(THUMB, THUMB)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)  # Tab reaches it, a click doesn't ring it
@@ -53,6 +55,8 @@ class Thumb(QWidget):
             scale = max(r.width() / pm.width(), r.height() / pm.height())
             sw, sh = r.width() / scale, r.height() / scale
             p.drawPixmap(r, pm, QRectF((pm.width() - sw) / 2, (pm.height() - sh) / 2, sw, sh))
+        if self.video:
+            paint_play_mark(p, QRectF(r.left() + 4, r.bottom() - 22, 18, 18))
         if self.hasFocus():
             p.setClipping(False)
             p.setPen(QPen(QColor(theme.C["border_strong"]), 2))
@@ -108,8 +112,10 @@ class OnThisDayRow(QFrame):
         lay.addWidget(h_scroll(self.host, THUMB + 24 + 12))
         self.ids: list[int] = []
 
-    def set_groups(self, groups: list[tuple[int, list[tuple[int, str]]]], today: date) -> None:
-        """``groups``: [(year, [(photo id, path)])], the latest year first (db.on_this_day)."""
+    def set_groups(self, groups: list[tuple[int, list[tuple[int, str]]]], today: date,
+                   videos: frozenset | set = frozenset()) -> None:
+        """``groups``: [(year, [(photo id, path)])], the latest year first (db.on_this_day). ``videos``: the ids
+        among them that are videos."""
         while self.groups.count() > 1:
             item = self.groups.takeAt(0)
             w = item.widget()  # (read once: after setParent the item no longer knows it)
@@ -117,7 +123,7 @@ class OnThisDayRow(QFrame):
                 w.setParent(None)
                 w.deleteLater()
         self.ids = [pid for _, photos in groups for pid, _ in photos]
-        self.count.setText(plural(len(self.ids), "photo"))
+        self.count.setText(media_count(len(self.ids), len(videos & set(self.ids))))
         index = 0
         for year, photos in groups:
             col = QVBoxLayout()
@@ -127,7 +133,7 @@ class OnThisDayRow(QFrame):
             row.setSpacing(4)
             more = len(photos) - PER_YEAR
             for k, (pid, path) in enumerate(photos[:PER_YEAR]):
-                t = Thumb(pid, path)
+                t = Thumb(pid, path, pid in videos)
                 t.setToolTip(years_ago(today, year) + (f" · and {more:,} more" if k == PER_YEAR - 1 and more > 0 else ""))
                 t.clicked.connect(lambda at=index + k: self.opened.emit(list(self.ids), at))
                 row.addWidget(t)

@@ -13,6 +13,20 @@ from . import theme
 from .thumbs import ThumbLoader
 
 
+def paint_play_mark(p: QPainter, r: QRectF, backdrop: bool = True) -> None:
+    """A white play triangle in the middle of ``r`` (on a dark round backdrop, unless it is painted on one already)."""
+    p.save()
+    p.setPen(Qt.NoPen)
+    if backdrop:
+        p.setBrush(QColor(0, 0, 0, 165))
+        p.drawEllipse(r)
+    p.setBrush(QColor("white"))
+    c, k = r.center(), min(r.width(), r.height()) / 18.0
+    p.drawPolygon([QPointF(c.x() - 3 * k, c.y() - 4.5 * k), QPointF(c.x() - 3 * k, c.y() + 4.5 * k),
+                   QPointF(c.x() + 4 * k, c.y())])
+    p.restore()
+
+
 @dataclass
 class Tile:
     key: Any
@@ -26,6 +40,8 @@ class Tile:
     tip: str | None = None  # shown while the mouse rests on the tile
     locked: bool = False    # in a grid with ticks: can't be ticked (no tick circle)
     version: Any = None     # of what the tile shows: a tile with the same key and another version is something new
+    video: bool = False     # a video (or a face in one): a play mark, and the length when it is known
+    length: str | None = None   # "0:42"
 
 
 @dataclass
@@ -549,6 +565,8 @@ class TileGrid(QAbstractScrollArea):
         p.restore()
         if tile.badge:
             self._paint_badge(p, rect, tile.badge)
+        if tile.video:
+            self._paint_video(p, rect, tile.length)
         if tile.fav and not self.circle:
             self._paint_heart(p, rect)
         if self.circle and sel:
@@ -579,6 +597,24 @@ class TileGrid(QAbstractScrollArea):
         p.drawEllipse(chip)
         pm = theme.icon_pixmap("heart_fill", theme.C["on_accent"], 14)
         p.drawPixmap(QPointF(chip.center().x() - 7, chip.center().y() - 7), pm)
+
+    def _paint_video(self, p: QPainter, rect: QRect, length: str | None):
+        """A dark rounded badge, bottom left: a play mark and the length (the mark alone when it isn't known, and on
+        a tile too small for the length)."""
+        f = QFont(self.font())
+        f.setPixelSize(11)
+        f.setWeight(QFont.DemiBold)
+        p.setFont(f)
+        text = length if length and rect.width() >= 90 else ""
+        w = 18 + (QFontMetrics(f).horizontalAdvance(text) + 6 if text else 0)
+        r = QRectF(rect.left() + 6, rect.bottom() - 24, w, 18)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 165))
+        p.drawRoundedRect(r, 9, 9)
+        paint_play_mark(p, QRectF(r.left(), r.top(), 19, r.height()), backdrop=False)
+        if text:
+            p.setPen(QColor("white"))
+            p.drawText(QRectF(r.left() + 17, r.top(), r.width() - 21, r.height()), Qt.AlignCenter, text)
 
     def _paint_badge(self, p: QPainter, rect: QRect, text: str):
         f = QFont(self.font())

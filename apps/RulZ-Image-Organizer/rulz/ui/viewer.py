@@ -1,4 +1,4 @@
-"""Full-window photo viewer with face boxes, face corrections and manual face tagging."""
+"""Full-window photo and video viewer with face boxes, face corrections and manual face tagging."""
 from __future__ import annotations
 
 import html
@@ -8,19 +8,33 @@ import threading
 from datetime import datetime
 
 import numpy as np
-from PySide6.QtCore import (QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer,
-                            Signal)
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
+from PIL import Image
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import (QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen,
+                           QPixmap)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSlider, QToolButton,
                                QVBoxLayout, QWidget)
 
-from .. import config, imaging, places, search
+from .. import config, imaging, places, search, video
 from ..ai import settings as ai_settings
 from ..db import Face
 from ..duplicates import size_text
-from . import dialogs, theme
+from . import dialogs, player as player_module, theme
 from .common import button, circle_pixmap, face_image, show_in_explorer, open_default
 from .thumbs import ThumbLoader
+
+# A frame is where a face's box belongs when its time is this close to the face's own (the times of a frame are
+# whole milliseconds, found two ways that can differ by one).
+FRAME_TOLERANCE_MS = 2
+JUMP_LEAD_MS = 1   # a jump to a frame goes this far into it: asked for its exact start, the player can show the one before
+SKIP_MS = 5000     # what the , and . keys move by
+
+
+def _int(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 class _LoadSignals(QObject):
@@ -77,6 +91,7 @@ class ImageCanvas(QWidget):
     faceClicked = Signal(object, QPoint)   # Face, global pos
     boxDrawn = Signal(QRectF)              # normalized box
     navigate = Signal(int)
+    resized = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -88,6 +103,8 @@ class ImageCanvas(QWidget):
         self.show_faces = True
         self.add_mode = False
         self.highlight: int | None = None
+        self.highlight_person: int | None = None  # a video: every box of this person is marked
+        self.video = False   # a video's picture always fits the window (a photo is shown at most twice its size)
         self.hover: int | None = None
         self.message = ""
         self._drag_start: QPointF | None = None
@@ -112,6 +129,13 @@ class ImageCanvas(QWidget):
     def resizeEvent(self, e):
         self.prev_btn.move(16, self.height() // 2 - 24)
         self.next_btn.move(self.width() - 64, self.height() // 2 - 24)
+        self.resized.emit()
+
+    def fit_size(self) -> QSize:
+        """The size, in pixels of the screen, that the picture is shown at when it fills the window."""
+        area = self.rect().adjusted(12, 12, -12, -12)
+        dpr = self.devicePixelRatioF()
+        return QSize(max(16, round(area.width() * dpr)), max(16, round(area.height() * dpr)))
 
     def set_image(self, pm: QPixmap) -> None:
         self.image = pm
@@ -123,7 +147,7 @@ class ImageCanvas(QWidget):
             return QRectF()
         area = QRectF(self.rect()).adjusted(12, 12, -12, -12)
         iw, ih = self.image.width(), self.image.height()
-        scale = min(area.width() / iw, area.height() / ih, 2.0)
+        scale = min(area.width() / iw, area.height() / ih, 1e9 if self.video else 2.0)
         w, h = iw * scale, ih * scale
         return QRectF(area.center().x() - w / 2, area.center().y() - h / 2, w, h)
 
@@ -165,7 +189,8 @@ class ImageCanvas(QWidget):
             fm = QFontMetrics(f)
             for i, face in enumerate(self.faces):
                 r = self.face_rect(face)
-                hot = i == self.hover or face.id == self.highlight
+                hot = i == self.hover or face.id == self.highlight or (
+                    self.highlight_person is not None and face.person_id == self.highlight_person)
                 color = accent if hot else QColor(255, 255, 255, 210)
                 p.setPen(QPen(QColor(0, 0, 0, 90), 4))
                 p.setBrush(Qt.NoBrush)
@@ -282,6 +307,201 @@ class FaceRow(QFrame):
         super().keyPressEvent(e)
 
 
+class _PosterJob(QRunnable):
+    """Reads one frame of a video with OpenCV on a pool thread: the picture of a video that Qt can't play, or a
+    frame to jump to when it can't."""
+
+    def __init__(self, gen: int, path: str, ms: int, sig: _LoadSignals):
+        super().__init__()
+        self.gen, self.path, self.ms, self.sig = gen, path, ms, sig
+
+    def run(self):
+        try:
+            pil = video.frame_at(self.path, self.ms, 1600)
+            if pil is None:
+                self.sig.done.emit(self.gen, None, None, "no picture")
+                return
+            w, h = pil.size
+            img = QImage(pil.tobytes(), w, h, 3 * w, QImage.Format_RGB888).copy()
+            self.sig.done.emit(self.gen, pil, img, "")
+        except Exception as e:  # noqa: BLE001 - a picture that can't be read is a missing picture
+            try:
+                self.sig.done.emit(self.gen, None, None, str(e))
+            except RuntimeError:  # the viewer was destroyed meanwhile
+                pass
+
+
+class SeekBar(QWidget):
+    """Where a video is: click or drag to go to a time. The stretches where the chosen person is on screen are marked."""
+
+    seeked = Signal(int)   # a time, in ms
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(28)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFocusPolicy(Qt.TabFocus)  # a click must leave the arrow keys with the viewer
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setAccessibleName("Position in the video")
+        self.duration = 0
+        self.position = 0
+        self.marks: list[tuple[int, int]] = []
+        self._drag = False
+
+    def set_state(self, duration: int | None = None, position: int | None = None) -> None:
+        if duration is not None:
+            self.duration = max(0, duration)
+        if position is not None:
+            self.position = max(0, position)
+        self.update()
+
+    def set_marks(self, marks: list[tuple[int, int]]) -> None:
+        self.marks = list(marks)
+        self.update()
+
+    def _groove(self) -> QRectF:
+        return QRectF(8, self.height() / 2 - 2, max(1, self.width() - 16), 4)
+
+    def time_at(self, x: float) -> int:
+        g = self._groove()
+        return round(max(0.0, min(1.0, (x - g.left()) / g.width())) * self.duration)
+
+    def _x(self, ms: float) -> float:
+        g = self._groove()
+        return g.left() + g.width() * (min(ms, self.duration) / self.duration if self.duration else 0.0)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing)
+        g = self._groove()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 64))
+        p.drawRoundedRect(g, 2, 2)
+        if self.duration:
+            p.setBrush(QColor(255, 255, 255, 217))
+            p.drawRoundedRect(QRectF(g.left(), g.top(), max(0.0, self._x(self.position) - g.left()), g.height()), 2, 2)
+            p.setBrush(QColor(theme.BRAND_RED))
+            for a, b in self.marks:  # a little taller than the groove, and over the played part: always seen
+                x1, x2 = self._x(a), self._x(b)
+                p.drawRoundedRect(QRectF(x1, g.top() - 2, max(3.0, x2 - x1), g.height() + 4), 2, 2)
+            p.setBrush(QColor("white"))
+            hot = self._drag or self.underMouse()
+            r = 7 if hot else 5
+            p.drawEllipse(QPointF(self._x(self.position), g.center().y()), r, r)
+        if self.hasFocus():
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(theme.BRAND_RED), 2))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
+
+    def _go(self, e) -> None:
+        if self.duration:
+            ms = self.time_at(e.position().x())
+            self.position = ms
+            self.update()
+            self.seeked.emit(ms)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.duration:
+            self._drag = True
+            self._go(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag:
+            self._go(e)
+        elif self.duration:
+            self.setToolTip(video.clock(self.time_at(e.position().x())))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self._drag:
+            self._drag = False
+            self.update()
+
+    def leaveEvent(self, e):
+        self.update()
+
+    def focusInEvent(self, e):
+        super().focusInEvent(e)
+        self.update()
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        self.update()
+
+
+class AppearanceRow(QFrame):
+    """A person in a video, and from when to when they are on screen. A click (or Enter) goes to that moment; the
+    "more" button, a right-click and the menu key open the corrections a photo's face row opens on a click."""
+
+    jumped = Signal(object)            # Face
+    menu_wanted = Signal(object, QPoint)
+
+    def __init__(self, face: Face):
+        super().__init__()
+        self.face = face
+        self.setObjectName("FaceRow")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)  # reachable with Tab, not by a click: the arrow keys stay with the viewer
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        theme.set_style(self, "#FaceRow:focus { border: 2px solid %(accent)s; }")
+        self._key_menu = False
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        av = QLabel()
+        av.setPixmap(circle_pixmap(face_image(face.id), 40))
+        lay.addWidget(av)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        name = QLabel(face.person_name or ("Unnamed person" if face.person_id else "Unknown"))
+        name.setStyleSheet("font-weight: 600;")
+        when = QLabel(f"{video.clock(face.from_ms)} – {video.clock(face.to_ms)}")
+        when.setProperty("muted", True)
+        when.setStyleSheet(f"color: {theme.C['muted']}; font-size: 12px;")
+        col.addWidget(name)
+        col.addWidget(when)
+        tags = face.tags()
+        if tags:
+            t = QLabel(" · ".join(tags))
+            t.setWordWrap(True)
+            t.setStyleSheet(f"color: {theme.C['muted']}; font-size: 12px; font-weight: 600;")
+            t.setToolTip("Estimated automatically")
+            col.addWidget(t)
+        lay.addLayout(col, 1)
+        self.more = QToolButton()
+        self.more.setIcon(theme.icon("more", theme.C["muted"], 16))
+        self.more.setFixedSize(30, 30)
+        self.more.setFocusPolicy(Qt.NoFocus)
+        self.more.setCursor(Qt.PointingHandCursor)
+        self.more.setToolTip("Correct who this is (or right-click, or the menu key)")
+        self.more.clicked.connect(lambda: self.menu_wanted.emit(self.face, self.more.mapToGlobal(
+            self.more.rect().bottomLeft())))
+        lay.addWidget(self.more)
+        self.setToolTip("Go to where they appear (Enter)")
+        self.setAccessibleName(f"{name.text()}, {when.text()}")
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.jumped.emit(self.face)
+
+    def contextMenuEvent(self, e):
+        if e.reason() == QContextMenuEvent.Reason.Keyboard and self._key_menu:
+            self._key_menu = False  # the key press already opened it
+            return
+        pos = e.globalPos() if e.reason() != QContextMenuEvent.Reason.Keyboard else self.mapToGlobal(self.rect().center())
+        self.menu_wanted.emit(self.face, pos)
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k in (Qt.Key_Return, Qt.Key_Enter) and not e.modifiers():
+            self.jumped.emit(self.face)
+        elif k == Qt.Key_Menu or (k == Qt.Key_F10 and e.modifiers() & Qt.ShiftModifier):
+            self._key_menu = True
+            QTimer.singleShot(300, lambda: setattr(self, "_key_menu", False))
+            self.menu_wanted.emit(self.face, self.mapToGlobal(self.rect().center()))
+        else:
+            e.ignore()  # Space and the arrow keys are the viewer's
+
+
 class ViewerPage(QWidget):
     closed = Signal()
 
@@ -318,6 +538,22 @@ class ViewerPage(QWidget):
         self._faces: list[Face] = []
         self._ai_mode = "off"
         self._hl_person: int | None = None  # whose face to mark in every photo (a person's timeline)
+        # A video: what plays it (made on the first video, by a factory the tests replace) and where it is.
+        self.player_factory = player_module.create_player
+        self._player = None
+        self._player_problem = ""      # why videos can't be played here (no Qt Multimedia), once that was found out
+        self._video = None             # the video shown now (its Photo), or None for a photo
+        self._playing = False
+        self._frame_ms: int | None = None   # the time of the frame on the canvas, when that is known
+        self._duration = 0
+        self._shown_by_player = False   # the player's own picture is up: a poster that comes late must not replace it
+        self._poster_ms = 0
+        self._unplayable = False
+        self._pending_seek: int | None = None
+        self._seek_timer = QTimer(self, singleShot=True, interval=30)  # a drag asks for a new frame at most this often
+        self._seek_timer.timeout.connect(self._do_seek)
+        self._poster_sig = _LoadSignals(self)
+        self._poster_sig.done.connect(self._poster_loaded)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -360,7 +596,9 @@ class ViewerPage(QWidget):
         self.canvas.faceClicked.connect(self._face_menu)
         self.canvas.boxDrawn.connect(self._add_face)
         self.canvas.navigate.connect(self.step)
+        self.canvas.resized.connect(self._canvas_resized)
         left.addWidget(self.canvas, 1)
+        self._build_video_bar(left)
         root.addLayout(left, 1)
 
         self.info = QFrame()
@@ -444,6 +682,57 @@ class ViewerPage(QWidget):
         b.clicked.connect(slot)
         return b
 
+    def _build_video_bar(self, left: QVBoxLayout) -> None:
+        """Under the canvas: play and pause, the position, the time, the sound. Shown for a video only. A video that
+        can't be played gets a notice with a button in its place."""
+        bar = QFrame()
+        bar.setObjectName("VideoBar")
+        bar.setAttribute(Qt.WA_StyledBackground, True)
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(14, 6, 14, 10)
+        h.setSpacing(8)
+        self.play_btn = self._tool("play", "Play (Space)", self._toggle_play)
+        self.play_btn.setObjectName("PlayButton")  # the one accent-coloured action of the bar
+        self.play_btn.setIcon(theme.icon("play", "#ffffff", 18))
+        h.addWidget(self.play_btn)
+        self.seek = SeekBar()
+        self.seek.seeked.connect(self._seek_request)
+        h.addWidget(self.seek, 1)
+        self.clock_label = QLabel("0:00 / 0:00")
+        self.clock_label.setMinimumWidth(96)
+        self.clock_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        h.addWidget(self.clock_label)
+        self.mute_btn = self._tool("volume", "Mute (M)", self._toggle_mute)
+        h.addWidget(self.mute_btn)
+        self.volume = QSlider(Qt.Horizontal)
+        self.volume.setRange(0, 100)
+        self.volume.setValue(100)
+        self.volume.setFixedWidth(90)
+        self.volume.setFocusPolicy(Qt.TabFocus)
+        self.volume.setToolTip("Volume")
+        self.volume.setAccessibleName("Volume")
+        self.volume.valueChanged.connect(self._volume_changed)
+        h.addWidget(self.volume)
+        bar.hide()
+        self.controls = bar
+        left.addWidget(bar)
+
+        note = QFrame()
+        note.setObjectName("VideoBar")
+        note.setAttribute(Qt.WA_StyledBackground, True)
+        nl = QHBoxLayout(note)
+        nl.setContentsMargins(18, 10, 18, 14)
+        nl.setSpacing(12)
+        self.notice_text = QLabel()
+        self.notice_text.setWordWrap(True)
+        nl.addWidget(self.notice_text, 1)
+        self.notice_btn = button("Open with default app", "photos", primary=True)
+        self.notice_btn.clicked.connect(self._open_default)
+        nl.addWidget(self.notice_btn)
+        note.hide()
+        self.notice = note
+        left.addWidget(note)
+
     # ---- navigation -----------------------------------------------------------
     def open(self, photo_ids: list[int], index: int, highlight_face: int | None = None,
              highlight_person: int | None = None):
@@ -486,6 +775,7 @@ class ViewerPage(QWidget):
         self._gen += 1
         self._embed_ctx.clear()
         self.pil = None
+        self._leave_video()  # playback of the item before ends, and its file is let go of
         if ph is None:
             self._loading = False
             self.unsetCursor()
@@ -505,6 +795,9 @@ class ViewerPage(QWidget):
         self._show_favorite(ph.favorite)
         self.title.setText(os.path.basename(ph.path))
         self.position.setText(f"{self.index + 1:,} of {len(self.ids):,}" if len(self.ids) > 1 else "")
+        if ph.is_video:
+            self._load_video(ph)
+            return
         # The previous photo stays up (without its face boxes) until this one is decoded.
         self._loading = True
         self.canvas.message = ""
@@ -531,6 +824,315 @@ class ViewerPage(QWidget):
             self.canvas.set_image(QPixmap.fromImage(img))
         self.canvas.faces = self._faces  # the rows are already built by _load: only the boxes show now
         self.canvas.update()
+
+    # ---- videos ---------------------------------------------------------------
+    def _get_player(self):
+        """The player, made when the first video is opened (None when this install can't play videos)."""
+        if self._player is None and not self._player_problem:
+            try:
+                p = self.player_factory()
+            except player_module.PlayerUnavailable as e:
+                self._player_problem = str(e)
+                return None
+            except Exception as e:  # noqa: BLE001 - whatever is wrong with Qt Multimedia, photos still work
+                self._player_problem = f"Video playback could not start ({type(e).__name__}: {e})."
+                return None
+            p.frame.connect(self._player_frame)
+            p.position_changed.connect(self._player_position)
+            p.duration_changed.connect(self._player_duration)
+            p.state_changed.connect(self._player_state)
+            p.failed.connect(self._player_failed)
+            s = config.settings()
+            volume = _int(s.value("video_volume", 100), 100)
+            self.volume.blockSignals(True)
+            self.volume.setValue(max(0, min(100, volume)))
+            self.volume.blockSignals(False)
+            p.set_volume(self.volume.value() / 100)
+            p.set_muted(str(s.value("video_muted", "0")).lower() in ("1", "true"))
+            self._player = p
+            self._show_mute()
+        return self._player
+
+    def _load_video(self, ph) -> None:
+        """Show a video: its picture first (the thumbnail), the control bar, and the people in it. It never plays by
+        itself. Opened at a face, it waits at the frame that face was found in."""
+        self._video = ph
+        c = self.canvas
+        c.video = True
+        c.highlight_person = self._hl_person
+        c.message = ""
+        c.faces = []
+        c.hover = None
+        c.add_mode = False
+        c.set_image(QPixmap())
+        self.add_btn.setChecked(False)
+        self.add_btn.setEnabled(False)
+        self.add_btn.setToolTip("Tagging a face by hand isn't available for videos")
+        self._frame_ms = None
+        self._shown_by_player = False
+        self._duration = ph.duration_ms or 0
+        self._set_clock(0)
+        self.seek.set_state(self._duration, 0)
+        face = self.ctx.db.face(c.highlight) if c.highlight else None
+        start = face.frame_ms if face is not None and face.photo_id == ph.id else None
+        self._load_faces()
+        self._set_details(ph)
+        self.refresh_ai()
+        thumb = QPixmap(config.thumb_file(ph.id))
+        self._pool.clear()  # decodes still queued are for items the user already stepped past
+        self._loading = thumb.isNull()
+        if not thumb.isNull():
+            c.set_image(thumb)
+        if self._loading:
+            self.setCursor(Qt.BusyCursor)
+        if not os.path.exists(ph.path):
+            self._cannot_play("This video's file isn't there any more. Is the drive it was on connected?")
+            return
+        player = self._get_player()
+        if player is None:
+            self._cannot_play(self._player_problem)
+            self._start_poster(ph, start or 0)
+            return
+        self.controls.show()
+        self.notice.hide()
+        self._show_play_state()
+        player.set_target_size(*self._fit())
+        player.load(ph.path, self._gen, start + JUMP_LEAD_MS if start is not None else 0)
+
+    def _fit(self) -> tuple[int, int]:
+        s = self.canvas.fit_size()
+        return s.width(), s.height()
+
+    def _canvas_resized(self) -> None:
+        if self._video is not None and self._player is not None:
+            self._player.set_target_size(*self._fit())
+
+    def _leave_video(self) -> None:
+        """Playback ends and the file is let go of (Windows would not move or rename a file that is still open)."""
+        if self._player is not None:
+            self._player.release()
+        self._seek_timer.stop()
+        self._pending_seek = None
+        self._video = None
+        self._playing = False
+        self._frame_ms = None
+        self._unplayable = False
+        self._duration = 0
+        c = self.canvas
+        c.video = False
+        c.highlight_person = None
+        self.controls.hide()
+        self.notice.hide()
+        self.seek.set_marks([])
+        self.add_btn.setEnabled(True)
+        self.add_btn.setToolTip("Tag a face that wasn't found (drag a box)")
+
+    def release_video(self) -> None:
+        """Let go of the video file now (a copy or move of files is about to start)."""
+        self._gen += 1
+        self._leave_video()
+
+    def shutdown(self) -> None:
+        """The app is closing."""
+        self._leave_video()
+        if self._player is not None:
+            self._player.close()
+            self._player = None
+
+    def hideEvent(self, e):
+        if e.spontaneous():  # the window was minimized: it goes on from here when it is back
+            self.pause_video()
+        else:
+            self._leave_video()
+        super().hideEvent(e)
+
+    def pause_video(self) -> None:
+        if self._video is not None and self._player is not None and self._playing:
+            self._player.pause()
+
+    def _cannot_play(self, why: str) -> None:
+        """This video can't be played here: say why, offer the default app, and keep whatever picture there is."""
+        self._unplayable = True
+        self.controls.hide()
+        self.notice_text.setText(f"RulZ can't play this video here. {why}".strip()
+                                 + " You can open it with the app Windows uses for videos instead.")
+        self.notice.show()
+
+    def _start_poster(self, ph, ms: int) -> None:
+        """A frame read with OpenCV: the picture when Qt can't play the video, and a jump's frame then."""
+        self._poster_ms = ms
+        self._pool.clear()
+        self._pool.start(_PosterJob(self._gen, ph.path, ms, self._poster_sig))
+
+    def _poster_loaded(self, gen: int, pil, img, err: str) -> None:
+        if gen != self._gen or self._video is None or self._shown_by_player:
+            return
+        self._loading = False
+        self.unsetCursor()
+        if img is None:
+            if self.canvas.image.isNull():
+                self.canvas.message = "No picture could be read from this video."
+                self.canvas.update()
+            return
+        self.canvas.set_image(QPixmap.fromImage(img))
+        self._frame_ms = self._poster_ms
+        self._update_boxes()
+
+    def _player_frame(self, gen: int, img, ms: int) -> None:
+        if gen != self._gen or self._video is None:
+            return
+        self._shown_by_player = True
+        self._frame_ms = ms
+        if self._loading:
+            self._loading = False
+            self.unsetCursor()
+        self.canvas.set_image(QPixmap.fromImage(img))
+        self._update_boxes()
+
+    def _player_position(self, gen: int, ms: int) -> None:
+        if gen != self._gen or self._video is None:
+            return
+        if self._pending_seek is None and not self.seek._drag:
+            self.seek.set_state(position=ms)
+        self._set_clock(ms)
+
+    def _player_duration(self, gen: int, ms: int) -> None:
+        if gen != self._gen or self._video is None or ms <= 0:
+            return
+        self._duration = ms
+        self.seek.set_state(duration=ms)
+        self._set_clock(self.seek.position)
+
+    def _player_state(self, gen: int, state: str) -> None:
+        if gen != self._gen or self._video is None:
+            return
+        self._playing = state == "playing"
+        if state == "ended":
+            self.seek.set_state(position=self._duration)
+            self._set_clock(self._duration)
+        self._show_play_state()
+        self._update_boxes()
+
+    def _player_failed(self, gen: int, why: str) -> None:
+        if gen != self._gen or self._video is None:
+            return
+        ph = self._video
+        self._cannot_play(f"({why})" if why else "")
+        if self.canvas.image.isNull():
+            self._start_poster(ph, self._poster_ms)
+
+    def _show_play_state(self) -> None:
+        playing = self._playing
+        self.play_btn.setIcon(theme.icon("pause" if playing else "play", "#ffffff", 18))
+        self.play_btn.setToolTip("Pause (Space)" if playing else "Play (Space)")
+
+    def _set_clock(self, ms: int) -> None:
+        total = self._duration
+        self.clock_label.setText(f"{video.clock(ms)} / {video.clock(total) if total else '–:––'}")
+
+    def _toggle_play(self) -> None:
+        p = self._player
+        if self._video is None or p is None or self._unplayable:
+            return
+        if self._playing:
+            p.pause()
+        else:
+            p.play()  # at the end of the video this starts it over
+
+    def _seek_request(self, ms: int) -> None:
+        """The slider or a key asks for a time: the first is done at once, the ones during a drag at most every 30 ms
+        (the last always)."""
+        if self._video is None:
+            return
+        self.seek.set_state(position=ms)
+        self._set_clock(ms)
+        self._pending_seek = ms
+        if not self._seek_timer.isActive():
+            self._do_seek()
+            self._seek_timer.start()
+
+    def _do_seek(self) -> None:
+        ms, self._pending_seek = self._pending_seek, None
+        if ms is None or self._video is None:
+            return
+        if self._player is not None and not self._unplayable:
+            self._player.seek(ms)
+        else:  # no player: a frame read with OpenCV
+            self._start_poster(self._video, ms)
+
+    def _skip(self, delta: int) -> None:
+        if self._video is None or self._unplayable or self._player is None:
+            return
+        at = self._pending_seek if self._pending_seek is not None else self._player.position()
+        self._seek_request(max(0, min(max(0, self._duration - 1), at + delta)))
+
+    def _jump(self, face: Face) -> None:
+        """A person's row was clicked: go to the frame their box is on and stay there, paused, with the box shown."""
+        if self._video is None or face.frame_ms is None:
+            return
+        self.canvas.highlight = face.id
+        self._poster_ms = face.frame_ms
+        if self._player is not None and not self._unplayable:
+            self._player.pause()
+            self._seek_timer.stop()
+            self._pending_seek = face.frame_ms + JUMP_LEAD_MS
+            self.seek.set_state(position=face.frame_ms)
+            self._set_clock(face.frame_ms)
+            self._do_seek()
+        else:
+            self._start_poster(self._video, face.frame_ms)
+        self._update_boxes()
+
+    def _update_boxes(self) -> None:
+        """A video shows face boxes only while it is paused on the frame they were found in."""
+        if self._video is None:
+            return
+        shown = [] if self._playing or self._frame_ms is None else [
+            f for f in self._faces if f.frame_ms is not None and abs(f.frame_ms - self._frame_ms) <= FRAME_TOLERANCE_MS]
+        self.canvas.faces = shown
+        self.canvas.hover = None
+        self.canvas.update()
+
+    def _marks(self) -> list[tuple[int, int]]:
+        """Where the person the viewer was opened for is on screen, for the slider."""
+        person = self._hl_person
+        if person is None:
+            return []
+        return [(f.from_ms, f.to_ms) for f in self._faces
+                if f.person_id == person and f.from_ms is not None and f.to_ms is not None]
+
+    def _volume_changed(self, v: int) -> None:
+        if self._player is not None:
+            self._player.set_volume(v / 100)
+            if v and self._player.muted():
+                self._player.set_muted(False)
+        config.settings().setValue("video_volume", v)
+        self._show_mute()
+
+    def _toggle_mute(self) -> None:
+        if self._player is None:
+            return
+        self._player.set_muted(not self._player.muted())
+        config.settings().setValue("video_muted", "1" if self._player.muted() else "0")
+        self._show_mute()
+
+    def _show_mute(self) -> None:
+        off = self._player is not None and (self._player.muted() or self.volume.value() == 0)
+        self.mute_btn.setIcon(theme.icon("mute" if off else "volume", "#f2f3f7", 18))
+        self.mute_btn.setToolTip("Unmute (M)" if off else "Mute (M)")
+
+    def _video_people_hint(self, ph, faces: list) -> str:
+        if faces:
+            return ("Click a person to go to where they appear. Right-click, or the “more” button, corrects who it is.")
+        row = self.ctx.db.one("SELECT faces_done, error FROM photos WHERE id=?", (ph.id,))
+        if row is not None and row["error"]:
+            return f"People couldn't be looked for in this video: {row['error']}"
+        if row is not None and not row["faces_done"]:
+            if not self.ctx.db.video_faces_on():
+                return "“Find people in videos” is switched off, so nobody was looked for in this video. Turn it on in Library."
+            return ("People haven't been looked for in this video yet. RulZ does that after your photos are done; it "
+                    "can take a while for a long video.")
+        return "No people were found in this video."
 
     # ---- favourites and albums ----------------------------------------------------
     def _show_favorite(self, on: bool, enabled: bool = True) -> None:
@@ -564,10 +1166,13 @@ class ViewerPage(QWidget):
             taken = "Unknown"
         dims = f"{ph.width} × {ph.height}" if ph.width else ""
         mp = f" · {ph.width * ph.height / 1e6:.1f} MP" if ph.width else ""
+        facts = f"{dims}{mp} · {size_text(ph.size)}"
+        if ph.is_video:  # the length first; a size in megapixels means little for a video
+            facts = " · ".join(x for x in (video.clock(ph.duration_ms), dims, size_text(ph.size)) if x)
         where = self._place_html(ph)
         self.details.setText(
             f"<b>{taken}</b><br>"
-            f"<span style='color:{theme.C['muted']}'>{dims}{mp} · {size_text(ph.size)}</span><br>{where}<br>"
+            f"<span style='color:{theme.C['muted']}'>{facts}</span><br>{where}<br>"
             f"{os.path.basename(ph.path)}<br>"
             f"<span style='color:{theme.C['muted']}'>{os.path.dirname(ph.path)}</span>")
 
@@ -612,6 +1217,18 @@ class ViewerPage(QWidget):
     def refresh_ai(self):
         """Show the AI tags and Look for answers of the current photo."""
         ph = self._photo() if self.ids else None
+        if ph is not None and ph.is_video:  # the AI is only given pictures: say so where its buttons are
+            self.ai_section.setVisible(self._ai_mode != "off")
+            self.ai_tags.setText(f"<span style='color:{theme.C['muted']}'>The AI works on photos, not videos.</span>")
+            self.ai_tags.setToolTip("")
+            self.ai_answers.setVisible(False)
+            for b in (self.ai_tag_btn, self.ai_look_btn):
+                b.setEnabled(False)
+                b.setToolTip("The AI tags and searches photos, not videos")
+            return
+        for b in (self.ai_tag_btn, self.ai_look_btn):
+            b.setEnabled(True)
+            b.setToolTip("")
         info = self.ctx.db.ai_photo(ph.id) if ph else None
         has = bool(info and (info["tags"] is not None or info["answers"]))
         self.ai_section.setVisible(ph is not None and (has or self._ai_mode != "off"))
@@ -660,6 +1277,9 @@ class ViewerPage(QWidget):
         ph = self._photo()
         faces = self.ctx.db.faces_in_photo(ph.id) if ph else []
         self._faces = faces
+        if ph is not None and ph.is_video:
+            self._load_appearances(ph, faces)
+            return
         if self._hl_person is not None:  # a person's timeline: their face (the biggest, if two) in each photo
             mine = [f for f in faces if f.person_id == self._hl_person]
             self.canvas.highlight = max(mine, key=lambda f: f.w * f.h).id if mine else None
@@ -674,6 +1294,18 @@ class ViewerPage(QWidget):
         self.people_hint.setText(
             "Click a face to correct who it is." if faces else
             "No faces found. Use the “Tag a face” button above to add one that was missed.")
+
+    def _load_appearances(self, ph, faces: list) -> None:
+        """The people of a video: one row for each time someone comes on screen, in the order they come."""
+        self._clear_rows()
+        for f in faces:
+            row = AppearanceRow(f)
+            row.jumped.connect(self._jump)
+            row.menu_wanted.connect(self._face_menu)
+            self.rows.insertWidget(self.rows.count() - 1, row)
+        self.people_hint.setText(self._video_people_hint(ph, faces))
+        self.seek.set_marks(self._marks())
+        self._update_boxes()
 
     def _clear_rows(self):
         while self.rows.count() > 1:
@@ -749,7 +1381,7 @@ class ViewerPage(QWidget):
         self.canvas.add_mode = False
         self.canvas.update()
         ph = self._photo()
-        if ph is None or self.pil is None:
+        if ph is None or self.pil is None or ph.is_video:
             return
         bgr = np.ascontiguousarray(np.asarray(self.pil)[:, :, ::-1])
         self._embeds += 1
@@ -853,6 +1485,7 @@ class ViewerPage(QWidget):
 
     def close_viewer(self):
         self._gen += 1  # ignore a decode (and a face read) still in flight
+        self._leave_video()
         self._embed_ctx.clear()
         self._tag_queue.clear()
         self._loading = False
@@ -871,8 +1504,14 @@ class ViewerPage(QWidget):
                 self.close_viewer()
         elif k in (Qt.Key_Left, Qt.Key_PageUp):
             self.step(-1)
+        elif k == Qt.Key_Space and self._video is not None:
+            self._toggle_play()
         elif k in (Qt.Key_Right, Qt.Key_PageDown, Qt.Key_Space):
             self.step(1)
+        elif k == Qt.Key_M and self._video is not None:
+            self._toggle_mute()
+        elif k in (Qt.Key_Comma, Qt.Key_Period) and self._video is not None:
+            self._skip(SKIP_MS if k == Qt.Key_Period else -SKIP_MS)
         elif k == Qt.Key_I:
             self.info_btn.toggle()
             self._toggle_info()

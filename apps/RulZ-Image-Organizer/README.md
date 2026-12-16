@@ -287,6 +287,52 @@ details…"). Until that is done, the Look alike list says how many are left.
   again and your corrections move over to the same faces found again in the same places. Boxes you drew
   stay unless the picture was rotated, mirrored or cropped.
 
+## Videos
+
+Videos in your library folders (`.mp4`, `.mov`, `.mkv`, `.avi`, `.webm`, `.mts` and the other usual types) are
+listed with the photos, each with a picture, its date, and its length shown on a small play badge. The date is the
+one the file itself records, or the file date if it records none.
+
+- **Playing**: open a video like a photo. It shows its picture first and **never starts by itself**. Under it are
+  play and pause, a position bar (click anywhere on it to go there; the stretches where the person you opened it for
+  is on screen are marked), the time, mute and volume. At the end it stops on the last picture, and play starts it over.
+  The sound plays on your default device; a video without sound, or a PC with no sound device, plays silently.
+  Playing a video only uses the processor, never the graphics card. A video that can't be played shows why and an
+  **Open with default app** button.
+- **People in videos**: faces are looked for in videos too, after your photos are done. The info panel lists
+  each time someone comes on screen, with the time they are on screen ("0:12 – 0:48"). Click a row to go to that
+  moment, paused, with their face marked; the **more** button, a right-click, or the Menu key corrects who it is,
+  as on a photo. On a person's page, a face from a video has a play badge and opens the video at that moment.
+  The face boxes show only while the video is paused on the picture they were found in. **Tag a face** (drawing a
+  box) and the AI buttons are for photos and are switched off for a video.
+- **The switch**: **Library ▸ Videos ▸ Find people in videos** turns the face search on or off. Switched off,
+  videos are still listed, shown and played; nobody is looked for in them. Switching it on starts a scan for the
+  videos that wait.
+- **How long it takes**: finding the people takes a while the first time. As a guide, on a desktop PC a 1080p video
+  took about a tenth of its length (a 10-minute clip about 1 minute), and a 4K HEVC video as phones record it about half
+  its length (a 10-minute clip about 5 minutes); more with many faces or on a slower PC. It runs after the photos, in the background, and **Pause** keeps its place: the
+  scan carries on in the same video later. Listing a video and making its picture takes a second or two.
+- **Left out**: the short clip an iPhone keeps beside each Live Photo (same name, `.mov`, a few seconds) is skipped,
+  so you don't see every picture twice. **Send to Image Preparer**, **Write XMP sidecars**, the AI tagging and
+  **Export training set** take photos only; with videos selected they leave them out and say how many. **Copy to
+  folder…** copies and moves videos like photos.
+- **Search**: the word `videos` finds only videos: `videos`, `Mom videos 2019`, `videos of Mom`, `Mom in videos`,
+  `videos from 2019`. A photo search without that word finds photos and videos together.
+- **Going back to 1.14.0**: the older version doesn't know videos. Opening the library there takes the videos out of
+  it and touches no file. Scanning again in 2.0.0 lists them again.
+
+Keys in the viewer, for a video:
+
+| Key | What it does |
+| --- | --- |
+| Space | play or pause (a photo: next photo) |
+| Left, Right, Page Up, Page Down | previous or next item, also after you clicked the position bar |
+| `,` and `.` | 5 seconds back and forward |
+| M | mute and unmute |
+| Esc | close the viewer (the video stops and its file is let go of) |
+| Enter on a person's row | go to where they appear |
+| Menu key or Shift+F10 on a row | correct who it is |
+
 ## Send to the Image Preparer
 
 With the RulZ AI Tools Suite launcher installed, the selection bar on **Photos** has a **Send to Image Preparer** button
@@ -400,7 +446,8 @@ Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to 
 
 The face models come from the [OpenCV Model Zoo](https://github.com/opencv/opencv_zoo) and the expression
 model from the [ONNX Model Zoo](https://github.com/onnx/models); see [models/README.md](models/README.md)
-for their licenses. Libraries created before
+for their licenses. Videos are played with [Qt Multimedia](https://doc.qt.io/qt-6/qtmultimedia-index.html), which uses
+[FFmpeg](https://ffmpeg.org), and read with OpenCV's FFmpeg support. Libraries created before
 expressions or poses were added are analyzed once in the background on the next scan; people assignments
 are kept.
 

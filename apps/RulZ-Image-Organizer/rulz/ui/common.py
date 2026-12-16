@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushB
 from .. import config
 from ..db import Photo
 from ..imaging import local_datetime
+from ..video import clock
 from . import theme
 from .tilegrid import Section, Tile
 
@@ -158,6 +159,9 @@ def face_image(face_id: int | None) -> str:
 
 
 def photo_tile(ph: Photo) -> Tile:
+    if ph.is_video:  # no fallback to the file: it is not a picture. The scan makes the thumbnail.
+        return Tile(key=ph.id, image=config.thumb_file(ph.id), data=ph, fav=ph.favorite, video=True,
+                    length=clock(ph.duration_ms) or None)
     return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph, fav=ph.favorite)
 
 
@@ -192,7 +196,7 @@ def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Sec
             current = key
         sections[-1].tiles.append(make_tile(ph))
     for s in sections:
-        s.subtitle = f"{len(s.tiles):,} photo{'s' if len(s.tiles) != 1 else ''}"
+        s.subtitle = media_count(len(s.tiles), sum(1 for t in s.tiles if t.video))
     return sections
 
 
@@ -200,6 +204,24 @@ def plural(n: int, word: str) -> str:
     if n == 1:
         return f"1 {word}"
     return f"{n:,} {'people' if word == 'person' else word + 's'}"
+
+
+def media_count(n: int, videos: int = 0) -> str:
+    """"1,204 photos"; with videos among the ``n`` items: "1,166 photos and 38 videos"."""
+    if not videos:
+        return plural(n, "photo")
+    return plural(videos, "video") if videos >= n else f"{plural(n - videos, 'photo')} and {plural(videos, 'video')}"
+
+
+def item_count(n: int, has_videos: bool) -> str:
+    """"12 photos", or "12 items" in a library that has videos (a count there includes them)."""
+    return plural(n, "item" if has_videos else "photo")
+
+
+def ctx_items(ctx, n: int) -> str:
+    """``item_count`` for a page that has the main window (or a stand-in without the question) as ``ctx``."""
+    asks = getattr(ctx, "has_videos", None)
+    return item_count(n, bool(asks()) if asks else False)
 
 
 def show_in_explorer(path: str) -> None:

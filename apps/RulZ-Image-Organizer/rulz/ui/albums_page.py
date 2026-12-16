@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QStackedWidget, Q
 from .. import config
 from ..db import AlbumNameTaken
 from . import dialogs, theme
-from .common import SelectionBar, button, label, menu_action, month_sections, plural
+from .common import SelectionBar, button, ctx_items, label, menu_action, month_sections, plural
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -74,7 +74,7 @@ class AlbumsOverview(QWidget):
         self.grid.set_sections([Section(None, [
             Tile(key=a.id, image=config.thumb_file(a.cover_photo_id) if a.cover_photo_id else "",
                  fallback=a.cover_path, caption=a.name,
-                 subcaption=plural(a.photo_count, "photo") if a.photo_count else "No photos yet")
+                 subcaption=ctx_items(self.ctx, a.photo_count) if a.photo_count else "No photos yet")
             for a in albums])])
         self.count.setText(plural(len(albums), "album") if albums else "")
         self.grid.set_empty("No albums yet",
@@ -173,7 +173,7 @@ class AlbumPage(QWidget):
         if a is None:
             return False
         self.name.setText(a.name)
-        self.sub.setText(plural(a.photo_count, "photo") if a.photo_count else "No photos yet")
+        self.sub.setText(ctx_items(self.ctx, a.photo_count) if a.photo_count else "No photos yet")
         key = (a.id, self.ctx.data_version)
         if self._shown != key or reset_scroll:
             self._shown = key
@@ -207,7 +207,7 @@ class AlbumPage(QWidget):
         if a is None:
             return
         if not dialogs.confirm(self, "Delete album",
-                               f"Delete the album “{a.name}”? Its {plural(a.photo_count, 'photo')} stay on your PC "
+                               f"Delete the album “{a.name}”? Its {ctx_items(self.ctx, a.photo_count)} stay on your PC "
                                "and in your library. Only the album is removed.", ok_text="Delete album",
                                danger=True):
             return
@@ -224,7 +224,7 @@ class AlbumPage(QWidget):
         ids = self._ids()
         if ids and self.album_id:
             a = self.ctx.db.album(self.album_id)
-            with self.ctx.db.undoable(f"Remove {plural(len(ids), 'photo')} from “{a.name if a else 'the album'}”"):
+            with self.ctx.db.undoable(f"Remove {ctx_items(self.ctx, len(ids))} from “{a.name if a else 'the album'}”"):
                 self.ctx.db.remove_from_album(self.album_id, ids)
             self.grid.clear_selection()
             self.ctx.data_changed()

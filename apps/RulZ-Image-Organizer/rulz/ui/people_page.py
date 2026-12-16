@@ -13,8 +13,8 @@ from .. import clustering
 from ..db import Companion
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
-from .common import (SelectionBar, Segmented, button, circle_pixmap, face_image, h_scroll, label, menu_action,
-                     month_sections, photo_tile, plural, year_sections)
+from .common import (SelectionBar, Segmented, button, circle_pixmap, ctx_items, face_image, h_scroll, label,
+                     menu_action, month_sections, photo_tile, plural, year_sections)
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -104,7 +104,7 @@ class PeopleOverview(QWidget):
 
         def tile(p):
             return Tile(key=p.id, image=face_image(p.cover_face_id),
-                        caption=p.name or "Add a name", subcaption=plural(p.photo_count, "photo")
+                        caption=p.name or "Add a name", subcaption=ctx_items(self.ctx, p.photo_count)
                         + (" · hidden" if p.hidden else ""),
                         data=None if p.name else "unnamed")
 
@@ -437,7 +437,8 @@ class PersonPage(QWidget):
             data = _PersonData(
                 version,
                 month_sections(photos, make_tile),
-                [Tile(key=f.id, image=face_image(f.id), data=f) for f, _ in db.faces_of_person(person_id)],
+                [Tile(key=f.id, image=face_image(f.id), data=f, video=f.from_ms is not None)  # in a video: a play mark
+                 for f, _ in db.faces_of_person(person_id)],
                 photos=photos, make_tile=make_tile)
             if self._carry_sug is not None and self._carry_sug[0] == person_id:
                 data.suggestion_tiles = self._carry_sug[1]
@@ -461,7 +462,7 @@ class PersonPage(QWidget):
         self.name.setText(p.name or "Add a name")
         self.name.setStyleSheet("font-size: 24px; font-weight: 600; text-align: left; padding: 2px 6px;"
                                 + ("" if p.name else f"color: {theme.C['muted']};"))
-        self.sub.setText(f"{plural(p.photo_count, 'photo')} · {plural(p.face_count, 'face')}"
+        self.sub.setText(f"{ctx_items(self.ctx, p.photo_count)} · {plural(p.face_count, 'face')}"
                          + (" · hidden from People" if p.hidden else ""))
         self.avatar.setPixmap(circle_pixmap(face_image(p.cover_face_id), 76))
         self.hide_btn.setText("Unhide" if p.hidden else "Hide")

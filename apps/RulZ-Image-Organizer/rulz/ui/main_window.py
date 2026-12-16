@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
@@ -22,7 +22,7 @@ from . import common, dialogs, theme
 from .ai_panel import AIJobDialog
 from .albums_page import AlbumsPage
 from .bgquery import BackgroundQuery
-from .common import plural
+from .common import item_count, media_count, plural
 from .duplicates_page import DuplicatesPage
 from .library_page import LibraryPage
 from .people_page import PeoplePage
@@ -74,6 +74,9 @@ class MainWindow(QMainWindow):
         self._send_bridge = _SendBridge()
         self._send_bridge.checked.connect(self._send_checked)
         self.place_names: list[str] = []  # the places the library has photos from, for the search box's list
+        self._has_videos = False           # the library has a video (counts then say "items"), as of _videos_at
+        self._videos_at = -1
+        self._send_videos_left = 0         # videos left out of the Send to that is being looked at
         self._place_stop = threading.Event()  # ends the background work that fills the places cache
         self._place_query = BackgroundQuery(self, lambda: self.db.path)
         self._place_busy = False  # the background work for places is running
@@ -479,6 +482,25 @@ class MainWindow(QMainWindow):
         self.root.setCurrentWidget(self.viewer)
         self.viewer.open(photo_ids, index, highlight_face, highlight_person)
 
+    def has_videos(self) -> bool:
+        """The library has a video. Counts that include videos then say "items"; looked at once for each version of
+        the data."""
+        if self._videos_at != self.data_version:
+            try:
+                self._has_videos = self.db.one("SELECT 1 FROM photos WHERE kind=1 LIMIT 1") is not None
+                self._videos_at = self.data_version
+            except sqlite3.Error:
+                pass  # a busy library: the answer of before stands
+        return self._has_videos
+
+    def count_of(self, n: int, photo_ids) -> str:
+        """"3 photos", or "3 items" when some of the photos are videos."""
+        try:
+            has = self.has_videos() and bool(self.db.video_ids() & set(photo_ids))
+        except sqlite3.Error:
+            has = False
+        return item_count(n, has)
+
     def _viewer_closed(self):
         self.root.setCurrentIndex(0)
         page = self.pages.currentWidget()
@@ -555,8 +577,8 @@ class MainWindow(QMainWindow):
         the pages refresh when it closes. Returns True when they are favourites now."""
         with self.db.undoable() as step:  # a step that changed nothing is not kept (and not announced)
             on, n = self.db.toggle_favorites_counted(photo_ids)
-            step.label = (f"Add {plural(n, 'photo')} to favourites" if on
-                          else f"Remove {plural(n, 'photo')} from favourites")
+            what = self.count_of(n, photo_ids)
+            step.label = f"Add {what} to favourites" if on else f"Remove {what} from favourites"
         self.data_changed(quiet=quiet)
         return on
 
@@ -574,18 +596,18 @@ class MainWindow(QMainWindow):
                 dialogs.info(self, "Add to album", "That album was deleted, so nothing was added.")
                 self.data_changed()
                 return False
-            step.label = f"Add {plural(len(ids), 'photo')} to “{album.name}”"
+            step.label = f"Add {self.count_of(len(ids), ids)} to “{album.name}”"
             added = self.db.add_to_album(album_id, ids)
             # The photos actually added (some may be in it already). None added: if the album was made just now
             # the step is that album alone; otherwise nothing changed and there is no step.
-            step.label = (f"Add {plural(added, 'photo')} to “{album.name}”" if added
+            step.label = (f"Add {self.count_of(added, ids)} to “{album.name}”" if added
                           else f"Create album “{album.name}”")
         if added == len(ids):
-            self._note = f"Added {plural(added, 'photo')} to “{album.name}”."
+            self._note = f"Added {self.count_of(added, ids)} to “{album.name}”."
         elif added:
-            self._note = f"Added {plural(added, 'photo')} to “{album.name}”; {len(ids) - added:,} already in it."
+            self._note = f"Added {self.count_of(added, ids)} to “{album.name}”; {len(ids) - added:,} already in it."
         else:
-            self._note = f"{plural(len(ids), 'photo')} already in “{album.name}”."
+            self._note = f"{self.count_of(len(ids), ids)} already in “{album.name}”."
         self._note_timer.start()
         self.data_changed(quiet=self.root.currentWidget() is self.viewer)
         if not self.scanner.running:
@@ -601,10 +623,11 @@ class MainWindow(QMainWindow):
     def copy_photos(self, photo_ids: list[int], paths: dict[int, str] | None = None) -> bool:
         """Ask where to copy or move these photos, then start the job. False if the user cancelled.
         ``paths`` (id -> path shown) makes the job skip an id that names another file by the time it runs."""
-        chosen = dialogs.ask_transfer(self, self.db, len(photo_ids))
+        chosen = dialogs.ask_transfer(self, self.db, len(photo_ids), self.has_videos())
         if chosen is None:
             return False
         dest, keep = chosen
+        self.viewer.release_video()  # a video that is still open could not be moved
         self.scanner.transfer(photo_ids, dest, keep, paths)
         return True
 
@@ -622,13 +645,16 @@ class MainWindow(QMainWindow):
             dialogs.info(self, "Copy to folder", f"{summary}\n\n" + "\n".join(lines))
 
     # ---- Send to (docs/send-to-contract.md): hand photos or a finished training set to the Image Preparer ---------
-    def send_to_preparer(self, paths: list[str]) -> bool:
+    def send_to_preparer(self, paths: list[str], videos_left_out: int = 0) -> bool:
         """Ask the launcher to open these photos in the Image Preparer: it asks first, and nothing is moved or copied.
         Files that are gone are left out, and so are those the launcher would refuse (a network path, a name Windows
-        does not allow, a type the contract does not list); the message says how many. False when nothing was asked."""
+        does not allow, a type the contract does not list); the message says how many. ``videos_left_out``: videos
+        of the selection that the caller did not pass (the Image Preparer takes pictures), said in the message.
+        False when nothing was asked."""
         paths = list(dict.fromkeys(paths))
         if not paths or self._send_checking:  # a second click while the files are looked at does nothing
             return False
+        self._send_videos_left = videos_left_out
         # The text rule and the count come first: they ask no drive anything. Only then the files are looked at, on a
         # thread of their own (a sleeping or dead drive would hang the window), and the rest goes on in _send_checked.
         sendable = [p for p in paths if rulz_sendto.path_problem("pictures", p) is None]
@@ -655,10 +681,13 @@ class MainWindow(QMainWindow):
         """What the look at the files found: (photos that are there, how many are gone, how many Send to cannot take).
         Asks the launcher with the photos that are there. False when nothing was asked."""
         self._send_checking = False
+        videos, self._send_videos_left = self._send_videos_left, 0
         if self._closing or self._closed:
             return False
         sendable, gone, refused = result
         left = []
+        if videos:
+            left.append(f"{plural(videos, 'video')} left out because the Image Preparer takes pictures only")
         if gone:
             left.append(f"{plural(gone, 'photo')} left out because the file is gone")
         if refused:
@@ -970,7 +999,7 @@ class MainWindow(QMainWindow):
     def _refresh_status(self):
         self._update_undo_button()  # a regroup or folder removal on the scan thread clears the history
         s = self.db.stats()
-        text = f"{plural(s['photos'], 'photo')} · {plural(s['people'], 'person')}"
+        text = f"{media_count(s['photos'], s['videos'])} · {plural(s['people'], 'person')}"
         self.side_status.setText(f"{self._note}\n{text}" if self._note else text)
 
     # ---- scan status -----------------------------------------------------------
@@ -1005,8 +1034,14 @@ class MainWindow(QMainWindow):
         self._schedule_refresh()
         self._warm_places()  # the scan read the positions of new photos
 
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.WindowStateChange and self.isMinimized():
+            self.viewer.pause_video()  # nobody is watching
+
     def closeEvent(self, e):
         self.library.flush_settings()
+        self.viewer.shutdown()  # a playing video stops and its file is let go of
         # Stop AI work and the llama-server RulZ started (its threads end with the app; nothing to wait for).
         self.ai.shutdown()
         self.duplicates.stop_finding()  # the app waits for its pool threads when it ends
