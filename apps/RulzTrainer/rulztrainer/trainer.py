@@ -2121,6 +2121,7 @@ class Trainer(RaceParallelMixin):
             for _, row_cfg, _ in race_mod.variant_configs(cfg) if cfg.race else [("", cfg, {})]:
                 for msg in capabilities.violations(self.arch.name, row_cfg).values():
                     raise ValueError(msg)
+            self.ts_strata = make_strata(cfg)  # (its reference draw takes timestep_buckets, the guessed family's may not)
         if cfg.sample_model_path and not cfg.finetune:  # (a fine-tune renders itself)
             self.arch.check_sample_model(cfg, cfg.sample_model_path)
         # background_kept again, for the family found: validate() guesses MOSS-Image for a folder that names no family,
@@ -2696,6 +2697,9 @@ class Trainer(RaceParallelMixin):
             pair_masks = batch_loss_mask(batch)  # LoRA Isolation: a stranger's background stays out of the loss (the
             if pair_masks is not None:  # subject's half trains whole), with or without region_weights; the DOP pass
                 sq = apply_loss_mask(sq, pair_masks)  # below is the plain preservation loss and is not masked
+                if feature_per is not None:  # (Ostris MGIT's feature loss sees the whole side-by-side picture, so a
+                    whole = pair_masks.flatten(1).amin(1) >= 1.0  # picture with a masked part takes no part in it)
+                    feature_per = feature_per * whole.to(feature_per.device)
             if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
                 at = regions.batch_index if regions is not None and regions.batch_index >= 0 \
                     else (cur_step - 1) * self.boost_per_step  # (this batch's own place in the run's batches)

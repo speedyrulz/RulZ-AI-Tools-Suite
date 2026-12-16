@@ -56,7 +56,7 @@ FAMILY_DIRS = {"moss_image": "moss", "fibo2": "fibo", "krea2": "krea2", "qwen_im
 # embedding, moss/single_file.py's readers; H3 Image runs h3/model.py (its attention, sample_int8_attention)
 FAMILY_EXTRA_DIRS = {"wan22_5b": ("pan2",), "ltx2": ("pan2", "moss"), "ltx25": ("pan2", "moss"),
                      "anima": ("moss", "krea2"),  # its single-file readers (moss) and the Qwen-Image VAE (krea2)
-                     "minimax_h3_image": ("h3",)}
+                     "minimax_h3_image": ("h3",), "ostris_mgit": ("moss",)}  # (MGIT: moss/single_file.py's loader)
 # the config fields that change a render's pictures (the rest of the config is training, not rendering)
 RECIPE_FIELDS = ("model_arch", "model_source", "model_path", "model_file_quant", "transformer_quant",
                  "sample_model_path", "sample_model_quant", "turbo_lora", "turbo_lora_strength", "sample_lora",

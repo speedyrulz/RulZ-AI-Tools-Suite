@@ -545,6 +545,66 @@ def test_a_race_compares_the_familys_own_settings(rig, monkeypatch):
     assert [x is None for x in seen.extras] == hidden
 
 
+def test_a_picture_with_a_masked_part_takes_no_part_in_the_feature_loss(rig, monkeypatch):
+    """LoRA Isolation's side-by-side pairs: the stranger's background is out of the loss, and the feature loss, which sees
+    the whole decoded picture, would train it all the same."""
+    cfg, seen = rig
+    cfg.steps, cfg.batch_size = 6, 1
+
+    def mask(batch):
+        out = torch.ones(len(batch), 1, batch[0].height // 16, batch[0].width // 16)
+        for row, it in zip(out, batch):
+            if Path(it.image).name == "1.png":
+                row[..., : row.shape[-1] // 2] = 0.0
+        return out
+
+    monkeypatch.setattr(T, "batch_loss_mask", mask)
+    go(cfg)
+    logged = status(cfg)["feature_losses"]
+    assert len(logged) == len(seen.batches) == 6
+    took_part = {"masked": 0, "whole": 0}
+    for names, extra, value in zip(seen.batches, seen.extras, logged):
+        if float(extra) > 0:  # (a step that hides nearly every code has none anyway)
+            took_part["masked" if names == ["1.png"] else "whole"] += 1
+            assert (value == 0.0) == (names == ["1.png"])
+    assert all(took_part.values())
+
+
+def test_a_family_only_its_folder_tells_gets_its_own_timestep_buckets(rig, tmp_path, checkpoint):
+    """A folder whose name says nothing: the family is known once the file in it has been read."""
+    import shutil
+
+    cfg, seen = rig
+    folder = tmp_path / "downloaded"
+    folder.mkdir()
+    shutil.copy(checkpoint, folder / checkpoint.name)
+    cfg.model_arch, cfg.model_source, cfg.model_path, cfg.transformer_file = "auto", "hf", str(folder), ""
+    cfg.timestep_buckets, cfg.steps = 4, 2
+    assert cfg.arch_name() != "ostris_mgit"
+    tr = T.Trainer(dataclasses.replace(cfg))
+    tr.run()
+    assert status(cfg)["stage"] == "finished" and tr.arch.name == "ostris_mgit" and len(seen.inputs) == 2
+    assert tr.ts_strata is not None
+
+
+def test_the_intruder_tool_finds_the_layers_of_a_saved_lora(rig, checkpoint):
+    from rulztrainer import intruders as I
+
+    cfg, _ = rig
+    cfg.steps = 1
+    go(cfg)
+    path = next(p for p in job(cfg).glob("*.safetensors"))
+    info = I._scan(path)
+    layers = I._read_layers(path, info)
+    model = M.load_transformer_file(checkpoint, "cpu", "none", dtype=torch.float32)
+    I._resolve_modules(path.name, layers, info["format"], I._linear_modules(model))
+    assert layers and all(n == "language_model." + x.module for n, x in layers.items())
+    layers["language_model.layers.99.mlp.up_proj"] = next(iter(layers.values())).__class__(
+        "language_model.layers.99.mlp.up_proj", torch.ones(1, 2), torch.ones(2, 1), None, 1.0)
+    with pytest.raises(I.IntruderError, match="1 of"):
+        I._resolve_modules(path.name, layers, info["format"], I._linear_modules(model))
+
+
 # ---------------------------------------------------------------- the caches
 
 
