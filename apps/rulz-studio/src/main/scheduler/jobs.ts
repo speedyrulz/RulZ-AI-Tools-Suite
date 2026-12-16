@@ -22,6 +22,9 @@ export interface Persisted {
   stops?: PersistedStop[]
   /** RAM set aside for loads that may be in progress, as measured when the job was sent. */
   reserve?: PersistedReserve[]
+  /** Workflow jobs on a server that must be the only Studio job on their machine. Missing while there are such jobs (a
+   *  file an older Studio wrote): every workflow job on a server counts as one. */
+  exclusive?: string[]
 }
 
 export interface PersistedReserve {
@@ -44,6 +47,11 @@ export interface PersistedStop {
   machine?: string
   /** The server's name when the stop was made (for wait reasons). */
   name?: string
+  /** The prompt was a job that must be alone on its machine: nothing starts there until it is gone. */
+  exclusive?: true
+  /** Its server was silent for so long that the stop no longer holds the machine. Kept over a restart, so a server that
+   *  is gone does not hold up the queue again each time; taken back when the server answers. */
+  givenUp?: true
 }
 
 function validStop(x: unknown): x is PersistedStop {
@@ -127,7 +135,8 @@ export function loadState(file: string): Persisted {
             (x: unknown): x is PersistedReserve =>
               !!x && typeof (x as PersistedReserve).jobId === 'string' && Number.isFinite((x as PersistedReserve).gib)
           )
-        : []
+        : [],
+      ...(Array.isArray(raw.exclusive) ? { exclusive: raw.exclusive.filter((x) => typeof x === 'string') } : {})
     }
   } catch {
     // keep the unreadable file for a look, and start empty

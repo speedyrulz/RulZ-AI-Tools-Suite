@@ -44,6 +44,7 @@ import { guard, notifyError } from '../lib/notify'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
 import { selectOnlineIds, useServers } from './servers'
+import { useWorkflows } from './workflows'
 
 type Values = Partial<Record<ParamKey, string | number>>
 
@@ -368,6 +369,10 @@ export const useEdit = create<EditState>()((set, get) => {
     },
 
     openEditItem: async (item) => {
+      if (item.settings.workflow) {
+        void useWorkflows.getState().openFromItem(item)
+        return false
+      }
       const recipes = useCatalog.getState().recipes
       const recipe = recipes.find((r) => r.id === item.settings.recipeId)
       if (!recipe || !isEditTab(recipe.task)) {

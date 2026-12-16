@@ -22,6 +22,9 @@ export interface PickCandidate {
   studioJobs: number
   /** Measured seconds per job for this recipe and variant here. */
   secondsPerJob?: number
+  /** A reason outside these rules why the server cannot take the job now (workflow jobs: a missing node, or a job on
+   *  its machine that must run alone). */
+  blockedBy?: string
 }
 
 export interface PickRequest {
@@ -40,6 +43,7 @@ const gib = (n: number): string => n.toFixed(1)
 export function blocker(c: PickCandidate, req: PickRequest): string | undefined {
   if (!c.online) return `${c.name} is offline`
   if (req.requiresRtx50 && !isRtx50(c.gpuName)) return `${c.name} is not an RTX 50 card${c.gpuName ? ` (${c.gpuName})` : ''}, and this needs one`
+  if (c.blockedBy) return c.blockedBy
   if (c.feedBusy) return `${c.name} busy`
   // held models load nothing big; LoRA files still do, so they keep the RAM rule (not the VRAM one)
   if (c.holds && c.ramNeedGiB <= 0) return undefined

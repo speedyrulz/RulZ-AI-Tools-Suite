@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { LibraryItem, LibraryPage, LibraryQuery } from '@shared/types'
+import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 
 export const SCHEMA_VERSION = 2
 const DEFAULT_LIMIT = 200
@@ -195,14 +196,20 @@ export class LibraryIndex {
     return rows.map((r) => String(r.tag))
   }
 
-  query(q: LibraryQuery): LibraryPage {
+  query(q: LibraryQuery, opts: { hideWorkflowText?: boolean } = {}): LibraryPage {
     const where: string[] = []
     const args: (string | number)[] = []
     const like = (col: string, s: string): void => {
       where.push(`${col} LIKE ? ESCAPE '\\'`)
       args.push(`%${likeEscape(s.toLowerCase())}%`)
     }
-    if (q.text?.trim()) like('prompt_lc', q.text.trim())
+    if (q.text?.trim()) {
+      like('prompt_lc', q.text.trim())
+      if (opts.hideWorkflowText) {
+        where.push('recipe_id <> ?')
+        args.push(WORKFLOW_RECIPE_ID)
+      }
+    }
     if (q.family) {
       where.push('family = ?')
       args.push(String(q.family))

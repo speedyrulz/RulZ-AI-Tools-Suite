@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { LibraryItem, LibraryPage, LibraryQuery, PromptPattern, StudioSettings, TestRun, VideoInfo } from '@shared/types'
 import { VIDEO_FPS } from '@shared/video'
+import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import type { Library, NewResult } from '../contracts'
 import { LibraryIndex } from './db'
 import {
@@ -105,7 +106,10 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string; un
   item.family = item.family ?? ''
   item.batchId = item.batchId ?? ''
   item.kind = item.kind === 'grid' ? 'grid' : item.kind === 'video' ? 'video' : 'image'
-  if (item.kind === 'video') {
+  if (item.kind === 'video' && item.settings.recipeId === WORKFLOW_RECIPE_ID) {
+    // nothing is made up for a workflow's video: without its facts it has none
+    if (!completeVideo(item.video)) delete item.video
+  } else if (item.kind === 'video') {
     const v = (item as { video?: Partial<VideoInfo> }).video
     item.video = {
       fps: typeof v?.fps === 'number' && v.fps > 0 ? v.fps : VIDEO_FPS,
@@ -146,6 +150,13 @@ function validPattern(v: unknown): PromptPattern | undefined {
   return ok ? { text: p.text!, mode: p.mode!, seed: p.seed!, seedMode: p.seedMode!, count: p.count! } : undefined
 }
 
+const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+
+/** A video's facts when all of them are known. */
+function completeVideo(v: Partial<VideoInfo> | undefined): v is VideoInfo {
+  return !!v && positive(v.fps) && positive(v.frames) && positive(v.durationS)
+}
+
 const posInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : undefined)
 
 /** Picture size of a video result: the server's metadata, else the job's width and height settings. */
@@ -157,8 +168,21 @@ function videoSize(r: NewResult): { width: number; height: number } {
   }
 }
 
+/** fps, frames and length of a workflow's video: only what the server or the file says. With two of the three the third
+ *  is worked out; with less there are none. */
+function workflowVideo(r: NewResult): VideoInfo | undefined {
+  let { fps, frames, durationS } = r.video ?? {}
+  if (positive(frames) && positive(fps) && !positive(durationS)) durationS = frames / fps
+  else if (positive(frames) && positive(durationS) && !positive(fps)) fps = frames / durationS
+  else if (positive(fps) && positive(durationS) && !positive(frames)) frames = Math.max(1, fps * durationS)
+  const v = { fps, frames, durationS }
+  if (!completeVideo(v)) return undefined
+  return { fps: Math.round(v.fps * 1000) / 1000, frames: Math.round(v.frames), durationS: Math.round(v.durationS * 1000) / 1000 }
+}
+
 /** fps, frames and length of a video result: the server's metadata first, then the job's length setting at 24 fps. */
-function videoInfo(r: NewResult): VideoInfo {
+function videoInfo(r: NewResult): VideoInfo | undefined {
+  if (r.job.settings.recipeId === WORKFLOW_RECIPE_ID) return workflowVideo(r)
   const fps = r.video?.fps !== undefined && r.video.fps > 0 ? r.video.fps : VIDEO_FPS
   const frames = posInt(r.video?.frames) ?? posInt(r.job.settings.values.length) ?? 0
   const durationS = r.video?.durationS !== undefined && r.video.durationS > 0 ? r.video.durationS : frames / fps
@@ -565,7 +589,7 @@ export function createLibrary(opts: LibraryOptions): Library {
     },
     has: (jobId: string, outputIndex?: number) =>
       outputIndex === undefined ? index.hasJob(jobId) : index.get(`${jobId}-${outputIndex}`) !== null,
-    query: (q: LibraryQuery): LibraryPage => index.query(q),
+    query: (q: LibraryQuery, o): LibraryPage => index.query(q, o),
     get: (id) => index.get(id),
     setRating(id, rating) {
       if (!Number.isInteger(rating) || rating < 0 || rating > 5) {

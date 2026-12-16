@@ -1,0 +1,36 @@
+{
+ "1": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "Load Image",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "4": {
+  "inputs": {
+   "images": [
+    "1",
+    0
+   ]
+  },
+  "class_type": "PreviewImage",
+  "_meta": {
+   "title": "Preview Image",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "5": {
+  "inputs": {},
+  "class_type": "PreviewImage",
+  "_meta": {
+   "title": "Preview Image",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ }
+}

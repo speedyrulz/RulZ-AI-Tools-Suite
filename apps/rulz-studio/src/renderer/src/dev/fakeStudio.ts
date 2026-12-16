@@ -5,6 +5,19 @@ import type { Look } from '@shared/looks'
 import type { SendArrival } from '@shared/sendTo'
 import { cleanLines, wildcardLinesProblem, wildcardNameProblem, type WildcardList } from '@shared/wildcards'
 import {
+  EMPTY_WORKFLOW_LAYOUT,
+  WORKFLOW_COUNT_MAX,
+  WORKFLOW_FAMILY,
+  WORKFLOW_RECIPE_ID,
+  type WorkflowField,
+  type WorkflowForm,
+  type WorkflowLayout,
+  type WorkflowListEntry,
+  type WorkflowOpenResult,
+  type WorkflowRunRequest,
+  type WorkflowValue
+} from '@shared/workflows'
+import {
   MAX_SEED,
   type BatchRequest,
   type HandoffTargets,
@@ -533,6 +546,7 @@ export interface FakeState {
   sendTo: { pending: SendArrival[]; done: string[]; freshReads: (string | undefined)[]; appearing: LoraInfo[] }
   /** Likeness scores: what the scorer says, the people, the records by test, what the next pick returns, and the
    *  calls made (score, cancel, redrawGrid, downloadModels). */
+  workflows: FakeWorkflowsState
   likeness: {
     scorer: ScorerState
     people: Person[]
@@ -544,6 +558,21 @@ export interface FakeState {
     scoredWith: { testId: string; personId: string }[]
     runWith: (string | undefined)[]
   }
+}
+
+/** The Workflows page's side of the fake: the saved workflows of the (shared) servers, and what the page did. */
+export interface FakeWorkflowsState {
+  entries: FakeWorkflowEntry[]
+  /** Paths whose form was updated ("Update the form"). */
+  updated: Record<string, true>
+  layouts: Record<string, WorkflowLayout>
+  /** What each workflow was last run with, by path. */
+  last: Record<string, { values: Record<string, WorkflowValue>; seedModes: Record<string, 'random' | 'fixed' | 'increment'>; count: number }>
+  runs: WorkflowRunRequest[]
+  /** A sentence: the next saveLayout call throws it. */
+  failSave: string | null
+  /** A sentence: list() throws it. */
+  failList: string | null
 }
 
 export interface FakeControls {
@@ -680,6 +709,146 @@ function refreshNeedsGrid(t: TestStatus): void {
   t.needsGrid = !t.run.gridItemId && t.cells.length > 0 && t.cells.every(isFinishedCell) && t.cells.some((c) => c.state === 'done')
 }
 
+// ---------------------------------------------------------------------------------------------
+// Workflows as forms (the Workflows page): three made-up workflows
+// ---------------------------------------------------------------------------------------------
+const wfHex = (text: string): string => fakeRef(text).slice('input:'.length)
+
+function wfField(node: string, name: string, f: Pick<WorkflowField, 'label' | 'group' | 'kind' | 'role'> & Partial<WorkflowField>): WorkflowField {
+  return { id: `|${node}|${name}|WIDGET`, value: null, targets: [{ node, input: name }], ...f }
+}
+
+const SAMPLERS = ['euler', 'euler_ancestral', 'heun', 'dpm_2', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_3m_sde', 'ddim', 'uni_pc', 'lcm']
+const SCHEDULERS = ['normal', 'karras', 'exponential', 'simple', 'beta']
+/** The "input folder" of the fake servers: enough names to need the searchable box. */
+const FAKE_INPUT_FILES = ['example_portrait.png', ...Array.from({ length: 160 }, (_, i) => `scan_${String(i + 1).padStart(4, '0')}.png`)]
+
+function harbourForm(version: 1 | 2): WorkflowForm {
+  const fields: WorkflowField[] = [
+    wfField('6', 'text', { label: 'text', group: 'Positive prompt', kind: 'multiline', role: 'prompt', value: 'a harbour at dusk, boats moored along the quay, soft light' }),
+    wfField('7', 'text', { label: 'text', group: 'Negative prompt', kind: 'multiline', role: 'negative', value: 'blurry, low quality, watermark' }),
+    wfField('4', 'ckpt_name', { label: 'ckpt_name', group: 'Load Checkpoint', kind: 'choice', role: 'model', value: 'sdxl/example_base_1.0.safetensors' }),
+    wfField('11', 'lora_name', { label: 'lora_name', group: 'Load LoRA', kind: 'choice', role: 'lora', value: 'sdxl/example_harbour.safetensors' }),
+    wfField('11', 'strength_model', { label: 'strength_model', group: 'Load LoRA', kind: 'float', role: 'loraStrength', value: 0.8, min: -2, max: 2, step: 0.05 }),
+    wfField('5', 'width', { label: 'width', group: 'Empty Latent Image', kind: 'int', role: 'size', value: 1024, min: 64, max: 8192, step: 8 }),
+    wfField('5', 'height', { label: 'height', group: 'Empty Latent Image', kind: 'int', role: 'size', value: 1024, min: 64, max: 8192, step: 8 }),
+    wfField('3', 'seed', { label: 'seed', group: 'KSampler', kind: 'int', role: 'seed', value: 156680208700286, seedMode: 'random', min: 0, max: Number.MAX_SAFE_INTEGER }),
+    wfField('3', 'steps', { label: 'steps', group: 'KSampler', kind: 'int', role: 'other', value: 24, min: 1, max: 100, step: 1 }),
+    wfField('3', 'cfg', { label: 'cfg', group: 'KSampler', kind: 'float', role: 'other', value: 7, min: 0, max: 30, step: 0.1 }),
+    wfField('3', 'sampler_name', { label: 'sampler_name', group: 'KSampler', kind: 'choice', role: 'other', value: 'dpmpp_2m' }),
+    wfField('3', 'scheduler', { label: 'scheduler', group: 'KSampler', kind: 'choice', role: 'other', value: 'karras' }),
+    wfField('3', 'denoise', { label: 'denoise', group: 'KSampler', kind: 'float', role: 'other', value: 1, min: 0, max: 1, step: 0.01 }),
+    wfField('5', 'batch_size', { label: 'batch_size', group: 'Empty Latent Image', kind: 'int', role: 'other', value: 1, min: 1, max: 16, step: 1 })
+  ]
+  if (version === 1) {
+    fields.splice(5, 0, wfField('11', 'strength_clip', { label: 'strength_clip', group: 'Load LoRA', kind: 'float', role: 'loraStrength', value: 0.8, min: -2, max: 2, step: 0.05 }))
+  } else {
+    fields.push(wfField('14', 'scale_by', { label: 'scale_by', group: 'Upscale Image By', kind: 'float', role: 'other', value: 1.5, min: 0.25, max: 4, step: 0.05 }))
+  }
+  return {
+    id: wfHex(`harbour-v${version}`),
+    name: 'Harbour at dusk',
+    path: 'Harbour at dusk.json',
+    fields,
+    choices: {
+      '|4|ckpt_name|WIDGET': ['sdxl/example_base_1.0.safetensors', 'sdxl/example_refined_1.0.safetensors', 'sd15/example_v1-5.safetensors'],
+      '|11|lora_name|WIDGET': ['sdxl/example_harbour.safetensors', 'sdxl/example_film_grain.safetensors', 'sdxl/example_long_exposure.safetensors'],
+      '|3|sampler_name|WIDGET': SAMPLERS,
+      '|3|scheduler|WIDGET': SCHEDULERS
+    },
+    outputs: [{ kind: 'image', title: 'Save Image' }],
+    notes: ['One Preview Image node is not filed: only Save Image results come back to the Gallery.'],
+    servers: [
+      { id: SERVERS[0].id, ok: true, missingNodes: [] },
+      { id: SERVERS[1].id, ok: true, missingNodes: [] }
+    ]
+  }
+}
+
+function portraitForm(): WorkflowForm {
+  return {
+    id: wfHex('portrait-v1'),
+    name: 'Portrait from a picture',
+    path: 'portraits/Portrait from a picture.json',
+    fields: [
+      wfField('10', 'image', { label: 'image', group: 'Load Image', kind: 'image', role: 'picture', value: 'example_portrait.png' }),
+      wfField('6', 'text', { label: 'text', group: 'Positive prompt', kind: 'multiline', role: 'prompt', value: 'a portrait, soft window light, film grain' }),
+      wfField('4', 'unet_name', { label: 'unet_name', group: 'Load Diffusion Model', kind: 'choice', role: 'model', value: 'qwen/example_edit.safetensors' }),
+      wfField('3', 'seed', { label: 'seed', group: 'KSampler', kind: 'int', role: 'seed', value: 42, seedMode: 'fixed', min: 0, max: Number.MAX_SAFE_INTEGER }),
+      wfField('3', 'denoise', { label: 'denoise', group: 'KSampler', kind: 'float', role: 'other', value: 0.55, min: 0, max: 1, step: 0.01 }),
+      wfField('3', 'steps', { label: 'steps', group: 'KSampler', kind: 'int', role: 'other', value: 20, min: 1, max: 100, step: 1 }),
+      wfField('12', 'frames', { label: 'frames', group: 'Make Clip', kind: 'int', role: 'other', value: 49, min: 9, max: 121, step: 4 }),
+      wfField('13', 'mode', { label: 'mode', group: 'Switch', kind: 'readonly', role: 'other', value: 'portrait then clip' })
+    ],
+    choices: {
+      '|10|image|WIDGET': FAKE_INPUT_FILES,
+      '|4|unet_name|WIDGET': ['qwen/example_edit.safetensors', 'qwen/example_edit_fp8.safetensors']
+    },
+    outputs: [
+      { kind: 'image', title: 'Save Image' },
+      { kind: 'video', title: 'Save Video' }
+    ],
+    notes: [],
+    servers: [
+      { id: SERVERS[0].id, ok: true, missingNodes: [] },
+      { id: SERVERS[1].id, ok: false, missingNodes: ['RulZExampleClipMaker'] }
+    ]
+  }
+}
+
+interface FakeWorkflowEntry {
+  entry: WorkflowListEntry
+  /** The workflow as it was when the form was first made, and after "Update the form". */
+  forms: { v1: WorkflowForm; v2?: WorkflowForm }
+  /** Set: the open call refuses it with these problems. */
+  refused?: Extract<WorkflowOpenResult, { ok: false }>
+  /** ComfyUI has a newer version than the stored form. */
+  newer?: boolean
+}
+
+export function makeFakeWorkflows(): FakeWorkflowEntry[] {
+  return [
+    { entry: { path: 'Harbour at dusk.json', name: 'Harbour at dusk', modified: NOW - 2 * 3600_000 }, forms: { v1: harbourForm(1), v2: harbourForm(2) }, newer: true },
+    { entry: { path: 'portraits/Portrait from a picture.json', name: 'Portrait from a picture', modified: NOW - 30 * 3600_000 }, forms: { v1: portraitForm() } },
+    {
+      entry: { path: 'Describe with OpenRouter.json', name: 'Describe with OpenRouter', modified: NOW - 90 * 3600_000 },
+      forms: { v1: { ...portraitForm(), id: wfHex('openrouter-v1'), name: 'Describe with OpenRouter', path: 'Describe with OpenRouter.json' } },
+      refused: {
+        ok: false,
+        reason: 'key',
+        problems: [
+          'The node "OpenRouter Vision" has a key typed into its api_key field. Studio never sends or stores a key. Take it out in ComfyUI, save the workflow again and press Refresh.'
+        ]
+      }
+    }
+  ]
+}
+
+/** A finished picture of the Harbour workflow, for the Gallery (the pictures a run makes look the same). */
+export function makeWorkflowItem(i = 9, form: WorkflowForm = harbourForm(1)): LibraryItem {
+  const values: Record<string, string | number | boolean> = {}
+  for (const f of form.fields) if (f.value !== null) values[f.id] = f.value
+  const prompt = String(values['|6|text|WIDGET'] ?? '')
+  values['|3|steps|WIDGET'] = 30
+  values['|3|seed|WIDGET'] = 4242 + i
+  const base = makeItem(i, FAKE_RECIPES[0], SERVERS[0], prompt)
+  return {
+    ...base,
+    family: WORKFLOW_FAMILY,
+    recipeLabel: form.name,
+    sentPrompt: '',
+    settings: {
+      recipeId: WORKFLOW_RECIPE_ID,
+      recipeVersion: 1,
+      variantId: WORKFLOW_RECIPE_ID,
+      values: { prompt, seed: 4242 + i },
+      models: { m1: 'sdxl/example_base_1.0.safetensors' },
+      loras: [{ file: 'sdxl/example_harbour.safetensors', strength: 0.8, triggers: [] }],
+      workflow: { snapshot: form.id, name: form.name, values }
+    }
+  }
+}
+
 /** `withVideo` adds the two video LoRA files and one finished clip (the tests of the other pages leave it off). */
 export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio {
   const state: FakeState = {
@@ -736,6 +905,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     phone: { enabled: false, state: 'off', port: PHONE_DEFAULT_PORT, addresses: ['100.64.0.10'], clients: [] },
     phoneToken: 'example-pairing-code-not-real',
     sendTo: { pending: [], done: [], freshReads: [], appearing: [] },
+    workflows: { entries: makeFakeWorkflows(), updated: {}, layouts: {}, last: {}, runs: [], failSave: null, failList: null },
     likeness: {
       scorer: { state: 'ready', trainerVersion: '4.117.0', secondFace: true, missingMB: 0 },
       people: [],
@@ -803,6 +973,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         settings: structuredClone(running.settings),
         sentPrompt: running.sentPrompt,
         createdAt: Date.now(),
+        ...(running.settings.workflow ? { family: WORKFLOW_FAMILY, recipeLabel: running.settings.workflow.name } : {}),
         ...(running.promptPattern ? { promptPattern: structuredClone(running.promptPattern) } : {}),
         ...(recipe.task === 'text-to-video' || recipe.task === 'reference-to-video'
           ? { kind: 'video' as const, video: { fps: 24, frames: Number(running.settings.values.length ?? 124), durationS: Number(running.settings.values.length ?? 124) / 24 } }
@@ -949,6 +1120,98 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       },
       mediaUrl(ref) {
         return svgDataUrl(ref.slice(6, 18))
+      }
+    },
+    workflows: {
+      async list(serverId) {
+        call(`workflows.list:${serverId}`)
+        if (state.workflows.failList) throw new Error(state.workflows.failList)
+        return state.workflows.entries.map((e) => structuredClone(e.entry))
+      },
+      async open(serverId, path, update) {
+        call(`workflows.open:${serverId}:${path}${update ? ':update' : ''}`)
+        const e = state.workflows.entries.find((x) => x.entry.path === path)
+        if (!e) throw new Error('That workflow is not on this server any more. Press Refresh on the list.')
+        if (e.refused) return structuredClone(e.refused)
+        if (update && e.forms.v2) state.workflows.updated[path] = true
+        const form = state.workflows.updated[path] && e.forms.v2 ? e.forms.v2 : e.forms.v1
+        const last = state.workflows.last[path]
+        const exists = new Set(form.fields.map((f) => f.id))
+        return {
+          ok: true,
+          form: structuredClone(form),
+          layout: structuredClone(state.workflows.layouts[path] ?? EMPTY_WORKFLOW_LAYOUT),
+          ...(last ? { last: { ...structuredClone(last), values: Object.fromEntries(Object.entries(last.values).filter(([id]) => exists.has(id))) } } : {}),
+          changed: !!e.forms.v2 && !state.workflows.updated[path] && e.newer === true
+        }
+      },
+      async openSnapshot(snapshot, serverId) {
+        call(`workflows.openSnapshot:${snapshot.slice(0, 8)}:${serverId ?? ''}`)
+        for (const e of state.workflows.entries) {
+          const form = [e.forms.v1, e.forms.v2].find((f) => f?.id === snapshot)
+          if (form) return { ok: true as const, form: structuredClone(form), layout: structuredClone(state.workflows.layouts[e.entry.path] ?? EMPTY_WORKFLOW_LAYOUT), changed: false }
+        }
+        throw new Error('The workflow this picture was made with is not stored on this PC any more.')
+      },
+      async saveLayout(snapshot, layout) {
+        call(`workflows.saveLayout:${snapshot.slice(0, 8)}`)
+        if (state.workflows.failSave) throw new Error(state.workflows.failSave)
+        const e = state.workflows.entries.find((x) => [x.forms.v1, x.forms.v2].some((f) => f?.id === snapshot))
+        if (!e) throw new Error('That form is not stored any more. Open the workflow again.')
+        state.workflows.layouts[e.entry.path] = structuredClone(layout)
+        return structuredClone(layout)
+      },
+      async run(req) {
+        call('workflows.run')
+        state.workflows.runs.push(structuredClone(req))
+        const e = state.workflows.entries.find((x) => [x.forms.v1, x.forms.v2].some((f) => f?.id === req.snapshot))
+        const form = e && [e.forms.v1, e.forms.v2].find((f) => f?.id === req.snapshot)
+        if (!e || !form) throw new Error('That form is not stored any more. Open the workflow again.')
+        if (!Number.isInteger(req.count) || req.count < 1 || req.count > WORKFLOW_COUNT_MAX) throw new Error(`Runs: 1 to ${WORKFLOW_COUNT_MAX}.`)
+        state.workflows.last[e.entry.path] = { values: structuredClone(req.values), seedModes: structuredClone(req.seedModes), count: req.count }
+        counter++
+        const batchId = `batch-${counter}`
+        const jobIds: string[] = []
+        for (let i = 0; i < req.count; i++) {
+          const values: Record<string, WorkflowValue> = {}
+          for (const f of form.fields) {
+            if (f.value !== null) values[f.id] = f.value
+            const sent = req.values[f.id]
+            if (sent !== undefined) values[f.id] = sent
+            if (f.seedMode !== undefined) {
+              const mode = req.seedModes[f.id] ?? f.seedMode
+              const first = Number(req.values[f.id] ?? f.value ?? 0)
+              values[f.id] = mode === 'increment' ? first + i : mode === 'random' ? (first + i * 7919) % MAX_SEED : first
+            }
+          }
+          const id = `20261210-130000-${String(counter)}${i}`
+          jobIds.push(id)
+          const seedField = form.fields.find((f) => f.role === 'seed')
+          state.jobs.push({
+            id,
+            batchId,
+            index: i,
+            settings: {
+              recipeId: WORKFLOW_RECIPE_ID,
+              recipeVersion: 1,
+              variantId: WORKFLOW_RECIPE_ID,
+              values: {
+                prompt: String(values[form.fields.find((f) => f.role === 'prompt')?.id ?? ''] ?? ''),
+                ...(seedField ? { seed: Number(values[seedField.id]) } : {})
+              },
+              models: {},
+              loras: [],
+              workflow: { snapshot: form.id, name: form.name, values }
+            },
+            sentPrompt: '',
+            state: 'queued',
+            pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
+            createdAt: Date.now() + i,
+            resultIds: []
+          })
+        }
+        emitJobs()
+        return { batchId, jobIds }
       }
     },
     promptHelper: {
