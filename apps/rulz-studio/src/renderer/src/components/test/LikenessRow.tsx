@@ -117,7 +117,7 @@ function ScoreTable({ status, record }: { status: TestStatus; record: LikenessRe
           </tr>
         </thead>
         <tbody>
-          {scoreRows(r).map((row) => (
+          {scoreRows(run, r).map((row) => (
             <tr key={row.key} className="border-t border-border">
               <th scope="row" className="px-2 py-1 text-left font-medium text-muted">
                 {row.label}
@@ -148,6 +148,12 @@ function DoneView({ status, record }: { status: TestStatus; record: LikenessReco
         {a.line}
       </p>
       {a.why && <p className="text-xs text-muted">{a.why}</p>}
+      {a.facesOnly && (
+        <p className="flex items-start gap-1.5 text-xs text-warn-text">
+          <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden />
+          {a.facesOnly}
+        </p>
+      )}
       {a.weak && (
         <p className="flex items-center gap-1.5 text-xs text-warn-text">
           <AlertTriangle size={12} className="shrink-0" aria-hidden />

@@ -175,6 +175,21 @@ describe('renderGridPng with and without scores', () => {
     expect(drawn.texts.filter((t) => t === '70.0  face 73  body 70')).toHaveLength(2)
   })
 
+  it('draws the faces alone when the body scores are near 0 everywhere', async () => {
+    const status = gridStatus(2, 2)
+    drawn.texts = []
+    const made = scoresFor(status, [40, 50])
+    const raw = {
+      ...made,
+      cells: made.cells.map((s) => s && { ...s, body: 1 }),
+      columns: made.columns.map((c, i) => ({ ...c, face: [57, 71][i], body: 1 }))
+    }
+    await renderGridPng(status, { ...opts, scores: raw })
+    expect(drawn.texts).toEqual(expect.arrayContaining(['average 57.0', 'average 71.0']))
+    expect(drawn.texts.some((t) => t.includes('Faces only'))).toBe(true)
+    expect(drawn.texts.some((t) => t.includes('body'))).toBe(false)
+  })
+
   it('is taller by the score lines and one header line, and still draws the labels', async () => {
     const status = gridStatus(2, 2)
     await renderGridPng(status, opts)
