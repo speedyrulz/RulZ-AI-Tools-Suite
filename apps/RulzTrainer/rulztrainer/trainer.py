@@ -2679,10 +2679,11 @@ class Trainer(RaceParallelMixin):
             pair_masks = batch_loss_mask(batch)  # LoRA Isolation: a stranger's background stays out of the loss (the
             if pair_masks is not None:  # subject's half trains whole), with or without region_weights; the DOP pass
                 sq = apply_loss_mask(sq, pair_masks)  # below is the plain preservation loss and is not masked
-            if cfg.element_boost and not self.region_watch_off and not audio_only:  # Element boost (refused with the weightings above):
+            if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
                 at = regions.batch_index if regions is not None and regions.batch_index >= 0 \
                     else (cur_step - 1) * self.boost_per_step  # (this batch's own place in the run's batches)
-                sq = elementboost.apply(sq, batch, regions, cfg, at, self.boost_bpe.get(id(cfg), 1))
+                if sq is not None:  # (a batch of sound recordings has no picture loss to weight)
+                    sq = elementboost.apply(sq, batch, regions, cfg, at, self.boost_bpe.get(id(cfg), 1))
             per = None if audio_only else sq.mean(dim=tuple(range(1, sq.ndim)))
             base_pred = None
 
