@@ -25,6 +25,8 @@ const REMOTE_HEALTH_TIMEOUT_MS = 10_000
 const RECONNECT_POLL_MS = 2000
 /** How long quitting waits for the models on this PC to save their long chats. */
 const QUIT_CLOSE_MS = 20_000
+/** And then, once the servers that took too long are killed, for what they saved to be recorded. */
+const QUIT_SETTLE_MS = 3000
 
 type UseBy = 'window' | 'api' | 'phone'
 
@@ -58,6 +60,8 @@ interface Running {
     open: number
     /** It is closing normally now, which can take a minute. */
     saving: boolean
+    /** It was asked to close normally; that is done only once. */
+    asked?: boolean
   }
 }
 
@@ -1071,20 +1075,34 @@ export class InstanceManager {
   private closesNormally(run: Running): boolean {
     const use = run.diskCache
     const cache = this.deps.promptCache
-    if (!use || !cache || run.info.status !== 'ready') return false
+    if (!use || use.asked || !cache || run.info.status !== 'ready') return false
     return (use.long || use.open > 0) && cache.enabled() && cache.keeps(run.info.instanceId)
   }
 
   private unloadLocal(run: Running): Promise<void> {
     if (run.unloading) return run.unloading
+    const before = { status: run.info.status, stage: run.info.stage }
     const normal = this.closesNormally(run)
-    if (normal) run.diskCache!.saving = true
+    if (normal) run.diskCache!.saving = run.diskCache!.asked = true
     const p = (async () => {
       run.info.status = 'stopping'
       run.info.stage = normal ? SAVING_CHATS_STAGE : 'Unloading'
       this.emit()
       const id = run.info.instanceId
-      await run.handle!.stop(normal ? { progress: () => this.deps.promptCache!.progress(id) } : undefined)
+      try {
+        await run.handle!.stop(normal ? { progress: () => this.deps.promptCache!.progress(id) } : undefined)
+      } catch (err) {
+        if (!run.exited) {
+          // It may still run: listed as before, so that it can be unloaded again (then by a kill).
+          run.unloading = undefined
+          if (run.diskCache) run.diskCache.saving = false
+          run.info.status = before.status
+          run.info.stage = before.stage
+          run.log.push(`[could not stop it: ${(err as Error).message}]`)
+          this.emit()
+          throw err
+        }
+      }
       if (!run.exited) this.onExit(run, null)
     })()
     // Every caller gets the same promise; nobody may be waiting for it when the app quits.
@@ -1096,6 +1114,10 @@ export class InstanceManager {
   /**
    * The step before the app quits: the models on this PC that have long chats to save are closed normally, all at once, and
    * unloads already under way are waited for, for 20 s in total. No load starts from here on. killAllSync ends what is left.
+   *
+   * Every model with a disk cache ends here, one with nothing to save by a kill: saved files are recorded when a model ends,
+   * and a model still on record at the next start counts as cut off by a crash, which would take the files another model
+   * saved in the same folder since.
    */
   closeForQuit(): Promise<void> {
     if (this.closing) return this.closing
@@ -1103,15 +1125,29 @@ export class InstanceManager {
     const started = new Promise<void>((r) => (begin = r))
     // Set before anything is stopped, so nothing can be started in between.
     this.closing = started.then(() => undefined)
-    const runs = [...this.running.values()].filter((r) => !r.cloud && !r.host && (r.unloading || this.closesNormally(r)))
+    const runs = [...this.running.values()].filter((r) => !r.cloud && !r.host && (r.unloading || r.diskCache))
     if (runs.length) {
-      const done = Promise.allSettled(runs.map((r) => this.unloadLocal(r))).then(() => this.deps.promptCache?.idle())
-      let timer: ReturnType<typeof setTimeout>
-      const limit = new Promise<void>((r) => (timer = setTimeout(r, this.deps.quitCloseMs ?? QUIT_CLOSE_MS)))
-      void Promise.race([done.catch(() => undefined), limit]).then(() => {
-        clearTimeout(timer)
-        begin()
-      })
+      const done = Promise.allSettled(runs.map((r) => this.unloadLocal(r)))
+        .then(() => this.deps.promptCache?.idle())
+        .then(() => true, () => true)
+      const within = (ms: number): Promise<boolean> => {
+        let timer: ReturnType<typeof setTimeout>
+        const limit = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), ms)))
+        return Promise.race([done, limit]).finally(() => clearTimeout(timer))
+      }
+      const all = async (): Promise<void> => {
+        if (await within(this.deps.quitCloseMs ?? QUIT_CLOSE_MS)) return
+        for (const run of runs) {
+          if (run.exited) continue
+          try {
+            run.handle?.detachSync()
+          } catch {
+            // the others must still be handled
+          }
+        }
+        await within(QUIT_SETTLE_MS)
+      }
+      void all().finally(begin)
     } else begin()
     return this.closing
   }

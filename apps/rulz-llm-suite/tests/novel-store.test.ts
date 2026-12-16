@@ -494,7 +494,7 @@ describe('outline, trash and restore', () => {
     expect(readdirSync(s.recycle)).toHaveLength(1)
     const told: [string | null, boolean][] = []
     // Told while the folder is still there: what is kept of the project elsewhere goes first.
-    await s.store.deleteProject(st.folder, async (id) => void told.push([id, existsSync(st.folder)]))
+    await s.store.deleteProject(st.folder, async (id) => (told.push([id, existsSync(st.folder)]), () => undefined))
     expect(told).toEqual([[st.project.id, true]])
     expect(existsSync(st.folder)).toBe(false)
     expect(s.store.hasOpenProject()).toBe(false)
@@ -513,7 +513,9 @@ describe('outline, trash and restore', () => {
       watch: false
     })
     const st = await store.createProject('Keep me')
-    await expect(store.deleteProject(st.folder)).rejects.toThrow(/Nothing was deleted/)
+    let undone = 0
+    await expect(store.deleteProject(st.folder, async () => () => void undone++)).rejects.toThrow(/Nothing was deleted/)
+    expect(undone).toBe(1)
     expect(existsSync(join(st.folder, 'project.json'))).toBe(true)
     expect(store.hasOpenProject()).toBe(true)
   })

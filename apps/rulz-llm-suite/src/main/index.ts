@@ -793,11 +793,19 @@ async function main(): Promise<void> {
   handle('conversations:list', () => conversations.list())
   handle('conversations:get', (id) => conversations.get(id))
   handle('conversations:save', (c) => conversations.save(c))
+  // Fast resume: the saved text goes before the chat itself, so the app stopping in between cannot leave text of a chat that is
+  // gone. When the delete itself then fails, the chat only has to be processed again.
+  const deleteWithSavedText = async (owner: string, remove: () => Promise<void>): Promise<void> => {
+    const undo = await promptCache.deleteOwner(owner)
+    try {
+      await remove()
+    } catch (err) {
+      undo()
+      throw err
+    }
+  }
   handle('conversations:delete', async (id) => {
-    // Fast resume: the saved text goes first here and below, so the app stopping in between cannot leave text of a chat that is
-    // gone. When the delete itself then fails, the chat only has to be processed again.
-    await promptCache.deleteOwner(`chat:${id}`)
-    await conversations.delete(id)
+    await deleteWithSavedText(`chat:${id}`, () => conversations.delete(id))
     // Its recorded RE data goes too (to the Recycle Bin, like the chat), after any round still being
     // written; a round that finishes later (a stopped reply's last event) is not recorded.
     await traces.delete(id, (dir) => shell.trashItem(dir), { forever: true }).catch(() => undefined)
@@ -1103,15 +1111,12 @@ async function main(): Promise<void> {
   handle('bench:list', () => benchStore.list())
   handle('wbench:list', () => writingBenchStore.list())
   handle('wbench:save', (run) => writingBenchStore.save(run))
-  handle('wbench:delete', (id) => writingBenchStore.delete(id))
+  handle('wbench:delete', (id) => deleteWithSavedText(`wbench:${id}`, () => writingBenchStore.delete(id)))
   handle('wbench:prompts', () => writingBenchStore.prompts())
   handle('wbench:savePrompts', (prompts) => writingBenchStore.savePrompts(prompts))
   handle('compare:list', () => compareStore.list())
   handle('compare:save', (session) => compareStore.save(session))
-  handle('compare:delete', async (id) => {
-    await promptCache.deleteOwner(`compare:${id}`)
-    await compareStore.delete(id)
-  })
+  handle('compare:delete', (id) => deleteWithSavedText(`compare:${id}`, () => compareStore.delete(id)))
   handle('bench:start', (req) => {
     if (pool.busy) throw new Error('A batch run is in progress. Wait for it or stop it first.')
     // The benchmark unloads every model on this PC; one that is answering something would be killed mid-reply.
@@ -1185,7 +1190,7 @@ async function main(): Promise<void> {
     novel,
     () => flushDone?.(),
     // Without its id the project cannot be told from the others: the saved files of every project go, which costs speed only.
-    (projectId) => (projectId ? promptCache.deleteOwner(`writing:${projectId}`) : promptCache.deleteOwnersOfKind('writing:'))
+    (projectId) => (projectId ? promptCache.deleteOwner(`writing:${projectId}`) : promptCache.deleteOwnersOfKind('writing:').then(() => () => undefined))
   )
 
   // ---- Phone access (RulZ Writer for Android) ----

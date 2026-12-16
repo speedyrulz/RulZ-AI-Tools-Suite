@@ -52,8 +52,10 @@ export class LocalServerHandle implements ServerHandle {
   private exitFns: ((exit: ServerExit) => void)[] = []
   private exitInfo: ServerExit | null = null
   private waiters: (() => void)[] = []
-  /** The stop under way: every further call joins it, so a server is asked to close at most once. */
+  /** The stop under way, or done: every further call joins it. Cleared when it failed, so that it can be tried again. */
   private stopping: Promise<void> | null = null
+  /** It was asked to close normally. Never twice: a second Ctrl+Break ends llama-server at once. */
+  private asked = false
   /** Counts output, as a sign of progress during a normal close. */
   private chunks = 0
 
@@ -98,24 +100,27 @@ export class LocalServerHandle implements ServerHandle {
   }
 
   stop(normal?: NormalClose): Promise<void> {
-    this.stopping ??= this.end(normal)
+    this.stopping ??= this.end(normal).catch((err) => {
+      this.stopping = null
+      throw err
+    })
     return this.stopping
   }
 
   private async end(normal?: NormalClose): Promise<void> {
     if (this.exitInfo) return
-    if (normal) {
+    if (normal && !this.asked) {
+      this.asked = true
       await this.closeNormally(normal).catch((err) => console.error('Could not close llama-server normally:', err))
       if (this.exitInfo) return
     }
-    const kill = this.opts.killProcess ?? ((proc: ChildProcess, force: boolean) => killTree(proc.pid, force))
-    kill(this.proc, false)
+    this.kill(false)
     const [firstWait, forcedWait] = this.opts.unloadWaitMs ?? [UNLOAD_WAIT_MS, FORCED_UNLOAD_WAIT_MS]
     if (!(await this.waitExit(firstWait)) && isPidAlive(this.proc.pid)) {
       // Still holding its memory: force-kill the whole tree and wait again before the caller loads
       // the next model into the same VRAM.
       this.deliver('\n[did not exit in time; forcing]\n')
-      kill(this.proc, true)
+      this.kill(true)
       await this.waitExit(forcedWait)
     }
     // A process that never confirms its exit is treated as gone, as it always was here.
@@ -153,7 +158,12 @@ export class LocalServerHandle implements ServerHandle {
   }
 
   detachSync(): void {
-    killTree(this.proc.pid, true)
+    this.kill(true)
+  }
+
+  private kill(force: boolean): void {
+    if (this.opts.killProcess) this.opts.killProcess(this.proc, force)
+    else killTree(this.proc.pid, force)
   }
 
   private deliver(chunk: string): void {

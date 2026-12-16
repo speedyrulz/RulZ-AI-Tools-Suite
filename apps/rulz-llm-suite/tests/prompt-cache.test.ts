@@ -58,6 +58,22 @@ interface IndexFile {
 }
 const index = (): IndexFile => JSON.parse(readFileSync(join(root, 'index.json'), 'utf8'))
 const quiet = (): void => void vi.spyOn(console, 'error').mockImplementation(() => undefined)
+/** Makes files look as large as asked for, without taking the space. */
+const fakeSizes = (): Map<string, number> => {
+  const sizes = new Map<string, number>()
+  const real = fsp.lstat.bind(fsp)
+  vi.spyOn(fsp, 'lstat').mockImplementation((async (path: string) => {
+    const s = await real(path)
+    if (sizes.has(path)) s.size = sizes.get(path)!
+    return s
+  }) as never)
+  return sizes
+}
+/** An index that can be made unwritable. */
+const failing = (): { fail: boolean; writeIndex: PromptCacheOptions['writeIndex'] } => {
+  const f = { fail: false, writeIndex: (p: string, d: unknown) => (f.fail ? Promise.reject(new Error('disk full')) : writeJsonAtomic(p, d)) }
+  return f
+}
 
 describe('the engine check', () => {
   it('asks a build once, and again when the file has changed', async () => {
@@ -79,12 +95,30 @@ describe('the engine check', () => {
     const capture = vi.fn(async () => ({ code: null as number | null, output: `${NEW_HELP}\n[timed out]` }))
     const slow = make({ capture })
     expect(await slow.supports(exe)).toBe('failed')
-    // Not remembered: the next load asks again.
     expect(await slow.begin('i', load())).toBeNull()
-    expect(capture).toHaveBeenCalledTimes(2)
     expect(await make({ capture: async () => Promise.reject(new Error('no')) }).supports(exe)).toBe('failed')
     expect(await make().supports(join(base, 'gone.exe'))).toBe('failed')
     expect(existsSync(root)).toBe(false)
+  })
+})
+
+describe('a build that did not answer', () => {
+  it('is not asked again for 10 minutes, then it is', async () => {
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const capture = vi.fn(async () => ({ code: null as number | null, output: '[timed out]' }))
+    const c = make({ capture })
+    expect(await c.supports(exe)).toBe('failed')
+    now += 9 * 60_000
+    expect(await c.supports(exe)).toBe('failed')
+    expect(await c.begin('i', load())).toBeNull()
+    expect(capture).toHaveBeenCalledTimes(1)
+    now += 2 * 60_000
+    capture.mockImplementation(async () => ({ code: 0, output: NEW_HELP }))
+    expect(await c.supports(exe)).toBe('yes')
+    now += 60 * 60_000
+    expect(await c.supports(exe)).toBe('yes')
+    expect(capture).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -113,25 +147,82 @@ describe('which loads take part', () => {
     expect(await make().begin('i', load())).not.toBeNull()
   })
 
-  it('gets the limit minus what other folders use, less when the drive is nearly full, and nothing under 1 GB', async () => {
+  const gb = async (c: PromptCache, id: string, seed: number): Promise<number | null> => {
+    const grant = await c.begin(id, load({ extraArgs: `--seed ${seed}` }))
+    return grant && grant.maxMiB / 1024
+  }
+
+  it('gets 16 GB more than its folder has, less when the limit or the drive has less, and nothing under 1 GB', async () => {
+    const sizes = fakeSizes()
     const c = make()
-    expect((await c.begin('i', load()))).toEqual({ dir: join(root, await validityFolder(load())), maxMiB: 50 * 1024 })
+    expect(await c.begin('i', load())).toEqual({ dir: join(root, await validityFolder(load())), maxMiB: 16 * 1024 })
+    await c.noteOwner('i', 'chat:1')
+    const dir = join(root, await validityFolder(load()))
+    write(dir, name(1))
+    sizes.set(join(dir, name(1)), 5 * GB)
     await c.end('i')
-    free = 30 * GB
-    expect((await c.begin('a', load()))?.maxMiB).toBe(20 * 1024)
+    expect((await c.begin('j', load()))?.maxMiB).toBe(21 * 1024)
+    await c.end('j')
+    free = 14 * GB
+    // Its own files can be replaced, so they count as room: 5 + 14 - 10.
+    expect((await c.begin('a', load()))?.maxMiB).toBe(9 * 1024)
     await c.end('a')
     free = 10.5 * GB
-    expect(await c.begin('b', load())).toBeNull()
+    expect(await gb(c, 'b', 1)).toBeNull()
     expect(index().runs).toEqual({})
-    // A running model with other arguments counts with what it may write when it closes, not with its whole limit.
     free = 500 * GB
-    expect((await c.begin('first', load()))?.maxMiB).toBe(50 * 1024)
-    expect((await c.begin('second', load({ extraArgs: '--seed 1' })))?.maxMiB).toBe(42 * 1024)
-    await c.end('first')
-    await c.end('second')
+    await c.clear()
     settings.maxGB = 2
     expect((await c.begin('c', load()))?.maxMiB).toBe(2048)
     expect(await c.begin('d', load({ extraArgs: '--seed 1' }))).toBeNull()
+  })
+
+  it('what running models were granted is set aside in full: all of them together stay under the limit', async () => {
+    const sizes = fakeSizes()
+    const c = make()
+    expect([await gb(c, 'a', 1), await gb(c, 'b', 2), await gb(c, 'c', 3), await gb(c, 'd', 4), await gb(c, 'e', 5)]).toEqual([16, 16, 16, 2, null])
+    // A folder that already has more than it was granted counts with what it has.
+    await c.end('b')
+    await c.end('c')
+    await c.end('d')
+    const dir = join(root, await validityFolder(load({ extraArgs: '--seed 1' })))
+    write(dir, name(1))
+    sizes.set(join(dir, name(1)), 45 * GB)
+    expect(await gb(c, 'f', 2)).toBe(5)
+  })
+
+  it('what running models have not used yet is taken off the free space, and two models in one folder share one part', async () => {
+    const sizes = fakeSizes()
+    const c = make()
+    expect(await gb(c, 'a', 1)).toBe(16)
+    const dir = join(root, await validityFolder(load({ extraArgs: '--seed 1' })))
+    write(dir, name(1))
+    sizes.set(join(dir, name(1)), 4 * GB)
+    // 30 free, 10 stay free, 12 are still a's.
+    free = 30 * GB
+    expect(await gb(c, 'b', 2)).toBe(8)
+    free = 500 * GB
+    await c.end('b')
+    expect(await gb(c, 'a2', 1)).toBe(20)
+    // The folder of a and a2 counts once, with the larger of the two.
+    expect(await gb(c, 'g', 2)).toBe(16)
+    expect(await gb(c, 'h', 3)).toBe(14)
+  })
+
+  it('idle files are not deleted for a load that cannot get any room', async () => {
+    const sizes = fakeSizes()
+    settings.maxGB = 20
+    const c = make()
+    const dir = await begin(c, 'i', { extraArgs: '--seed 9' })
+    await c.noteOwner('i', 'chat:1')
+    write(dir, name(1))
+    sizes.set(join(dir, name(1)), 3.5 * GB)
+    await c.end('i')
+    settings.maxGB = 16.5
+    expect(await gb(c, 'a', 1)).toBeCloseTo(13)
+    settings.maxGB = 13.5
+    expect(await gb(c, 'b', 2)).toBeNull()
+    expect(caches(dir)).toEqual([name(1)])
   })
 
   it('the folder changes with the engine files, the extra arguments and the llama.cpp environment, not with PATH', async () => {
@@ -168,7 +259,7 @@ describe('which loads take part', () => {
 
 describe('who a saved file belongs to', () => {
   it('only known kinds of owner are kept apart', () => {
-    expect(['chat:1', 'writing:2', 'compare:3', 'adventure:4', 'api', 'chat:', 'else:1', undefined].map(ownerOf)).toEqual(['chat:1', 'writing:2', 'compare:3', 'adventure:4', 'api', 'other', 'other', 'other'])
+    expect(['chat:1', 'writing:2', 'compare:3', 'adventure:4', 'wbench:5', 'api', 'chat:', 'else:1', undefined].map(ownerOf)).toEqual(['chat:1', 'writing:2', 'compare:3', 'adventure:4', 'wbench:5', 'api', 'other', 'other', 'other'])
   })
 
   it('the owner is on disk before the request goes out; a run ends with its new files tagged with all of them', async () => {
@@ -216,17 +307,55 @@ describe('who a saved file belongs to', () => {
     expect(await c.noteOwner('i', 'chat:1')).toBe(false)
   })
 
-  it('after a crash the files are tagged from the record on disk', async () => {
+  it('after a crash everything new in the runs it cut off goes, and what was there before stays with its owners', async () => {
     const before = make()
     const dir = await begin(before, 'i')
     await before.noteOwner('i', 'chat:1')
     write(dir, name(1))
-    const after = make()
-    await after.init()
+    await before.end('i')
+    await begin(before, 'j')
+    await before.noteOwner('j', 'chat:2')
+    write(dir, name(2))
+    await make().init()
     expect(index().runs).toEqual({})
     expect(Object.values(index().files)).toEqual([['chat:1']])
-    await after.deleteOwner('chat:1')
-    expect(caches(dir)).toEqual([])
+    expect(caches(dir)).toEqual([name(1)])
+  })
+
+  it('with two runs cut off in one folder only what was there before both stays', async () => {
+    const c = make()
+    const dir = await begin(c, 'i')
+    await c.noteOwner('i', 'chat:1')
+    write(dir, name(1))
+    await c.end('i')
+    await begin(c, 'a')
+    await begin(c, 'b')
+    // Ends normally in between: its file is tagged, but not known to the other two.
+    await begin(c, 'ok')
+    await c.noteOwner('ok', 'chat:3')
+    write(dir, name(2))
+    await c.end('ok')
+    expect(Object.keys(index().files)).toHaveLength(2)
+    await begin(c, 'late')
+    write(dir, name(3))
+    await make().init()
+    expect(caches(dir)).toEqual([name(1)])
+    expect(Object.values(index().files)).toEqual([['chat:1']])
+    expect(index().runs).toEqual({})
+  })
+
+  it('an owner that could not be written before a crash does not leave its file to the others', async () => {
+    quiet()
+    const disk = failing()
+    const c = make({ writeIndex: disk.writeIndex })
+    const dir = await begin(c, 'i')
+    await c.noteOwner('i', 'chat:1')
+    disk.fail = true
+    await c.noteOwner('i', 'chat:lost')
+    write(dir, name(1))
+    expect(index().runs.i.owners).toEqual(['chat:1'])
+    await make().init()
+    expect(existsSync(dir)).toBe(false)
   })
 
   it('with two runs in one folder a new file gets the owners of both, whichever ends first', async () => {
@@ -342,6 +471,97 @@ describe('deleting', () => {
     write(dir, name(1))
     await c.end('i')
     expect(existsSync(dir)).toBe(false)
+  })
+
+  it('when the list cannot be written: the mark holds while the app lives, and the next save carries it', async () => {
+    quiet()
+    const disk = failing()
+    const c = make({ writeIndex: disk.writeIndex })
+    const dir = await saved(c, 'chat:keep', 1)
+    await begin(c, 'i')
+    await c.noteOwner('i', 'chat:1')
+    write(dir, name(2))
+    disk.fail = true
+    await c.deleteOwner('chat:1')
+    expect(c.keeps('i')).toBe(false)
+    expect(caches(dir)).toEqual([name(1)])
+    disk.fail = false
+    await c.noteOwner('i', 'chat:2')
+    expect(index().runs.i.discard).toBe(true)
+    write(dir, name(3))
+    await c.end('i')
+    expect(caches(dir)).toEqual([name(1)])
+  })
+
+  it('when the list cannot be written and the app then crashes, nothing of the deleted chat comes back', async () => {
+    quiet()
+    const disk = failing()
+    const c = make({ writeIndex: disk.writeIndex })
+    const dir = await saved(c, 'chat:1', 1)
+    await begin(c, 'i')
+    await c.noteOwner('i', 'chat:2')
+    disk.fail = true
+    await c.deleteOwner('chat:1')
+    expect(caches(dir)).toEqual([])
+    // The model had the same text in memory and writes it again under the same name.
+    write(dir, name(1))
+    await make().init()
+    expect(existsSync(dir)).toBe(false)
+  })
+
+  it('when the delete itself fails, the owner can be saved again by the next load, unless another delete worked', async () => {
+    const c = make()
+    const undo = await c.deleteOwner('chat:1')
+    undo()
+    undo()
+    const dir = await saved(c, 'chat:1', 1)
+    expect(caches(dir)).toEqual([name(1)])
+    const failed = await c.deleteOwner('chat:1')
+    await c.deleteOwner('chat:1')
+    failed()
+    await begin(c, 'i')
+    expect(await c.noteOwner('i', 'chat:1')).toBe(false)
+  })
+
+  it('a run whose folder cannot be read when it ends is over all the same, and its new files go later', async () => {
+    quiet()
+    const c = make()
+    const dir = await saved(c, 'chat:1', 1)
+    await begin(c, 'i')
+    await c.noteOwner('i', 'chat:2')
+    write(dir, name(2))
+    const real = fsp.readdir.bind(fsp)
+    const locked = vi.spyOn(fsp, 'readdir').mockImplementation((async (path: string) => {
+      if (path === dir) throw Object.assign(new Error('locked'), { code: 'EPERM' })
+      return real(path)
+    }) as never)
+    await c.end('i')
+    expect(c.keeps('i')).toBe(false)
+    expect(await c.noteOwner('i', 'chat:3')).toBe(false)
+    locked.mockRestore()
+    expect(caches(dir)).toEqual([name(1), name(2)])
+    await c.enforceLimit()
+    expect(caches(dir)).toEqual([name(1)])
+    expect(index().runs).toEqual({})
+    expect(Object.values(index().files)).toEqual([['chat:1']])
+  })
+
+  it('entries of a folder that is gone, or is a link now, are dropped', async () => {
+    const c = make()
+    const dir = await saved(c, 'chat:1', 1)
+    const second = await begin(c, 'x', { extraArgs: '--seed 2' })
+    write(second, name(2))
+    await c.end('x')
+    expect(Object.keys(index().files)).toHaveLength(2)
+    rmSync(dir, { recursive: true })
+    const outside = join(base, 'outside')
+    mkdirSync(outside)
+    write(outside, name(2))
+    rmSync(second, { recursive: true })
+    symlinkSync(outside, second, 'junction')
+    await c.enforceLimit()
+    expect(index().files).toEqual({})
+    expect(readdirSync(outside)).toEqual([name(2)])
   })
 
   it('a file that cannot be deleted stays on the list and goes at the next clean-up', async () => {

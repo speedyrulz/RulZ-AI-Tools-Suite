@@ -105,10 +105,12 @@ Document folders (RAG) and the other features still to come are planned (see [do
   - It needs llama.cpp build b13375 or newer; with an older build models load as before and the settings say so.
   - The files are in `%APPDATA%\RulZ LLM Suite\prompt-cache` and hold the text of the chats, unencrypted. Prompts that other
     programs send through the API server are saved too.
-  - Deleting a chat, compare, adventure or Writing project also deletes every saved file that may hold its text. Other chats
-    that used the model in the same session can lose their files with it; they are only processed again.
-  - Unloading can take longer (the model shows **Saving long chats**), at most about a minute; closing the app waits up to 20
-    seconds. Nothing is saved at a Windows logoff or when a model is ended by force.
+  - Deleting a chat, compare, adventure, Writing project or writing benchmark also deletes every saved file that may hold its
+    text. Other chats that used the model in the same session can lose their files with it; they are only processed again.
+  - Each loaded model can add at most 16 GB, which is set aside for it inside the limit. When too little is left for another
+    model, that one saves nothing.
+  - Unloading can take longer (the model shows **Saving long chats**), at most about a minute; closing the app waits about 20
+    seconds at most. Nothing is saved at a Windows logoff, after a crash of the app or when a model is ended by force.
   - Chats with LoRA adapters are saved only when every adapter runs at strength 1.
   - It is off for a load whose extra arguments or `LLAMA_ARG_*` variables set `--cache-ram` or `--cache-disk` options, for
     embedding and reranking loads, benchmarks, rentals and OpenRouter models.

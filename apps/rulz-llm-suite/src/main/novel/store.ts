@@ -1739,9 +1739,9 @@ export class NovelStore {
   /**
    * Moves the whole project folder to the Recycle Bin; on failure nothing is deleted and the project stays open.
    * `onDeleting` gets the project's id (null when project.json cannot be read) before the folder is moved, so that what is
-   * kept of it elsewhere is gone first, also when the app stops in between.
+   * kept of it elsewhere is gone first, also when the app stops in between; what it returns is called if the delete fails.
    */
-  async deleteProject(folder: string, onDeleting?: (projectId: string | null) => Promise<void>): Promise<void> {
+  async deleteProject(folder: string, onDeleting?: (projectId: string | null) => Promise<() => void>): Promise<void> {
     if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('The project folder must be a full path.')
     const dir = resolve(folder)
     const root = resolve(await this.root())
@@ -1759,6 +1759,7 @@ export class NovelStore {
     }
     // The watcher holds the folder open; Windows can refuse to move a folder that is being watched.
     open?.watcher?.stop()
+    let undo: (() => void) | undefined
     try {
       if (open) {
         // New saves, journals and snapshots are refused from here on; the ones already queued are waited for below.
@@ -1767,13 +1768,14 @@ export class NovelStore {
         while (open.recordHold) await open.recordHold
         await Promise.allSettled([...open.records])
       }
-      await onDeleting?.(id)
+      undo = await onDeleting?.(id)
       await open?.chain.catch(() => undefined)
       // Saves in flight (scene saves, journals, snapshots) run on per-path queues, not the chain, and recreate
       // missing folders: wait for them before the folder is moved.
       await drainFolder(dir)
       await this.opts.trashItem(dir)
     } catch (err) {
+      undo?.()
       if (open) {
         open.recordsOff = false
         open.deleting = false

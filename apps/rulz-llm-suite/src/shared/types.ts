@@ -1107,7 +1107,7 @@ export interface ChatRequest {
   prefitted?: boolean
   /**
    * Fast resume: what this request's text belongs to ('chat:<conversation id>', 'writing:<project id>', 'compare:<id>',
-   * 'adventure:<id>'), so that deleting it also deletes the saved files that may hold the text.
+   * 'adventure:<id>', 'wbench:<run id>'), so that deleting it also deletes the saved files that may hold the text.
    */
   resumeKey?: string
   /**

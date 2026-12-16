@@ -154,6 +154,26 @@ describe('LocalServerHandle.stop', () => {
     expect([s.events, r.events]).toEqual([['break', 'kill'], ['break', 'kill']])
   })
 
+  it('a stop that failed can be tried again, with the kill and without a second break', async () => {
+    const proc = new FakeProc()
+    const events: string[] = []
+    const handle = new LocalServerHandle(proc as unknown as ChildProcess, 1, {
+      killProcess: () => {
+        events.push('kill')
+        if (events.filter((e) => e === 'kill').length === 1) throw new Error('no taskkill')
+        setTimeout(() => proc.emit('exit', 1), 1)
+      },
+      sendBreak: async () => (events.push('break'), true),
+      closeWaitMs: [40, 2000],
+      unloadWaitMs: [30, 30]
+    })
+    const first = handle.stop(still)
+    expect(handle.stop(still)).toBe(first)
+    await expect(first).rejects.toThrow('no taskkill')
+    await handle.stop(still)
+    expect(events).toEqual(['break', 'kill', 'kill'])
+  })
+
   it('says when a process that would not die is only taken to be gone', async () => {
     // A live pid, so it looks like it still runs; nothing is really killed.
     const s = setup({ pid: process.pid, dies: false })
@@ -364,6 +384,26 @@ describe('InstanceManager with fast resume', () => {
     expect(servers[0].gone).toBe(true)
   })
 
+  it('an unload that failed leaves the model listed, and the next one kills it', async () => {
+    onBreak = () => undefined
+    let kills = 0
+    mgr = create({
+      closeWaitMs: [60, 10_000],
+      killProcess: (p) => {
+        events.push('kill a')
+        if (++kills === 1) throw new Error('no taskkill')
+        setTimeout(() => (p as unknown as FakeLlama).exit(1), 1)
+      }
+    })
+    const inst = await ready('a')
+    await ask(inst, 'chat:1', 9000)
+    await expect(mgr.unload(inst.instanceId)).rejects.toThrow('no taskkill')
+    expect(mgr.list().map((i) => [i.status, i.stage])).toEqual([['ready', 'Ready']])
+    await mgr.unload(inst.instanceId)
+    expect(events).toEqual(['spawn a', 'break a', 'kill a', 'kill a'])
+    expect(mgr.list()).toEqual([])
+  })
+
   it('a load waits for a model that is still saving, and the updater counts that model', async () => {
     const inst = await ready('a')
     await ask(inst, 'chat:1', 9000)
@@ -404,21 +444,47 @@ describe('InstanceManager with fast resume', () => {
   })
 
   describe('when the app quits', () => {
-    it('closes every model with long chats at once, leaves the others to the kill, and starts nothing more', async () => {
+    it('closes every model with long chats at once, kills the others, and starts nothing more', async () => {
       const a = await ready('a')
       const b = await ready('b', '--seed 1')
       await ready('c', '--seed 2')
       await ask(a, 'chat:1', 9000)
       await ask(b, 'chat:2', 9000)
       const quitting = mgr.closeForQuit()
-      expect(events.slice(3)).toEqual(['break a', 'break b'])
+      expect(events.slice(3)).toEqual(['break a', 'break b', 'kill c'])
       await expect(mgr.load('d', null)).rejects.toThrow('The app is closing.')
       expect(mgr.closeForQuit()).toBe(quitting)
       await quitting
-      expect(events.slice(3)).toEqual(['break a', 'break b'])
-      expect(mgr.list().map((i) => i.modelName)).toEqual(['c'])
+      expect(events.slice(3)).toEqual(['break a', 'break b', 'kill c'])
+      expect(mgr.list()).toEqual([])
+      // Everything is on record before the app goes on to end.
+      expect(index().runs).toEqual({})
       expect(Object.values(index().files).sort()).toEqual([['chat:1'], ['chat:2']])
       await expect(mgr.load('e', null)).rejects.toThrow('The app is closing.')
+    })
+
+    it('what is saved then is still there after the next start, also with a second model in the same folder', async () => {
+      const a = await ready('a')
+      await ready('b')
+      expect(servers[0].cacheDir).toBe(servers[1].cacheDir)
+      await ask(a, 'chat:1', 9000)
+      await mgr.closeForQuit()
+      mgr.killAllSync()
+      const next = makeCache()
+      await next.init()
+      expect(await next.usage()).toMatchObject({ files: 1 })
+      expect(Object.values(index().files)).toEqual([['chat:1']])
+    })
+
+    it('a model that takes too long is killed, and what it had saved by then is recorded', async () => {
+      onBreak = (s) => writeFileSync(join(s.cacheDir!, name(1)), 'chat text')
+      mgr = create({ quitCloseMs: 300, closeWaitMs: [30_000, 30_000] })
+      const inst = await ready('a')
+      await ask(inst, 'chat:1', 9000)
+      await mgr.closeForQuit()
+      expect(events).toEqual(['spawn a', 'break a', 'kill a'])
+      expect(index().runs).toEqual({})
+      expect(Object.values(index().files)).toEqual([['chat:1']])
     })
 
     it('a load being prepared at that moment starts no server', async () => {
@@ -448,7 +514,8 @@ describe('InstanceManager with fast resume', () => {
 
     it('waits no longer than its limit', async () => {
       onBreak = () => undefined
-      mgr = create({ quitCloseMs: 60, closeWaitMs: [30_000, 30_000] })
+      // Not even the kill works.
+      mgr = create({ quitCloseMs: 60, closeWaitMs: [30_000, 30_000], killProcess: () => undefined })
       const inst = await ready('a')
       await ask(inst, 'chat:1', 9000)
       const t0 = Date.now()
@@ -457,10 +524,11 @@ describe('InstanceManager with fast resume', () => {
       expect(servers[0].gone).toBe(false)
     })
 
-    it('is done at once when there is nothing to save', async () => {
-      await ready('a')
+    it('a model without a disk cache is left to the kill that follows', async () => {
+      await mgr.load('a', null, undefined, undefined, { noDiskCache: true })
       await mgr.closeForQuit()
       expect(events).toEqual(['spawn a'])
+      expect(mgr.list()).toHaveLength(1)
     })
   })
 })

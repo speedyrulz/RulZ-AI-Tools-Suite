@@ -7,6 +7,8 @@
 // - Owners are written to the index BEFORE a request reaches the server, and when the run ends every new file gets ALL owners
 //   of the run. Deleting one chat can so take another chat's file too: that costs speed only, and text of a deleted chat
 //   never stays.
+// - Only a run that ends while the app lives tags files: what was written in a run that a crash or a logoff cut off is deleted
+//   at the next start, because its record on disk may miss an owner that could not be written.
 // - A file nobody is known to own is deleted.
 // - Only names llama-server writes are deleted, directly inside a folder named with 64 hex digits, directly inside the root.
 //   Links and junctions are never followed and nothing is deleted recursively.
@@ -25,9 +27,13 @@ const GB = 1024 ** 3
 const KEEP_FREE_BYTES = 10 * GB
 /** With less room than this a load does not take part. */
 const MIN_ROOM_BYTES = GB
-/** What a close can write: llama-server's RAM cache, full. Room is made for this much, and kept for each running model. */
+/** What a close can write: llama-server's RAM cache, full. Idle files make room for this much. */
 const ONE_CLOSE_BYTES = 8 * GB
+/** How much a folder may grow during one run. All of it is set aside, so without this the first model would take the whole limit. */
+const MAX_GROWTH_BYTES = 16 * GB
 const HELP_TIMEOUT_MS = 15_000
+/** How long a build that did not answer is not asked again: each try can hold up a load for the whole timeout. */
+const HELP_RETRY_MS = 10 * 60_000
 const MAX_CHECKED_ENGINES = 8
 
 const FOLDER_NAME = /^[0-9a-f]{64}$/
@@ -36,7 +42,7 @@ const TEMP_FILE = /^[0-9a-f]{16}-[0-9a-f]{32}\.cache\.tmp$/
 const LOCK_FILE = '.lock'
 
 /** Who a saved file can belong to, besides 'api' (other programs) and 'other' (anything else that used the model). */
-const OWNER = /^(chat|writing|compare|adventure):./
+const OWNER = /^(chat|writing|compare|adventure|wbench):./
 
 /** The owner a request is recorded under. */
 export const ownerOf = (key: unknown): string => (typeof key === 'string' && (key === 'api' || OWNER.test(key)) ? key : 'other')
@@ -67,6 +73,8 @@ interface RunRecord {
   purged: string[]
   /** Everything it writes is deleted when it ends: one of its chats was deleted, or an owner could not be recorded. */
   discard?: boolean
+  /** It is over, but not settled: a crash cut it off, or its folder could not be read. Its new files go at the next clean-up. */
+  over?: boolean
 }
 
 interface Index {
@@ -182,9 +190,9 @@ export class PromptCache {
   private readonly indexPath: string
   /** Every operation on the files and the index takes its turn here. */
   private tail: Promise<unknown> = Promise.resolve()
-  private readonly support = new Map<string, Promise<CacheSupport>>()
-  /** Deleted in this session: a late request of one of them must not be saved. */
-  private readonly deletedOwners = new Set<string>()
+  private readonly support = new Map<string, { answer: Promise<CacheSupport>; until: number }>()
+  /** Deleted in this session, with how often: a late request of one of them must not be saved. */
+  private readonly deletedOwners = new Map<string, number>()
   /** Owners known to be on disk, per run, so most requests wait for nothing. */
   private readonly noted = new Map<string, Set<string>>()
   /** The size limit each run was started with, in bytes. */
@@ -217,7 +225,7 @@ export class PromptCache {
 
   // ---------- a run ----------
 
-  /** Whether llama-server has the disk prompt cache: asked once per build, again after a failed try. */
+  /** Whether llama-server has the disk prompt cache: asked once per build, and after a failed try again 10 minutes later. */
   async supports(exe: string): Promise<CacheSupport> {
     let key: string
     try {
@@ -226,17 +234,17 @@ export class PromptCache {
     } catch {
       return 'failed'
     }
-    let p = this.support.get(key)
-    if (!p) {
-      p = (this.opts.capture ?? runCapture)(exe, ['--help'], dirname(exe), HELP_TIMEOUT_MS).then(
-        (r): CacheSupport => (r.code !== 0 ? 'failed' : r.output.includes('--cache-disk-max-size') ? 'yes' : 'no'),
-        (): CacheSupport => 'failed'
-      )
-      this.support.set(key, p)
-      if (this.support.size > MAX_CHECKED_ENGINES) this.support.delete(this.support.keys().next().value!)
-    }
-    const result = await p
-    if (result === 'failed' && this.support.get(key) === p) this.support.delete(key)
+    const known = this.support.get(key)
+    if (known && Date.now() < known.until) return known.answer
+    const answer = (this.opts.capture ?? runCapture)(exe, ['--help'], dirname(exe), HELP_TIMEOUT_MS).then(
+      (r): CacheSupport => (r.code !== 0 ? 'failed' : r.output.includes('--cache-disk-max-size') ? 'yes' : 'no'),
+      (): CacheSupport => 'failed'
+    )
+    const asked = { answer, until: Infinity }
+    this.support.set(key, asked)
+    if (this.support.size > MAX_CHECKED_ENGINES) this.support.delete(this.support.keys().next().value!)
+    const result = await answer
+    if (result === 'failed') asked.until = Date.now() + HELP_RETRY_MS
     return result
   }
 
@@ -264,19 +272,33 @@ export class PromptCache {
     if (!(await this.ownRoot())) return null
     await fs.mkdir(dir, { recursive: true })
     if (!(await this.ownFolder(folder))) return null
+    await this.settleOver(index)
     const limit = this.limitBytes()
-    // Without this, the files of an engine or settings no longer used would hold the whole limit for good.
-    await this.evict(index, limit - Math.min(ONE_CLOSE_BYTES, Math.max(MIN_ROOM_BYTES, limit / 2)), folder)
-    const others = await this.usedBytes(index, folder)
-    const content = await this.sweepFolder(index, folder)
-    const own = content.files.reduce((sum, f) => sum + f.size, 0)
-    const free = await (this.opts.freeBytes ?? freeBytesOf)(dir)
-    const room = Math.min(limit - others, own + free - KEEP_FREE_BYTES)
+    // What other running models were granted is theirs, also the part they have not used yet.
+    let held = 0
+    let unused = 0
+    for (const other of await this.folders()) {
+      if (other === folder || !this.active(index, other).length) continue
+      const size = await this.sizeOf(other)
+      const most = Math.max(size, this.grantOf(index, other))
+      held += most
+      unused += most - size
+    }
+    let room = 0
+    if (limit - held >= MIN_ROOM_BYTES) {
+      // Without this, the files of an engine or settings no longer used would hold the whole limit for good.
+      const idle = await this.evictIdle(index, limit - held - Math.min(ONE_CLOSE_BYTES, Math.max(MIN_ROOM_BYTES, limit / 2)), folder)
+      await this.sweepFolder(index, folder)
+      const own = await this.sizeOf(folder)
+      const free = await (this.opts.freeBytes ?? freeBytesOf)(dir)
+      room = Math.min(limit - held - idle, own + free - unused - KEEP_FREE_BYTES, own + MAX_GROWTH_BYTES)
+    }
     if (!(room >= MIN_ROOM_BYTES)) {
       await this.save(index).catch(() => undefined)
       return null
     }
-    index.runs[instanceId] = { folder, present: content.files.map((f) => f.name), owners: [], purged: [] }
+    const present = (await this.read(folder)).files.map((f) => f.name)
+    index.runs[instanceId] = { folder, present, owners: [], purged: [] }
     try {
       await this.save(index)
     } catch (err) {
@@ -295,7 +317,7 @@ export class PromptCache {
     if (this.keeps(instanceId) && this.noted.get(instanceId)?.has(owner)) return true
     return this.locked(async (index) => {
       const run = index.runs[instanceId]
-      if (!run) return false
+      if (!run || run.over) return false
       if (!run.owners.includes(owner)) run.owners.push(owner)
       if (this.deletedOwners.has(owner)) run.discard = true
       try {
@@ -314,7 +336,7 @@ export class PromptCache {
   /** True while what this run saves will be kept: otherwise there is no point in letting it save. */
   keeps(instanceId: string): boolean {
     const run = this.index?.runs[instanceId]
-    return !!run && !run.discard
+    return !!run && !run.discard && !run.over
   }
 
   /**
@@ -327,11 +349,14 @@ export class PromptCache {
       if (!run) return
       if (assumed) {
         run.discard = true
-        await this.doomNewFiles(index, run)
+        await this.doomNewFiles(index, run).catch((err) => console.error('Could not read a saved chat folder:', err))
       } else {
-        await this.settle(index, instanceId)
         this.noted.delete(instanceId)
         this.granted.delete(instanceId)
+        await this.settle(index, instanceId).catch((err) => {
+          console.error('Could not read a saved chat folder; what was just saved there is deleted later:', err)
+          run.over = true
+        })
       }
       await this.saveAndCleanUp(index)
     }).catch((err) => console.error('Could not tidy up after a model was unloaded (fast resume):', err))
@@ -357,10 +382,22 @@ export class PromptCache {
 
   // ---------- deleting ----------
 
-  /** A chat, Writing project or adventure was deleted: so is every saved file that may hold its text. Never rejects. */
-  deleteOwner(owner: string): Promise<void> {
-    this.deletedOwners.add(owner)
-    return this.deleteWhere((o) => o === owner)
+  /**
+   * A chat, Writing project or adventure is being deleted: so is every saved file that may hold its text. Never rejects. The
+   * returned function is for when the delete itself then fails: what models loaded from then on save of it is kept again.
+   */
+  async deleteOwner(owner: string): Promise<() => void> {
+    this.deletedOwners.set(owner, (this.deletedOwners.get(owner) ?? 0) + 1)
+    await this.deleteWhere((o) => o === owner)
+    let undone = false
+    return () => {
+      if (undone) return
+      undone = true
+      // Counted, so that a delete that failed does not undo another one that worked.
+      const left = (this.deletedOwners.get(owner) ?? 1) - 1
+      if (left) this.deletedOwners.set(owner, left)
+      else this.deletedOwners.delete(owner)
+    }
   }
 
   /** As deleteOwner, for every owner of one kind ('writing:'): used when the deleted one's id cannot be read. */
@@ -383,7 +420,7 @@ export class PromptCache {
         changed = true
         this.doom(index, key)
       }
-      if (changed) await this.saveAndCleanUp(index)
+      if (changed) await this.saveAndCleanUp(index, true)
     }).catch((err) => console.error('Could not delete the saved context of a deleted chat:', err))
   }
 
@@ -394,7 +431,7 @@ export class PromptCache {
         for (const f of (await this.read(folder)).files) this.doom(index, keyOf(folder, f.name), false)
       }
       index.files = {}
-      await this.saveAndCleanUp(index)
+      await this.saveAndCleanUp(index, true)
       if (index.pending.length) throw new Error('Some saved chats are in use and could not be deleted yet. It is tried again when a model is unloaded and when the app starts.')
     })
   }
@@ -433,11 +470,8 @@ export class PromptCache {
   private async open(): Promise<Index> {
     // An index that cannot be read knows no owners, so every file goes.
     const index = parseIndex(await readJson<unknown>(this.indexPath, null).catch(() => null))
+    for (const run of Object.values(index.runs)) run.over = true
     try {
-      if (!(await this.ownRoot())) return index
-      for (const id of Object.keys(index.runs)) {
-        await this.settle(index, id).catch((err) => console.error('Could not settle a saved chat folder:', err))
-      }
       await this.saveAndCleanUp(index)
     } catch (err) {
       console.error('Could not clean up the saved chats of fast resume:', err)
@@ -455,22 +489,40 @@ export class PromptCache {
     await (this.opts.writeIndex ?? writeJsonAtomic)(this.indexPath, index)
   }
 
-  /** Writes what is about to be deleted, deletes it, applies the limit and writes the result. */
-  private async saveAndCleanUp(index: Index): Promise<void> {
+  /**
+   * Writes what is about to be deleted, deletes it, applies the limit and writes the result. `deleting`: something the user
+   * deleted is going.
+   */
+  private async saveAndCleanUp(index: Index, deleting = false): Promise<void> {
     if (!(await this.ownRoot())) return
-    const log = (err: unknown): void => console.error('Could not save the list of saved chats:', err)
-    // When the list cannot be written the files go all the same.
-    await this.save(index).catch(log)
+    await this.settleOver(index)
+    let saved = true
+    try {
+      await this.save(index)
+    } catch (err) {
+      // The files go all the same.
+      console.error('Could not save the list of saved chats:', err)
+      saved = false
+      // The list on disk does not know about this delete. Without a list every file goes at the next start, so a crash now
+      // cannot leave anything of it; the next save writes the list again.
+      if (deleting) await fs.unlink(this.indexPath).catch(() => undefined)
+    }
     const before = JSON.stringify(index)
+    // A folder that cannot be read now must not keep the others from being cleaned.
+    const attempt = (step: Promise<void>): Promise<void> => step.catch((err) => console.error('Could not clean up a saved chat folder:', err))
     await this.deletePending(index)
-    for (const folder of await this.folders()) await this.sweepFolder(index, folder)
-    await this.evict(index, this.limitBytes())
-    for (const folder of await this.folders()) await this.removeIfEmpty(index, folder)
-    if (JSON.stringify(index) !== before) await this.save(index).catch(log)
+    const folders = await this.folders()
+    for (const folder of folders) await attempt(this.sweepFolder(index, folder))
+    // Their folder was removed, or a link took its place.
+    for (const key of Object.keys(index.files)) if (!folders.includes(splitKey(key)[0])) delete index.files[key]
+    await attempt(this.enforce(index))
+    for (const folder of folders) await attempt(this.removeIfEmpty(index, folder))
+    if (!saved || JSON.stringify(index) !== before) await this.save(index).catch((err) => console.error('Could not save the list of saved chats:', err))
   }
 
+  /** The runs that are using a folder now. */
   private active(index: Index, folder: string): RunRecord[] {
-    return Object.values(index.runs).filter((r) => r.folder === folder)
+    return Object.values(index.runs).filter((r) => r.folder === folder && !r.over)
   }
 
   /** A file must go. `purge`: for good, so also when a running server writes it again (its text is a deleted chat's). */
@@ -510,71 +562,86 @@ export class PromptCache {
     }
   }
 
+  /**
+   * Ends the records of runs that are over but were not settled: every file that was not there when one of them started is
+   * deleted, whoever it is tagged with. One whose folder cannot be read waits for the next time.
+   */
+  private async settleOver(index: Index): Promise<void> {
+    for (const [id, run] of Object.entries(index.runs)) {
+      if (!run.over) continue
+      try {
+        for (const { name } of (await this.read(run.folder)).files) {
+          if (!run.present.includes(name) || run.purged.includes(name)) this.doom(index, keyOf(run.folder, name))
+        }
+        delete index.runs[id]
+      } catch (err) {
+        console.error('Could not read a saved chat folder:', err)
+      }
+    }
+  }
+
   private async deletePending(index: Index): Promise<void> {
     const left: string[] = []
     for (const key of index.pending) if (!(await this.unlinkOwn(...splitKey(key)))) left.push(key)
     index.pending = left
   }
 
-  /** In a folder no run uses: temporary files and files without a known owner go. Returns what is there now. */
-  private async sweepFolder(index: Index, folder: string): Promise<FolderContent> {
-    const content = await this.read(folder)
-    if (this.active(index, folder).length) return content
-    const temps: FoundFile[] = []
-    for (const f of content.temps) if (!(await this.unlinkOwn(folder, f.name))) temps.push(f)
-    const files: FoundFile[] = []
-    for (const f of content.files) {
+  /** In a folder no run uses: temporary files and files without a known owner go. */
+  private async sweepFolder(index: Index, folder: string): Promise<void> {
+    if (this.active(index, folder).length) return
+    const { files, temps } = await this.read(folder)
+    for (const f of temps) await this.unlinkOwn(folder, f.name)
+    const kept = new Set<string>()
+    for (const f of files) {
       const key = keyOf(folder, f.name)
-      if (index.files[key]) files.push(f)
-      else if (!(await this.unlinkOwn(folder, f.name))) {
-        this.doom(index, key)
-        files.push(f)
-      }
+      if (index.files[key]) kept.add(key)
+      else if (!(await this.unlinkOwn(folder, f.name))) this.doom(index, key)
     }
     // Files llama-server replaced or dropped itself.
-    const there = new Set(files.map((f) => keyOf(folder, f.name)))
-    for (const key of Object.keys(index.files)) if (key.startsWith(`${folder}/`) && !there.has(key)) delete index.files[key]
-    return { ...content, files, temps }
+    for (const key of Object.keys(index.files)) if (key.startsWith(`${folder}/`) && !kept.has(key)) delete index.files[key]
+  }
+
+  /** The bytes a folder takes now. */
+  private async sizeOf(folder: string): Promise<number> {
+    const { files, temps } = await this.read(folder)
+    return [...files, ...temps].reduce((sum, f) => sum + f.size, 0)
+  }
+
+  /** The most the models running on a folder may make of it: each llama-server keeps the whole folder under its own limit. */
+  private grantOf(index: Index, folder: string): number {
+    const ids = Object.keys(index.runs).filter((id) => index.runs[id].folder === folder && !index.runs[id].over)
+    return Math.max(0, ...ids.map((id) => this.granted.get(id) ?? 0))
+  }
+
+  /** Applies the size limit over all folders. */
+  private async enforce(index: Index): Promise<void> {
+    let running = 0
+    for (const folder of await this.folders()) if (this.active(index, folder).length) running += await this.sizeOf(folder)
+    await this.evictIdle(index, this.limitBytes() - running)
   }
 
   /**
-   * Bytes in use by the folders other than `except`. With `except` (a load is being given its room) a folder with a run also
-   * counts what that run may write when it closes; not its whole limit, or the first model loaded would leave nothing for
-   * a second one.
+   * Deletes the least recently used files of the folders without a run (other than `except`) until those take at most
+   * `target` bytes; returns what they take then. In a folder with a run llama-server keeps its own limit.
    */
-  private async usedBytes(index: Index, except?: string): Promise<number> {
+  private async evictIdle(index: Index, target: number, except?: string): Promise<number> {
     let total = 0
-    for (const folder of await this.folders()) {
-      if (folder === except) continue
-      const { files, temps } = await this.read(folder)
-      const size = [...files, ...temps].reduce((sum, f) => sum + f.size, 0)
-      const runs = Object.keys(index.runs).filter((id) => index.runs[id].folder === folder)
-      const most = Math.max(0, ...runs.map((id) => this.granted.get(id) ?? 0))
-      total += except === undefined ? size : Math.max(size, Math.min(size + ONE_CLOSE_BYTES, most))
-    }
-    return total
-  }
-
-  /**
-   * Deletes the least recently used files until the folders (other than `except`) are under `target` bytes. Folders with a
-   * run are left alone: llama-server keeps its own limit there.
-   */
-  private async evict(index: Index, target: number, except?: string): Promise<void> {
-    let total = await this.usedBytes(index, except)
-    if (total <= target) return
     const candidates: { key: string; size: number; mtimeMs: number }[] = []
     for (const folder of await this.folders()) {
       if (folder === except || this.active(index, folder).length) continue
-      for (const f of (await this.read(folder)).files) candidates.push({ key: keyOf(folder, f.name), size: f.size, mtimeMs: f.mtimeMs })
+      const { files, temps } = await this.read(folder)
+      for (const f of [...files, ...temps]) total += f.size
+      for (const f of files) candidates.push({ key: keyOf(folder, f.name), size: f.size, mtimeMs: f.mtimeMs })
     }
     candidates.sort((a, b) => a.mtimeMs - b.mtimeMs)
     for (const c of candidates) {
-      if (total <= target) return
+      if (total <= target) break
       if (await this.unlinkOwn(...splitKey(c.key))) {
         delete index.files[c.key]
         total -= c.size
       } else this.doom(index, c.key)
     }
+    return total
   }
 
   private async removeIfEmpty(index: Index, folder: string): Promise<void> {

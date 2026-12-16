@@ -206,7 +206,8 @@ describe('the desktop-only handlers', () => {
     dirs.push(dir)
     const store = new AdventureStore({ dir: join(dir, 'a'), trash: async (p) => void trashed.push(p) })
     const deleting: [string, number][] = []
-    const desk = adventureDesktopHandlers({ store, runs: t.runs, novel: t.novel, chooseSavePath: async () => null, writeText: async () => undefined, onDeleting: async (id) => void deleting.push([id, trashed.length]) })
+    const undone: string[] = []
+    const desk = adventureDesktopHandlers({ store, runs: t.runs, novel: t.novel, chooseSavePath: async () => null, writeText: async () => undefined, onDeleting: async (id) => (deleting.push([id, trashed.length]), () => void undone.push(id)) })
     const adv = await store.create(setup)
     await expect(desk['adventure:delete']('window', adv.id)).rejects.toThrow('being written')
     expect(deleting).toEqual([])
@@ -216,6 +217,11 @@ describe('the desktop-only handlers', () => {
     expect(trashed[0]).toContain(adv.id)
     // What is kept of it elsewhere went first.
     expect(deleting).toEqual([[adv.id, 0]])
+    expect(undone).toEqual([])
+    // A delete that fails says so to who deleted first.
+    rmSync(join(dir, 'a'), { recursive: true, force: true })
+    await expect(desk['adventure:delete']('window', adv.id)).rejects.toThrow('not found')
+    expect(undone).toEqual([adv.id])
     await expect(desk['adventure:delete']('window', '../x')).rejects.toThrow('not an adventure id')
   })
 
