@@ -11810,11 +11810,11 @@ MODEL_NOTES["Ostris-MGIT-Preview"] = (
     "Experimental", "Ostris' MGIT preview (Apache-2.0, not gated): a MaskGIT picture model, not a diffusion model. It "
                     "writes a picture as a grid of codes and is trained by hiding some of them and guessing them, so "
                     "there is no noise here. 36 Qwen3 blocks; one file of about 17 GB (the text side and the image "
-                    "tokenizer are inside it); 22 GB of GPU memory runs it in bf16, 12 GB in int8, less in nvfp4 "
-                    "(estimates from the file's shapes, not measured). Previews take 30 steps at CFG 3.5; prompts are "
+                    "tokenizer are inside it); a 1 MP step peaked at 19.2 GB of GPU memory in bf16, 12.2 GB in "
+                    "int8 and 9.2 GB in nvfp4. Previews take 30 steps at CFG 3.5; prompts are "
                     "cut at 256 tokens. A preview whose weights will change: a LoRA belongs to the weights it was "
-                    "trained on. ComfyUI needs github.com/ostris/ComfyUI-Ostris-MGIT. Not yet run on the real model in "
-                    "RulZ AI Trainer.")
+                    "trained on. ComfyUI needs github.com/ostris/ComfyUI-Ostris-MGIT, where a LoRA trained here loads "
+                    "and works.")
 MODEL_NOTES["SDXL-Base-1.0"] = (
     "Experimental", "Stability AI's SDXL 1.0 base (2.6B UNet, two CLIP text encoders), the model most community "
                     "checkpoints (Illustrious, Pony, NoobAI) are fine-tuned from. Trains a LoRA on the UNet only, "
@@ -22594,8 +22594,7 @@ def build_page(local: bool = True):
                              "Isolation's trigger-free pass (DOP weight), fine-tune, turbo or training adapters, edit "
                              "pairs, the region and attention boosters and Keel's face gain are greyed out with the "
                              "reason. ComfyUI needs "
-                             "github.com/ostris/ComfyUI-Ostris-MGIT. Never run on the real model here: check the first "
-                             "samples.").bind_visibility_from(
+                             "github.com/ostris/ComfyUI-Ostris-MGIT.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "ostris_mgit")
                         hint("SDXL: a LoRA on the UNet only. Give it a Hugging Face folder (or the "
                              "stabilityai preset), or one all-in-one .safetensors checkpoint under Single files: the "

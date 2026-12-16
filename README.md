@@ -28,7 +28,7 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
   **Anima 2.9B**: LoRAs from 8 GB cards, previews on Anima Turbo, saved in kohya's format for ComfyUI; not yet run on
   the real model ([details](#anima)).
 - **Ostris MGIT** (Ostris' MaskGIT picture model, Apache-2.0, not gated): LoRAs on a preview whose weights will change; one
-  17 GB file, ComfyUI nodes needed; experimental, not yet run on the real model ([details](#ostris-mgit-experimental-preview)).
+  17 GB file, ComfyUI nodes needed; experimental ([details](#ostris-mgit-experimental-preview)).
 - **Ideogram 4** (9.3B): LoRAs on one 16 GB card from the fp8 release, plain captions (wrapped into JSON) or
   structured JSON ones, with a character setup taken from community reports; non-commercial license
   ([details](#ideogram-4)).
@@ -5402,8 +5402,8 @@ the two text caches, the LoRA keys and the form's recommendations.
 Ostris MGIT is **Ostris'** (the maker of ai-toolkit) picture model that is not a diffusion model: a MaskGIT with 36 Qwen3
 blocks of width 4096. A picture is written as a grid of 8 codes for each 16 px square (64000 possible codes), and the
 model is trained by hiding some of the codes and guessing them. Pick **Ostris-MGIT-Preview**
-([ostris/ostris_mgit_preview](https://huggingface.co/ostris/ostris_mgit_preview), Apache-2.0, not gated). Experimental:
-**not run on the real model yet**, so no result here is measured.
+([ostris/ostris_mgit_preview](https://huggingface.co/ostris/ostris_mgit_preview), Apache-2.0, not gated). Experimental: it
+trained a person's face in short tests here; the defaults are ai-toolkit's, not tuned.
 
 **It is a preview whose weights will change.** A LoRA belongs to the weights it was trained on: when Ostris updates the
 file, train again, and keep the file's name or date with the LoRA.
@@ -5418,8 +5418,8 @@ file, train again, and keep the file's name or date with the LoRA.
   evenly (through the run's shift settings), and `mgit_first_step_chance` (0.1) of the steps hide every code, as the first
   step of generation does. The Wizard sets it, with the shift at 1.
 - **The extra loss.** The guesses are decoded to a picture and compared with the real one in a SigLIP 2 model's features
-  (`mgit_feature_weight` 1.0, only for pictures with at least `mgit_feature_cutoff` 0.2 of their codes known). It needs several
-  GB more GPU memory at 1 MP (not counted in the memory plan); set the weight to 0 to turn it off.
+  (`mgit_feature_weight` 1.0, only for pictures with at least `mgit_feature_cutoff` 0.2 of their codes known). It costs about
+  1.5 GB of GPU memory at 1 MP and makes an average step about 70% longer; set the weight to 0 to turn it off.
 - **Previews.** 30 steps at CFG 3.5, 1024 px, on the model itself (no turbo LoRA, no sampling LoRA). Each step picks the
   hidden codes at random at a temperature that goes in a line from `mgit_temperature` (1.0) to `mgit_temperature_end`
   (0.2). Remote renders keep both in their recipe, so a render on another machine is not mixed with another temperature.
@@ -5427,9 +5427,9 @@ file, train again, and keep the file's name or date with the LoRA.
   multiples of 32.
 - **LoRA.** On the attention (q, k, v, o) and the feed-forward (gate, up, down) of the 36 blocks, 252 layers, written as
   ai-toolkit does (`diffusion_model.language_model.layers.N.self_attn.q_proj.lora_A.weight`). Rank 16, alpha 16 and
-  AdamW8bit at 1e-4 are the Wizard's picks (ai-toolkit's values, not measured here). Precision: bf16 linears;
+  AdamW8bit at 1e-4 are the Wizard's picks (ai-toolkit's values; 4e-4 scored the same in one run). Precision: bf16 linears;
   quantization (int8 ConvRot, nvfp4) is for the blocks' linears only. `auto` picks bf16 from 22 GB of GPU memory, int8
-  from 12 GB, else nvfp4 (estimates from the file's shapes: about 14, 7 and 4 GB).
+  from 14 GB, else nvfp4.
 - **Switched off, with the reason shown** (see [Settings a model cannot use](#settings-a-model-cannot-use)): LoRA
   Isolation's trigger-free pass (`dop_weight`), the region prior, the identity and body losses, reward steps, the
   attention and alignment boosters, training maps, `keel_fb` / `keel3_fb` / `hull` and Keel's face gain, Band loss and the
@@ -5439,12 +5439,25 @@ file, train again, and keep the file's name or date with the LoRA.
   (face and person), the loss watch, per-photo learning rates, a regularisation dataset, caption dropout, flips, batch and
   accumulation, the timestep modes, the weight average, weight noise, races one after another, probes, samples and resume.
 - **ComfyUI.** The LoRA needs Ostris' custom nodes, [ComfyUI-Ostris-MGIT](https://github.com/ostris/ComfyUI-Ostris-MGIT)
-  (*MGIT Checkpoint Loader* and *MGIT Sampler*). Not tried here.
+  (*MGIT Checkpoint Loader* and *MGIT Sampler*) and goes in with ComfyUI's normal LoRA loader (model only). Tested with
+  LoRAs trained in bf16 and in int8: all 252 layers load, and the pictures show the trained face.
 - **Credits and licences.** The model is Apache-2.0. The training method (masked code loss, decoded-picture loss, timestep
   recipe, sampler) follows Ostris' ai-toolkit (`ostris_mgit.py`, MIT); the SigLIP 2 model is Google's.
 
-**Not run yet: a training run on the real weights, a GPU, the decoded-picture loss at 1 MP, a trained LoRA in ComfyUI.**
-The unit tests use tiny stand-in models and the file's real tensor names and shapes.
+**Measured (2026-12-16, RTX 5090, rank 16, 1 MP, batch 1, previews and probes included).**
+
+| Precision | Peak, every block checkpointed | Seconds a step | Peak with memory to spare | Seconds a step |
+| --- | --- | --- | --- | --- |
+| bf16 | 19.2 GB | 0.70 | 25.0 GB | 0.55 |
+| int8 | 12.2 GB | 0.55 | 19.3 GB | 0.50 |
+| nvfp4 | 9.2 GB | 0.63 | 16.3 GB | 0.54 |
+
+With block swap: int8 with 18 blocks swapped 8.6 GB (0.57 s), nvfp4 with 14 blocks swapped 7.5 GB (0.61 s).
+
+On a small set of portraits of one person, face likeness (the probes' raw score) rose from 18% on the untrained model to about 40% after
+200 to 600 steps and 45% at step 2000 in bf16; a photo's best match among the
+other photos is typically 84%. int8 reached 45% at step 600. nvfp4 scored lower: 28% at step 200, against 37% in bf16 and
+42% in int8. These are single runs on one set. Not run yet: a card smaller than 32 GB, two GPUs, self-training, styles and objects, LoRA types other than plain LoRA.
 
 ## FLUX 3 Klein
 

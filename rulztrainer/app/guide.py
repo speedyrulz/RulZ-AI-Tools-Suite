@@ -148,7 +148,7 @@ MODEL_GB["sdxl"] = {"bf16": 5.0, "int8": 3.2, "nvfp4": 5.0}
 # int8 and nvfp4 quantize the blocks' linears only (about 1 and 0.55 bytes a weight with their scales): 7.4 and 4.3 GB.
 # Computed from the shapes, not measured; the decoded-picture (SigLIP 2) loss needs several GB more at 1 MP (its own
 # note, not counted here).
-MODEL_GB["ostris_mgit"] = {"bf16": 14.3, "int8": 7.4, "nvfp4": 4.3}
+MODEL_GB["ostris_mgit"] = {"bf16": 14.7, "int8": 7.7, "nvfp4": 4.7}
 # Ideogram 4: 9.29 B weights (the release's fp8 file, 9.29 GB): bf16 about 18.6 GB; Comfy-Org's int8_convrot file
 # 9.58 GB, nvfp4_mixed 5.49 GB
 MODEL_GB["ideogram4"] = {"bf16": 18.6, "int8": 9.6, "nvfp4": 5.5}
@@ -281,8 +281,8 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
                      "zimage": "bf16" if vram >= 22 else "int8" if vram >= 10 else "nvfp4",
                      # anima/loading.py's auto: bf16 from 12 GB, int8 from 8 GB, else nvfp4 (Fizgig's peaks: 8.9 / 7.3 / 6.6 GB)
                      "anima": "bf16" if vram >= 12 else "int8" if vram >= 8 else "nvfp4",
-                     # mgit/loading.py's auto: bf16 from 22 GB, int8 from 12 GB, else nvfp4 (estimates, not measured)
-                     "ostris_mgit": "bf16" if vram >= 22 else "int8" if vram >= 12 else "nvfp4",
+                     # mgit/loading.py's auto: bf16 from 22 GB, int8 from 14 GB, else nvfp4 (measured peaks: 19.2 / 12.2 / 9.2 GB)
+                     "ostris_mgit": "bf16" if vram >= 22 else "int8" if vram >= 14 else "nvfp4",
                      "wan22_5b": "bf16" if vram >= 20 else "int8" if vram >= 10 else "nvfp4",  # wan22/loading.py (estimates)
                      "wan22_14b": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",  # wan22/loading.py (estimates, per expert)
                      "wan22_14b_i2v": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",
@@ -533,7 +533,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                             else cfg.model_path) == "turbo"
     zi_note = " (Fizgig's measurement, not RulZ's)"
     mgit = cfg.arch_name() == "ostris_mgit"
-    mg_note = " (ai-toolkit's Ostris MGIT defaults: not measured in RulZ AI Trainer, the model was never run here)"
+    mg_note = " (ai-toolkit's Ostris MGIT default: it trained a face here, but other values were not measured against it)"
     anima = cfg.arch_name() == "anima"
     an_note = " (Fizgig's Anima preset: community values, not yet measured by him or by RulZ)"
     anima_big = anima and config_blocks(cfg) > 28  # the community's 2.9B: no Turbo exists, previews render on itself
@@ -568,9 +568,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["text_encoder_quant"] = ("auto", "the two CLIP text encoders are about 1.6 GB together: no need to shrink them")
     elif mgit:
         r["transformer_quant"] = ("auto", "Ostris MGIT (the 17 GB file is bf16; its 36 blocks are 13.9 GB of that) picks "
-                                          "for the memory it runs in: bf16 from 22 GB, int8 (about 7 GB) from 12 GB, "
-                                          "else nvfp4 (about 4 GB). Only the blocks' linears are quantized; estimates "
-                                          "from the file's shapes, not measured")
+                                          "for the memory it runs in: bf16 from 22 GB, int8 from 14 GB, else nvfp4. "
+                                          "Measured peaks at 1 MP, rank 16: 19.2, 12.2 and 9.2 GB. Only the blocks' "
+                                          "linears are quantized")
         r["text_encoder_quant"] = ("auto", "the text side is the model's own word table (1.2 GB), read from the file and "
                                            "kept on the CPU: nothing to shrink")
     elif cfg.model_source == "files":
@@ -1434,7 +1434,7 @@ MODEL_WIZARD_AUTO = {"moss_image": ("timestep_sampling", "timestep_shift", "weig
                      # goal recipe or the previous family may have put another optimizer in the form)
                      "ideogram46": ("lora_rank", "lora_alpha", "optimizer", "learning_rate", "timestep_sampling",
                                     "timestep_shift"),
-                     # Ostris MGIT (ai-toolkit's values, never run here): rank 16 / alpha 16, AdamW8bit at 1e-4 and the
+                     # Ostris MGIT (ai-toolkit's values): rank 16 / alpha 16, AdamW8bit at 1e-4 and the
                      # ostris timestep recipe (a draw of the share of hidden codes: "reference"), no turbo LoRA
                      "ostris_mgit": ("lora_rank", "lora_alpha", "optimizer", "learning_rate", "timestep_sampling",
                                      "timestep_shift")}

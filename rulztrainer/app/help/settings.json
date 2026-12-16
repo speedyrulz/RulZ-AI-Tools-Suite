@@ -2447,7 +2447,7 @@
   ]
  },
  "mgit_feature_weight": {
-  "long": "**Picture-feature loss weight** (`mgit_feature_weight`) is the weight of the decoded-picture loss: the guessed codes are decoded to a picture and compared with the real one in a SigLIP 2 model's features. Default 1.0 (ostris' value); 0 turns it off.\n\nIt needs several GB more GPU memory at 1 MP and downloads `google/siglip2-base-patch16-naflex` once. See [Picture-feature cutoff](setting:mgit_feature_cutoff) for the steps it counts on. Only Ostris MGIT has this option. Experimental: not measured in RulZ AI Trainer.",
+  "long": "**Picture-feature loss weight** (`mgit_feature_weight`) is the weight of the decoded-picture loss: the guessed codes are decoded to a picture and compared with the real one in a SigLIP 2 model's features. Default 1.0 (ostris' value); 0 turns it off.\n\nIt costs about 1.5 GB of GPU memory at 1 MP, makes an average step about 70% longer (measured on an RTX 5090) and downloads `google/siglip2-base-patch16-naflex` once. See [Picture-feature cutoff](setting:mgit_feature_cutoff) for the steps it counts on. Only Ostris MGIT has this option. Experimental: its effect on likeness is not measured.",
   "topics": [
    "ostris-mgit"
   ]
