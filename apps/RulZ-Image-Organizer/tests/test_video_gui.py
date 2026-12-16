@@ -7,7 +7,7 @@ from datetime import datetime
 import numpy as np
 import pytest
 from PIL import Image
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
@@ -56,6 +56,8 @@ def window(qapp, data_dir, monkeypatch):
     for t in win.findChildren(QTimer):
         t.stop()
     win.db.close()
+    win.deleteLater()  # closed windows would pile up, and each new one is slower to style
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 class FakePlayer(QObject):
@@ -528,6 +530,37 @@ def test_a_video_whose_file_is_gone_says_so(qapp, window, lib, fake):
     os.remove(lib["folder"] / "one.mp4")
     v = _open(qapp, window, [11])
     assert v.notice.isVisibleTo(v) and "isn't there" in v.notice_text.text() and not fake.loads
+
+
+def test_a_video_that_is_gone_and_has_no_picture_leaves_no_busy_cursor(qapp, window, lib, fake):
+    os.remove(lib["folder"] / "one.mp4")
+    os.remove(config.thumb_file(11))
+    v = _open(qapp, window, [11])
+    assert v.notice.isVisible() and not v._loading and v.cursor().shape() != Qt.BusyCursor
+    assert "No picture" in v.canvas.message
+
+
+def test_without_a_player_only_the_picture_asked_for_last_is_shown(qapp, window, lib, monkeypatch):
+    """Two rows clicked one after the other while the first picture is still being read."""
+    def none():
+        raise player_module.PlayerUnavailable("none")
+
+    asked = []
+    monkeypatch.setattr("rulz.ui.viewer._PosterJob", lambda no, path, ms, sig: asked.append((no, ms)))
+    window.viewer.player_factory = none
+    v = _open(qapp, window, [11])
+    monkeypatch.setattr(v._pool, "start", lambda job: None)
+    dad, mom = _rows(v)[:2]
+    v._jump(dad.face)
+    v._jump(mom.face)
+    img = QImage(16, 12, QImage.Format_RGB888)
+    img.fill(QColor(1, 2, 3))
+    (first, _), (second, ms) = asked[-2:]
+    v._poster_loaded(second, None, img, "")
+    assert v._frame_ms == ms == mom.face.frame_ms and [f.id for f in v.canvas.faces] == [mom.face.id]
+    img.fill(QColor(200, 2, 3))
+    v._poster_loaded(first, None, img, "")  # the older one comes last
+    assert v.canvas.image.toImage().pixelColor(5, 5) == QColor(1, 2, 3) and v._frame_ms == ms
 
 
 def test_photos_in_the_viewer_do_not_touch_the_player(qapp, window, lib, fake):

@@ -548,6 +548,7 @@ class ViewerPage(QWidget):
         self._duration = 0
         self._shown_by_player = False   # the player's own picture is up: a poster that comes late must not replace it
         self._poster_ms = 0
+        self._poster_no = 0             # the newest request for such a picture: the answer to an older one is dropped
         self._unplayable = False
         self._pending_seek: int | None = None
         self._seek_timer = QTimer(self, singleShot=True, interval=30)  # a drag asks for a new frame at most this often
@@ -886,6 +887,11 @@ class ViewerPage(QWidget):
         if self._loading:
             self.setCursor(Qt.BusyCursor)
         if not os.path.exists(ph.path):
+            if self._loading:  # no picture is on its way either
+                self._loading = False
+                self.unsetCursor()
+                c.message = "No picture could be read from this video."
+                c.update()
             self._cannot_play("This video's file isn't there any more. Is the drive it was on connected?")
             return
         player = self._get_player()
@@ -911,6 +917,7 @@ class ViewerPage(QWidget):
         """Playback ends and the file is let go of (Windows would not move or rename a file that is still open)."""
         if self._player is not None:
             self._player.release()
+        self._poster_no += 1
         self._seek_timer.stop()
         self._pending_seek = None
         self._video = None
@@ -962,10 +969,11 @@ class ViewerPage(QWidget):
         """A frame read with OpenCV: the picture when Qt can't play the video, and a jump's frame then."""
         self._poster_ms = ms
         self._pool.clear()
-        self._pool.start(_PosterJob(self._gen, ph.path, ms, self._poster_sig))
+        self._poster_no += 1
+        self._pool.start(_PosterJob(self._poster_no, ph.path, ms, self._poster_sig))
 
-    def _poster_loaded(self, gen: int, pil, img, err: str) -> None:
-        if gen != self._gen or self._video is None or self._shown_by_player:
+    def _poster_loaded(self, no: int, pil, img, err: str) -> None:
+        if no != self._poster_no or self._video is None or self._shown_by_player:
             return
         self._loading = False
         self.unsetCursor()

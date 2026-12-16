@@ -319,5 +319,14 @@ def test_the_self_test_passes_and_leaves_its_folder_as_it_was(qapp, tmp_path):
     assert (tmp_path / "video-self-test.txt").read_text(encoding="utf-8").startswith("passed")
 
 
+def test_the_self_test_never_touches_a_file_that_is_there(qapp, tmp_path, monkeypatch):
+    mine = tmp_path / "rulz-selftest-clip.mp4"
+    mine.write_bytes(b"mine")
+    monkeypatch.setattr(player.cv2, "VideoWriter", lambda *a: (_ for _ in ()).throw(OSError("full")))
+    assert player.self_test(str(tmp_path)) == 1
+    assert mine.read_bytes() == b"mine"
+    assert sorted(os.listdir(tmp_path)) == ["rulz-selftest-clip.mp4", "video-self-test.txt"]
+
+
 def test_the_self_test_refuses_a_folder_that_is_not_there(tmp_path):
     assert player.self_test(str(tmp_path / "no such folder")) == 2

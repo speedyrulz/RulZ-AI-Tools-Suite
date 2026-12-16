@@ -482,7 +482,6 @@ def create_player(parent=None) -> Player:
 
 # ---- a check of the built app ----------------------------------------------------------------------------------------
 SELF_TEST_RESULT = "video-self-test.txt"
-SELF_TEST_CLIP = "rulz-selftest-clip.mp4"
 
 
 def self_test(folder: str, limit: float = 30.0) -> int:
@@ -491,12 +490,13 @@ def self_test(folder: str, limit: float = 30.0) -> int:
     window and no library are opened. The answer is written to ``video-self-test.txt`` in the folder as well (the
     windowed app has no console)."""
     import sys
+    import tempfile
 
-    from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
+    from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication
 
     folder = os.path.abspath(folder)
-    clip = os.path.join(folder, SELF_TEST_CLIP)
+    clip = ""
     steps: list[str] = []
 
     def say(text: str) -> None:
@@ -521,6 +521,9 @@ def self_test(folder: str, limit: float = 30.0) -> int:
     try:
         from .. import video
 
+        # A new file under a name of its own: nothing that is in the folder is ever written over or removed.
+        fd, clip = tempfile.mkstemp(".mp4", "rulz-selftest-", folder)
+        os.close(fd)
         writer = cv2.VideoWriter(clip, cv2.VideoWriter_fourcc(*"mp4v"), 24.0, (160, 120))
         if not writer.isOpened():
             say("failed: OpenCV could not write a clip")
@@ -571,7 +574,8 @@ def self_test(folder: str, limit: float = 30.0) -> int:
         say(f"failed: {type(e).__name__}: {e}")
         return finish(1)
     finally:
-        try:
-            os.remove(clip)
-        except OSError:
-            pass
+        if clip:
+            try:
+                os.remove(clip)
+            except OSError:
+                pass

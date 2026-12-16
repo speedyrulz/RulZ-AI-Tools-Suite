@@ -310,8 +310,8 @@ one the file itself records, or the file date if it records none.
   videos that wait.
 - **How long it takes**: finding the people takes a while the first time. As a guide, on a desktop PC a 1080p video
   took about a tenth of its length (a 10-minute clip about 1 minute), and a 4K HEVC video as phones record it about half
-  its length (a 10-minute clip about 5 minutes); more with many faces or on a slower PC. It runs after the photos, in the background, and **Pause** keeps its place: the
-  scan carries on in the same video later. Listing a video and making its picture takes a second or two.
+  its length (a 10-minute clip about 5 minutes); more with many faces or on a slower PC. It runs after the photos, in
+  the background, and **Pause** keeps its place: the scan carries on in the same video later. Listing a video and making its picture takes a second or two.
 - **Left out**: the short clip an iPhone keeps beside each Live Photo (same name, `.mov`, a few seconds) is skipped,
   so you don't see every picture twice. **Send to Image Preparer**, **Write XMP sidecars**, the AI tagging and
   **Export training set** take photos only; with videos selected they leave them out and say how many. **Copy to
@@ -319,7 +319,8 @@ one the file itself records, or the file date if it records none.
 - **Search**: the word `videos` finds only videos: `videos`, `Mom videos 2019`, `videos of Mom`, `Mom in videos`,
   `videos from 2019`. A photo search without that word finds photos and videos together.
 - **Going back to 1.14.0**: the older version doesn't know videos. Opening the library there takes the videos out of
-  it and touches no file. Scanning again in 2.0.0 lists them again.
+  it, with the names you gave people in them and their places in albums and favourites. Your video files and everything
+  about your photos stay as they are. Scanning again in 2.0.0 lists the videos again.
 
 Keys in the viewer, for a video:
 
