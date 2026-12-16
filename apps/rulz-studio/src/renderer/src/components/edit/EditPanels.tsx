@@ -402,7 +402,7 @@ export function EditSeedBatchGpu() {
           <NumberInput ariaLabel="Pictures in this batch" className="w-24" value={count} min={1} max={MAX_BATCH} step={1} onCommit={setCount} />
         </Field>
         <Field label="Card" hint={online.length < sum.total ? `${sum.text}. Both quietly uses the one that is up.` : undefined}>
-          <Segmented label="Card" value={effective} options={options} onChange={setGpu} />
+          <Segmented label="Card" stack={options.length > 3} value={effective} options={options} onChange={setGpu} />
           <RentalCardLine gpu={effective} />
         </Field>
       </div>

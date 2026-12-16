@@ -237,7 +237,7 @@ export function SeedCardGpu() {
           <p className="text-xs text-faint tabular-nums">{lastSeed === null ? 'No clip made yet: a random seed is used.' : `Seed of the last clip: ${lastSeed}`}</p>
         )}
         <Field label="Card" hint={online.length < sum.total ? `${sum.text}. Video runs on an RTX 50 card only.` : 'Video runs on an RTX 50 card only.'}>
-          <Segmented label="Card" value={effective} options={options} onChange={setGpu} />
+          <Segmented label="Card" stack={options.length > 3} value={effective} options={options} onChange={setGpu} />
           <RentalCardLine gpu={effective} />
         </Field>
       </div>

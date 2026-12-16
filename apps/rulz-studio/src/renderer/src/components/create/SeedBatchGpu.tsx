@@ -118,6 +118,7 @@ export function SeedBatchGpu() {
         >
           <Segmented
             label="Card"
+            stack={options.length > 3}
             value={effective}
             options={options}
             onChange={setGpu}
