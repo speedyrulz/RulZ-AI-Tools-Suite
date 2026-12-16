@@ -12,6 +12,8 @@ export const MAX_REFERENCES = 24
 export const CLEAR_LEAD = 4
 /** ...over at least this many comparable pairs; with fewer the answer is always called weak. */
 export const ENOUGH_PAIRS = 4
+/** When every column with the LoRA averages less than this for the body, the body scores say nothing (see counted). */
+export const BODY_UNUSABLE = 10
 
 /** Someone to compare with. Only the paths are kept: the photos stay where they are. */
 export interface Person {
@@ -147,6 +149,41 @@ export function baselineCells(run: TestRun): boolean[] {
   })
 }
 
+export interface Counted {
+  /** The result the answer, the table and the grid use. */
+  result: LikenessResult
+  /** The body scores were left out: overall is the face score. */
+  facesOnly: boolean
+}
+
+/** The scores that count. Body scores near 0 in every column with the LoRA do not measure the LoRA: the pictures differ
+ *  from the body photos in clothing or framing, and averaging them in only pulls every overall down. Then the faces
+ *  alone count: overall becomes the face score and the pictures lose their body score. The columns keep theirs, so the
+ *  table can show what was left out. Without face scores nothing changes (the body is all there is). */
+export function counted(run: TestRun, r: LikenessResult): Counted {
+  // the Trainer's own column scores: they are not the plain average of the pictures' scores
+  const tested = r.columns.filter((c) => !c.baseline)
+  const bodies = tested.flatMap((c) => (c.body === null ? [] : [c.body]))
+  if (bodies.length === 0 || bodies.some((b) => b >= BODY_UNUSABLE) || tested.every((c) => c.face === null)) return { result: r, facesOnly: false }
+  const base = baselineCells(run)
+  const cells = r.cells.map((s) => (s ? { ...s, body: null, overall: s.face, overallSecond: s.secondFace } : null))
+  const columns = r.columns.map((c, col) => {
+    // a column's figures leave out its pictures without the LoRA, unless it has no others
+    const own = run.cells.flatMap((cell, i) => {
+      const face = cells[i]?.face ?? null
+      return cell.col === col && face !== null && (c.baseline || !base[i]) ? [face] : []
+    })
+    return {
+      ...c,
+      overall: c.face,
+      overallSecond: c.secondFace,
+      min: own.length ? Math.min(...own) : null,
+      max: own.length ? Math.max(...own) : null
+    }
+  })
+  return { result: { ...r, cells, columns }, facesOnly: true }
+}
+
 export interface Verdict {
   kind: 'best' | 'tie' | 'none'
   /** Column indexes, best first: the winner, or the columns too close to call. */
@@ -227,7 +264,8 @@ function judge(run: TestRun, r: LikenessResult, key: Pick): Omit<Verdict, 'disag
 }
 
 /** The answer of a scored test. */
-export function verdict(run: TestRun, r: LikenessResult): Verdict {
+export function verdict(run: TestRun, scored: LikenessResult): Verdict {
+  const r = counted(run, scored).result
   const first = judge(run, r, 'overall')
   if (!r.secondFace) return { ...first, disagrees: null }
   const second = judge(run, r, 'overallSecond')

@@ -1,4 +1,4 @@
-import type { LikenessResult } from '@shared/likeness'
+import { counted, type LikenessResult } from '@shared/likeness'
 import type { TestStatus } from '@shared/types'
 import {
   GRID_COLORS,
@@ -256,7 +256,7 @@ export async function renderGridPng(status: TestStatus, opts: GridDrawOptions): 
   ctx.fillRect(0, 0, layout.width, layout.height)
   drawBand(ctx, layout, header.title, header.lines)
   drawLabels(ctx, layout, run.cols, run.rows)
-  if (scores) drawScores(ctx, layout, status, scores)
+  if (scores) drawScores(ctx, layout, status, counted(run, scores).result)
 
   // Cells without a picture are drawn at once; the others load a few at a time.
   const jobs: (() => Promise<void>)[] = []

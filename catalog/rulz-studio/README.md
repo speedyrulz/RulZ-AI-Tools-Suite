@@ -126,7 +126,8 @@ graphics cards stay free. Without it the Likeness card says what is missing and 
 
 1. On the Test page, open **Manage people**, give the person a name and add photos or a folder. 8 to 20 clear photos
    work best; from more than 24, 24 evenly spread ones are used. Body scores need photos from the head to at least
-   mid-thigh. Only the paths are remembered: the photos stay where they are.
+   mid-thigh, in clothing like the test pictures'; other photos can be given for the body alone. Only the paths are
+   remembered: the photos stay where they are.
 2. Turn on **Score likeness** and choose the person. Missing scoring models are downloaded only when you press
    **Download** (the second face scorer is about 460 MB and optional).
 3. Run the test. When its pictures are done they are scored, and then the grid picture is drawn with the scores on it:
@@ -142,6 +143,9 @@ How to read it:
 - **Best** needs an average lead of at least 4 points over every other column and more than half of the direct
   comparisons (same prompt and seed). Otherwise it is **Too close to call**. Under 4 comparisons the answer is marked weak.
 - Pictures without the LoRA are scored but never named best. A picture with no visible face gets no overall score.
+- When the body scores are near 0 (under 10) in every column with the LoRA, the pictures probably differ from the body
+  photos in clothing or framing. If there are face scores, Studio then says so and judges by the faces alone; the table still shows the body as
+  "not counted" and the grid says "Faces only".
 - With the second face scorer, Studio warns when it prefers another column than the first.
 - A high score can also come from an overcooked LoRA. Your own eye decides.
 
