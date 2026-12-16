@@ -132,6 +132,25 @@ def db(data_dir):
     database.close()
 
 
+@pytest.fixture(autouse=True)
+def no_windows_left():
+    """Deletes the main windows a test leaves behind. A closed one kept its timers, which then ran in a later test on a
+    closed library, and every window still there makes the next one slower to style."""
+    yield
+    main_window = sys.modules.get("rulz.ui.main_window")
+    if main_window is None:
+        return
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+
+    if QApplication.instance() is None:
+        return
+    for w in QApplication.topLevelWidgets():
+        if isinstance(w, main_window.MainWindow):
+            w.deleteLater()
+            QApplication.sendPostedEvents(w, QEvent.DeferredDelete)
+
+
 @pytest.fixture(scope="session")
 def qapp():
     from PySide6.QtWidgets import QApplication

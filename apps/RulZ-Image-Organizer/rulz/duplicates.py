@@ -7,6 +7,8 @@ one group, and every member matches the group's first photo, the one suggested t
 change little by little is never strung together into one group. Identical files stand in the look-alike groups as one
 photo, the one suggested to keep; the rest of them are only in the list of identical files.
 
+Only pictures: videos are never looked at here, and never removed.
+
 Removing goes one file at a time through ``recycle.recycle``. Right before each one everything is checked again (the
 library and the files can have changed since the user looked), identical files byte for byte while nobody can write to
 the one that goes, and what the user did with the photo moves to the one that is kept, in the same transaction that
@@ -89,7 +91,7 @@ def size_text(n: float) -> str:
 
 def pending_details(db: Database) -> int:
     """How many photos still wait for a scan to read what they look like."""
-    return db.one("SELECT COUNT(*) FROM photos WHERE faces_done=0 OR (meta_done=0 AND error IS NULL)")[0]
+    return db.one("SELECT COUNT(*) FROM photos WHERE kind=0 AND (faces_done=0 OR (meta_done=0 AND error IS NULL))")[0]
 
 
 def find(db: Database, should_stop: Callable[[], bool] | None = None, bins: recycle.Bins | None = None) -> Found:
@@ -124,7 +126,7 @@ class _Finder:
             LEFT JOIN (SELECT photo_id, COUNT(*) AS n FROM faces WHERE assigned_by='user' OR manual=1
                        GROUP BY photo_id) f ON f.photo_id=p.id
             LEFT JOIN (SELECT photo_id, COUNT(*) AS n FROM album_photos GROUP BY photo_id) a ON a.photo_id=p.id
-            WHERE p.faces_done=1 AND p.error IS NULL AND p.size > 0 AND p.width > 0 AND p.height > 0
+            WHERE p.kind=0 AND p.faces_done=1 AND p.error IS NULL AND p.size > 0 AND p.width > 0 AND p.height > 0
             AND p.id NOT IN (""" + recycle.HELD + ")")
         self.check_stop()
         self.rows = sorted((r for r in rows if r["folder_id"] not in self.away), key=_rank)
@@ -397,16 +399,19 @@ KEEPER_CHANGED = "the photo to keep changed in your library since you looked"
 DISMISSED = "you said these photos are not duplicates"
 HELD = ("RulZ couldn't finish an earlier try to remove it or put it back yet. Scan again when its folder can be "
         "reached")
+VIDEO = "RulZ doesn't remove videos"
 CONFLICT = "you made different choices about a face in it and in the photo to keep"
 
 
 def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: list) -> recycle.Recycled:
-    sql = "SELECT id, path, size, mtime, fp, faces_done, error FROM photos WHERE id=?"
+    sql = "SELECT id, path, size, mtime, fp, faces_done, error, kind FROM photos WHERE id=?"
     row, keep = db.one(sql, (req.photo_id,)), db.one(sql, (req.keeper_id,))
     if row is None or row["path"] != req.path or _version(row) != tuple(req.version):
         return _skip(CHANGED)
     if keep is None or keep["path"] != req.keeper_path or _version(keep) != tuple(req.keeper_version):
         return _skip(KEEPER_CHANGED)
+    if row["kind"] or keep["kind"]:
+        return _skip(VIDEO)
     if _dismissed(db, row["id"], keep["id"]):
         return _skip(DISMISSED)
     unreliable = f"the photo to keep ({os.path.basename(keep['path'])}) can't be relied on: "

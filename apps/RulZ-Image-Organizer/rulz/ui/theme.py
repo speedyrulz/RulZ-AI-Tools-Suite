@@ -46,6 +46,7 @@ GLYPH = dict(
 
 
 GLYPH.update(undo=chr(0xE7A7), chevron_down=chr(0xE70D), place=chr(0xE707))  # place: the map pin
+GLYPH.update(play=chr(0xE768), pause=chr(0xE769), volume=chr(0xE767), mute=chr(0xE74F))  # the video controls
 
 
 @lru_cache(maxsize=1)
@@ -376,4 +377,18 @@ QPushButton[primary="true"]:disabled { background: %(placeholder)s; border-color
 #InfoPanel QLabel { color: %(text)s; }
 #FaceRow { border-radius: 10px; }
 #FaceRow:hover { background: %(hover)s; }
+/* The control bar under a video: always dark like the viewer; its one accent-coloured action is the play button. */
+#VideoBar { background: #0a0a0b; }
+#VideoBar QLabel { color: #f2f3f7; }
+#VideoBar QToolButton { color: #f2f3f7; }
+#VideoBar QToolButton:hover { background: rgba(255,255,255,0.12); }
+#VideoBar QToolButton#PlayButton { background: %(accent)s; }
+#VideoBar QToolButton#PlayButton:hover { background: %(accent_hover)s; }
+#VideoBar QToolButton#PlayButton:focus { border: 2px solid #ffffff; }
+#VideoBar QSlider::groove:horizontal { height: 4px; background: rgba(255,255,255,0.25); border-radius: 2px; }
+#VideoBar QSlider::sub-page:horizontal { background: rgba(255,255,255,0.85); border-radius: 2px; }
+#VideoBar QSlider::handle:horizontal { background: #ffffff; width: 14px; height: 14px; margin: -5px 0;
+                                       border-radius: 7px; }
+#VideoBar QSlider::handle:horizontal:focus { background: #ffffff; border: 3px solid %(accent)s; width: 8px;
+                                             height: 8px; margin: -6px 0; border-radius: 7px; }
 """ % dict(C, brand=BRAND_RED, check_img=_check_image(), display=display_family())

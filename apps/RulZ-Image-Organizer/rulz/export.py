@@ -7,6 +7,8 @@ the final name is claimed with a rename that fails when the target exists, so a 
 always complete. Each file is first written to a temporary file made for it alone (an exclusive create under a
 random name), and only that file is ever removed again.
 
+Videos are copied for a family tree like photos; a training set and portrait.jpg are only made from photos.
+
 A photo whose library row no longer describes the file (missing, changed since the last scan, faces not read
 from it, the last read failed) is left out and listed: see ``checks.stale_reason``.
 """
@@ -22,7 +24,7 @@ from typing import Callable
 
 from PIL import Image
 
-from . import checks, imaging, transfer
+from . import checks, imaging, transfer, video
 from .db import Database
 
 Progress = Callable[[int, int, str], None]
@@ -58,11 +60,13 @@ class ExportResult:
     total: int = 0
     dest: str = ""
     kind: str = "training"
+    videos: int = 0                # how many of ``written`` are videos (family tree)
 
     def summary(self) -> str:
-        noun = "image" if self.kind == "training" else "photo"
-        verb = "written" if self.kind == "training" else "copied"
-        parts = [f"{self.written:,} {noun}{'' if self.written == 1 else 's'} {verb}"]
+        if self.kind == "training":
+            parts = [f"{self.written:,} image{'' if self.written == 1 else 's'} written"]
+        else:
+            parts = [f"{transfer.photos_and_videos(self.written, self.videos)} copied"]
         if self.texts:
             parts.append(f"{self.texts:,} .txt file{'' if self.texts == 1 else 's'}")
         parts += self.extras
@@ -206,8 +210,10 @@ def _stop_added(res: ExportResult, left: int) -> None:
 
 
 # ---- training set ----------------------------------------------------------------------------------------------
+# Photos only: a face in a video is one small, often soft frame of it.
 _FACES_SQL = ("SELECT f.id, f.photo_id, f.x, f.y, f.w, f.h, p.path, p.width, p.height, p.faces_done, p.size, "
-              "p.mtime, p.error FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id=? AND f.ignored=0")
+              "p.mtime, p.error FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id=? AND f.ignored=0 "
+              "AND p.kind=0")
 
 
 def training_faces(db: Database, person_id: int, only_alone: bool = False, only_confirmed: bool = False):
@@ -271,6 +277,11 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
         res.skipped = len(faces)
         res.reasons["folder can't be used"] += len(faces)
         return res
+    videos = db.one("SELECT COUNT(DISTINCT f.photo_id) FROM faces f JOIN photos p ON p.id=f.photo_id "
+                    "WHERE f.person_id=? AND f.ignored=0 AND p.kind=1", (person_id,))[0]
+    if videos:  # said, not listed one by one: there is nothing wrong with them
+        res.skipped += videos
+        res.reasons["video" if videos == 1 else "videos"] += videos
     number = _numbered_taken(taken, prefix)
     trigger = (opts.trigger or "").strip()
     guard = _LibraryGuard(db, res.dest)
@@ -455,7 +466,7 @@ def _family_snapshot(db: Database, person_id: int) -> _Snapshot | None:
         if person is None:
             return None
         mine = "SELECT photo_id FROM faces WHERE person_id=? AND ignored=0"
-        photos = db.q("SELECT p.id, p.path, p.size, p.mtime, p.faces_done, p.error FROM photos p "
+        photos = db.q("SELECT p.id, p.path, p.size, p.mtime, p.faces_done, p.error, p.kind FROM photos p "
                       f"WHERE p.id IN ({mine}) ORDER BY p.taken_at, p.id", (person_id,))
         others: dict[int, list[str]] = {}
         for pid, name in db.q("SELECT f.photo_id, pe.name FROM faces f JOIN people pe ON pe.id=f.person_id "
@@ -477,7 +488,7 @@ def _family_snapshot(db: Database, person_id: int) -> _Snapshot | None:
 
 def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Progress | None = None,
                        should_stop: Callable[[], bool] | None = None) -> ExportResult:
-    """Copy the person's photos (the originals stay where they are) to ``dest_dir`` as
+    """Copy the person's photos and videos (the originals stay where they are) to ``dest_dir`` as
     ``<Person>_<YYYY-MM-DD>_<original name>``, plus ``portrait.jpg`` (their profile-photo face, face and shoulders,
     up to 1024 px) and ``photos.csv`` (UTF-8 with a BOM, for Excel): file, date taken, original path, the other
     named people in the photo, albums. The date is the one in the photo's EXIF (read from the file now); a photo
@@ -498,6 +509,7 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
         return res
     guard = _LibraryGuard(db, res.dest)
     added = False
+    what = "photos and videos" if any(ph["kind"] for ph in photos) else "photos"
     rows: list[list[str]] = []
     for n, ph in enumerate(photos):
         if should_stop():
@@ -509,32 +521,40 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
             added = True
             break
         if progress is not None:
-            progress(n, len(photos), f"Copying photos… {n + 1:,} of {len(photos):,}")
+            progress(n, len(photos), f"Copying {what}… {n + 1:,} of {len(photos):,}")
         src = ph["path"]
         stale = checks.row_reason(ph)
         if stale is not None:
             _skip(res, src, stale[1], stale[0], 1)
             continue
-        taken_at = imaging.read_taken_at(src)
+        taken_at = (video if ph["kind"] else imaging).read_taken_at(src)
         name = f"{who}_{_date_part(taken_at)}_{os.path.basename(src)}"
         try:
-            final = transfer._copy_in(src, res.dest, name, taken)
+            final = transfer._copy_in(src, res.dest, name, taken, should_stop=should_stop if ph["kind"] else None)
+        except transfer.Stopped:
+            res.stopped = True
+            res.skipped += len(photos) - n
+            break
         except OSError as e:
             _skip(res, src, f"it can't be copied ({transfer._why(e)})", "not copied", 1)
             continue
         res.written += 1
+        res.videos += ph["kind"]
         rows.append([os.path.basename(final), _date_full(taken_at), src,
                      "; ".join(dict.fromkeys(snap.others.get(ph["id"], []))),
                      "; ".join(snap.albums.get(ph["id"], []))])
     if not res.stopped and should_stop():  # cancelled while the last photo was copied
         res.stopped = True
     if progress is not None and not res.stopped:
-        progress(len(photos), len(photos), f"Copying photos… {len(photos):,} of {len(photos):,}")
+        progress(len(photos), len(photos), f"Copying {what}… {len(photos):,} of {len(photos):,}")
     if not added and guard.inside():
         _stop_added(res, 0)
         added = True
     if not res.stopped:  # a cancel makes no portrait; the CSV still lists the photos that were copied
         _write_portrait(snap.portrait, res, taken)
+        if snap.portrait is None and res.videos:
+            res.problems.append((os.path.join(res.dest, "portrait.jpg"),
+                                 "not made: it needs a photo, and this person is only in videos"))
     if not added:  # nothing more goes into a folder that is in the library now
         _write_csv(res, rows, taken)
     return res

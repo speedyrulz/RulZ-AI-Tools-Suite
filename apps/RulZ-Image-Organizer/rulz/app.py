@@ -179,6 +179,7 @@ def _tell(title: str, text: str) -> None:
 
 
 SELF_TEST = "--self-test-recycle"  # a check of the built app, see recycle.self_test
+SELF_TEST_VIDEO = "--self-test-video"  # another, see ui.player.self_test
 
 
 def main() -> int:
@@ -187,6 +188,11 @@ def main() -> int:
 
         after = sys.argv[sys.argv.index(SELF_TEST) + 1:]
         return recycle.self_test(after[0]) if len(after) == 1 else 2
+    if SELF_TEST_VIDEO in sys.argv[1:]:
+        from .ui import player
+
+        after = sys.argv[sys.argv.index(SELF_TEST_VIDEO) + 1:]
+        return player.self_test(after[0]) if len(after) == 1 else 2
 
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon

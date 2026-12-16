@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QStackedWidget, Q
 from .. import config, places
 from . import theme
 from .bgquery import BackgroundQuery
-from .common import SelectionBar, button, label, menu_action, month_sections, plural
+from .common import SelectionBar, button, ctx_items, label, menu_action, month_sections, plural
 from .tilegrid import Section, Tile, TileGrid
 
 MISSING = ("RulZ can't tell where a photo was taken without its place list (assets/places.tsv.gz in the app folder). "
@@ -114,9 +114,9 @@ class PlacesOverview(QWidget):
         sections = []
         for g in ov.groups:
             tiles = [Tile(key=t.place, image=config.thumb_file(t.cover_id), fallback=t.cover_path,
-                          caption=f"{t.name}, {t.where}" if t.where else t.name, subcaption=plural(t.count, "photo"))
+                          caption=f"{t.name}, {t.where}" if t.where else t.name, subcaption=ctx_items(self.ctx, t.count))
                      for t in g.tiles]
-            sections.append(Section(g.name, tiles, plural(g.count, "photo")))
+            sections.append(Section(g.name, tiles, ctx_items(self.ctx, g.count)))
         self.grid.set_sections(sections)
         self.count.setText(plural(ov.places, "place") if ov.places else "")
         left = []
@@ -241,7 +241,7 @@ class PlaceDetail(QWidget):
             self.owner.back()
             return
         where = places.place_where(place)
-        self.sub.setText(f"{where} · {plural(len(photos), 'photo')}" if where else plural(len(photos), "photo"))
+        self.sub.setText(f"{where} · {ctx_items(self.ctx, len(photos))}" if where else ctx_items(self.ctx, len(photos)))
         self.grid.set_sections(month_sections(photos), keep_scroll=not reset_scroll)
         self._sel_changed()
 

@@ -17,6 +17,7 @@ Words that filter the photo, not a person, work inside any group:
     "on this day"                         -> today's date in earlier years
     "Mom 2010-2014"                       -> Mom, in those years
     "favourites"                          -> the photos marked as favourites (a group of its own)
+    "videos", "Mom videos 2019"           -> only the videos
     "album:Wedding", 'album:"Mom\'s 90th"' -> the photos in that album
 
 Places, from the GPS position in the photos (rulz/places.py), only those the library has photos from:
@@ -74,6 +75,9 @@ def _groups(text: str, whole) -> list[str]:
 
 
 FAVOURITE_WORDS = {"favourites", "favourite", "favorites", "favorite"}
+# "videos" and the words that join it to the rest: "Mom's videos", "videos of Mom", "Mom in videos", "videos from 2019"
+_VIDEOS_RE = re.compile(r"(?:['\u2019]s\s+)?(?:\b(?:in|of|with|from|at)\s+)?\bvideos\b(?:\s+(?:in|of|with|from|at)\b)?",
+                        re.IGNORECASE)
 
 _MONTHS = {name: i for i, names in enumerate((
     ("january", "jan"), ("february", "feb"), ("march", "mar"), ("april", "apr"), ("may",), ("june", "jun"),
@@ -162,6 +166,15 @@ def _take_dates(group: str, names, keep=()) -> tuple[str, list[DateTerm]]:
     return " ".join(" ".join(out).split()), terms
 
 
+def _take_videos(group: str, names) -> tuple[str, bool]:
+    """The group without the word "videos", and whether it was there. Inside someone's full name it belongs to that."""
+    protected = _name_spans(group, [n for n in names if " " in n])
+    for m in _VIDEOS_RE.finditer(group):
+        if not any(a < m.end() and b > m.start() for a, b in protected):
+            return " ".join((group[:m.start()] + " " + group[m.end():]).split()), True
+    return group, False
+
+
 def _take_albums(text: str) -> tuple[list[str], str]:
     """The album names asked for (album:Name, album:"Two words", or up to the next comma) and the text without them."""
     return _take_terms(text, _ALBUM_RE)
@@ -227,7 +240,7 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
 
     queries: list[tuple[list[int] | None, list[str]]] = []
     photo_sets: list[set[int]] = []  # AI matches: whole photos, not one face
-    kinds: set[str] = set()          # what filtered whole photos: "dates", "favourites", "albums", "places"
+    kinds: set[str] = set()          # what filtered whole photos: "dates", "favourites", "videos", "albums", "places"
     notes: list[str] = []
 
     def add_note(shown: str) -> None:
@@ -332,6 +345,14 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
             person_note(g)
             return None
         if not nested:
+            videos = False
+            if _VIDEOS_RE.search(g) and (_norm(g) == "videos" or _ai_photos(db, g) is None):
+                g, videos = _take_videos(g, by_name)  # (not from an AI search like "kids watching videos")
+            if videos:
+                photo_sets.append(_with_faces(db, db.video_ids(), extra))
+                kinds.add("videos")
+                if not g:
+                    return None
             keep = finder.multiword_spans(g) if finder is not None and _DATE_RE.search(g) else []
             g, dates = _take_dates(g, by_name, keep)  # years and months filter the photo, whoever else the group names
             for term in dates:
@@ -339,7 +360,7 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
                 kinds.add("dates")
             if dates and not g:
                 return None
-            whole = by_name.get(_norm(g)) if dates else None  # "Mom 2010-2014": what is left is Mom
+            whole = by_name.get(_norm(g)) if dates or videos else None  # "Mom 2010-2014": what is left is Mom
             if whole:
                 queries.append((whole, extra))
                 person_note(g)
@@ -438,6 +459,8 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
             hint = "No photos match all of these. Check the dates, the album and the place you searched for."
         if kinds == {"favourites"} and not db.one("SELECT 1 FROM photos WHERE favorite=1 LIMIT 1"):
             hint = "You haven't marked any favourites yet. Open a photo and press H, or click its heart."
+        if "videos" in kinds and not db.video_ids():
+            hint = "There are no videos in your library."
     return SearchResult(result, hint=hint, note=" ".join(notes) or None)
 
 

@@ -5,13 +5,13 @@ import os
 import threading
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QProgressBar,
-                               QScrollArea, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem,
+                               QProgressBar, QScrollArea, QSlider, QVBoxLayout, QWidget)
 
 from .. import config, transfer
 from . import dialogs, theme
 from .ai_panel import AICard
-from .common import Segmented, button, label, plural
+from .common import Segmented, button, ctx_items, label, media_count, plural
 
 
 class Card(QFrame):
@@ -100,6 +100,19 @@ class LibraryPage(QWidget):
         self.stats = label("", "Muted")
         scan.lay.addWidget(self.stats)
         lay.addWidget(scan)
+
+        # videos ---------------------------------------------------------------
+        vids = Card("Videos", "Videos in your folders are listed with a picture, their date and length, and can be "
+                              "played here. Finding the people in them is slow the first time, runs after your "
+                              "photos are done, and can be paused.")
+        self.video_faces = QCheckBox("Find people in videos")
+        self.video_faces.setToolTip("Look for faces in videos too. Switched off, videos stay in the library "
+                                    "without people.")
+        self.video_faces.toggled.connect(self._video_faces_toggled)
+        vids.lay.addWidget(self.video_faces)
+        self.video_state = label("", "Muted", wrap=True)
+        vids.lay.addWidget(self.video_state)
+        lay.addWidget(vids)
 
         # duplicates -----------------------------------------------------------
         dup = Card("Duplicates", "Find photos you have more than once: identical files, and photos that look alike "
@@ -210,7 +223,7 @@ class LibraryPage(QWidget):
             it = QListWidgetItem()
             it.setData(Qt.UserRole, f["id"])
             it.setData(Qt.UserRole + 1, f["path"])
-            it.setData(Qt.UserRole + 2, plural(f["n"], "photo"))
+            it.setData(Qt.UserRole + 2, ctx_items(self.ctx, f["n"]))
             self._style_folder(it, self._exists.get(f["path"], True))  # not known yet: assume it is there
             self.list.addItem(it)
             if f["id"] == cur:
@@ -223,8 +236,9 @@ class LibraryPage(QWidget):
         self._check_folders([f["path"] for f in db.folders() if f["id"] not in removing])
         self.flush_settings()  # don't let the refresh below undo a change that hasn't been saved yet
         s = db.stats()
-        self.stats.setText(f"{plural(s['photos'], 'photo')} · {plural(s['faces'], 'face')} · "
+        self.stats.setText(f"{media_count(s['photos'], s['videos'])} · {plural(s['faces'], 'face')} · "
                            f"{plural(s['people'], 'person')} ({s['named']} named)")
+        self._show_videos(s)
         self.slider.blockSignals(True)
         self.slider.setValue(round(db.match_threshold() * 100))
         self.slider.blockSignals(False)
@@ -320,6 +334,31 @@ class LibraryPage(QWidget):
             # froze the window here), then the scan carries on with the other folders.
             self.ctx.scanner.remove_folder(folder_id)
             self.refresh()
+
+    def _show_videos(self, s: dict) -> None:
+        on = self.ctx.db.video_faces_on()
+        self.video_faces.blockSignals(True)
+        self.video_faces.setChecked(on)
+        self.video_faces.blockSignals(False)
+        if not s["videos"]:
+            self.video_state.setText("There are no videos in your folders yet.")
+        elif not on:
+            self.video_state.setText(f"{plural(s['videos'], 'video')} in your library. Nobody is looked for in them.")
+        elif s["videos_pending"]:
+            self.video_state.setText(f"{plural(s['videos'], 'video')} in your library; people in "
+                                     f"{s['videos_pending']:,} of them haven't been looked for yet.")
+        else:
+            self.video_state.setText(f"{plural(s['videos'], 'video')} in your library; people were looked for "
+                                     "in all of them.")
+
+    def _video_faces_toggled(self, on: bool) -> None:
+        """Saved at once. The scan reads the switch while it runs, so a scan that is going stops looking at videos
+        (or starts); switched on with videos waiting, a scan is started (queued, if one is running)."""
+        self.ctx.db.set_video_faces(on)
+        s = self.ctx.db.stats()
+        self._show_videos(s)
+        if on and s["videos_pending"]:
+            self.ctx.scanner.scan()
 
     def _slider_moved(self, v: int, save: bool = True):
         t = v / 100

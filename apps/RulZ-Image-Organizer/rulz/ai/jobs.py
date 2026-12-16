@@ -70,6 +70,13 @@ class _Item:
     search_id: int = 0
 
 
+ONLY_VIDEOS = "Only videos are selected. The AI looks at photos, not at videos."
+
+
+def _only_videos(db: Database, job: Job) -> bool:
+    return bool(job.photo_ids) and not db.can_send_out(job.photo_ids) and not db.video_ids().isdisjoint(job.photo_ids)
+
+
 class AIController(QObject):
     started = Signal(object)              # Job
     progress = Signal(int, int, str)      # done, total (0 = unknown), message
@@ -225,6 +232,8 @@ class AIController(QObject):
 
     def _tag(self, db: Database, job: Job, endpoints, conn, s) -> str:
         items = [_Item(*row) for row in db.ai_todo_tags(job.photo_ids, job.force)]
+        if not items and _only_videos(db, job):
+            return ONLY_VIDEOS
         system, user = ai_settings.prompt(s, "tag_system"), ai_settings.prompt(s, "tag_user")
         max_tags = s["max_tags"]
         done, failed, first_error = self._process(
@@ -247,6 +256,8 @@ class AIController(QObject):
                 continue
             searches.append((q, sid))
             items += [_Item(*row, query=q, search_id=sid) for row in db.ai_todo_search(sid, job.photo_ids, job.force)]
+        if not items and _only_videos(db, job):
+            return ONLY_VIDEOS
         system = ai_settings.prompt(s, "look_system")
 
         def save(batch):

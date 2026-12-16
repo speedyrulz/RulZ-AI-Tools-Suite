@@ -535,7 +535,8 @@ class UndoMixin:
                    "AND f.ignored=0)", chunk)
             self.x(f"""UPDATE people SET cover_face_id=(
                         SELECT f.id FROM faces f WHERE f.person_id=people.id AND f.ignored=0
-                        ORDER BY (f.assigned_by='user') DESC, f.score * f.w * f.h DESC LIMIT 1)
+                        ORDER BY (f.assigned_by='user') DESC, (f.from_ms IS NULL) DESC, f.score * f.w * f.h DESC
+                        LIMIT 1)
                       WHERE id IN ({marks}) AND cover_face_id IS NULL""", chunk)
 
     def _delete_step_rows(self, step_id: int) -> None:

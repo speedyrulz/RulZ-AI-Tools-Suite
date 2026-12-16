@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Organizer"
-APP_VERSION = "1.14.0"
+APP_VERSION = "2.0.0"
 
 IMAGE_EXTS = {
     ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".gif", ".webp",
@@ -20,6 +20,11 @@ DETECT_MAX_SIDE = 1600
 MIN_FACE_PX = 32
 # YuNet confidence needed to keep a detection.
 DETECT_SCORE = 0.82
+
+# Videos (see video.py): one frame is looked at every so many milliseconds ...
+VIDEO_EVERY_MS = 2000
+# ... and only faces of at least this many pixels (at detection scale) count in it.
+MIN_VIDEO_FACE_PX = 40
 
 # Cosine-similarity thresholds for SFace embeddings (see clustering.py).
 DEFAULT_MATCH_THRESHOLD = 0.40

@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS photos(
     favorite INTEGER NOT NULL DEFAULT 0,     -- 1: the user marked it as a favourite
     phash INTEGER, dhash INTEGER,            -- what the picture looks like (imaging.look_hashes); NULL: too plain
     lat REAL, lon REAL,                      -- where it was taken, from its EXIF
-    meta_done INTEGER NOT NULL DEFAULT 0     -- 0: the four above weren't read from this file yet
+    meta_done INTEGER NOT NULL DEFAULT 0,    -- 0: the four above weren't read from this file yet
+    kind INTEGER NOT NULL DEFAULT 0,         -- 1: a video (video.py). Its meta_done: picture, date and length are read
+    duration_ms INTEGER                      -- how long a video is; NULL: a picture, or not known
 );
 CREATE TABLE IF NOT EXISTS people(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,7 +71,10 @@ CREATE TABLE IF NOT EXISTS faces(
     yaw REAL, pitch REAL, roll REAL,
     attrs_done INTEGER NOT NULL DEFAULT 1,   -- 0: added before attributes existed, needs analysis
     pose TEXT, arms_up INTEGER,              -- see body.py
-    body_done INTEGER NOT NULL DEFAULT 1     -- 0: added before body poses existed, needs analysis
+    body_done INTEGER NOT NULL DEFAULT 1,    -- 0: added before body poses existed, needs analysis
+    -- A face in a video is one appearance: the frame the box is on, and from when to when the person is seen.
+    -- NULL for a face in a photo.
+    frame_ms INTEGER, from_ms INTEGER, to_ms INTEGER
 );
 CREATE TABLE IF NOT EXISTS rejections(
     face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
@@ -151,6 +156,23 @@ CREATE TABLE IF NOT EXISTS dup_dismissed(
     CHECK(a < b)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_dup_dismissed_b ON dup_dismissed(b);
+-- The short clips iPhones keep beside a Live Photo: not shown as videos, and remembered so that they aren't opened
+-- again on each scan (see scanner._live_clips).
+CREATE TABLE IF NOT EXISTS live_clips(
+    path TEXT PRIMARY KEY,
+    size INTEGER,
+    mtime REAL
+);
+-- A video whose faces are being read: how far it got, what was found so far, and the crash guard (see scanner.py).
+-- A row whose fp isn't the photo's is about an older file and counts for nothing.
+CREATE TABLE IF NOT EXISTS video_state(
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    fp TEXT,
+    pos_ms INTEGER,                          -- the last frame that was looked at; NULL: none yet
+    data TEXT,                               -- JSON, see video.Tracker
+    tries INTEGER NOT NULL DEFAULT 0,        -- how often RulZ died in a row without getting any further
+    tried_pos INTEGER                        -- where the attempt that runs now began (-1: the start); NULL: none runs
+);
 -- Undo history (see undo.py): the user's last 50 steps. Values are untyped, so BLOBs and REALs stay exact.
 CREATE TABLE IF NOT EXISTS undo_steps(
     id INTEGER PRIMARY KEY AUTOINCREMENT,    -- never reused: a step's set-aside crop files are named by it
@@ -189,6 +211,8 @@ COLUMN_MIGRATIONS = [
     ("photos", "phash", "INTEGER"), ("photos", "dhash", "INTEGER"), ("photos", "lat", "REAL"),
     ("photos", "lon", "REAL"),
     ("photos", "meta_done", "INTEGER NOT NULL DEFAULT 0"),  # 0 for existing photos: read once by backfill_meta
+    ("photos", "kind", "INTEGER NOT NULL DEFAULT 0"), ("photos", "duration_ms", "INTEGER"),
+    ("faces", "frame_ms", "INTEGER"), ("faces", "from_ms", "INTEGER"), ("faces", "to_ms", "INTEGER"),
     ("undo_changes", "fp", ""),  # 1.10.0 test builds made the undo log without these
     ("undo_changes", "pdone", ""),
 ]
@@ -196,6 +220,10 @@ COLUMN_MIGRATIONS = [
 # Run after the columns above exist (SCHEMA runs before them, so it can't name a migrated column).
 AFTER_MIGRATIONS = """
 CREATE INDEX IF NOT EXISTS ix_photos_favorite ON photos(favorite) WHERE favorite=1;
+-- Both only hold what is about videos: a library without any pays nothing for them.
+CREATE INDEX IF NOT EXISTS ix_photos_video ON photos(faces_done) WHERE kind=1;
+CREATE INDEX IF NOT EXISTS ix_faces_video ON faces(photo_id, person_id, ignored, from_ms, to_ms)
+    WHERE from_ms IS NOT NULL;
 """
 
 
@@ -208,6 +236,12 @@ class Photo:
     height: int
     size: int
     favorite: bool = False
+    kind: int = 0                    # 1: a video
+    duration_ms: int | None = None   # of a video; None: not known
+
+    @property
+    def is_video(self) -> bool:
+        return self.kind == 1
 
 
 @dataclass
@@ -229,6 +263,10 @@ class Face:
     roll: float | None = None
     pose: str | None = None
     arms_up: bool = False
+    # A face in a video: the frame its box is on, and from when to when the person is seen. None in a photo.
+    frame_ms: int | None = None
+    from_ms: int | None = None
+    to_ms: int | None = None
 
     def tags(self) -> list[str]:
         return attributes.describe(self.expression, self.yaw, self.pitch, self.roll, self.pose, self.arms_up)
@@ -522,6 +560,13 @@ class Database(UndoMixin):
         except ValueError:
             return config.DEFAULT_MATCH_THRESHOLD
 
+    def video_faces_on(self) -> bool:
+        """"Find people in videos": off, videos are still listed with a picture, their date and length."""
+        return self.get_setting("videos_faces", "1") != "0"
+
+    def set_video_faces(self, on: bool) -> None:
+        self.set_setting("videos_faces", "1" if on else "0")
+
     # ---- folders -------------------------------------------------------------
     def folders(self) -> list[sqlite3.Row]:
         return self.q("SELECT f.id, f.path, (SELECT COUNT(*) FROM photos p WHERE p.folder_id=f.id) AS n "
@@ -605,29 +650,53 @@ class Database(UndoMixin):
         r = self.one(f"SELECT {_PHOTO_COLS} FROM photos WHERE id=?", (photo_id,))
         return _photo(r) if r else None
 
+    def can_send_out(self, photo_ids: list[int]) -> list[int]:
+        """The ones of these that are pictures, in the order given: what the AI and other apps can be given. Videos
+        are left out, and so is what is no longer in the library."""
+        ids = list(dict.fromkeys(photo_ids))
+        pictures: set[int] = set()
+        for chunk in _chunks(ids, 500):
+            pictures |= {r[0] for r in self.q(
+                f"SELECT id FROM photos WHERE kind=0 AND id IN ({','.join('?' * len(chunk))})", chunk)}
+        return [i for i in ids if i in pictures]
+
+    def video_ids(self) -> set[int]:
+        return {r[0] for r in self.q("SELECT id FROM photos WHERE kind=1")}
+
     def stats(self) -> dict:
+        """Counts for the pages. ``photos`` is everything in the library, ``videos`` how many of those are videos.
+        ``pending``: waiting for a scan to look for faces, without the videos while that is switched off;
+        ``videos_pending``: the videos nobody was looked for in yet, whatever the switch says."""
         r = self.one("""SELECT
             (SELECT COUNT(*) FROM photos) AS photos,
             (SELECT COUNT(*) FROM photos WHERE faces_done=0) AS pending,
+            (SELECT COUNT(*) FROM photos WHERE kind=1) AS videos,
+            (SELECT COUNT(*) FROM photos WHERE kind=1 AND faces_done=0) AS videos_pending,
             (SELECT COUNT(*) FROM faces WHERE ignored=0) AS faces,
             (SELECT COUNT(*) FROM people) AS people,
             (SELECT COUNT(*) FROM people WHERE name IS NOT NULL) AS named""")
-        return dict(r)
+        out = dict(r)
+        if out["videos_pending"] and not self.video_faces_on():
+            out["pending"] -= out["videos_pending"]
+        return out
 
     # ---- faces ---------------------------------------------------------------
     _FACE_COLS = ("f.id, f.photo_id, f.x, f.y, f.w, f.h, f.score, f.person_id, p.name AS person_name, "
-                  "f.assigned_by, f.manual, f.expression, f.yaw, f.pitch, f.roll, f.pose, f.arms_up")
+                  "f.assigned_by, f.manual, f.expression, f.yaw, f.pitch, f.roll, f.pose, f.arms_up, f.frame_ms, "
+                  "f.from_ms, f.to_ms")
     _FACE_SQL = f"SELECT {_FACE_COLS} FROM faces f LEFT JOIN people p ON p.id=f.person_id "
 
     @staticmethod
     def _face(r) -> Face:
         return Face(r["id"], r["photo_id"], r["x"], r["y"], r["w"], r["h"], r["score"] or 0,
                     r["person_id"], r["person_name"], r["assigned_by"], r["manual"],
-                    r["expression"], r["yaw"], r["pitch"], r["roll"], r["pose"], bool(r["arms_up"]))
+                    r["expression"], r["yaw"], r["pitch"], r["roll"], r["pose"], bool(r["arms_up"]),
+                    r["frame_ms"], r["from_ms"], r["to_ms"])
 
     def faces_in_photo(self, photo_id: int) -> list[Face]:
-        return [self._face(r) for r in self.q(self._FACE_SQL + "WHERE f.photo_id=? AND f.ignored=0 ORDER BY f.x",
-                                               (photo_id,))]
+        """The faces in a photo from left to right, or those in a video in the order they come into it."""
+        return [self._face(r) for r in self.q(self._FACE_SQL + "WHERE f.photo_id=? AND f.ignored=0 "
+                                              "ORDER BY f.from_ms, f.x", (photo_id,))]
 
     def faces_of_person(self, person_id: int) -> list[tuple[Face, float]]:
         rows = self.q(f"SELECT {self._FACE_COLS}, ph.taken_at FROM faces f JOIN photos ph ON ph.id=f.photo_id "
@@ -639,13 +708,16 @@ class Database(UndoMixin):
         r = self.one(self._FACE_SQL + "WHERE f.id=?", (face_id,))
         return self._face(r) if r else None
 
-    def insert_face(self, photo_id: int, face: "DetectedFace", manual: bool = False) -> int:
+    def insert_face(self, photo_id: int, face: "DetectedFace", manual: bool = False,
+                    when: tuple[int, int, int] | None = None) -> int:
+        """``when``: (frame_ms, from_ms, to_ms) of a face in a video."""
         a = face.attrs
         cur = self.x("INSERT INTO faces(photo_id, x, y, w, h, score, embedding, manual, expression, expr_conf, "
-                     "yaw, pitch, roll, attrs_done, pose, arms_up, body_done) "
-                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,1)",
+                     "yaw, pitch, roll, attrs_done, pose, arms_up, body_done, frame_ms, from_ms, to_ms) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,1,?,?,?)",
                      (photo_id, *map(float, face.box), float(face.score), to_blob(face.embedding), int(manual),
-                      a.expression, a.expr_conf, a.yaw, a.pitch, a.roll, a.pose, int(a.arms_up)))
+                      a.expression, a.expr_conf, a.yaw, a.pitch, a.roll, a.pose, int(a.arms_up),
+                      *(when or (None, None, None))))
         return cur.lastrowid
 
     def delete_faces(self, face_ids: list[int], keep_for_undo: bool = True) -> None:
@@ -818,7 +890,8 @@ class Database(UndoMixin):
                "SELECT 1 FROM faces f WHERE f.id=people.cover_face_id AND f.person_id=people.id AND f.ignored=0)")
         self.x("""UPDATE people SET cover_face_id=(
                     SELECT f.id FROM faces f WHERE f.person_id=people.id AND f.ignored=0
-                    ORDER BY (f.assigned_by='user') DESC, f.score * f.w * f.h DESC LIMIT 1)
+                    ORDER BY (f.assigned_by='user') DESC, (f.from_ms IS NULL) DESC, f.score * f.w * f.h DESC
+                    LIMIT 1)
                   WHERE cover_face_id IS NULL""")
 
     def rejected_pairs(self) -> set[tuple[int, int]]:
@@ -859,7 +932,8 @@ class Database(UndoMixin):
         self.x("DELETE FROM ai_searches WHERE id=?", (search_id,))
 
     def _ai_todo(self, join: str, params: list, photo_ids: list[int] | None, force: bool) -> list[tuple[int, str, str]]:
-        sql = f"SELECT p.id, p.path, p.fp FROM photos p {join} WHERE p.error IS NULL"
+        # Pictures only: the AI is never given a video.
+        sql = f"SELECT p.id, p.path, p.fp FROM photos p {join} WHERE p.error IS NULL AND p.kind=0"
         if not force:
             sql += " AND (x.photo_id IS NULL OR x.fp IS NOT p.fp)"
         if photo_ids is None:
@@ -882,7 +956,7 @@ class Database(UndoMixin):
 
     def _ai_todo_count(self, join: str, params: list, photo_ids: list[int] | None, force: bool) -> int:
         """How many photos _ai_todo would list, counted by SQLite without loading the rows."""
-        sql = f"SELECT COUNT(*) FROM photos p {join} WHERE p.error IS NULL"
+        sql = f"SELECT COUNT(*) FROM photos p {join} WHERE p.error IS NULL AND p.kind=0"
         if not force:
             sql += " AND (x.photo_id IS NULL OR x.fp IS NOT p.fp)"
         if photo_ids is None:
@@ -1019,17 +1093,28 @@ class Database(UndoMixin):
     def companions(self, person_id: int, limit: int = 12) -> list[Companion]:
         """The named, not hidden people who share the most photos with this person (highest first). One query:
         the person's photos from ix_faces_person_ignored_photo, the other faces in them from
-        ix_faces_photo_ignored_person. Ignored faces count for no one."""
+        ix_faces_photo_ignored_person. Ignored faces count for no one. Two people in one video are only together when
+        they are seen at the same time (read from ix_faces_video)."""
         rows = self.q("""
-            SELECT p.id, p.name, p.cover_face_id, COUNT(DISTINCT f2.photo_id) AS shared
-            FROM faces f1
-            JOIN faces f2 ON f2.photo_id=f1.photo_id AND f2.ignored=0 AND f2.person_id IS NOT NULL
-                          AND f2.person_id<>f1.person_id
-            JOIN people p ON p.id=f2.person_id
-            WHERE f1.person_id=? AND f1.ignored=0 AND p.name IS NOT NULL AND p.hidden=0
+            SELECT p.id, p.name, p.cover_face_id, COUNT(DISTINCT t.photo_id) AS shared
+            FROM (SELECT f2.person_id, f1.photo_id
+                  FROM faces f1
+                  JOIN faces f2 ON f2.photo_id=f1.photo_id AND f2.ignored=0 AND f2.person_id IS NOT NULL
+                                AND f2.person_id<>f1.person_id
+                  WHERE f1.person_id=?1 AND f1.ignored=0 AND f1.photo_id NOT IN (SELECT id FROM photos WHERE kind=1)
+                  UNION ALL
+                  SELECT f2.person_id, f1.photo_id
+                  FROM faces f1
+                  JOIN faces f2 ON f2.photo_id=f1.photo_id AND f2.ignored=0 AND f2.person_id IS NOT NULL
+                                AND f2.person_id<>f1.person_id AND f2.from_ms IS NOT NULL
+                                AND f2.from_ms<=f1.to_ms AND f1.from_ms<=f2.to_ms
+                  WHERE f1.person_id=?1 AND f1.ignored=0 AND f1.from_ms IS NOT NULL
+                        AND f1.photo_id IN (SELECT id FROM photos WHERE kind=1)) t
+            JOIN people p ON p.id=t.person_id
+            WHERE p.name IS NOT NULL AND p.hidden=0
             GROUP BY p.id
             ORDER BY shared DESC, p.name COLLATE NOCASE, p.id
-            LIMIT ?""", (person_id, limit))
+            LIMIT ?2""", (person_id, limit))
         return [Companion(r["id"], r["name"], r["cover_face_id"], r["shared"]) for r in rows]
 
     # ---- favourites ----------------------------------------------------------
@@ -1132,7 +1217,8 @@ class Database(UndoMixin):
     def album_photos(self, album_id: int) -> list[Photo]:
         """The photos in an album, newest first."""
         return [_photo(r) for r in self.q(
-            "SELECT p.id, p.path, p.taken_at, p.width, p.height, p.size, p.favorite FROM album_photos ap "
+            "SELECT p.id, p.path, p.taken_at, p.width, p.height, p.size, p.favorite, p.kind, p.duration_ms "
+            "FROM album_photos ap "
             "JOIN photos p ON p.id=ap.photo_id WHERE ap.album_id=? ORDER BY p.taken_at DESC, p.id DESC",
             (album_id,))]
 
@@ -1168,12 +1254,12 @@ class Database(UndoMixin):
                (photo_id, album_id, album_id, photo_id))
 
 
-_PHOTO_COLS = "id, path, taken_at, width, height, size, favorite"
+_PHOTO_COLS = "id, path, taken_at, width, height, size, favorite, kind, duration_ms"
 
 
 def _photo(r) -> Photo:
     return Photo(r["id"], r["path"], r["taken_at"] or 0, r["width"] or 0, r["height"] or 0, r["size"] or 0,
-                 bool(r["favorite"]))
+                 bool(r["favorite"]), r["kind"], r["duration_ms"])
 
 
 class _Tx:
@@ -1233,7 +1319,7 @@ def _chunks(seq, n):
 _ID_REFERENCES = {
     "photos": (("faces", "photo_id"), ("album_photos", "photo_id"), ("albums", "cover_photo_id"),
                ("ai_tags", "photo_id"), ("ai_answers", "photo_id"), ("dup_dismissed", "a"), ("dup_dismissed", "b"),
-               ("recycle_guards", "photo_id"), ("recycle_guards", "keeper_id")),
+               ("recycle_guards", "photo_id"), ("recycle_guards", "keeper_id"), ("video_state", "photo_id")),
     "people": (("faces", "person_id"), ("rejections", "person_id")),
     "faces": (("rejections", "face_id"), ("people", "cover_face_id")),
     "albums": (("album_photos", "album_id"),),

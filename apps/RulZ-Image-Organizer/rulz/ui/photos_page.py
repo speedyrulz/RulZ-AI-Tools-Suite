@@ -14,8 +14,8 @@ from .. import search as search_module
 from ..search import search
 from . import theme
 from .bgquery import BackgroundQuery
-from .common import (SelectionBar, button, label, menu_action, month_sections, open_default, photo_tile, plural,
-                     show_in_explorer)
+from .common import (SelectionBar, button, label, media_count, menu_action, month_sections, open_default, photo_tile,
+                     plural, show_in_explorer)
 from .onthisday import OnThisDayRow
 from .tilegrid import TileGrid
 
@@ -29,6 +29,12 @@ DIRECTION_CHIPS = [("Facing camera", "facing camera"), ("Facing left", "facing l
                    ("Side profile", "side profile"), ("Head tilted", "head tilted")]
 POSE_CHIPS = [("Standing", "standing"), ("Sitting", "sitting"), ("Lying down", "lying down"),
               ("Arms raised", "arms raised")]
+
+
+SEND_TIP = ("Ask the launcher to open these photos in RulZ Image Preparer. "
+            "Nothing is moved or copied.")
+COPY_TIP = "Copy or move these photos to a folder on this PC"
+XMP_TIP = "Write the names in these photos to .xmp files next to them, for other photo programs"
 
 
 class _TermCompleter(QCompleter):
@@ -158,27 +164,25 @@ class PhotosPage(QWidget):
         self.sel_bar = SelectionBar()
         self.sel_bar.add(button("Show in folder", "open_folder")).clicked.connect(self._show_selected)
         self.sel_bar.add(button("Copy paths", "tag")).clicked.connect(self._copy_paths)
-        self.sel_bar.add(button("Copy to folder…", "open_folder",
-                                tooltip="Copy or move these photos to a folder on this PC")
-                         ).clicked.connect(lambda: self._transfer(self.grid.selected_tiles()))
-        self.send_btn = self.sel_bar.add(button("Send to Image Preparer", "open_folder",
-                                                tooltip="Ask the launcher to open these photos in RulZ Image Preparer. "
-                                                        "Nothing is moved or copied."))
-        self.send_btn.clicked.connect(lambda: self.ctx.send_to_preparer([t.data.path for t in self.grid.selected_tiles()]))
+        self.copy_btn = self.sel_bar.add(button("Copy to folder…", "open_folder", tooltip=COPY_TIP))
+        self.copy_btn.clicked.connect(lambda: self._transfer(self.grid.selected_tiles()))
+        self.send_btn = self.sel_bar.add(button("Send to Image Preparer", "open_folder", tooltip=SEND_TIP))
+        self.send_btn.clicked.connect(self._send)
         self.send_btn.setVisible(False)  # only while the launcher is there: looked at when the selection changes
-        self.xmp_btn = self.sel_bar.add(button("Write XMP sidecars", "tag",
-                                               tooltip="Write the names in these photos to .xmp files next to them, "
-                                                       "for other photo programs"))
+        self.xmp_btn = self.sel_bar.add(button("Write XMP sidecars", "tag", tooltip=XMP_TIP))
         self.xmp_btn.clicked.connect(lambda: self._sidecars(self.grid.selected_tiles()))
         self.fav_btn = self.sel_bar.add(button("Favourite", "heart",
                                                tooltip="Mark these photos as favourites (or take them off again)"))
         self.fav_btn.clicked.connect(lambda: self._favorite(self.grid.selected_tiles()))
         self.sel_bar.add(button("Add to album…", "album", tooltip="Put these photos in an album")
                          ).clicked.connect(lambda: self._add_to_album(self.grid.selected_tiles()))
-        self.sel_bar.add(button("Look for…", "search", tooltip="Have the AI look for something in these photos")
-                         ).clicked.connect(lambda: self._ai("look"))
-        self.sel_bar.add(button("Tag with AI", "tag", tooltip="Have the AI tag these photos")
-                         ).clicked.connect(lambda: self._ai("tag"))
+        look = self.sel_bar.add(button("Look for…", "search", tooltip="Have the AI look for something in these photos"))
+        look.setProperty("tip", "Have the AI look for something in these photos.")
+        look.clicked.connect(lambda: self._ai("look"))
+        tag = self.sel_bar.add(button("Tag with AI", "tag", tooltip="Have the AI tag these photos"))
+        tag.setProperty("tip", "Have the AI tag these photos.")
+        tag.clicked.connect(lambda: self._ai("tag"))
+        self._ai_buttons = (look, tag)
         bar_wrap = QHBoxLayout()
         bar_wrap.setContentsMargins(24, 0, 24, 6)
         bar_wrap.addWidget(self.sel_bar)
@@ -266,7 +270,7 @@ class PhotosPage(QWidget):
         else:
             sections = month_sections(photos, tiles)
         self.grid.set_sections(sections, keep_scroll=wanted is None or same)
-        self.count.setText(plural(len(photos), "photo") if photos else "")
+        self.count.setText(media_count(len(photos), sum(1 for p in photos if p.is_video)) if photos else "")
         if not photos:
             if result.problem:
                 self.grid.set_empty("No matching photos", f"{result.problem} {result.hint}" if result.hint
@@ -357,7 +361,11 @@ class PhotosPage(QWidget):
             self._otd_key = None
             return  # the page moved on while the photos were being read
         self._otd_groups = groups
-        self.otd.set_groups(groups, today)
+        try:
+            videos = self.ctx.db.video_ids()
+        except sqlite3.Error:
+            videos = set()
+        self.otd.set_groups(groups, today, videos)
         self.otd_box.setVisible(bool(groups) and self._otd_closed != today)
 
     def _otd_failed(self):
@@ -443,6 +451,22 @@ class PhotosPage(QWidget):
         self.sel_bar.update_count(len(self.grid.selected))
         self.send_btn.setVisible(rulz_sendto.available())
         self.fav_btn.setText("Remove favourite" if tiles and all(t.fav for t in tiles) else "Favourite")
+        # The Image Preparer, the XMP files and the AI take pictures only: say so where a video is selected.
+        videos = sum(1 for t in tiles if t.data.is_video)
+        left = f" The {plural(videos, 'video')} you selected will be left out." if videos else ""
+        self.send_btn.setEnabled(not tiles or videos < len(tiles))
+        self.send_btn.setToolTip(SEND_TIP + left if videos < len(tiles) else
+                                 "The Image Preparer takes pictures only, and only videos are selected.")
+        self.xmp_btn.setToolTip(XMP_TIP + ("." + left if videos else ""))
+        for b in self._ai_buttons:
+            b.setToolTip(b.property("tip") + (left if videos else ""))
+        has = self.ctx.has_videos()
+        self.copy_btn.setToolTip(COPY_TIP.replace("photos", "photos and videos") if has else COPY_TIP)
+
+    def _send(self):
+        tiles = self.grid.selected_tiles()
+        pictures = [t.data.path for t in tiles if not t.data.is_video]
+        self.ctx.send_to_preparer(pictures, videos_left_out=len(tiles) - len(pictures))
 
     def _favorite(self, tiles: list):
         ids = [t.key for t in tiles]

@@ -888,7 +888,8 @@ def place_photos(db, place: Place, stop=None):
     check()
     cur = db.conn.cursor()
     cur.row_factory = None
-    rows = cur.execute("SELECT id, path, taken_at, width, height, size, favorite, lat, lon FROM photos "
+    rows = cur.execute("SELECT id, path, taken_at, width, height, size, favorite, lat, lon, kind, "
+                       "duration_ms FROM photos "
                        "WHERE lat IS NOT NULL AND lon IS NOT NULL ORDER BY taken_at DESC, id DESC").fetchall()
     check()
     points = list({(r[7], r[8]) for r in rows})
@@ -898,6 +899,6 @@ def place_photos(db, place: Place, stop=None):
         if i % 4000 == 0:  # also when every position came from the cache
             check()
         if places.get((r[7], r[8])) == place:
-            out.append(Photo(r[0], r[1], r[2] or 0, r[3] or 0, r[4] or 0, r[5] or 0, bool(r[6])))
+            out.append(Photo(r[0], r[1], r[2] or 0, r[3] or 0, r[4] or 0, r[5] or 0, bool(r[6]), r[9], r[10]))
     check()
     return out

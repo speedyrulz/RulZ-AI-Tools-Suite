@@ -123,10 +123,11 @@ class TransferDialog(_Base):
     HINT_MOVE = ("The photos are moved. Photos moved into a library folder keep their names and tags; photos "
                  "moved anywhere else leave RulZ.")
 
-    def __init__(self, parent, db: Database, count: int):
+    def __init__(self, parent, db: Database, count: int, has_videos: bool = False):
         super().__init__(parent, "Copy to folder", 480)
         self.db = db
         self.count = count
+        self.noun = "item" if has_videos else "photo"  # in a library with videos, a count includes them
         self.result_value = None
         start = db.get_setting("transfer_dir", "") or ""
         self.path = QLineEdit(start if start and os.path.isdir(start) else "")
@@ -163,7 +164,7 @@ class TransferDialog(_Base):
     def _update(self):
         n = self.count
         verb = "Copy" if self.keep.isChecked() else "Move"
-        self.ok.setText(f"{verb} {n:,} photo{'s' if n != 1 else ''}")
+        self.ok.setText(f"{verb} {n:,} {self.noun}{'s' if n != 1 else ''}")
         self.hint.setText(self.HINT_COPY if self.keep.isChecked() else self.HINT_MOVE)
         self.ok.setEnabled(bool(self.path.text().strip()))
 
@@ -180,10 +181,17 @@ class TransferDialog(_Base):
         self.accept()
 
 
-def ask_transfer(parent, db: Database, count: int) -> tuple[str, bool] | None:
+def ask_transfer(parent, db: Database, count: int, has_videos: bool = False) -> tuple[str, bool] | None:
     """Ask where to copy or move ``count`` photos: (folder, keep the originals) or None."""
-    dlg = TransferDialog(parent, db, count)
+    dlg = TransferDialog(parent, db, count, has_videos)
     return dlg.result_value if dlg.exec() == QDialog.Accepted else None
+
+
+def _has_videos(db: Database) -> bool:
+    try:
+        return db.one("SELECT 1 FROM photos WHERE kind=1 LIMIT 1") is not None
+    except sqlite3.Error:
+        return False
 
 
 EXPORT_DIR = "export_dir"   # the folder the last export went into (its parent: the next default goes beside it)
@@ -301,8 +309,9 @@ class TrainingExportDialog(_ExportDialog):
     def __init__(self, parent, db: Database, person: Person):
         super().__init__(parent, db, person, "Export training set")
         who = person.name or "this person"
+        left_out = " Faces in videos are left out." if _has_videos(db) else ""
         self.lay.addWidget(label(f"One picture for each face of {who}, saved as JPEG files for LoRA training. "
-                                 "Your photos are never changed.", "Muted", wrap=True))
+                                 f"Your photos are never changed.{left_out}", "Muted", wrap=True))
         self.lay.addWidget(label("Crop"))
         self.crop = Segmented(["Face and shoulders", "Whole photo"])
         self.lay.addWidget(self.crop)
@@ -381,8 +390,9 @@ class FamilyExportDialog(_ExportDialog):
 
     def _update(self, *_):
         n = self.person.photo_count
-        self.count.setText(f"{plural(n, 'photo')} will be copied.")
-        self.ok.setText(f"Copy {plural(n, 'photo')}")
+        what = "item" if _has_videos(self.db) else "photo"  # the copies include the person's videos
+        self.count.setText(f"{plural(n, what)} will be copied.")
+        self.ok.setText(f"Copy {plural(n, what)}")
         self.ok.setEnabled(self._has_path() and n > 0)
 
     def _accept(self):
