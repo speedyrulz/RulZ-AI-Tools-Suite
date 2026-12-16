@@ -62,6 +62,18 @@ describe('without a rental', () => {
 })
 
 describe('the rent', () => {
+  it('an offer that is listed but not rented out is left out of the next searches for half an hour', async () => {
+    await w.begin()
+    const ids = async () => (await w.svc.searchOffers(REQUEST.filter, REQUEST.choices)).offers.map((o) => o.id)
+    expect(await ids()).toContain(REQUEST.offerId)
+    w.vast.rentMode = 'taken'
+    await expect(w.svc.rent(REQUEST)).rejects.toThrow(/does not rent it out.*Nothing was rented/)
+    expect(w.onDisk().rental).toBeNull()
+    expect(await ids()).not.toContain(REQUEST.offerId)
+    w.t += 31 * 60_000
+    expect(await ids()).toContain(REQUEST.offerId)
+  })
+
   it('is on the disk before the one request leaves', async () => {
     let before: Record<string, unknown> | null = null
     w.vast.onRent = () => void (before = w.onDisk().rental)

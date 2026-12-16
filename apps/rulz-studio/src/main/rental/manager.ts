@@ -109,6 +109,8 @@ const LEAST_TIME_MS = 2 * MINUTE
 const SAVE_EVERY_MS = MINUTE
 const DISPOSE_MS = 2500
 const MAX_LOG_LINES = 300
+/** How long an offer that vast.ai would not rent is not shown again. */
+const REFUSED_FOR_MS = 30 * 60_000
 const MAX_OFFERS = 2000
 const KEEP_FREE_BYTES = 3e9
 
@@ -292,6 +294,8 @@ export class RentalManager implements RentalService, RentalDirectory {
   private readonly notes: string[] = []
   /** The offers the user has seen, as vast.ai listed them: the prices a yes was given to. */
   private readonly offers = new Map<number, RentalOffer>()
+  /** Offers vast.ai still lists but would not rent, and when: they are left out of a search for a while. */
+  private readonly refused = new Map<number, number>()
   private rest: RentalDeps | null = null
   private rec: RentalRecord | null = null
   private link = newLink()
@@ -794,6 +798,8 @@ export class RentalManager implements RentalService, RentalDirectory {
     } catch (e) {
       throw this.error(e)
     }
+    for (const [id, at] of this.refused) if (this.now() - at >= REFUSED_FOR_MS) this.refused.delete(id)
+    found = { ...found, offers: found.offers.filter((o) => !this.refused.has(o.id)) }
     // Some of the cheapest per hour charge more for the download of the models than for hours of rendering.
     if (cleanOfferFilter(filter).sort === 'price') {
       // An offer that does not say what a download costs comes after those that do: its number leaves the fee out.
@@ -913,6 +919,11 @@ export class RentalManager implements RentalService, RentalDirectory {
         this.rec = null
         await this.saveNow().catch(() => this.save())
         this.emit()
+        if (e.status === 404) {
+          // seen 2026-12-16: listed as free, refused every time
+          this.refused.set(offerId, now)
+          throw new Error(`vast.ai lists this offer but does not rent it out: someone else may just have taken it. ${nothing} Search again and pick another one.`)
+        }
         throw new Error(`${this.say(e)} ${nothing}`)
       }
       // Never sent again: the account is searched for the label instead.

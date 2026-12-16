@@ -103,7 +103,7 @@ export class FakeVast implements VastApiClient {
   onstart: string[] = []
   down = false
   /** ok; refused: a definite no; lost: rented, but the answer is lost; nothing: not rented and no answer. */
-  rentMode: 'ok' | 'refused' | 'lost' | 'nothing' = 'ok'
+  rentMode: 'ok' | 'refused' | 'taken' | 'lost' | 'nothing' = 'ok'
   /** The contract's price, when it is not the offer's. */
   contractPrice: number | null = null
   keys = [`${PUBLIC_KEY} other comment`]
@@ -165,6 +165,7 @@ export class FakeVast implements VastApiClient {
     this.onstart.push(r.onstart)
     await this.onRent()
     if (this.rentMode === 'refused') throw new VastApiError(`vast.ai refused the rent: no credit (${VAST_KEY}).`, 'client', true)
+    if (this.rentMode === 'taken') throw new VastApiError('vast.ai said no: error 404/3603: no_such_ask', 'client', true, 404)
     if (this.rentMode === 'nothing') throw new VastApiError('vast.ai did not answer in time.', 'network', false)
     const i = this.add(r.label)
     if (this.rentMode === 'lost') throw new VastApiError('vast.ai did not answer in time.', 'network', false)
