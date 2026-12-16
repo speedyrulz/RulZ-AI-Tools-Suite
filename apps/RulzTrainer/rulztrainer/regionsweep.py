@@ -3,7 +3,8 @@
 The region watch reads each picture once an epoch from its training step, at a random noise level: free, but noisy.
 A sweep runs the model again on a picture at three fixed noise levels with fixed noise (as the training maps do), so
 between two sweeps only the weights change, and a picture's "learned" is measured against its own first sweep. It
-reads three noise levels per picture per sweep. Compatible pictures and levels are batched, and loaded pictures and
+reads three noise levels per picture per sweep (four when Keel's lookahead follows the held-out score: the levels are
+a property of the RegionSweep, LOOKAHEAD_SIGMAS then, and a saved state with other levels starts the baseline over). Compatible pictures and levels are batched, and loaded pictures and
 fixed noise are kept on the CPU between sweeps up to a shared memory limit. Readings at another batch size can differ
 very slightly with bf16 kernels; a batch size reduced after a GPU memory error stays reduced for the rest of the run.
 
@@ -39,6 +40,8 @@ from .regionwatch import COLUMNS, MIN_CELLS, PROTECTED, REGIONS, SUBJECT, region
 log = logging.getLogger("rulztrainer")
 
 SIGMAS = (0.25, 0.5, 0.75)
+LOOKAHEAD_SIGMAS = (0.25, 0.5, 0.75, 0.9)  # with Keel's lookahead on the held-out score: 0.9 appended last, so the fixed
+#                                            noise of the first three stays what it always was
 SEED = 4321
 STATE_FILE, LOG_FILE = "region_sweep.json", "region_sweep.jsonl"
 
@@ -109,10 +112,11 @@ def clear_cache():
     _cache_bytes = 0
 
 
-def _cache_identity(pr):
+def _cache_identity(pr, sigmas=SIGMAS):
     paths = (pr.get("latent_path"), pr.get("text_path"))
+    levels = tuple(float(x) for x in sigmas)  # (the noise tensors held depend on how many levels there are)
     if not any(paths):
-        return ("probe", id(pr)), None
+        return ("probe", id(pr), levels), None
     names = tuple(str(p) if p is not None else None for p in paths)
     stamps = []
     for name in names:
@@ -121,14 +125,14 @@ def _cache_identity(pr):
             stamps.append((stat.st_mtime_ns, stat.st_size) if stat else None)
         except OSError:
             stamps.append(None)
-    return ("files", *names, pr["key"]), tuple(stamps)
+    return ("files", *names, pr["key"], levels), tuple(stamps)
 
 
-def _picture_data(pr):
-    """Load a picture and its fixed noise, retaining it on the CPU if the budget permits."""
+def _picture_data(pr, sigmas=SIGMAS):
+    """Load a picture and its fixed noise (one tensor per level), retaining it on the CPU if the budget permits."""
     import torch
     global _cache_bytes
-    identity, stamp = _cache_identity(pr)
+    identity, stamp = _cache_identity(pr, sigmas)
     entry = _cache.get(identity)
     if entry is not None:
         if entry[0] == stamp:
@@ -138,7 +142,7 @@ def _picture_data(pr):
     latents, embeds, mask = pr["load"]()
     latents = latents.to("cpu", torch.float32).clone()
     embeds, mask = embeds.to("cpu").clone(), mask.to("cpu").clone()
-    noises = tuple(fixed_noise(pr["key"], i, latents.shape) for i in range(len(SIGMAS)))
+    noises = tuple(fixed_noise(pr["key"], i, latents.shape) for i in range(len(sigmas)))
     tensors = (latents, embeds, mask, *noises)
     size = sum(t.numel() * t.element_size() for t in tensors)
     data = (latents, embeds, mask, noises)
@@ -150,7 +154,7 @@ def _picture_data(pr):
     return data, False
 
 
-def _forward_chunk(model, device, chunk):
+def _forward_chunk(model, device, chunk, sigmas=SIGMAS):
     """Read compatible picture/level items in one forward pass."""
     import torch
 
@@ -158,7 +162,7 @@ def _forward_chunk(model, device, chunk):
     embeds = torch.cat([item[2][1] for item in chunk]).to(device)
     mask = torch.cat([item[2][2] for item in chunk]).to(device)
     noise = torch.cat([item[2][3][item[1]] for item in chunk]).to(device)
-    levels = torch.tensor([SIGMAS[item[1]] for item in chunk], device=device, dtype=torch.float32)
+    levels = torch.tensor([sigmas[item[1]] for item in chunk], device=device, dtype=torch.float32)
     scale = levels.view(-1, *([1] * (latents.ndim - 1)))
     noisy = ((1 - scale) * latents + scale * noise).to(torch.bfloat16)
     err = (model(noisy, levels * 1000.0, embeds, mask).float() - (noise - latents)).pow(2)
@@ -173,8 +177,8 @@ def _forward_chunk(model, device, chunk):
     return rows
 
 
-def forward_readings(model, device, chosen: list[dict], averaged=None) -> dict:
-    """key -> per noise level [losses, cells] (COLUMNS order) at the fixed noise."""
+def forward_readings(model, device, chosen: list[dict], averaged=None, sigmas=SIGMAS) -> dict:
+    """key -> per noise level [losses, cells] (COLUMNS order) at the fixed noise, at the levels `sigmas`."""
     import torch
 
     from .trainmaps import eager_stance
@@ -196,7 +200,7 @@ def forward_readings(model, device, chosen: list[dict], averaged=None) -> dict:
                 while start < len(items):
                     chunk = items[start:start + batch_size]
                     try:
-                        rows = _forward_chunk(model, device, chunk)
+                        rows = _forward_chunk(model, device, chunk, sigmas)
                     except RuntimeError as e:
                         if not isinstance(e, torch.cuda.OutOfMemoryError) and "out of memory" not in str(e).lower():
                             raise
@@ -213,9 +217,9 @@ def forward_readings(model, device, chosen: list[dict], averaged=None) -> dict:
                     start += len(chunk)
 
             for pr in chosen:
-                data, cached = _picture_data(pr)
-                items = [(pr, i, data) for i in range(len(SIGMAS))]
-                out[pr["key"]] = [None] * len(SIGMAS)
+                data, cached = _picture_data(pr, sigmas)
+                items = [(pr, i, data) for i in range(len(sigmas))]
+                out[pr["key"]] = [None] * len(sigmas)
                 if cached:
                     shape = tuple((tuple(t.shape), t.dtype) for t in data[:3])
                     groups.setdefault(shape, []).extend(items)
@@ -308,8 +312,10 @@ class RegionSweep:
     picks the file names (file_names) and the extra keys are added to every summary row."""
 
     def __init__(self, job_dir, probes: list[dict], every: int, rotate: int = 0, resume: bool = False,
-                 patience: int = 0, tag: str = "", extra: dict | None = None):
+                 patience: int = 0, tag: str = "", extra: dict | None = None, sigmas=SIGMAS):
         self.job_dir = Path(job_dir)
+        self.sigmas = tuple(float(x) for x in sigmas)  # the fixed noise levels every picture is read at
+        self.hold_stop = False  # the trainer holds the held-out stop back (Keel's lookahead has a switch to come)
         self.tag = str(tag or "")
         self.extra = dict(extra or {})
         self.state_name, self.log_name = file_names(self.tag)
@@ -344,6 +350,9 @@ class RegionSweep:
             keys = {p["key"] for p in self.probes}
             if not data.get("base") or set(data.get("held") or []) != {p["key"] for p in self.probes if p["held"]}:
                 return False  # nothing swept yet, or other pictures held out: start again
+            saved = tuple(float(x) for x in (data.get("sigmas") or SIGMAS))  # (a state without them: the three)
+            if saved != self.sigmas:
+                return False  # read at other noise levels: the readings are not comparable, start again
             self.base = {k: v for k, v in data["base"].items() if k in keys}
             self.latest = {k: v for k, v in (data.get("latest") or {}).items() if k in keys}
             self.cursor, self.late = int(data.get("cursor", 0)), bool(data.get("late"))
@@ -362,7 +371,7 @@ class RegionSweep:
         return True
 
     def _save(self) -> None:
-        data = {"base": self.base, "latest": self.latest, "cursor": self.cursor, "late": self.late,
+        data = {"sigmas": list(self.sigmas), "base": self.base, "latest": self.latest, "cursor": self.cursor, "late": self.late,
                 "held": [p["key"] for p in self.probes if p["held"]], "history": self.history[-400:],
                 "best": list(self.best) if self.best else None, "mark": self.mark, "since_best": self.since_best,
                 "held_best": self.held_best, "held_flat": self.held_flat}
@@ -438,7 +447,7 @@ class RegionSweep:
 
     def _forward(self, model, device, chosen: list[dict], averaged) -> dict:
         """key -> per noise level [losses, cells] (COLUMNS order) at the fixed noise."""
-        return forward_readings(model, device, chosen, averaged)
+        return forward_readings(model, device, chosen, averaged, self.sigmas)
 
     def _record(self, key: str, rows: list, step: int) -> None:
         """A picture's reading against its own first sweep: the learned share per region (the mean over the noise
@@ -449,14 +458,14 @@ class RegionSweep:
         learned, contrast = {}, {}
         j_subject = COLUMNS.index(SUBJECT)
         for j, c in enumerate(COLUMNS):
-            left = [rows[i][0][j] / base[i][0][j] for i in range(len(SIGMAS))
+            left = [rows[i][0][j] / base[i][0][j] for i in range(len(self.sigmas))
                     if base[i][1][j] >= MIN_CELLS and base[i][0][j] > 0]
             if left:
                 learned[c] = round(1.0 - sum(left) / len(left), 5)
         for p in PROTECTED:
             j = COLUMNS.index(p)
             ratios = []
-            for i in range(len(SIGMAS)):
+            for i in range(len(self.sigmas)):
                 b, r = base[i], rows[i]
                 if min(b[1][j], b[1][j_subject]) < MIN_CELLS or min(b[0][j], b[0][j_subject], r[0][j_subject]) <= 0:
                     continue
@@ -505,7 +514,8 @@ class RegionSweep:
                 "held_pictures": len([p for p in self.probes if p["held"]]), "seconds": round(seconds, 2),
                 "new_best": new_best, "best": list(self.best) if self.best else None, "since_best": self.since_best,
                 "flat": dict(self.held_flat), "late": self.late,
-                "stop": bool(self.patience and self.best is not None and self.since_best >= self.patience)}
+                "stop": bool(self.patience and self.best is not None and self.since_best >= self.patience
+                             and not self.hold_stop)}
 
     # ------------------------------------------------------------ for the region watch and its steering
     def contrasts(self) -> dict[str, dict[str, float]]:

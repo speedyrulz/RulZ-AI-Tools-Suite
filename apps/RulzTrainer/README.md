@@ -2592,7 +2592,13 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   original ceiling (a full fine-tune's next layer window starts from the configured ceiling again). No pull while the score rose since the previous probe, so a slow climb is never pulled and an
   oscillating run is damped to its best. One fp32 copy of the LoRA; needs probes with face references. With
   `probe_async` the anchor is the copy that was sent to the probe GPU, and the decision lands up to `probe_every` steps
-  later, on the weights of that moment.
+  later, on the weights of that moment. Three opt-in extras (all off by default, bit for bit as before):
+  `keel_lookahead_holdout` makes the lookahead follow the held-out photos' subject score from the region sweeps (needs
+  `holdout_images` above 0; the sweeps read a fourth noise level, 0.9, so held-out scores are not comparable with runs
+  on three levels), and `keel_lookahead_switch1` / `keel_lookahead_switch2` (with `keel_lookahead_switch1_lr` /
+  `keel_lookahead_switch2_lr`) change the timestep sampling at the first and second pull, for example style, then
+  logit_normal, then identity with a falling learning rate. The early stops wait for the last type; only a resume from
+  a training state keeps the stage.
 - **Face-token gain** (`keel_face_gain` off, `keel_face_gain_max` 2, `keel_face_gain_beta` 0.9): weights whose
   gradient mostly flows through the face's tokens take a larger step, weights serving the background a smaller one.
   A tap in every LoRA layer (armed per micro-batch with each sample's face box from its region map, so it needs

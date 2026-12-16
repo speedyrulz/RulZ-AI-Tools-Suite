@@ -690,7 +690,8 @@ VISIBILITY_SITES = {
          'keel_cautious', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power', 'keel_face_gain',
          'keel_face_gain_beta', 'keel_face_gain_max', 'keel_gauge', 'keel_gauge_eps', 'keel_lookahead',
          'keel_lookahead_grace', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
-         'keel_lookahead_pullback', 'keel_pair_sigma'),
+         'keel_lookahead_holdout', 'keel_lookahead_pullback', 'keel_lookahead_switch1', 'keel_lookahead_switch1_lr',
+         'keel_lookahead_switch2', 'keel_lookahead_switch2_lr', 'keel_pair_sigma'),
     "train tab | w['automagic_lr_reset_to'].bind_visibility_from(w['automagic_lr_reset'], 'value')":
         ('automagic_lr_reset_to',),
     "train tab | w[lcm_key].bind_visibility_from(w['sample_sampler'], 'value', lambda x: x == 'lcm')":
@@ -702,22 +703,13 @@ VISIBILITY_SITES = {
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL) #2":
         ('keel_band_weights', 'keel_bands', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power',
          'keel_face_gain', 'keel_face_gain_beta', 'keel_face_gain_max', 'keel_lookahead', 'keel_lookahead_grace',
-         'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to', 'keel_lookahead_pullback',
-         'keel_pair_sigma'),
+         'keel_lookahead_holdout', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
+         'keel_lookahead_pullback', 'keel_lookahead_switch1', 'keel_lookahead_switch1_lr', 'keel_lookahead_switch2',
+         'keel_lookahead_switch2_lr', 'keel_pair_sigma'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL_FB)":
         ('keel_body_weight',),
-    "train tab | w['logsnr_mean'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logsnr')":
-        ('logsnr_mean',),
-    "train tab | w['logsnr_std'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logsnr')":
-        ('logsnr_std',),
-    "train tab | w['content_power'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x in ('content', 'style'))":
-        ('content_power',),
-    "train tab | w['sigmoid_scale'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'sigmoid')":
-        ('sigmoid_scale',),
-    "train tab | w['logit_mean'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logit_normal')":
-        ('logit_mean',),
-    "train tab | w['logit_std'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logit_normal')":
-        ('logit_std',),
+    "train tab.show_ts_params | w[key].set_visibility(shown)":
+        ('content_power', 'logit_mean', 'logit_std', 'logsnr_mean', 'logsnr_std', 'sigmoid_scale'),
     "train tab | ui.button('H3 Image likeness').bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3_image')":
         (),
     'train tab | weight_noise_why.visible = False':
