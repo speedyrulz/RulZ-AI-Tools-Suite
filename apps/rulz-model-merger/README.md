@@ -159,6 +159,9 @@ base, B a fine-tune or a saved merge of it; A plus the LoRA then comes close to 
   weights changed too, because those are saved as direct differences; extract again at the rank you want instead.
 - **Speed** (CPU, rank 32, measured with 0.21.0): two FLUX.3 Klein int8 models of 5.4 GiB took 4 min 47 s and gave a
   145 MiB LoRA that kept 64.8% of the change.
+- **From an OFT:** bake it into a model, then extract. This works, but a rotation does not fit well into a LoRA: an OFT
+  baked into Krea 2 (int8, 12.6 GiB) gave a rank 32 LoRA with 14.1% of the change, in about 6 minutes. Part of what is
+  missing is int8 rounding.
 - **Baking it into an int8 model** rounds the weights again. In that same test the baked int8 file held 44.9% of the
   change instead of 64.8%. Load the LoRA in ComfyUI, or bake it into the bf16 original, to keep all of it.
 
@@ -520,8 +523,11 @@ npm test
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps
   only with made-up data.
 - Shrinking one LoRA and the rank table (0.18.0) have run on a real LoRA outside the window; the page itself and its
-  worker thread have not been tried in the running app yet. The OFT check has run on real files: ComfyUI applied an
-  OFT file to Krea 2 on the CPU (all 64 layers, none skipped), but no OFT has been baked through the app yet.
+  worker thread have not been tried in the running app yet. The OFT check has run on real files: an OFT baked
+  through the app into Krea 2 on the CPU applied all 64 layers.
+- Extracting a LoRA has run in the app on int8 models (FLUX.3 Klein, Krea 2), and outside the window on bf16, an
+  int8 and nvfp4 mix, and an SDXL checkpoint. fp8 files have not been tried, and no images have been made with an
+  extracted LoRA yet.
 - The own server runs bash without a login shell, so variables set in `~/.bashrc` (for example CUDA paths) are not
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
 - Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring, verifying and a

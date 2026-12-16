@@ -59,7 +59,7 @@ function numel(shape: number[]): number {
 }
 
 const OFT_REASON =
-  'OFT and BOFT are rotations and cannot be merged with LoRAs here. Bake the file into a model, then use Extract a LoRA on the Merge page.'
+  'OFT and BOFT are rotations and cannot be merged with LoRAs here. Bake the file into a model instead. Extract a LoRA can turn that into a LoRA, but it keeps only a small part of a rotation.'
 
 /** Why a file cannot be merged, from its key names alone; null when the keys look like a plain LoRA. */
 function unsupportedFromKeys(keys: string[]): string | null {

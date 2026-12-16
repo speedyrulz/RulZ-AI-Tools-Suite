@@ -57,7 +57,7 @@ function combined(layout: 1 | 2, parts: Array<'oft' | 'lora' | 'lokr'> = layout 
 }
 
 const BAKE_BLOCKED = COMBINED_BAKE_BLOCK
-const OFT_MERGE_REASON = 'OFT and BOFT are rotations and cannot be merged with LoRAs here. Bake the file into a model, then use Extract a LoRA on the Merge page.'
+const OFT_MERGE_REASON = 'OFT and BOFT are rotations and cannot be merged with LoRAs here. Bake the file into a model instead. Extract a LoRA can turn that into a LoRA, but it keeps only a small part of a rotation.'
 
 describe('describeLoraFile: names ComfyUI changes', () => {
   it('a LoRA for "<x>_norm" fits a Flux-type file that stores "<x>_norm.scale"', () => {
