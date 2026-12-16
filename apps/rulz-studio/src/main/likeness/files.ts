@@ -54,6 +54,17 @@ export function setAside(file: string): void {
   }
 }
 
+/** Keeps a copy of a file (<name>.<time>.bad) and leaves the file where it is, so a later failure to write its
+ *  replacement loses nothing. true when the copy was made. */
+export function copyAside(file: string): boolean {
+  try {
+    copyFileSync(file, freeName(file, 'bad'))
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Reads and parses a JSON file. Missing = undefined. Unreadable or not JSON = set aside and undefined. */
 export function readJsonFile(file: string): unknown {
   if (!existsSync(file)) return undefined

@@ -5,6 +5,8 @@ import { api } from '../lib/api'
 import { planFromItem } from '../lib/create'
 import { renderGridPng } from '../lib/gridDraw'
 import { errorMessage, guard, notifyError, notifyInfo } from '../lib/notify'
+import { joinPrompt } from '@shared/looks'
+import { firstPrompt } from '../lib/wildcards'
 import {
   DEFAULT_STRENGTHS,
   availableAxisKinds,
@@ -17,6 +19,7 @@ import { useApp } from './app'
 import { useCatalog } from './catalog'
 import { useCreate } from './create'
 import { useGallery } from './gallery'
+import { usePresets } from './presets'
 import { selectOnlineIds, useServers } from './servers'
 
 interface TestsState {
@@ -294,11 +297,38 @@ export const useTests = create<TestsState>()((set, get) => ({
   },
 
   takeFromCreate: (silent = false) => {
-    const settings = useCreate.getState().buildSettings()
+    const create = useCreate.getState()
+    const settings = create.buildSettings()
     if (!settings) {
       if (!silent) notifyError(new Error('The Create page has no settings yet. Open it once, then try again.'))
       return false
     }
+    // The Test page never gets raw braces as if they were text: it takes the joined prompt, and with wildcards on and a
+    // group in it, picture 1's picks (one pick: a test does not make a batch of its own).
+    const raw = String(settings.values.prompt ?? '')
+    const input = {
+      prompt: raw,
+      before: create.before,
+      after: create.after,
+      wildcards: create.wildcards,
+      pickMode: create.pickMode,
+      lists: usePresets.getState().lists,
+      seed: create.seed
+    }
+    let prompt: string
+    try {
+      const first = firstPrompt(input)
+      prompt = first.prompt
+      if (first.picked && !silent) notifyInfo('The test uses one pick of your wildcards, the first picture\'s. The prompt on the Test page is that text.')
+    } catch (e) {
+      // a pattern that cannot be read: nothing is taken, unless the take is quiet (then the joined text is)
+      if (!silent) {
+        notifyError(e)
+        return false
+      }
+      prompt = joinPrompt(create.before, raw, create.after)
+    }
+    if (prompt !== raw) settings.values.prompt = prompt
     get().setBase(structuredClone(settings), 'the Create page')
     return true
   },

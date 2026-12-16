@@ -1,5 +1,7 @@
 import { useEffect } from 'react'
 import { GenerateBar } from '../components/create/GenerateBar'
+import { LookDialogs } from '../components/create/LookDialogs'
+import { LooksBar } from '../components/create/LooksBar'
 import { LoraStack } from '../components/create/LoraStack'
 import { ModelPicker } from '../components/create/ModelPicker'
 import { MoreSettings } from '../components/create/MoreSettings'
@@ -7,6 +9,7 @@ import { PreviewPane } from '../components/create/PreviewPane'
 import { PromptFields } from '../components/create/PromptFields'
 import { SeedBatchGpu } from '../components/create/SeedBatchGpu'
 import { SizeFields } from '../components/create/SizeFields'
+import { WildcardListsDialog } from '../components/create/WildcardListsDialog'
 import { useCreate } from '../stores/create'
 
 export function CreatePage() {
@@ -32,6 +35,7 @@ export function CreatePage() {
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
           {ready ? (
             <>
+              <LooksBar />
               <ModelPicker />
               <PromptFields />
               <LoraStack />
@@ -48,6 +52,8 @@ export function CreatePage() {
       <div className="min-w-0 flex-1 overflow-y-auto">
         <PreviewPane />
       </div>
+      <LookDialogs />
+      <WildcardListsDialog />
     </div>
   )
 }

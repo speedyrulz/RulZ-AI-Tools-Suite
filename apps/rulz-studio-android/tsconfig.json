@@ -16,7 +16,7 @@
     "types": ["vite/client", "node"],
     "baseUrl": ".",
     "paths": {
-      "@shared/*": ["src/shared/*"]
+      "@shared/*": ["src/shared/*", "../rulz-studio/src/shared/*"]
     }
   },
   "include": ["src/**/*", "tests/**/*", "vite.config.ts", "capacitor.config.ts", "scripts/*.mjs"]

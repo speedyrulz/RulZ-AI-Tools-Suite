@@ -2,7 +2,9 @@ import { Dices } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { MAX_SEED } from '@shared/types'
 import { MAX_BATCH, SEED_MODE_LABELS, effectiveGpu, gpuOptions, parseSeed, serverSummary } from '../../lib/create'
+import { combinationsOf } from '../../lib/wildcards'
 import { useCreate } from '../../stores/create'
+import { usePresets } from '../../stores/presets'
 import { selectOnlineIds, useServers } from '../../stores/servers'
 import { Card, Field, IconButton, Input, NumberInput, Segmented } from '../ui'
 
@@ -67,6 +69,14 @@ export function SeedBatchGpu() {
   const setCount = useCreate((s) => s.setCount)
   const gpu = useCreate((s) => s.gpu)
   const setGpu = useCreate((s) => s.setGpu)
+  const prompt = useCreate((s) => String(s.values.prompt ?? ''))
+  const before = useCreate((s) => s.before)
+  const after = useCreate((s) => s.after)
+  const wildcards = useCreate((s) => s.wildcards)
+  const pickMode = useCreate((s) => s.pickMode)
+  const lists = usePresets((s) => s.lists)
+  // Every combination: the prompt's combinations decide how many pictures there are, not this field
+  const combos = combinationsOf({ prompt, before, after, wildcards, pickMode, lists })
   const servers = useServers((s) => s.servers)
   const statuses = useServers((s) => s.statuses)
   const online = selectOnlineIds({ servers, statuses })
@@ -84,8 +94,26 @@ export function SeedBatchGpu() {
           options={(['random', 'fixed', 'increment'] as const).map((m) => ({ value: m, label: SEED_MODE_LABELS[m] }))}
           onChange={setSeedMode}
         />
-        <Field label="Pictures in this batch" hint={`1 to ${MAX_BATCH}`}>
-          <NumberInput ariaLabel="Pictures in this batch" className="w-24" value={count} min={1} max={MAX_BATCH} step={1} onCommit={setCount} />
+        <Field
+          label="Pictures in this batch"
+          hint={
+            combos === null
+              ? `1 to ${MAX_BATCH}`
+              : combos > MAX_BATCH
+                ? `Every combination decides, and the prompt has more than ${MAX_BATCH}. Take out some options.`
+                : `Every combination decides: ${combos} ${combos === 1 ? 'picture' : 'pictures'}.`
+          }
+        >
+          <NumberInput
+            ariaLabel="Pictures in this batch"
+            className="w-24"
+            value={combos === null ? count : Math.min(combos, 999)}
+            min={1}
+            max={MAX_BATCH}
+            step={1}
+            disabled={combos !== null}
+            onCommit={setCount}
+          />
         </Field>
         <Field
           label="Card"

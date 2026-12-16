@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { LibraryItem, LibraryPage, LibraryQuery, StudioSettings, TestRun, VideoInfo } from '@shared/types'
+import type { LibraryItem, LibraryPage, LibraryQuery, PromptPattern, StudioSettings, TestRun, VideoInfo } from '@shared/types'
 import { VIDEO_FPS } from '@shared/video'
 import type { Library, NewResult } from '../contracts'
 import { LibraryIndex } from './db'
@@ -116,7 +116,34 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string; un
   if (typeof item.testId !== 'string' || !item.testId) delete item.testId
   // M3: the gallery picture an edit started from; settings files from before M3 have none
   if (typeof item.sourceItemId !== 'string' || !item.sourceItemId) delete item.sourceItemId
+  // Wildcards: the prompt text a picture's prompt was picked from. A bad one is dropped; the picture stays.
+  if (item.promptPattern !== undefined) {
+    const p = validPattern(item.promptPattern)
+    if (p) item.promptPattern = p
+    else delete item.promptPattern
+  }
   return { item }
+}
+
+/** A prompt pattern as it was written to a settings file, or undefined when it is not one. */
+function validPattern(v: unknown): PromptPattern | undefined {
+  const p = v as Partial<PromptPattern> | null
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return undefined
+  const modeOk = p.mode === 'random' || p.mode === 'every'
+  const seedModeOk = p.seedMode === 'random' || p.seedMode === 'fixed' || p.seedMode === 'increment'
+  const ok =
+    typeof p.text === 'string' &&
+    p.text.length <= 20_000 &&
+    modeOk &&
+    seedModeOk &&
+    typeof p.seed === 'number' &&
+    Number.isSafeInteger(p.seed) &&
+    p.seed >= 0 &&
+    typeof p.count === 'number' &&
+    Number.isInteger(p.count) &&
+    p.count >= 1 &&
+    p.count <= 64
+  return ok ? { text: p.text!, mode: p.mode!, seed: p.seed!, seedMode: p.seedMode!, count: p.count! } : undefined
 }
 
 const posInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : undefined)
@@ -390,6 +417,7 @@ export function createLibrary(opts: LibraryOptions): Library {
       }
       if (r.job.testId) item.testId = r.job.testId
       if (r.job.sourceItemId) item.sourceItemId = r.job.sourceItemId
+      if (r.job.promptPattern) item.promptPattern = structuredClone(r.job.promptPattern)
       if (!(await createExclusive(file, r.bytes))) continue
       let sideOk: boolean
       try {
