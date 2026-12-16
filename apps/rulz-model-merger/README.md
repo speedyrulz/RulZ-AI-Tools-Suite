@@ -5,7 +5,7 @@ checkpoint, with sample grids at different mixes so you can compare the results 
 RulZ AI Tools family.
 
 **It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, extracts a LoRA from the
-difference between two models, quantizes diffusion models to int8, nvfp4 or a measured mix of both (measured on your
+difference between two models, shows block by block where two models differ, quantizes diffusion models to int8, nvfp4 or a measured mix of both (measured on your
 own GPU or a GPU rented on vast.ai) and checks the result against the original, renders sweeps of a merge (or of
 several model files) over one setting or two at once with your own ComfyUI workflow, shows them on a Results page made for comparing, and keeps a history of everything you merged, quantized, verified or
 rendered.**
@@ -164,6 +164,29 @@ base, B a fine-tune or a saved merge of it; A plus the LoRA then comes close to 
   missing is int8 rounding.
 - **Baking it into an int8 model** rounds the weights again. In that same test the baked int8 file held 44.9% of the
   change instead of 64.8%. Load the LoRA in ComfyUI, or bake it into the bf16 original, to keep all of it.
+
+## Comparing two models
+
+**Compare models** (the third mode of the **Merge** page) shows how much model B differs from model A, block by block. It
+only reads the files, runs on the CPU with the ComfyUI install of the own-server settings, and needs no server and no GPU.
+
+- **What it shows:** per block the change (the size of the difference as a share of A) and the cosine similarity, in the
+  model's order or most changed first. A row opens to show its layers. Of a full checkpoint only the diffusion model is
+  compared.
+- **Rounding:** saving a model as int8 or bf16 changes every weight a little. Two separate int8 roundings alone look like a
+  change of about 1.25%. Where the rounding can be worked out it is taken off, and a block that holds nothing more reads
+  **Within rounding**. **Practically identical** means a change below 0.01%. Between two int8 models on the same scales
+  the rounding cannot be told apart from a change, so small changes look larger than they are.
+- **Use as per-block ratios** fills in a **Per block** merge of A and B: the most changed block gets the share of B you set
+  with the slider, the others in proportion, and blocks that do not differ stay A. It is a starting point, not a measure of
+  what looks best.
+- **Sweep these blocks** sets up the Sweep page with **Block ratio** on the ticked blocks. By default the most changed blocks
+  that together hold half of the change are ticked. Nothing renders until you start it.
+- Both buttons need a connected server, because the block names come from its merge node.
+- **Kept results:** the newest 20 results are kept in the app's data folder. One is shown again only while both files are
+  unchanged and the app has the same version.
+- **Speed** (CPU, measured with 0.24.0): two Qwen-Image 2.1 int8 models of 6.8 GiB took 3 min 47 s and 4 min 25 s in two
+  runs, two FLUX.2 Klein 9B bf16 models of 16.9 GiB 3 min 6 s.
 
 ## Quantizing
 
@@ -406,6 +429,18 @@ speed and VRAM table above.
 - **Stars** mark the cells you like; they are saved with the sweep. **Starred only** shows just those.
 - **Pages:** a sweep of two settings shows one prompt or seed at a time; switch pages above the grid. Arrow keys in the
   full-size view stay on the page.
+- **Compare with** scores every image of a sweep against one reference, so you can see where a change starts. The
+  reference is one of the columns, or **Model A alone**. Two numbers appear under each image: **SSIM** (1.0 means
+  identical, lower means more different) and **LPIPS** (0 means identical, higher means more different). **Score by
+  value** below the grid draws one small chart per row, all on the same scale.
+  - Scoring runs on the CPU in WSL, with the own server's Python. It took 45 to 60 s for 9 images of 768 x 768. The scores are
+    saved in a `scores.json` beside the sweep, one set per reference.
+  - **Model A alone** is model A without the merge and its LoRAs (LoRAs inside your workflow stay on, as in the sweep).
+    It is rendered on the connected ComfyUI server, one image per prompt or seed, only when you click, and kept with the
+    sweep. Model file sweeps do not have it. With int8 files even a mix of 100% model A scores a little under 1.0
+    (SSIM 0.983 in our test), because ComfyUI rounds the weights of a merged model again.
+  - LPIPS needs the `lpips` package and its weights. The app never downloads them for scoring: without them you get SSIM,
+    and the page says what is missing.
 - **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
   labelled PNG of the whole grid, or of the page shown; **Save image** in the full-size view saves one cell.
 
@@ -519,6 +554,8 @@ npm test
 | `src/main/comfy/` | ComfyUI client: HTTP, websocket events, parsing of `/system_stats` and `/object_info`. |
 | `src/main/merge/` | Merges: file checks, ComfyUI graphs, the job runner, moving files in WSL. |
 | `src/main/extract/` | Extracting a LoRA: checks, the Python script that computes it in WSL, running and cancelling it. |
+| `src/main/diffmap/` | Comparing two models: checks, the Python script that measures them in WSL, kept results. |
+| `src/main/proc/` | Starting and stopping a Python process in WSL, shared by extracting and comparing. |
 | `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, its folder, starred cells. |
 | `src/main/history/` | `history.json`: finished merges, bakes, LoRA merges, extracts and quantize runs. |
 | `src/main/quant/` | Quantizing: installs the bundled engine in WSL, runs it (quick builds, measurements, mix builds), parses its output, moves the result; `reports.ts` keeps reports and mixes. |
@@ -538,6 +575,9 @@ npm test
 - Block ratio sweeps and sweeps of two settings have run once each on an RTX 4060 Ti (Qwen-Image 2.1, 4 and 9 images).
   Where the two sweeps describe the same mix, their images are identical. Several pages, checkpoints and the question
   before a big sweep have only been tried with made-up images or in automatic tests.
+- Scores against a column have run on two real sweeps (4 and 9 images, Qwen-Image 2.1). **Model A alone** has been
+  rendered once for one of them, on an RTX 4060 Ti (one image, 82 s with model loading); several pages only in
+  automatic tests.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps
@@ -548,6 +588,9 @@ npm test
 - Extracting a LoRA has run in the app on int8 models (FLUX.3 Klein, Krea 2), and outside the window on bf16, an
   int8 and nvfp4 mix, and an SDXL checkpoint. fp8 files have not been tried, and no images have been made with an
   extracted LoRA yet.
+- Comparing models has run in the app on one int8 pair (Qwen-Image 2.1), and outside the window on a bf16 model against its
+  own int8 copy and on two bf16 models (FLUX.2 Klein 9B). Full checkpoints, fp8 and nvfp4 files have not been tried; the
+  rounding of nvfp4 cannot be taken off, and the page then says so. No images have been made yet with suggested ratios.
 - The own server runs bash without a login shell, so variables set in `~/.bashrc` (for example CUDA paths) are not
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
 - Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring, verifying and a

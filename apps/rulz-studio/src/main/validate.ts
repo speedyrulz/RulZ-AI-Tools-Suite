@@ -14,12 +14,15 @@ import {
   type PromptHelperAction,
   type PromptHelperRequest,
   type PromptHelperSettings,
+  type PromptPattern,
   type PromptSet,
   type SeedMode,
   type TestAxis,
   type TestSpec
 } from '@shared/types'
 import type { Person } from '@shared/likeness'
+import { LOOK_NAME_MAX, LOOK_TEXT_MAX, type LookInput } from '@shared/looks'
+import { PROMPT_BATCH_MAX, WILDCARD_NAME_MAX, cleanLines, wildcardLinesProblem, wildcardNameProblem } from '@shared/wildcards'
 
 export const PARAM_KEYS: ParamKey[] = [
   'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift',
@@ -288,18 +291,71 @@ export function parsePromptHelperRequest(v: unknown): PromptHelperRequest {
   return out
 }
 
-/** The prompts of a "generate variations" batch: one job each, the same settings otherwise. */
-export function parsePromptBatch(v: unknown): { jobs: { settings: JobSettings }[]; gpu: GpuChoice; sourceItemId?: string } {
+/** The prompt text of a wildcard batch and what is needed to make the same picks again (Job.promptPattern). */
+export function parsePromptPattern(v: unknown): PromptPattern {
+  if (!isRecord(v)) throw new Error('The prompt pattern is not valid.')
+  if (v.mode !== 'random' && v.mode !== 'every') throw new Error('The pick mode must be random or every.')
+  const seedMode = v.seedMode
+  if (typeof seedMode !== 'string' || !SEED_MODES.includes(seedMode as SeedMode)) throw new Error('Unknown seed mode.')
+  return {
+    text: text(v.text, 'The prompt pattern', MAX_TEXT),
+    mode: v.mode,
+    seed: int(v.seed, 'The pattern seed', 0, MAX_SEED),
+    seedMode: seedMode as SeedMode,
+    count: int(v.count, 'The pattern picture count', 1, PROMPT_BATCH_MAX)
+  }
+}
+
+/** A batch of jobs with their own settings: the prompts of "generate variations" and the pictures of a wildcard batch
+ *  (1 to PROMPT_BATCH_MAX). A job may carry the prompt pattern its prompt was picked from. */
+export function parsePromptBatch(v: unknown): {
+  jobs: { settings: JobSettings; promptPattern?: PromptPattern }[]
+  gpu: GpuChoice
+  sourceItemId?: string
+} {
   if (!isRecord(v)) throw new Error('The batch request is missing.')
-  if (!Array.isArray(v.jobs) || v.jobs.length < 1 || v.jobs.length > PROMPT_VARIATIONS_MAX) {
-    throw new Error(`A batch of prompts holds 1 to ${PROMPT_VARIATIONS_MAX} jobs.`)
+  if (!Array.isArray(v.jobs) || v.jobs.length < 1 || v.jobs.length > PROMPT_BATCH_MAX) {
+    throw new Error(`A batch of prompts holds 1 to ${PROMPT_BATCH_MAX} jobs.`)
   }
   return {
-    jobs: v.jobs.map((j) => ({ settings: parseJobSettings(isRecord(j) ? j.settings : undefined) })),
+    jobs: v.jobs.map((j) => ({
+      settings: parseJobSettings(isRecord(j) ? j.settings : undefined),
+      ...(isRecord(j) && j.promptPattern !== undefined && j.promptPattern !== null ? { promptPattern: parsePromptPattern(j.promptPattern) } : {})
+    })),
     gpu: parseGpu(v.gpu),
     // validated like the normal submit path (parseBatchRequest)
     ...(v.sourceItemId !== undefined && v.sourceItemId !== '' ? { sourceItemId: id(v.sourceItemId, 'The source picture id') } : {})
   }
+}
+
+/** A look from the window: the settings without seed, prompt, image and mask (those belong to the page, not to a look). */
+export function parseLook(v: unknown): LookInput {
+  if (!isRecord(v)) throw new Error('The look is missing.')
+  const name = text(v.name, 'The look name', 400).trim()
+  if (name === '') throw new Error('Give the look a name.')
+  if (Array.from(name).length > LOOK_NAME_MAX) throw new Error(`A look name is at most ${LOOK_NAME_MAX} characters.`)
+  const settings = parseJobSettings(v.settings)
+  for (const k of ['seed', 'prompt', 'image', 'mask'] as const) delete settings.values[k]
+  return {
+    ...(v.id !== undefined && v.id !== null ? { id: id(v.id, 'The look id') } : {}),
+    name,
+    settings,
+    before: v.before === undefined || v.before === null ? '' : text(v.before, 'The text before the prompt', LOOK_TEXT_MAX, true),
+    after: v.after === undefined || v.after === null ? '' : text(v.after, 'The text after the prompt', LOOK_TEXT_MAX, true)
+  }
+}
+
+/** A wildcard list from the window: the name and the lines, checked by the shared rules (lines trimmed, empty ones dropped). */
+export function parseWildcardList(v: unknown): { id?: string; name: string; lines: string[] } {
+  if (!isRecord(v)) throw new Error('The wildcard list is missing.')
+  const name = text(v.name, 'The list name', WILDCARD_NAME_MAX * 4 + 40, true).trim()
+  const nameProblem = wildcardNameProblem(name)
+  if (nameProblem) throw new Error(nameProblem)
+  if (!Array.isArray(v.lines) || v.lines.length > 20_000) throw new Error('The lines must be a list of text.')
+  const lines = cleanLines(v.lines.map((l) => text(l, 'Each line', 20_000, true)))
+  const linesProblem = wildcardLinesProblem(lines)
+  if (linesProblem) throw new Error(linesProblem)
+  return { ...(v.id !== undefined && v.id !== null ? { id: id(v.id, 'The list id') } : {}), name, lines }
 }
 
 /** PNG bytes from the renderer (structured clone gives a Uint8Array; a Node Buffer is one too). */

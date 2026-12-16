@@ -143,6 +143,7 @@ export function detailRows(item: LibraryItem): DetailRow[] {
   add('Recipe', `${item.recipeLabel} (${item.settings.variantId})`)
   add('Prompt', v.prompt)
   add('Prompt sent', item.sentPrompt)
+  add('Prompt pattern', item.promptPattern?.text)
   add('Negative prompt', v.negative)
   add('Seed', v.seed)
   if (v.width !== undefined && v.height !== undefined) add('Size', `${v.width} x ${v.height}`)

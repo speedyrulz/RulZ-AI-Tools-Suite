@@ -1765,6 +1765,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const tags = tagsFor(entry.settings, req.tags)
       const settings = structuredClone(entry.settings)
       if (takesSeed(settings)) settings.values.seed = normalizeSeed(settings.values.seed)
+      const promptPattern = entry.promptPattern ? structuredClone(entry.promptPattern) : undefined
       jobs.push({
         id,
         batchId,
@@ -1777,7 +1778,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         resultIds: [],
         ...(req.testId ? { testId: req.testId } : {}),
         ...(tags ? { tags: [...tags] } : {}),
-        ...(sourceItemId ? { sourceItemId } : {})
+        ...(sourceItemId ? { sourceItemId } : {}),
+        ...(promptPattern ? { promptPattern } : {})
       })
       jobIds.push(id)
     })

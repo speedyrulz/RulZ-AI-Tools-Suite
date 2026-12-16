@@ -1,0 +1,163 @@
+"""Scores image pairs for a sweep: SSIM and (when available) LPIPS, on the CPU.
+
+Run by the app in WSL with ComfyUI's Python: ``python score_images.py <job.json> <comfy dir>``. The job file holds
+``engine`` (the folder that holds the ``mqo`` package) and ``pairs`` (a list of ``{"a": path, "b": path}`` or null, in the
+order of the sweep's cells). Pairs run one at a time. Nothing is downloaded: LPIPS is skipped, with a reason, when its package
+or its weights are not already there. ComfyUI itself is not imported.
+
+stdout lines: RULZ_PROGRESS=<done>/<total>, RULZ_ERR=<text>, RULZ_RESULT=<json>.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+
+def say(line: str) -> None:
+    print(line, flush=True)
+
+
+def fail(message: str, code: int = 2):
+    say("RULZ_ERR=" + " ".join(str(message).split())[:400])
+    sys.exit(code)
+
+
+class NoDownload(Exception):
+    pass
+
+
+def no_download(*_a, **_k):
+    raise NoDownload("RULZ_NO_DOWNLOAD the weights are not downloaded and this app never downloads them")
+
+
+def short(text: str, n: int = 160) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[: n - 1] + "..."
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        fail("No job file was given.")
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        job = json.load(fh)
+    engine = job.get("engine")
+    if not isinstance(engine, str) or not engine:
+        fail("The job has no engine folder.")
+    sys.path.insert(0, engine)
+    try:
+        import torch
+        import torch.hub
+        from mqo.verify import load_png, make_lpips, ssim
+    except Exception as e:  # noqa: BLE001
+        fail(f"The scoring tools could not be loaded: {type(e).__name__}: {e}")
+
+    pairs = job.get("pairs")
+    if not isinstance(pairs, list):
+        fail("The job has no pairs.")
+    cores = max(1, os.cpu_count() or 1)
+    pool_size = max(1, min(6, cores))
+    # Strips run in a pool with one torch thread each; LPIPS (whole image) gets the normal thread count back.
+    torch.set_num_threads(1)
+
+    # Never download anything: this replaces the downloader before LPIPS is made.
+    torch.hub.download_url_to_file = no_download
+    lp, why = make_lpips()
+    absent = None
+    if lp is None:
+        why = str(why or "")
+        if why.startswith("lpips not available"):
+            absent = {"code": "notInstalled", "message": short(why)}
+        elif "RULZ_NO_DOWNLOAD" in why:
+            absent = {"code": "noWeights", "message": short(why)}
+        else:
+            absent = {"code": "other", "message": short(why)}
+
+    total = len(pairs)
+    ssims = [None] * total
+    lpipss = [None] * total
+    notes: list[str] = []
+
+    def note(text: str) -> None:
+        if len(notes) < 20:
+            notes.append(text)
+        elif len(notes) == 20:
+            notes.append("More images could not be scored.")
+
+    # SSIM in strips with the engine's own function: the SSIM map has H-10 valid rows, and rows y..y+n of it need only image
+    # rows y..y+n+10. The weighted mean of the strips is the whole-image number (to 9 decimals) at a fraction of the memory.
+    PAD = 10
+    STRIP = 32
+
+    def strip_ssim(a, b, pool):
+        h = a.shape[-2]
+        n = h - PAD
+        if min(a.shape[-1], h) <= PAD or n <= STRIP:
+            return float(ssim(a, b))
+        spans = [(y, min(STRIP, n - y)) for y in range(0, n, STRIP)]
+        parts = pool.map(lambda sp: float(ssim(a[:, sp[0]:sp[0] + sp[1] + PAD], b[:, sp[0]:sp[0] + sp[1] + PAD])) * sp[1], spans)
+        return sum(parts) / n
+
+    def lpips_whole(a, b):
+        torch.set_num_threads(cores)
+        try:
+            return float(lp(a, b))
+        finally:
+            torch.set_num_threads(1)
+
+    # Only the reference image and the current one are kept in memory.
+    ref = {"path": None, "img": None, "err": None}
+
+    def load_ref(path):
+        if ref["path"] != path:
+            ref["path"], ref["img"], ref["err"] = path, None, None
+            try:
+                ref["img"] = load_png(path)
+            except Exception as e:  # noqa: BLE001
+                ref["err"] = type(e).__name__
+        return ref["img"], ref["err"]
+
+    say(f"RULZ_PROGRESS=0/{total}")
+    with ThreadPoolExecutor(max_workers=pool_size) as pool:
+        for i, pair in enumerate(pairs):
+            try:
+                if pair is not None:
+                    a, a_err = load_ref(pair["a"])
+                    if a is None:
+                        note(f"Image {i + 1}: the reference could not be read ({a_err}).")
+                    else:
+                        try:
+                            b = a if pair["b"] == pair["a"] else load_png(pair["b"])
+                        except Exception as e:  # noqa: BLE001
+                            note(f"Image {i + 1}: could not be read ({type(e).__name__}).")
+                            b = None
+                        if b is not None:
+                            if a.shape != b.shape:
+                                note(f"Image {i + 1}: the two images differ in size, so it was not scored.")
+                            elif torch.equal(a, b):
+                                # Equal pixels (read for real) are exactly identical.
+                                ssims[i] = 1.0
+                                lpipss[i] = 0.0 if lp is not None else None
+                            else:
+                                ssims[i] = round(strip_ssim(a, b, pool), 6)
+                                if lp is not None:
+                                    try:
+                                        lpipss[i] = round(lpips_whole(a, b), 6)
+                                    except Exception as e:  # noqa: BLE001
+                                        note(f"Image {i + 1}: LPIPS failed ({type(e).__name__}).")
+                            del b
+            finally:
+                say(f"RULZ_PROGRESS={i + 1}/{total}")
+    result = {
+        "ssim": ssims,
+        "lpips": lpipss if lp is not None else None,
+        "lpipsAbsent": absent,
+        "notes": notes,
+    }
+    say("RULZ_RESULT=" + json.dumps(result, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()

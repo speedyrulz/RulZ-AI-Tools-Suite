@@ -72,13 +72,13 @@ describe('ipc validation: prompt helper (M5)', () => {
     }
     expect(calls.set).toHaveLength(1)
   })
-  it('queues a list of 1 to 8 prompts as one batch', () => {
+  it('queues a list of 1 to 64 prompts as one batch', () => {
     const { h, calls } = makeDeps()
     const job = { settings }
     h['queue.submitList']({ jobs: [job, job], gpu: 'both' })
     expect(calls.submitJobs).toHaveLength(1)
     for (const bad of [
-      { jobs: [], gpu: 'both' }, { jobs: Array(9).fill(job), gpu: 'both' }, { jobs: [job], gpu: 'evil' }, { jobs: [{ settings: { ...settings, models: { diffusion: '../x' } } }], gpu: 'both' }, null
+      { jobs: [], gpu: 'both' }, { jobs: Array(65).fill(job), gpu: 'both' }, { jobs: [job], gpu: 'evil' }, { jobs: [{ settings: { ...settings, models: { diffusion: '../x' } } }], gpu: 'both' }, null
     ]) expect(() => h['queue.submitList'](bad)).toThrow()
     expect(calls.submitJobs).toHaveLength(1)
   })

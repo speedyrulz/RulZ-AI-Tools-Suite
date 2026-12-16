@@ -20,6 +20,8 @@ import { modelLibraryIndexPath } from './integrations/modelLibrary'
 import { createHandlers, registerIpc } from './ipc'
 import { createModelService } from './models'
 import { createLikenessHandlers } from './likeness/handlers'
+import { createPresetHandlers } from './presets/handlers'
+import { createLooksStore, createWildcardStore } from './presets/store'
 import { createLikenessService, type LikenessService } from './likeness/service'
 import type { ChildLike } from './likeness/runner'
 import { createPromptHelper } from './promptHelper'
@@ -533,7 +535,9 @@ async function main(): Promise<void> {
   })
   // The likeness calls are the window's alone, like the send-to ones: they are spread into registerIpc and nothing else.
   const likenessHandlers = createLikenessHandlers(likenessService)
-  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers }, (e) =>
+  // Looks and wildcard lists are the window's alone too: spread into registerIpc and into nothing the phone host gets.
+  const presetHandlers = createPresetHandlers({ looks: createLooksStore(userData), wildcards: createWildcardStore(userData) })
+  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)

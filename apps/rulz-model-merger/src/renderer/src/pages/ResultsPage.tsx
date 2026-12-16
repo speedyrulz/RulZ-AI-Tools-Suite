@@ -9,6 +9,9 @@ import { PageSwitch } from '../components/grid/PageSwitch'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
+import { ScoreCard } from '../components/results/ScoreCard'
+import { ScoreCharts } from '../components/results/ScoreCharts'
+import { useScores } from '../stores/scores'
 import { VerifyResults } from '../components/results/VerifyResults'
 import { Button, Card, Checkbox, Field, PageTitle, Segmented, StatusChip } from '../components/ui'
 import { useApp } from '../stores/app'
@@ -78,6 +81,11 @@ function GridResults() {
   useEffect(() => {
     void useGrid.getState().loadList()
   }, [])
+
+  // The saved scores of the grid shown (read again when it ends a scoring job).
+  useEffect(() => {
+    if (shownId) void useScores.getState().load(shownId)
+  }, [shownId])
 
   // Another grid: forget the picks, the open cell and the zoom.
   useEffect(() => {
@@ -209,6 +217,8 @@ function GridResults() {
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
       </Card>
 
+      <ScoreCard job={job} />
+
       <Card
         title="Cells"
         description="Click a cell for full size. Use the A/B button (or Ctrl+click) on two cells to compare them. The star keeps a cell as a favourite."
@@ -216,6 +226,8 @@ function GridResults() {
         {!starredOnly && <PageSwitch job={job} page={page} onPage={(p) => setGridPage(p, job.id)} />}
         <ResultsGrid job={job} starredOnly={starredOnly} page={page} />
       </Card>
+
+      <ScoreCharts job={job} page={page} />
 
       {picks.length === 2 ? (
         <CompareView job={job} a={picks[0]} b={picks[1]} />

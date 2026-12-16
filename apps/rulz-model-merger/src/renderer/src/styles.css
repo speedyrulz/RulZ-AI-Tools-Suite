@@ -35,6 +35,8 @@
   --scrim: rgb(0 0 0 / 0.35);
   --shadow: rgb(0 0 0 / 0.18);
   --scroll: var(--border-strong);
+  /* Design guide chart token: for marks (lines, dots) only, never for text. */
+  --chart-1: #257de0;
   color-scheme: light;
 }
 
@@ -70,6 +72,7 @@
   --scrim: rgb(0 0 0 / 0.7);
   --shadow: rgb(0 0 0 / 0.9);
   --scroll: var(--border-strong);
+  --chart-1: #338ced;
   color-scheme: dark;
 }
 
@@ -103,6 +106,7 @@
   --color-subtle: var(--subtle);
   --color-subtle-border: var(--subtle-border);
   --color-scrim: var(--scrim);
+  --color-chart-1: var(--chart-1);
   --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
   --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, monospace;

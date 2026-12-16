@@ -14,7 +14,7 @@ export function isExtractRank(rank: unknown): rank is number {
 }
 
 /** Values stored next to a quantized weight that are not layers (besides QUANT_META_KEY). */
-const PACKING_KEY = /(^|\.)(weight_s_rel|weight_s_channel|weight_codebook|pre_quant_scale)$/
+export const PACKING_KEY = /(^|\.)(weight_s_rel|weight_s_channel|weight_codebook|pre_quant_scale)$/
 
 /** Columns of the unpacked weight per stored column, at most: 4-bit formats keep two values in one, and the grouped
  *  formats of 3 to 6 bits (known by their weight_s_rel) up to 8 / 3. */

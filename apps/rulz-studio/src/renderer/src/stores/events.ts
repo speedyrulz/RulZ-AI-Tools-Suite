@@ -6,6 +6,7 @@ import { useEdit } from './edit'
 import { useGallery } from './gallery'
 import { useJobs } from './jobs'
 import { useLikeness } from './likeness'
+import { usePresets } from './presets'
 import { useSendTo } from './sendTo'
 import { useServers } from './servers'
 import { useTests } from './tests'
@@ -17,7 +18,7 @@ export async function bootStores(): Promise<void> {
   await useCreate.getState().init()
   initVideo()
   // After the recipes: a finished test without a grid picture is drawn as soon as its list arrives.
-  await Promise.all([useLikeness.getState().load(), useTests.getState().load()])
+  await Promise.all([useLikeness.getState().load(), useTests.getState().load(), usePresets.getState().load()])
 }
 
 const RECHECK_MS = 30_000

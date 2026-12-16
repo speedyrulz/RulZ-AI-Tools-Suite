@@ -2,8 +2,10 @@
 // channel `studio:<group>.<name>` (e.g. 'studio:queue.submit') with the arguments in order; events are sent on
 // `studio:event.<name>`. The orchestrator owns this file.
 import type { LikenessApi, LikenessRecord } from './likeness'
+import type { Look, LookInput } from './looks'
 import type { PhonePairing, PhoneStatus } from './phone'
 import type { SendArrival } from './sendTo'
+import type { WildcardList } from './wildcards'
 import type {
   BatchRequest,
   CheckpointGroup,
@@ -21,6 +23,7 @@ import type {
   PromptHelperRequest,
   PromptHelperResult,
   PromptHelperStatus,
+  PromptPattern,
   PromptSet,
   RecipeCheck,
   RecipeSummary,
@@ -56,8 +59,13 @@ export interface StudioApi {
   }
   queue: {
     submit(req: BatchRequest): Promise<{ batchId: string; jobIds: string[] }>
-    /** M5: one batch of 1..PROMPT_VARIATIONS_MAX jobs with their own settings (the prompt variations), seeds as given. */
-    submitList(req: { jobs: { settings: JobSettings }[]; gpu: GpuChoice; sourceItemId?: string }): Promise<{ batchId: string; jobIds: string[] }>
+    /** M5: one batch of 1..PROMPT_BATCH_MAX (64) jobs with their own settings (the prompt variations, or the pictures of a
+     *  wildcard batch), seeds as given. A job may carry the promptPattern its prompt was picked from. */
+    submitList(req: {
+      jobs: { settings: JobSettings; promptPattern?: PromptPattern }[]
+      gpu: GpuChoice
+      sourceItemId?: string
+    }): Promise<{ batchId: string; jobIds: string[] }>
     list(): Promise<Job[]>
     others(): Promise<OtherJob[]>
     cancel(jobId: string): Promise<void>
@@ -125,6 +133,21 @@ export interface StudioApi {
     /** Adds (no id or unknown id) or replaces a set; returns the list. */
     save(set: Omit<PromptSet, 'id'> & { id?: string }): Promise<PromptSet[]>
     remove(id: string): Promise<PromptSet[]>
+  }
+  /** Saved looks of the Create page (src/shared/looks.ts). Window only: none of these is open to the phone. Each call
+   *  returns the whole list, like promptSets. A name another look has (ignoring case) is refused. */
+  looks: {
+    list(): Promise<Look[]>
+    /** Adds (no id or unknown id) or replaces a look; returns the list. */
+    save(look: LookInput): Promise<Look[]>
+    remove(id: string): Promise<Look[]>
+  }
+  /** Wildcard lists (src/shared/wildcards.ts). Window only: none of these is open to the phone. */
+  wildcards: {
+    list(): Promise<WildcardList[]>
+    /** Adds (no id or unknown id) or replaces a list; returns the lists. A name another list has (ignoring case) is refused. */
+    save(list: { id?: string; name: string; lines: string[] }): Promise<WildcardList[]>
+    remove(id: string): Promise<WildcardList[]>
   }
   /** M5: the prompt helper (RulZ LLM Suite on this PC). Requests run in the main process. */
   promptHelper: {

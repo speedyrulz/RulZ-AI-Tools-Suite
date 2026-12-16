@@ -1,4 +1,4 @@
-import { CLEAR_LEAD, MAX_REFERENCES, verdict, type ColumnScore, type LikenessResult, type Person, type PictureScore, type ScorerState } from '@shared/likeness'
+import { CLEAR_LEAD, counted, MAX_REFERENCES, verdict, type ColumnScore, type LikenessResult, type Person, type PictureScore, type ScorerState } from '@shared/likeness'
 import type { TestRun } from '@shared/types'
 import { splitFile } from './format'
 
@@ -24,6 +24,8 @@ export interface AnswerText {
   line: string
   /** Set when the averages differ clearly and it is still too close: why that is. */
   why: string | null
+  /** Set when the body scores were left out: that, why, and what helps. */
+  facesOnly: string | null
   /** Set when too few pictures were compared. */
   weak: string | null
   /** Set when the second face scorer ranks another column first. */
@@ -38,6 +40,9 @@ export function nameList(names: string[]): string {
   return `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`
 }
 
+const FACES_ONLY_NOTE =
+  'Only the faces count here: the body scores are near 0 in every column with the LoRA. The pictures probably differ from the body photos in clothing or framing. Body photos that look more like the pictures make the body count again.'
+
 /** The answer of a scored test, as sentences. */
 export function answerText(run: TestRun, r: LikenessResult): AnswerText {
   const v = verdict(run, r)
@@ -51,6 +56,7 @@ export function answerText(run: TestRun, r: LikenessResult): AnswerText {
       v.kind === 'tie' && v.lead !== null && v.lead >= CLEAR_LEAD
         ? `${colName(run, v.columns[0])} has the better average, but it does not win most of the direct comparisons (same prompt and seed).`
         : null,
+    facesOnly: counted(run, r).facesOnly ? FACES_ONLY_NOTE : null,
     weak: v.kind !== 'none' && v.weak ? 'Weak result: too few pictures to rely on.' : null,
     warning:
       v.disagrees !== null
@@ -62,7 +68,9 @@ export function answerText(run: TestRun, r: LikenessResult): AnswerText {
 /** The answer as one line for the header band of the grid picture. */
 export function answerHeaderLine(run: TestRun, r: LikenessResult): string {
   const a = answerText(run, r)
-  return a.weak ? `${a.line}. ${a.weak}` : a.line
+  const parts = [a.line]
+  if (a.facesOnly) parts.push('Faces only')
+  return a.weak ? `${parts.join('. ')}. ${a.weak}` : parts.join('. ')
 }
 
 export const OVERCOOK_NOTE = 'A high score can also come from an overcooked LoRA. Your own eye decides.'
@@ -85,15 +93,16 @@ export interface TableRow {
 }
 
 /** The score table: one row per measure, one value per column. */
-export function scoreRows(r: LikenessResult): TableRow[] {
+export function scoreRows(run: TestRun, scored: LikenessResult): TableRow[] {
+  const { result: r, facesOnly } = counted(run, scored)
   const cols: ColumnScore[] = r.columns
   const rows: TableRow[] = [
-    { key: 'overall', label: 'Overall', values: cols.map((c) => fmtScore(c.overall)) },
+    { key: 'overall', label: facesOnly ? 'Overall (faces only)' : 'Overall', values: cols.map((c) => fmtScore(c.overall)) },
     { key: 'face', label: 'Face', values: cols.map((c) => fmtScore(c.face)) }
   ]
   if (r.secondFace) rows.push({ key: 'second', label: 'Second face', values: cols.map((c) => fmtScore(c.secondFace)) })
   rows.push(
-    { key: 'body', label: 'Body', values: cols.map((c) => fmtScore(c.body)) },
+    { key: 'body', label: facesOnly ? 'Body (not counted)' : 'Body', values: cols.map((c) => fmtScore(c.body)) },
     { key: 'faces', label: 'Faces', values: cols.map((c) => `${c.withFace}/${c.pictures}`) },
     { key: 'range', label: 'Range', values: cols.map((c) => (c.min === null || c.max === null ? '-' : `${fmtScore(c.min)} to ${fmtScore(c.max)}`)) }
   )
@@ -172,7 +181,7 @@ export function scorerView(s: ScorerState | null): ScorerView {
   }
 }
 
-export const REFERENCE_HELP = `8 to 20 clear photos work best. Body scores need photos from the head to at least mid-thigh. From a folder with more than ${MAX_REFERENCES} photos, ${MAX_REFERENCES} evenly spread ones are used. The photos stay where they are: only their paths are remembered.`
+export const REFERENCE_HELP = `8 to 20 clear photos work best. Body scores need photos from the head to at least mid-thigh, in clothing like the test pictures'. From a folder with more than ${MAX_REFERENCES} photos, ${MAX_REFERENCES} evenly spread ones are used. The photos stay where they are: only their paths are remembered.`
 
 /** Why a person cannot be saved, or null. */
 export function personProblem(name: string, photos: string[], bodyPhotos: string[]): string | null {

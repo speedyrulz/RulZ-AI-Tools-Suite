@@ -18,8 +18,10 @@ import type {
   LoraRankTableProgress,
   LoraRankTableRequest
 } from './loraMerge'
+import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
+import type { GridScores, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
 import type {
   QuantJob,
@@ -100,6 +102,14 @@ export interface IpcInvoke {
   'extract:cancel': (jobId: string) => ExtractJob
   /** Extracts of this session, newest first. */
   'extract:jobs': () => ExtractJob[]
+  /** Reads both models' headers and checks that they can be compared, and returns the kept result when it still fits the
+   *  files as they are now. Never loads weights. */
+  'diff:inspect': (req: DiffInspectRequest) => DiffInspection
+  /** Starts a comparison in WSL (CPU only, read only). Rejects when the check blocks or a comparison or extract runs. */
+  'diff:start': (recipe: DiffRecipe) => DiffJob
+  'diff:cancel': (jobId: string) => DiffJob
+  /** The running comparison, or the last one that ended in this session; null when there was none. */
+  'diff:state': () => DiffJob | null
   /** Reads and checks a template workflow (API-format JSON). With no path it opens a file dialog; null if cancelled. */
   'grid:loadTemplate': (path?: string) => GridTemplateInfo | null
   /** Starts a sample grid on the current server. Rejects when the request is invalid, the queue was not accepted, or a
@@ -212,6 +222,15 @@ export interface IpcInvoke {
   'machines:unfavorite': (machineId: number) => VastMachinesList
   /** Diffusion-model files for the Sweep's "Model file" columns (relative to diffusion_models), from disk. */
   'grid:listModelFiles': () => string[]
+  /** The saved scores of a grid (scores.json), the Model A alone images kept, and why scoring cannot run. Read only. */
+  'grid:scores': (gridId: string) => GridScores
+  /** Scores a finished or stopped sweep against a reference (a column, or Model A alone, which renders one image per page
+   *  first when none is kept or `rerender` is true). One job at a time. Rejects with a plain message when it cannot start. */
+  'grid:scoreStart': (gridId: string, reference: ScoreReference, rerender: boolean) => ScoreJobState
+  /** Stops the running scoring or reference render of this grid; earlier saved scores stay. */
+  'grid:scoreCancel': (gridId: string) => ScoreJobState | null
+  /** The running job, or the last one that ended in this session (for a page opened later); null when none. */
+  'grid:scoreState': () => ScoreJobState | null
 }
 
 /** Push channels (main -> renderer). */
@@ -223,7 +242,10 @@ export interface IpcEvents {
   'loraMerge:job': LoraMergeJob
   'loraMerge:tableProgress': LoraRankTableProgress
   'extract:job': ExtractJob
+  'diff:job': DiffJob
   'grid:job': GridJob
+  /** The state of the scoring or reference render changed. */
+  'grid:score': ScoreJobState
   /** A merge or LoRA merge reached a final status and was added to history.json (grids: use grid:job). */
   'history:changed': null
   'quant:job': QuantJob

@@ -12,6 +12,7 @@ import {
   Layers,
   LayoutGrid,
   Send,
+  Shuffle,
   Star,
   Trash2,
   Wand2,
@@ -205,7 +206,7 @@ export async function runOnce(
   }
 }
 
-function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
+export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
   const targets = useApp((s) => s.targets)
   const openWithItem = useTests((s) => s.openWithItem)
   const isGrid = item.kind === 'grid'
@@ -213,6 +214,7 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
   const makeVideo = useVideo((s) => s.openWithPicture)
   const canMakeVideo = useCatalog((s) => s.recipes.some((r) => r.task === 'reference-to-video'))
   const applyItem = useCreate((s) => s.applyItem)
+  const applyPattern = useCreate((s) => s.applyPattern)
   const sameNew = useCreate((s) => s.sameWithNewSeed)
   const variations = useCreate((s) => s.variations)
   const recipes = useCatalog((s) => s.recipes)
@@ -252,6 +254,17 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
           <Wand2 size={16} />
           Use these settings
         </Button>
+        {!isGrid && !isVideo && item.promptPattern && (
+          <Button
+            onClick={() => {
+              applyPattern(item)
+              onClose()
+            }}
+          >
+            <Shuffle size={16} />
+            Use the pattern
+          </Button>
+        )}
         {!isGrid && reseed && (
           <Button disabled={busy} onClick={() => void run(() => sameNew(item), isVideo)}>
             <Dices size={16} />

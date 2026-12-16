@@ -1,7 +1,9 @@
 import type { StudioApi } from '@shared/ipc'
 import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
 import type { LikenessRecord, Person, ScorerState } from '@shared/likeness'
+import type { Look } from '@shared/looks'
 import type { SendArrival } from '@shared/sendTo'
+import { cleanLines, wildcardLinesProblem, wildcardNameProblem, type WildcardList } from '@shared/wildcards'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -18,6 +20,7 @@ import {
   type PromptHelperRequest,
   type PromptHelperResult,
   type PromptHelperStatus,
+  type PromptPattern,
   type PromptSet,
   type RecipeCheck,
   type RecipeParam,
@@ -507,7 +510,10 @@ export interface FakeState {
   /** What the next inputs.pickFile() returns (null = the dialog was cancelled). */
   nextPick: InputInfo | null
   /** M5: batches sent by queue.submitList. */
-  submittedLists: { jobs: { settings: JobSettings }[]; gpu: string }[]
+  submittedLists: { jobs: { settings: JobSettings; promptPattern?: PromptPattern }[]; gpu: string }[]
+  /** Saved looks and wildcard lists (the window's own calls; the order of ids follows the saves). */
+  looks: Look[]
+  wildcardLists: WildcardList[]
   /** M5: the prompt helper. `answer` makes the prompts of a request (or throws a sentence); `hold` keeps requests
    *  waiting until released (to see the spinner and Cancel); `requests` lists what was asked. */
   helper: {
@@ -706,6 +712,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     inputs: {},
     nextPick: null,
     submittedLists: [],
+    looks: [],
+    wildcardLists: [],
     helper: {
       status: {
         state: 'running',
@@ -795,6 +803,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         settings: structuredClone(running.settings),
         sentPrompt: running.sentPrompt,
         createdAt: Date.now(),
+        ...(running.promptPattern ? { promptPattern: structuredClone(running.promptPattern) } : {}),
         ...(recipe.task === 'text-to-video' || recipe.task === 'reference-to-video'
           ? { kind: 'video' as const, video: { fps: 24, frames: Number(running.settings.values.length ?? 124), durationS: Number(running.settings.values.length ?? 124) / 24 } }
           : {})
@@ -983,7 +992,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
             state: 'queued',
             pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
             createdAt: Date.now() + i,
-            resultIds: []
+            resultIds: [],
+            ...(j.promptPattern ? { promptPattern: structuredClone(j.promptPattern) } : {})
           })
         })
         emitJobs()
@@ -1206,6 +1216,53 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       async remove(id) {
         state.promptSets = state.promptSets.filter((p) => p.id !== id)
         return structuredClone(state.promptSets)
+      }
+    },
+    looks: {
+      async list() {
+        return structuredClone(state.looks)
+      },
+      async save(look) {
+        call('looks.save')
+        const name = look.name.trim()
+        if (!name) throw new Error('Give the look a name.')
+        const at = look.id ? state.looks.findIndex((l) => l.id === look.id) : -1
+        if (state.looks.some((l, i) => i !== at && l.name.toLowerCase() === name.toLowerCase())) {
+          throw new Error(`There is already a look named "${name}". Choose another name.`)
+        }
+        const now = Date.now()
+        if (at >= 0) state.looks[at] = { ...structuredClone(look), id: state.looks[at].id, name, createdAt: state.looks[at].createdAt, updatedAt: now }
+        else state.looks.push({ ...structuredClone(look), id: `look-${++counter}`, name, createdAt: now, updatedAt: now })
+        return structuredClone(state.looks)
+      },
+      async remove(id) {
+        call('looks.remove')
+        state.looks = state.looks.filter((l) => l.id !== id)
+        return structuredClone(state.looks)
+      }
+    },
+    wildcards: {
+      async list() {
+        return structuredClone(state.wildcardLists)
+      },
+      async save(list) {
+        call('wildcards.save')
+        const name = list.name.trim()
+        const problem = wildcardNameProblem(name) ?? wildcardLinesProblem(list.lines)
+        if (problem) throw new Error(problem)
+        const at = list.id ? state.wildcardLists.findIndex((l) => l.id === list.id) : -1
+        if (state.wildcardLists.some((l, i) => i !== at && l.name.toLowerCase() === name.toLowerCase())) {
+          throw new Error(`There is already a wildcard list named "${name}". Choose another name.`)
+        }
+        const entry = { id: at >= 0 ? state.wildcardLists[at].id : `wc-${++counter}`, name, lines: cleanLines(list.lines) }
+        if (at >= 0) state.wildcardLists[at] = entry
+        else state.wildcardLists.push(entry)
+        return structuredClone(state.wildcardLists)
+      },
+      async remove(id) {
+        call('wildcards.remove')
+        state.wildcardLists = state.wildcardLists.filter((l) => l.id !== id)
+        return structuredClone(state.wildcardLists)
       }
     },
     settings: {

@@ -552,6 +552,12 @@ export class QuantService extends EventEmitter {
     return { dir: parsed.dir, manifest }
   }
 
+  /** The installed engine folder in WSL (the one that holds `mqo/`), installing the bundled copy first when needed. Used by
+   *  the sweep scorer, which imports the engine's image metrics. */
+  async engineInstallDir(distro: string): Promise<string> {
+    return (await this.ensureInstalled(distro)).dir
+  }
+
   async probe(): Promise<QuantProbe> {
     const s = this.d.settings()
     let manifest: EngineManifest | null = null
