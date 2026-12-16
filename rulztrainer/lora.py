@@ -1556,7 +1556,7 @@ def module_drop_draw(names: list[str], p: float, seed: int, step: int, copy: int
 
 @contextmanager
 def module_dropped(injected: dict[str, LoRALinear], p: float, seed: int = 0, step: int = 0, copy: int = 0,
-                   batch: int = 0):
+                   batch: int = 0, unused: Iterable[str] = ()):
     """Module dropout (Drop-LoRA-Path): inside the block every module of `injected` is skipped as a whole with
     probability p (its strength 0: the frozen layer's own output), and the ones kept have theirs multiplied by
     1 / (1 - p), so the expected output is the LoRA's own. Set through LoRALinear.drop_scale, a plain attribute that
@@ -1564,14 +1564,18 @@ def module_dropped(injected: dict[str, LoRALinear], p: float, seed: int = 0, ste
     forward and the backward both: a checkpointed block's recompute runs in the backward and must see the same draw.
     Yields (skipped, total) module counts, or None at p 0, which touches nothing and makes no generator. A skipped
     module takes no part in the graph, so its .grad stays None unless another batch of the step used it. Call it
-    inside gradless: the modules that still take a gradient there are the ones one of which always stays on."""
+    inside gradless: the modules that still take a gradient there are the ones one of which always stays on. unused:
+    modules the batch does not run though no gradless says so (a silent batch's audio layers); they are drawn like
+    the others but are never the one that has to stay on."""
     if not p or p <= 0 or not injected:
         yield None
         return
     if p >= 1:
         raise ValueError(f"module dropout rate must be below 1, got {p!r}")
-    mods = {n: m for n, m in injected.items() if getattr(m, "trainable", True)}  # (a switched-off layer is the
-    live = [n for n, m in mods.items() if any(q.requires_grad for q in m.adapter_params().values())]  # frozen one)
+    # a switched-off layer (trainable False) is the frozen one already
+    mods = {n: m for n, m in injected.items() if getattr(m, "trainable", True)}
+    unused = set(unused)
+    live = [n for n, m in mods.items() if n not in unused and any(q.requires_grad for q in m.adapter_params().values())]
     skipped = module_drop_draw(list(mods), p, seed, step, copy, batch, live)
     keep_scale = 1.0 / (1.0 - p)
     try:

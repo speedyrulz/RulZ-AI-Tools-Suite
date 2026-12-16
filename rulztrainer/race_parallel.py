@@ -49,7 +49,8 @@ def forward_backward(job, k: int = 0, copy: int = 0):
     the step, copy the copy's place among its lane's copies (not its GPU: rows with one seed then draw alike)."""
     ctx = job[10]
     drop = getattr(ctx, "module_drop", None)
-    with drop(ctx.cfg, job, k, copy) if drop is not None else contextlib.nullcontext():
+    silent = len(job) <= 11 or job[11] is None  # (no sound in the batch: its audio layers do not run)
+    with drop(ctx.cfg, job, k, copy, silent) if drop is not None else contextlib.nullcontext():
         return _forward_backward(job)
 
 
@@ -141,8 +142,8 @@ def work_list(entry):
     for k, job in enumerate(entry[1]):
         t0 = time.perf_counter()
         ctx = job[10]
-        res = forward_backward(job, k, getattr(ctx, "copy_of", {}).get(entry[0], 0))  # its .item() waits for the GPU, so this is the batch's own time
-        out.append((res, time.perf_counter() - t0, job[2][0, 0].numel()))
+        res = forward_backward(job, k, getattr(ctx, "copy_of", {}).get(entry[0], 0))  # its .item() waits for the GPU, so
+        out.append((res, time.perf_counter() - t0, job[2][0, 0].numel()))  # this is the batch's own time
     return out
 
 
