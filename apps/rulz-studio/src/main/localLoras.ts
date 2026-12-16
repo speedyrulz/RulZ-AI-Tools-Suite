@@ -43,11 +43,14 @@ function cleanName(file: string): string | null {
   }
 }
 
+/** Throws when the path cannot be looked at: a WSL that does not answer is not a missing file. */
 async function isFile(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isFile()
-  } catch {
-    return false
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false
+    throw e
   }
 }
 

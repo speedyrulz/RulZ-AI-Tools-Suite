@@ -331,6 +331,43 @@ describe('memory', () => {
     expect(r.job(next).state).not.toBe('failed')
   })
 
+  it('a request to let go that failed lowers no margin, and the next job gets tries of its own', async () => {
+    let t = 1_000_000
+    const rented = new RentedComfy({ name: 'rented', clientId: 'client-test', gpuName: 'cuda:0 NVIDIA GeForce RTX 5090 : cudaMallocAsync' })
+    const r = rig({ rented, now: () => t })
+    let tries = 0
+    let fails = true
+    Object.assign(rented, {
+      freeMemory: async () => {
+        tries++
+        if (fails) throw new Error('HTTP 500')
+      }
+    })
+    r.rental.bytes = 20 * GIB
+    rented.stats.ramFreeGiB = 45 // enough with the small margin, not with the usual one
+    r.plug()
+    await r.scheduler.start()
+    const a = r.submit({ gpu: ID }).jobIds[0]
+    await waitFor(() => tries === 1)
+    t += 16_000
+    await settled(r)
+    expect(rented.log.queued).toHaveLength(0)
+    t += 45_000
+    await settled(r)
+    t += 61_000
+    await settled(r)
+    expect(tries).toBe(3)
+    await r.scheduler.cancel(a)
+    t += 61_000
+    fails = false
+    const b = r.submit({ gpu: ID }).jobIds[0]
+    await waitFor(() => tries === 4)
+    expect(r.job(b).state).toBe('waiting')
+    t += 16_000
+    await settled(r)
+    await waitFor(() => rented.log.queued.length === 1)
+  })
+
   it('a cancelled job on a rental that is away holds nothing back here', async () => {
     const r = rig()
     r.fakes[0].stats.ramFreeGiB = 30
@@ -944,6 +981,15 @@ describe('LoRA files of this PC', () => {
     expect(await of('e', 'f').path('face.safetensors')).toBe(join(root, 'D', 'e', 'models', 'loras', 'face.safetensors'))
     expect(await of('e', 'g').path('face.safetensors')).toBeNull() // equally large, not equal
     expect(await of('c', 'g').path('face.safetensors')).toBe(join(root, 'D', 'g', 'models', 'loras', 'face.safetensors'))
+  })
+
+  it('a folder that cannot be looked at is an error, not a missing LoRA', async () => {
+    const { root } = make()
+    const loras = createLocalLoras({
+      servers: () => [{ id: 'a', name: 'a', url: 'http://a', source: 'launcher', enabled: true, wslDistro: 'D', wslComfyRoot: '/c' }],
+      uncPath: (distro, p) => `${join(root, distro, ...p.split('/'))}${String.fromCharCode(0)}` // stat refuses it, not with "not found"
+    })
+    await expect(loras.path('krea2/a_b.safetensors')).rejects.toThrow()
   })
 
   it('finds them in the ComfyUI folder and in the index of Model Library', async () => {

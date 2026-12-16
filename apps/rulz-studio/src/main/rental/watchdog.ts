@@ -185,7 +185,7 @@ cat >"$R/watchdog.sh.new" <<'RZWDOG'
 ${WATCHDOG_PROGRAM}
 RZWDOG
 if ! cmp -s "$R/watchdog.sh.new" "$R/watchdog.sh" 2>/dev/null; then
-wd && { kill "$(cat "$R/watchdog.pid")" 2>/dev/null; sleep 1; }
+o=$(cat "$R/watchdog.pid" 2>/dev/null); [ -n "$o" ] && wdp "$o" && { kill "$o" 2>/dev/null; sleep 1; }
 mv -f "$R/watchdog.sh.new" "$R/watchdog.sh"
 else rm -f "$R/watchdog.sh.new"; fi
 wd || { setsid nohup bash "$R/watchdog.sh" ${idle} ${cap} >/dev/null 2>&1 </dev/null & sleep 1; }

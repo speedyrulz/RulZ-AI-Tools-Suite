@@ -277,8 +277,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const uploadEpoch = new Map<string, number>()
   /** Per job whose input upload failed: not tried again before this time (ms, deps.now clock). */
   const uploadRetryAt = new Map<string, number>()
-  /** Rentals asked to let go of the models they keep, so that the next job fits: when, and how often in a row. */
-  const roomAsked = new Map<string, { at: number; times: number }>()
+  /** Rentals asked to let go of the models they keep, so that the next job fits: for which job, when, how often in a
+   *  row, and whether the rental took the request. */
+  const roomAsked = new Map<string, { job: string; at: number; times: number; done: boolean }>()
   let dispatchSeq = 0
   let pollsStarted = 0
   let started = false
@@ -1672,17 +1673,24 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const free = rt.handle.client.freeMemory
     if (!free || !c.online || c.feedBusy || c.blockedBy || c.studioJobs > 0 || c.ramFreeGiB === undefined) return false
     if (c.ramFreeGiB - c.reservedGiB >= c.ramNeedGiB + margin) return false // it waits for something else
-    const asked = roomAsked.get(c.id)
+    const last = roomAsked.get(c.id)
+    const asked = last?.job === job.id ? last : undefined
     if (asked && now() - asked.at >= ROOM_AGAIN_MS && asked.times >= ROOM_TRIES) {
       roomAsked.delete(c.id)
-      finish(job, 'failed', `This needs ${c.ramNeedGiB.toFixed(1)} GiB of free RAM on ${c.name}, which has only ${Math.max(0, c.ramFreeGiB).toFixed(1)}, even with no other model loaded.`)
+      finish(job, 'failed', `This needs ${c.ramNeedGiB.toFixed(1)} GiB of free RAM on ${c.name}, which has only ${Math.max(0, c.ramFreeGiB).toFixed(1)}, ${asked.done ? 'even with no other model loaded' : 'and ComfyUI there did not let go of the models it keeps'}.`)
       return true
     }
     setWait(job, `Making room in the memory of ${c.name}`)
     if (asked && now() - asked.at < ROOM_AGAIN_MS) return true
-    roomAsked.set(c.id, { at: now(), times: (asked?.times ?? 0) + 1 })
+    const ask = { job: job.id, at: now(), times: (asked?.times ?? 0) + 1, done: false }
+    roomAsked.set(c.id, ask)
     clearHeld(rt) // whatever it held is gone after this
-    await free.call(rt.handle.client).catch(() => undefined) // asked again in a minute
+    try {
+      await free.call(rt.handle.client)
+      ask.done = true
+    } catch {
+      // asked again in a minute
+    }
     return true
   }
 
@@ -1795,7 +1803,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
     // emptied a moment ago: what is free now is all it can have, so the margin for other programs is not asked for
     const emptied = rentalId ? roomAsked.get(rentalId) : undefined
-    if (emptied && now() - emptied.at >= ROOM_SETTLES_MS) req.ramMarginGiB = Math.min(req.ramMarginGiB, EMPTIED_MARGIN_GIB)
+    if (emptied?.done && emptied.job === job.id && now() - emptied.at >= ROOM_SETTLES_MS) req.ramMarginGiB = Math.min(req.ramMarginGiB, EMPTIED_MARGIN_GIB)
     const pick = pickServer(cands, req)
     if ('reason' in pick) {
       keepFree(job, pool, fits)
