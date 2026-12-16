@@ -312,6 +312,8 @@ export class RentalManager implements RentalService, RentalDirectory {
   private credit: number | null = null
   private creditAt = 0
   private vastStatus = ''
+  /** Since when vast.ai says it runs; null while it does not. */
+  private upSince: number | null = null
   private routes: SshRoute[] = []
   private nextPollAt = 0
   private misses = 0
@@ -428,7 +430,7 @@ export class RentalManager implements RentalService, RentalDirectory {
   }
 
   private addNote(line: string): void {
-    const t = new Date(this.now()).toISOString().slice(11, 19)
+    const t = new Date(this.now()).toLocaleTimeString('en-GB')
     this.notes.push(`${t} ${oneLine(this.deps.secrets.scrub(line))}`)
     if (this.notes.length > MAX_LOG_LINES) this.notes.splice(0, this.notes.length - MAX_LOG_LINES)
   }
@@ -974,6 +976,7 @@ export class RentalManager implements RentalService, RentalDirectory {
   private fresh(): void {
     this.drop()
     this.vastStatus = ''
+    this.upSince = null
     this.routes = []
     this.misses = 0
     this.nextPollAt = 0
@@ -1187,6 +1190,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     const key = (): string => JSON.stringify([rec.phase, rec.prices, rec.billing, rec.machineId, rec.seenRunning])
     const was = key()
     this.bill(rec, billingOf(inst.status, rec.billing))
+    this.upSince = isUp(inst.status) ? (this.upSince ?? this.now()) : null
     if (inst.status !== this.vastStatus) this.addNote(`vast.ai: ${inst.status}${inst.statusMessage ? ` (${inst.statusMessage.slice(0, 160)})` : ''}`)
     this.vastStatus = inst.status
     this.routes = inst.routes
@@ -1451,6 +1455,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       rec.billing = 'running'
       rec.billedAt = this.now()
       this.vastStatus = ''
+      this.upSince = null
       this.addNote('Start sent.')
       await this.saveNow().catch(() => this.save())
       this.emit()
@@ -1520,7 +1525,7 @@ export class RentalManager implements RentalService, RentalDirectory {
           if (moved || res.armed) this.problem(rec, 'arm', null)
           if (res.armed) {
             link.armWhy = ''
-            this.addNote(`The rental stops itself at ${new Date(set.stopsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC.`)
+            this.addNote(`The rental stops itself at ${new Date(set.stopsAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.`)
           }
           this.save()
         }
@@ -2170,7 +2175,17 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (this.live(rec)) {
       this.checkLimits(rec)
       if (rec.phase === 'starting' && now - rec.bootAt >= BOOT_LIMIT_MS) {
-        this.problem(rec, 'boot', 'The rental could not be reached for 10 minutes. Destroy it so that it costs nothing more, and ignore this machine so that it is not offered again. Studio keeps trying.')
+        // a machine that took long to start gets its ten minutes to answer, too
+        const up = this.upSince === null ? null : now - this.upSince
+        this.problem(
+          rec,
+          'boot',
+          up !== null
+            ? up < BOOT_LIMIT_MS
+              ? null
+              : 'The rental could not be reached for 10 minutes. Destroy it so that it costs nothing more, and ignore this machine so that it is not offered again. Studio keeps trying.'
+            : 'vast.ai has been starting this machine for 10 minutes. Some are only slow, and Studio goes on waiting; or destroy it, so that it costs nothing more, and rent another one.'
+        )
       }
       const link = this.link
       if (this.canSsh(rec) && now >= link.nextSshAt) void this.job('work', () => this.work(rec, link))

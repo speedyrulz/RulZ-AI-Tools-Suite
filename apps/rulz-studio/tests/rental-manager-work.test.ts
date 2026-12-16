@@ -97,16 +97,28 @@ describe('the setup', () => {
     expect(w.vast.count('destroy')).toBe(1)
   })
 
-  it('says so when it cannot be reached for ten minutes, and goes on trying', async () => {
+  it('says so when it takes ten minutes to start, and goes on trying', async () => {
     w.vast.boots = false
     await w.rented()
     await w.run(9 * MINUTE)
     expect((await w.rental()).error).toBeNull()
     await w.run(2 * MINUTE)
-    expect(await w.rental()).toMatchObject({ phase: 'starting', error: expect.stringContaining('could not be reached for 10 minutes') })
+    expect(await w.rental()).toMatchObject({ phase: 'starting', error: expect.stringContaining('has been starting this machine for 10 minutes') })
     w.vast.only().status = 'running'
     await w.run(MINUTE)
     expect(await w.rental()).toMatchObject({ phase: 'ready', error: null })
+  })
+
+  it('says so when it runs but cannot be reached for ten minutes, counted from when it runs', async () => {
+    w.vast.boots = false
+    await w.rented()
+    await w.run(11 * MINUTE)
+    w.vast.only().status = 'running'
+    w.pc.sshError = new SshError('unreachable', 'The rental does not answer.')
+    await w.run(5 * MINUTE)
+    expect((await w.rental()).error).toBeNull()
+    await w.run(6 * MINUTE)
+    expect(await w.rental()).toMatchObject({ phase: 'starting', error: expect.stringContaining('could not be reached for 10 minutes') })
   })
 
   it('never takes a changed host key by itself', async () => {
