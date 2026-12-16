@@ -8330,6 +8330,7 @@ class Trainer(RaceParallelMixin):
             log.warning("Keel lookahead: there are no likeness probes to follow (probe_every, probe prompts, the "
                         "references), so pulling back%s is OFF in this run",
                         " and the timestep switches" if cfg.lookahead_switches() else "")
+            self.la_source = "none"  # (nor does the one probe at the end of the steps pull)
         sw = self._la_switches()
         if sw:
             log.info("Keel lookahead timestep switches: %s", self._ts_chain())
