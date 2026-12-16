@@ -180,8 +180,8 @@ describe('files for a job', () => {
   })
 
   it('refuses a file that does not fit into the limit', async () => {
-    await w.ready({ limits: { hours: 2, dollars: 1.59 } })
-    w.vast.only().downloadPerGb = 0.05
+    await w.ready({ limits: { hours: 2, dollars: 15.9 } })
+    w.vast.only().downloadPerGb = 0.5
     await w.run(MINUTE)
     const up = { folder: 'upscale_models', file: FILES.upscaler.name }
     expect(w.svc.files(w.id, [up])).toMatchObject({ state: 'refuse', reason: expect.stringContaining('Raise the limit first') })

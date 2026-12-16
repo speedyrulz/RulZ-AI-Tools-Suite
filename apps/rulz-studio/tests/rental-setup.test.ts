@@ -395,6 +395,12 @@ describe('script text', () => {
     expect(text).toContain('RZ_ROOT')
   })
 
+  it('everything the installation downloads has a time limit', () => {
+    const lines = installScript(pins, constraints).split('\n').filter((l) => /\b(uv (venv|pip)|git -C "\$t" fetch)\b/.test(l))
+    expect(lines).toHaveLength(4)
+    for (const l of lines) expect(l).toMatch(/^\s*timeout -k 10 \d+ /)
+  })
+
   it('every script is valid bash', () => {
     if (!BASH) return
     const scripts = [installScript(pins, constraints), downloadScript(items), startComfyScript(), stopComfyScript(), setupStatusScript(installSteps(pins, constraints), items), rootProbeScript()]
@@ -584,6 +590,20 @@ describe.skipIf(!BASH)('the scripts run against fakes', () => {
       expect(isSetupDone(await rental.status(installSteps(moved, constraints)))).toBe(true)
       expect(readFileSync(rental.path('ComfyUI', 'COMMIT'), 'utf8').trim()).toBe('e'.repeat(40))
       expect(rental.log('uv.log').filter((l) => l.startsWith('uv venv'))).toHaveLength(1)
+    }, LONG)
+
+    it('a worker that does not start leaves the links of a running download alone; a failed download removes them', async () => {
+      const link = rental.path('secret', 'x.curl')
+      // a worker that never says it is ready
+      const launch = (name: string): string =>
+        `${rootProbeScript()}
+mkdir -p "$R/secret" "$R/bin" "$R/log"; echo x > "$R/secret/x.curl"
+echo 'sleep 60' > "$R/bin/stuck.sh"
+rz_begin ${name} && rz_launch ${name} "$R/bin/stuck.sh" "$R/log/stuck.log"`
+      expect(parseLaunchResult((await rental.run(launch('install'))).out)?.result).toBe('failed-to-start')
+      expect(existsSync(link)).toBe(true)
+      expect(parseLaunchResult((await rental.run(launch('download'))).out)?.result).toBe('failed-to-start')
+      expect(existsSync(link)).toBe(false)
     }, LONG)
 
     it('two copies sent at once start one worker', async () => {

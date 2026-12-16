@@ -263,7 +263,7 @@ step(){
 do_venv(){
   command -v uv >/dev/null 2>&1 || { echo "uv is not installed on this machine"; return 1; }
   rm -rf "$R/venv"
-  uv venv -q --python 3.12 --seed "$R/venv"
+  timeout -k 10 600 uv venv -q --python 3.12 --seed "$R/venv"
 }
 # A folder is made beside the target and moved in, so a half-finished download is never mistaken for a finished one.
 do_clone(){

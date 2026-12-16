@@ -431,6 +431,23 @@ describe('the connection', () => {
     expect(r.rented.log.queued).toHaveLength(1)
   })
 
+  it('shortly before the limit nothing new is sent, but what is rendered still comes back', async () => {
+    const r = rig()
+    r.plug()
+    await r.scheduler.start()
+    const id = await running(r)
+    const later = r.submit({ gpu: ID }).jobIds[0]
+    // reachable, but the manager lets nothing new through
+    r.rental.state = 'wait'
+    r.rental.reason = 'The rental is about to reach its limit.'
+    r.rented.finishRunning()
+    await waitFor(() => r.job(id).state === 'done')
+    expect(r.job(id).resultIds).toHaveLength(1)
+    await settled(r)
+    expect(r.job(later)).toMatchObject({ state: 'waiting', waitReason: 'The rental is about to reach its limit.' })
+    expect(r.rented.log.queued).toHaveLength(1)
+  })
+
   it('a PC that slept for hours goes on where it was', async () => {
     let clock = Date.now()
     const r = rig({ now: () => clock })
