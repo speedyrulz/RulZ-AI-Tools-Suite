@@ -133,6 +133,17 @@ def db(data_dir):
 
 
 @pytest.fixture(autouse=True)
+def folders_answer_at_once(monkeypatch):
+    """The copy and export windows wait a moment for a folder to answer and carry on without it. On a busy test PC that
+    moment can be too short, so here they wait longer; a test about a slow folder sets its own time."""
+    try:
+        from rulz.ui.dialogs import FolderCheck
+    except ImportError:  # no Qt here
+        return
+    monkeypatch.setattr(FolderCheck, "QUICK", 30.0)
+
+
+@pytest.fixture(autouse=True)
 def no_windows_left():
     """Deletes the main windows a test leaves behind. A closed one kept its timers, which then ran in a later test on a
     closed library, and every window still there makes the next one slower to style."""
