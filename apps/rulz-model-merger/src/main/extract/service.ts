@@ -17,6 +17,7 @@ import {
 import type { MergeSourceKind } from '@shared/merge'
 import type { OwnServerSettings } from '@shared/types'
 import { resolveStagingDir } from '../loras/files'
+import { BusyError } from '../queue/busy'
 import { sanitizeOutputName } from '../merge/graph'
 import { describeModelFile } from '../merge/inspect'
 import { freeMemoryBytes, MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
@@ -151,8 +152,8 @@ export class ExtractService extends EventEmitter {
 
   async start(raw: ExtractRecipe): Promise<ExtractJob> {
     if (this.disposed) throw new Error('The app is closing.')
-    if (this.busy) throw new Error('An extract is already running.')
-    if (this.d.otherRunning?.()) throw new Error('A comparison is running. Wait for it or cancel it.')
+    if (this.busy) throw new BusyError('An extract is already running.')
+    if (this.d.otherRunning?.()) throw new BusyError('A comparison is running. Wait for it or cancel it.')
     this.busy = true
     try {
       if (!isExtractRank(raw?.rank)) throw new Error(RANK_PROBLEM)

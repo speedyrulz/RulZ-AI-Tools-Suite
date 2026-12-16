@@ -6,6 +6,7 @@ import { call, errText, invoke } from '../lib/api'
 import { fileSavedInModels } from '../lib/capabilities'
 import { extractFromMergeState, extractKey, suggestExtractName, upsertExtractJob, validExtractRank, type MergePageMode } from '../lib/extract'
 import { refreshModelLists, useApp } from './app'
+import { useQueue } from './queue'
 import { useLoraMerge } from './loraMerge'
 
 interface ExtractStore {
@@ -35,6 +36,8 @@ interface ExtractStore {
   loadModels: () => Promise<void>
   runCheck: () => void
   start: () => Promise<void>
+  /** Puts the form's job in the queue (the same recipe the start button sends). Resolves true when it was added. */
+  addToQueue: () => Promise<boolean>
   /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
   cancel: (id: string) => Promise<boolean>
   init: () => () => void
@@ -166,6 +169,11 @@ export const useExtract = create<ExtractStore>((set, get) => ({
     } finally {
       set({ starting: false })
     }
+  },
+
+  addToQueue: () => {
+    const r = get().recipe
+    return useQueue.getState().add({ kind: 'extract', recipe: { ...r, outputName: r.outputName.trim() } })
   },
 
   cancel: async (id) => {

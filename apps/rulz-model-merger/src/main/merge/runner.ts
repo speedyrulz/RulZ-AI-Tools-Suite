@@ -22,6 +22,7 @@ import type {
 import type { ComfyEventHandlers, HistoryEntry } from '../comfy/client'
 import { parseCapabilities } from '../comfy/parse'
 import type { WslRunner } from '../server/wsl'
+import { BusyError, TargetError } from '../queue/busy'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { buildMergeGraph, completeBlocks, validateRecipe, type BuiltGraph } from './graph'
 import { blockNodeOptions, checkMerge, comparableKeys, describeLoraFile, describeModelFile, isTextEncoderLoraKey } from './inspect'
@@ -130,6 +131,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 export class MergeRunner extends EventEmitter {
   private list: Ctx[] = []
   private starting = false
+  private closing = false
   private moving = new Set<string>()
   private infoCache = new Map<string, { at: number; data: Record<string, unknown> }>()
   /** Bumped by clearObjectInfoCache: a request that was already under way then does not refill the cache. */
@@ -170,6 +172,11 @@ export class MergeRunner extends EventEmitter {
     this.emit('job', structuredClone(ctx.job))
   }
 
+  /** The app is closing: a merge whose checks are still running is not sent to the server any more. */
+  close(): void {
+    this.closing = true
+  }
+
   /** Newest first, this session only. */
   jobs(): MergeJob[] {
     return [...this.list].reverse().map((c) => structuredClone(c.job))
@@ -201,7 +208,7 @@ export class MergeRunner extends EventEmitter {
 
   async inspect(req: MergeInspectRequest): Promise<MergeCheck> {
     const conn = await this.d.getConnection()
-    if (!conn.url || !conn.reachable) throw new Error('No ComfyUI server is connected.')
+    if (!conn.url || !conn.reachable) throw new TargetError('No ComfyUI server is connected.')
     const client = this.d.client(conn.url)
     const objectInfo = await this.objectInfo(conn.url, client)
     const record = conn.own ? this.d.getOwnRecord() : null
@@ -231,9 +238,14 @@ export class MergeRunner extends EventEmitter {
     return checkMerge({ kind: req.kind, mode: req.mode, a: sides.a, b: sides.b, c: sides.c, objectInfo, ramFreeBytes, loras })
   }
 
+  /** A merge is starting, queued or running (also while it is being checked after ComfyUI finished). */
+  isBusy(): boolean {
+    return this.starting || this.list.some((c) => !TERMINAL.has(c.job.status))
+  }
+
   async start(requested: MergeRecipe): Promise<MergeJob> {
-    if (this.starting || this.list.some((c) => !TERMINAL.has(c.job.status))) {
-      throw new Error('A merge is already queued or running. Wait for it to finish or cancel it first.')
+    if (this.isBusy()) {
+      throw new BusyError('A merge is already queued or running. Wait for it to finish or cancel it first.')
     }
     this.starting = true
     try {
@@ -246,9 +258,9 @@ export class MergeRunner extends EventEmitter {
   private async startInner(requested: MergeRecipe): Promise<MergeJob> {
     let recipe = requested
     const conn = await this.d.getConnection()
-    if (!conn.url || !conn.reachable) throw new Error('No ComfyUI server is reachable. Start the own server or check the connection.')
+    if (!conn.url || !conn.reachable) throw new TargetError('No ComfyUI server is reachable. Start the own server or check the connection.')
     if (!conn.own && !conn.sharedQueueAccepted) {
-      throw new Error('This server was not started by the app. Accept its shared queue first (Server page) before queueing a merge.')
+      throw new TargetError('This server was not started by the app. Accept its shared queue first (Server page) before queueing a merge.')
     }
     const url = conn.url
     const client = this.d.client(url)
@@ -349,6 +361,7 @@ export class MergeRunner extends EventEmitter {
     if (record && loraList.length && this.d.onServerLog) ctx.logUnsub = this.d.onServerLog((text) => this.feedLog(ctx, text))
     let queued: { promptId: string; number: number }
     try {
+      if (this.closing) throw new Error('The app is closing.')
       queued = await client.queuePrompt(graph.prompt, clientId, { extra_pnginfo: { modelmerger_recipe: recipeRecord } })
     } catch (e) {
       this.stop(ctx)

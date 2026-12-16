@@ -13,6 +13,7 @@ import {
   defaultMixOutputName,
   messageOf,
   mixBuildReason,
+  mixQueueReason,
   mixDirty,
   mixNameError,
   nextMixName,
@@ -26,6 +27,7 @@ import {
 import { useApp } from './app'
 import { useMeasure } from './quantMeasure'
 import { useQuant } from './quant'
+import { useQueue } from './queue'
 import { useVerify } from './quantVerify'
 import { verifyJobIsActive } from '../lib/quantVerify'
 
@@ -103,6 +105,10 @@ interface MixStore {
   outputNameFor: (mixId: string) => string
   buildReason: (mixId: string) => string | null
   build: (mixId: string) => Promise<void>
+  /** Why "Add to queue" is off for this mix (the form's reasons only: running work does not matter), or null. */
+  queueReason: (mixId: string) => string | null
+  /** Puts a build of this saved mix in the queue. The mixes are saved first, as for Build. Resolves true when it was added. */
+  addToQueue: (mixId: string) => Promise<boolean>
   exportRecipe: (mixId: string) => Promise<void>
   /** History > Reopen of a mix build: opens the Mixes section on that report and mix. */
   openMix: (reportId: string, mixId: string) => Promise<void>
@@ -404,6 +410,33 @@ export const useMix = create<MixStore>((set, get) => ({
       outputName: get().outputNameFor(mixId),
       engine: engineBlockReason(q)
     })
+  },
+
+  queueReason: (mixId) =>
+    mixQueueReason({
+      source: get().meta?.source ?? null,
+      mixSaved: get().mixes.some((m) => m.id === mixId),
+      dirty: get().loadedMixId === mixId && workingDirty(get()),
+      busy: false,
+      starting: false,
+      outputName: get().outputNameFor(mixId),
+      engine: engineBlockReason(useQuant.getState())
+    }),
+
+  addToQueue: async (mixId) => {
+    const reportId = get().reportId
+    const reason = get().queueReason(mixId)
+    if (reason || !reportId) {
+      if (reason) toast.error(reason)
+      return false
+    }
+    // The main process builds from the mixes it has stored: make sure it has the latest.
+    await get().flushSave()
+    if (get().saveState === 'error') {
+      toast.error(`The mixes could not be saved: ${get().saveError ?? 'unknown error'}. Nothing was queued.`)
+      return false
+    }
+    return useQueue.getState().add({ kind: 'quantMix', recipe: { reportId, mixId, outputName: get().outputNameFor(mixId).trim() } })
   },
 
   build: async (mixId) => {

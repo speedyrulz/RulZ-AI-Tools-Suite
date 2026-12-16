@@ -45,6 +45,7 @@ import type { MixAssignment, MixEstimate } from '@shared/quantOptimizer'
 import * as realOptimizer from '@shared/quantOptimizer'
 import { buildMeasureWorkflow, inspectTemplate } from '../grid/template'
 import { moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
+import { BusyError } from '../queue/busy'
 import { shellQuote, toWslPath, type WslOptions, type WslRunner } from '../server/wsl'
 import { readMachines } from './ignoredMachines'
 import {
@@ -479,6 +480,12 @@ export class QuantService extends EventEmitter {
 
   private installingLpips = false
 
+  /** A quantize, mix build, measurement, verification or lpips install is starting or running. The flag is cleared after the
+   *  last job event, so an event is not proof that the service is free. */
+  isBusy(): boolean {
+    return this.busy
+  }
+
   private busyText(): string {
     return this.installingLpips
       ? 'lpips is being installed. Wait for it to finish.'
@@ -684,7 +691,7 @@ export class QuantService extends EventEmitter {
   }
 
   async start(recipe: QuickQuantRecipe): Promise<QuantJob> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -722,7 +729,7 @@ export class QuantService extends EventEmitter {
 
   /** Builds a saved mix of a report into a model file. The recipe is made here from the saved mix, never taken from the page. */
   async buildMix(req: QuantMixBuildRequest): Promise<QuantJob> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -1663,7 +1670,7 @@ export class QuantService extends EventEmitter {
   }
 
   async startMeasure(raw: QuantMeasureRequest): Promise<QuantMeasureJob> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -1940,7 +1947,7 @@ export class QuantService extends EventEmitter {
   }
 
   async startVerify(req: QuantVerifyRequest): Promise<QuantVerifyJob> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -2144,7 +2151,7 @@ export class QuantService extends EventEmitter {
    * lines on failure. Installs nothing else.
    */
   async installLpips(): Promise<QuantLpipsStatus> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     if (this.disposed) throw new Error('The app is closing.')
     this.busy = true
     this.installingLpips = true

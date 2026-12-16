@@ -1,7 +1,8 @@
 import { Diff } from 'lucide-react'
 import { useEffect } from 'react'
-import { extractStartReason } from '../../lib/extract'
+import { extractQueueReason, extractStartReason } from '../../lib/extract'
 import { useExtract } from '../../stores/extract'
+import { AddToQueueButton } from '../queue/AddToQueueButton'
 import { Button, Tooltip } from '../ui'
 import { CheckPanel } from './CheckPanel'
 import { LoraCard, ModelsCard } from './FormCards'
@@ -26,6 +27,7 @@ export function ExtractSection() {
   }, [])
 
   const reason = extractStartReason({ recipe, jobs, check, checkKey, checking, checkError, starting })
+  const queueReason = extractQueueReason({ recipe, jobs, check, checkKey, checking, checkError, starting })
   const button = (
     <Button variant="primary" size="lg" disabled={reason !== null} onClick={() => void start()}>
       <Diff size={18} />
@@ -48,6 +50,7 @@ export function ExtractSection() {
         ) : (
           button
         )}
+        <AddToQueueButton reason={queueReason} onAdd={() => useExtract.getState().addToQueue()} />
         {reason && <span className="text-[13px] text-muted">{reason}</span>}
         {checkError && !checking && (
           <Button size="sm" onClick={() => runCheck()}>

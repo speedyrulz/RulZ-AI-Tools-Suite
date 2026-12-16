@@ -3,11 +3,12 @@ import { useEffect } from 'react'
 import { DiffSection } from '../components/diffmap/DiffSection'
 import { ExtractSection } from '../components/extract/ExtractSection'
 import { CheckPanel } from '../components/merge/CheckPanel'
+import { AddToQueueButton } from '../components/queue/AddToQueueButton'
 import { JobsCard } from '../components/merge/JobsCard'
 import { LorasCard } from '../components/merge/LorasCard'
 import { BakeOutputCard, MixCard, SourcesCard } from '../components/merge/RecipeCards'
 import { Button, Card, PageTitle, Segmented, Tooltip } from '../components/ui'
-import { mergeStartReason } from '../lib/history'
+import { mergeQueueReason, mergeStartReason } from '../lib/history'
 import { useApp } from '../stores/app'
 import { useExtract } from '../stores/extract'
 import { useMerge } from '../stores/merge'
@@ -68,6 +69,8 @@ function MergeSection() {
 
   // Why the button is off, most useful reason first (shared with History's Re-run).
   const reason = mergeStartReason({ recipe, connected, nodes: caps.nodes, jobs, check, checking, checkError, starting })
+  // "Add to queue" asks the same form questions; a merge that is running or starting does not matter, the queue waits for it.
+  const queueReason = mergeQueueReason({ recipe, connected, nodes: caps.nodes, jobs, check, checking, checkError, starting })
 
   const ready = !!recipe.a && (recipe.mode === 'bake' || !!recipe.b) && (recipe.mode !== 'addDifference' || !!recipe.c)
   const button = (
@@ -93,6 +96,7 @@ function MergeSection() {
         ) : (
           button
         )}
+        <AddToQueueButton reason={queueReason} onAdd={() => useMerge.getState().addToQueue()} />
         {reason && <span className="text-[13px] text-muted">{reason}</span>}
         {checkError && !checking && (
           <Button size="sm" onClick={() => runCheck()}>

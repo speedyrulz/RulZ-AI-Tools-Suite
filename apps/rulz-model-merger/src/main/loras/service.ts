@@ -19,6 +19,7 @@ import type {
 } from '@shared/loraMerge'
 import type { OwnServerSettings } from '@shared/types'
 import { sanitizeOutputName } from '../merge/graph'
+import { BusyError } from '../queue/busy'
 import { MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import type { WslRunner } from '../server/wsl'
@@ -144,6 +145,16 @@ export class LoraMergeService extends EventEmitter {
     const s = this.d.settings()
     const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
     return listLoras(this.d.wsl, s.distro, modelsAbs)
+  }
+
+  /** A merge is starting or running (the flag is cleared after the last job event, so an event is not proof of a free service). */
+  isBusy(): boolean {
+    return this.busy
+  }
+
+  /** A rank table is being computed (a merge that starts now would stop it). */
+  isTableRunning(): boolean {
+    return this.table !== null
   }
 
   jobs(): LoraMergeJob[] {
@@ -303,7 +314,7 @@ export class LoraMergeService extends EventEmitter {
 
   async start(recipeIn: LoraMergeRecipe): Promise<LoraMergeJob> {
     if (this.disposed) throw new Error('The app is closing.')
-    if (this.busy) throw new Error('A LoRA merge is already running.')
+    if (this.busy) throw new BusyError('A LoRA merge is already running.')
     this.busy = true
     try {
       const problem = this.validate(recipeIn)

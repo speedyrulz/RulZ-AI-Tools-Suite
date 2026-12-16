@@ -16,6 +16,13 @@ import type { MergeSourceKind, ModelFileInfo } from './merge'
 
 export const EXTRACT_RANK_MIN = 1
 export const EXTRACT_RANK_MAX = 512
+
+/** The blocking sentence about memory (needed above what is free). One function builds it for the check and for the job queue,
+ *  which takes exactly this sentence out of the problems to wait for memory before it fails a job. */
+export function extractMemoryProblem(neededBytes: number, freeBytes: number): string {
+  const gib = (n: number): string => (n / 1024 ** 3).toFixed(1)
+  return `This needs about ${gib(neededBytes)} GiB of memory and only ${gib(freeBytes)} GiB is free. Close other programs or use a lower rank.`
+}
 export const EXTRACT_RANK_PRESETS = [8, 16, 32, 64, 128, 256] as const
 /** Sub-folder of models/loras the result is moved into. */
 export const EXTRACT_SUBFOLDER = 'extracted'

@@ -14,6 +14,7 @@ import { fileSavedInModels } from '../lib/capabilities'
 import { carryRowKeys } from '../lib/rowKeys'
 import { loraRowsFromRecipe } from '../lib/history'
 import { refreshModelLists } from './app'
+import { useQueue } from './queue'
 import {
   buildInspectRequest,
   buildRecipe,
@@ -70,6 +71,8 @@ interface LoraMergeStore {
   cancelRankTable: () => Promise<boolean>
   loadList: () => Promise<void>
   start: () => Promise<void>
+  /** Puts the form's job in the queue (the same recipe the start button sends). Resolves true when it was added. */
+  addToQueue: () => Promise<boolean>
   /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
   cancel: (id: string) => Promise<boolean>
   init: () => () => void
@@ -226,6 +229,11 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
     } finally {
       set({ starting: false })
     }
+  },
+
+  addToQueue: () => {
+    const { rows, mode, rank, dtype, outputName } = get()
+    return useQueue.getState().add({ kind: 'loraMerge', recipe: buildRecipe(rows, { mode, rank, dtype, outputName }) })
   },
 
   cancel: async (id) => {

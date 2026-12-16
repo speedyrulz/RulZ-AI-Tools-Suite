@@ -145,6 +145,11 @@ export class ScoreService extends EventEmitter {
     return this.run && this.run.state.status === 'running' ? this.run : null
   }
 
+  /** Scores or a reference image are being made, or about to be (the job queue waits for this to end). */
+  isBusy(): boolean {
+    return this.starting || this.running() !== null
+  }
+
   // ---------------------------------------------------------------- busy rules (read by GridService)
 
   /** A sweep may not start while a reference image renders. */

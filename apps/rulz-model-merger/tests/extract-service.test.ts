@@ -7,6 +7,7 @@ import type { ExtractSummary } from '../src/main/extract/scripts'
 import { ExtractService } from '../src/main/extract/service'
 import type { SafetensorsHeader } from '../src/main/models/safetensors'
 import type { WslRunner } from '../src/main/server/wsl'
+import { BusyError } from '../src/main/queue/busy'
 
 const MODELS = '/home/j/ComfyUI/models'
 const JOB = '/home/j/.rulz/lora-merge/job1'
@@ -475,5 +476,21 @@ describe('cancel and quit', () => {
     await finish(g)
     await g.svc.dispose()
     expect(g.svc.jobs()[0].status).toBe('saving')
+  })
+})
+
+describe('what the job queue relies on', () => {
+  it('is still busy at the final event, refuses the next start with a BusyError, and is free a moment later', async () => {
+    const f = setup()
+    const busyAt: boolean[] = []
+    f.svc.on('job', (j: ExtractJob) => {
+      if (j.status === 'done') busyAt.push(f.svc.isBusy)
+    })
+    await start(f)
+    await expect(f.svc.start(recipe())).rejects.toBeInstanceOf(BusyError)
+    await finish(f)
+    expect(f.svc.jobs()[0].status).toBe('done')
+    expect(busyAt).toEqual([true])
+    expect(f.svc.isBusy).toBe(false)
   })
 })

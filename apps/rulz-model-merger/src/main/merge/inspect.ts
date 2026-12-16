@@ -457,6 +457,9 @@ interface Source {
 const RAM_FACTOR_PLAIN = 1.2
 const RAM_FACTOR_QUANT = 1.5
 
+/** The merge warns about memory when what it needs is above this share of what is free. */
+export const RAM_WARN_SHARE = 0.8
+
 export function formatName(info: ModelFileInfo): string {
   return info.quantized ? (info.quantLabel ?? 'quantized') : 'unquantized'
 }
@@ -622,7 +625,7 @@ export function checkMerge(input: {
     ramNeeded = Math.round(
       (readableSources.reduce((n, s) => n + (s.info.sizeBytes ?? s.header!.fileBytes), 0) + loraBytes) * factor
     )
-    if (input.ramFreeBytes !== null && ramNeeded > input.ramFreeBytes * 0.8) {
+    if (input.ramFreeBytes !== null && ramNeeded > input.ramFreeBytes * RAM_WARN_SHARE) {
       const gib = (n: number): string => (n / 1024 ** 3).toFixed(1)
       warnings.push(
         `The merge may need about ${gib(ramNeeded)} GiB of memory and only ${gib(input.ramFreeBytes)} GiB is free. It may run slowly or fail.`

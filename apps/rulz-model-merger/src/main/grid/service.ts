@@ -38,6 +38,7 @@ import { renderPrompt, sleep, stopPrompt, wakeUp, type GridClient } from './rend
 import { blockNodeOptions } from '../merge/inspect'
 import { completeBlocks, validateRecipe } from '../merge/graph'
 import type { MergeConnection } from '../merge/runner'
+import { BusyError, TargetError } from '../queue/busy'
 import { sourcePath } from '../merge/wslFiles'
 import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from './template'
 
@@ -169,6 +170,7 @@ function cancelUnfinished(job: GridJob): void {
 export class GridService extends EventEmitter {
   private jobs: Ctx[] = []
   private starting = false
+  private closing = false
   private infoCache = new Map<string, { at: number; data: Record<string, unknown> }>()
   /** Bumped by clearObjectInfoCache: a request that was already under way then does not refill the cache. */
   private infoGen = 0
@@ -188,6 +190,11 @@ export class GridService extends EventEmitter {
   }
   private tpl(): NonNullable<GridServiceDeps['template']> {
     return this.d.template ?? { inspectTemplate, checkTemplateForRecipe, buildGridPrompt }
+  }
+
+  /** The app is closing: no new sweep starts and no further image is sent to the server. */
+  close(): void {
+    this.closing = true
   }
 
   private emitJob(ctx: Ctx): void {
@@ -413,10 +420,10 @@ export class GridService extends EventEmitter {
 
   async start(req: GridRequest): Promise<GridJob> {
     if (this.starting || this.jobs.some((c) => c.job.status === 'running')) {
-      throw new Error('A grid is already running. Wait for it to finish or cancel it first.')
+      throw new BusyError('A grid is already running. Wait for it to finish or cancel it first.')
     }
     const other = this.d.externalBusy?.() ?? null
-    if (other) throw new Error(other)
+    if (other) throw new BusyError(other)
     this.starting = true
     try {
       return await this.startInner(req)
@@ -435,6 +442,10 @@ export class GridService extends EventEmitter {
     if (modelFile) req.axis.models = (req.axis.models as string[]).map(normalizeModelName)
     if (typeof req.templatePath !== 'string' || req.templatePath === '') throw new Error('Choose a template workflow first.')
 
+    // Asked before anything is awaited, so the sweep goes to the server chosen when it was started, also when the settings
+    // change while the workflow file is read.
+    const connection = this.d.getConnection()
+    connection.catch(() => undefined)
     const { json, text: templateText, error: readError } = await this.readTemplateFile(req.templatePath)
     if (readError !== null) throw new Error(readError)
     const t = this.tpl()
@@ -443,10 +454,10 @@ export class GridService extends EventEmitter {
     const fit = modelFile ? (t.checkTemplateForModelFile ?? checkTemplateForModelFile)(info) : t.checkTemplateForRecipe(info, req.recipe)
     if (fit) throw new Error(fit)
 
-    const conn = await this.d.getConnection()
-    if (!conn.url || !conn.reachable) throw new Error('No ComfyUI server is reachable. Start the own server or check the connection.')
+    const conn = await connection
+    if (!conn.url || !conn.reachable) throw new TargetError('No ComfyUI server is reachable. Start the own server or check the connection.')
     if (!conn.own && !conn.sharedQueueAccepted) {
-      throw new Error('This server was not started by the app. Accept its shared queue first (Server page) before queueing a grid.')
+      throw new TargetError('This server was not started by the app. Accept its shared queue first (Server page) before queueing a grid.')
     }
     const url = conn.url
     const client = this.d.client(url)
@@ -507,6 +518,7 @@ export class GridService extends EventEmitter {
     if (checkedInfo.error !== null) throw new Error(checkedInfo.error)
     const blockInputs = checkedInfo.blockInputs
 
+    if (this.closing) throw new Error('The app is closing.')
     const id = this.newId()
     if (!ID_PATTERN.test(id)) throw new Error('The grid id is not valid.')
     const dir = join(this.d.gridsDir, id)
@@ -658,7 +670,7 @@ export class GridService extends EventEmitter {
       for (const cell of this.order(job)) {
         // A cancel in progress holds the next cell back; if it fails the run goes on, if it works the run ends.
         while (ctx.cancelRequested && !ctx.cancelled) await sleep(5)
-        if (ctx.cancelled) return
+        if (ctx.cancelled || this.closing) return
         await this.runCell(ctx, cell)
         if (ctx.cancelled) return
         await this.safePersist(ctx)

@@ -30,6 +30,11 @@ import { addFavorite, addIgnored, readMachines, removeFavorite, removeIgnored } 
 import { QuantService } from './quant/service'
 import { UnloadSaves } from './quant/unloadSave'
 import { OwnServer } from './server/ownServer'
+import { buildAdapters } from './queue/adapters'
+import { heavyBusyWhat } from './queue/busy-what'
+import { freeOwnServerIfIdle } from './queue/free'
+import { QueueService, type QueueHost } from './queue/service'
+import { QueueStore } from './queue/store'
 import { runPreflight } from './server/preflight'
 import { cleanupOldTempScripts, createWslRunner } from './server/wsl'
 import { SettingsStore } from './settings'
@@ -53,6 +58,8 @@ let quant!: QuantService
 let grids!: GridService
 let scores!: ScoreService
 let history!: HistoryStore
+/** The job queue (queue.json): runs the jobs added with "Add to queue" one after another, through the services above. */
+let queue!: QueueService
 /** Cloud keys, encrypted with Electron safeStorage in <userData>/keys.json. Values never leave the main process. */
 let keyStore!: KeyStore
 /** history.json writes still in progress (awaited before the app quits). */
@@ -182,6 +189,41 @@ async function importEnvKeys(path?: string): Promise<QuantKeysStatus> {
   return quant.keysStatus()
 }
 
+/** What the queue needs from the app: what is busy, where jobs would go now, and /free for the own idle server. */
+function queueHost(): QueueHost {
+  return {
+    busyWhat: () => heavyBusyWhat({ merge: mergeRunner, lora: loraMerge, extract, diff, quant, grids, scores }),
+    target: async () => {
+      const c = await connectionStatus()
+      if (!c.url || !c.reachable) return { ok: false, reason: c.error ?? 'No ComfyUI server is reachable. Start the own server or check the connection.' }
+      if (!c.own && !c.sharedQueueAccepted) {
+        return { ok: false, reason: 'This server was not started by the app. Accept its shared queue first (Server page).' }
+      }
+      return { ok: true, target: c.own ? { mode: 'own' } : { mode: 'url', url: c.url } }
+    },
+    place: () => {
+      const c = settings.get().connection
+      if (c.mode === 'own') return { mode: 'own' }
+      try {
+        return { mode: 'url', url: normalizeServerUrl(c.url) }
+      } catch {
+        return null
+      }
+    },
+    wsl: () => {
+      const o = settings.get().ownServer
+      return { distro: o.distro, comfyDir: o.comfyDir, modelsDir: o.modelsDir }
+    },
+    // Only the server this app started, and only when nothing is queued or running on it. Never any other server.
+    freeOwnServer: async () => {
+      await freeOwnServerIfIdle(
+        () => ownServer.state(),
+        (url) => new ComfyClient(url, { timeoutMs: 10_000 })
+      )
+    }
+  }
+}
+
 function registerIpc(): void {
   handle('app:version', () => app.getVersion())
   handle('settings:get', () => settings.get())
@@ -293,6 +335,16 @@ function registerIpc(): void {
   handle('grid:scoreStart', (id, reference, rerender) => scores.start(id, reference, rerender))
   handle('grid:scoreCancel', (id) => scores.cancel(id))
   handle('grid:scoreState', () => scores.state())
+  handle('queue:get', () => queue.get())
+  handle('queue:add', (req) => queue.add(req))
+  handle('queue:start', () => queue.start())
+  handle('queue:pause', () => queue.pause())
+  handle('queue:cancelCurrent', () => queue.cancelCurrent())
+  handle('queue:remove', (id) => queue.remove(id))
+  handle('queue:move', (id, dir) => queue.move(id, dir))
+  handle('queue:retry', (id) => queue.retry(id))
+  handle('queue:clearFinished', () => queue.clearFinished())
+  handle('queue:setStopOnFailure', (value) => queue.setStopOnFailure(value))
   handle('history:list', async () => {
     const entries: HistoryEntry[] = [...(await history.list())]
     for (const job of await grids.list()) if (job.status !== 'running') entries.push({ kind: 'grid', job })
@@ -547,6 +599,14 @@ async function main(): Promise<void> {
   })
   scores.on('state', (state: ScoreJobState) => broadcast('grid:score', state))
 
+  queue = new QueueService({
+    store: new QueueStore(join(app.getPath('userData'), 'queue.json')),
+    adapters: buildAdapters({ merge: mergeRunner, lora: loraMerge, extract, quant, grids, wsl, settings: () => settings.get().ownServer, ownRecord: () => ownServer.record() }),
+    host: queueHost(),
+    onState: (state) => broadcast('queue:state', state)
+  })
+  await queue.load()
+
   registerIpc()
   createWindow()
   // vast.ai rentals of earlier sessions whose destroy mqo did not confirm: asked through the API, listed when not gone.
@@ -566,9 +626,15 @@ async function main(): Promise<void> {
     quitting = true
     // A run stopped by the quit records its final status; wait for those history writes before leaving.
     // A running LoRA merge or extract is cancelled so its partial file in the staging folder is removed (a move is waited for).
+    // The queue goes first: no new job starts after this (also not one that is being checked), and the job the quit stops is
+    // saved as interrupted. Its last write is awaited with the history writes below.
+    const queueSaved = queue.dispose()
+    // A merge or sweep whose checks are still running must not reach a server after this either.
+    mergeRunner.close()
+    grids.close()
     void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), diff.dispose(), scores.dispose()])
       .catch(() => undefined)
-      .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle()]))
+      .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved]))
       .catch(() => undefined)
       .finally(() => app.quit())
   })

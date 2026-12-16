@@ -244,3 +244,8 @@ export function quantizeThisState(job: MergeJob, checkA: { name: string; quantiz
   if (!name) return { show: true, disabled: true, reason: 'Move it into models first.', name: null }
   return { show: true, disabled: false, reason: null, name }
 }
+
+/** Why "Add to queue" is off on the Quantize page: the form's reasons only (running or starting work does not matter). */
+export function quantQueueReason(s: QuantBlockState): string | null {
+  return quantBlockReason({ ...s, jobs: [], starting: false, measureBusy: false, verifyBusy: false, lpipsBusy: false })
+}

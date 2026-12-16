@@ -4,7 +4,7 @@ import type { AppSettings, ConnectionStatus, OwnServerSettings, ServerCapabiliti
 import { call, errText, invoke } from '../lib/api'
 import { CAPABILITY_RETRY_MS } from '../lib/capabilities'
 
-export type Page = 'merge' | 'loras' | 'quantize' | 'sweep' | 'results' | 'history' | 'server' | 'settings'
+export type Page = 'merge' | 'loras' | 'quantize' | 'sweep' | 'queue' | 'results' | 'history' | 'server' | 'settings'
 
 export function applyTheme(theme: Theme): void {
   document.documentElement.classList.toggle('dark', theme === 'dark')

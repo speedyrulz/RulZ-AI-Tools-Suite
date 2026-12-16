@@ -1,6 +1,7 @@
 import { Cloud, Ruler, Shrink, ShieldCheck } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { AddToQueueButton } from '../components/queue/AddToQueueButton'
 import { EngineCard } from '../components/quant/EngineCard'
 import { CalibrationCard, DeviceCard, MeasureCheckCard, MeasureRunCard, WorkflowCard, useMeasureSection } from '../components/quant/MeasureCards'
 import { RentalCard, WhereCard } from '../components/quant/VastCards'
@@ -10,7 +11,7 @@ import { RunCard } from '../components/quant/RunCard'
 import { SourceCard } from '../components/quant/SourceCard'
 import { VerifyCheckCard, VerifyDeviceCard, VerifyRunCard, VerifySettingsCard, VerifyTargetCard, VerifyWorkflowCard, useVerifySection } from '../components/quant/VerifyCards'
 import { Button, PageTitle, Segmented, Tooltip } from '../components/ui'
-import { quantBlockReason } from '../lib/quant'
+import { quantBlockReason, quantQueueReason } from '../lib/quant'
 import { measureJobIsActive } from '../lib/quantMeasure'
 import { verifyJobIsActive } from '../lib/quantVerify'
 import { blockState, useQuant, type QuantSection } from '../stores/quant'
@@ -34,7 +35,7 @@ const INTRO: Record<QuantSection, string> = {
 }
 
 /** A primary button with its reason beside it while it is off. */
-function Action({ reason, children }: { reason: string | null; children: ReactNode }) {
+function Action({ reason, children, extra }: { reason: string | null; children: ReactNode; extra?: ReactNode }) {
   return (
     <div className="flex items-center gap-4">
       {reason ? (
@@ -46,6 +47,7 @@ function Action({ reason, children }: { reason: string | null; children: ReactNo
       ) : (
         children
       )}
+      {extra}
       {reason && <span className="text-[13px] text-muted">{reason}</span>}
     </div>
   )
@@ -58,12 +60,13 @@ function QuickSection() {
   const start = useQuant((s) => s.start)
   const lpipsBusy = useQuant((s) => s.lpipsInstalling)
   const reason = quantBlockReason({ ...state, measureBusy, verifyBusy, lpipsBusy })
+  const queueReason = quantQueueReason({ ...state, measureBusy, verifyBusy, lpipsBusy })
   return (
     <>
       <EngineCard />
       <SourceCard />
       <QuickCard />
-      <Action reason={reason}>
+      <Action reason={reason} extra={<AddToQueueButton reason={queueReason} onAdd={() => useQuant.getState().addToQueue()} />}>
         <Button variant="primary" size="lg" disabled={reason !== null} onClick={() => void start()}>
           <Shrink size={18} />
           Quantize

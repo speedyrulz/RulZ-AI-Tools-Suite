@@ -5,6 +5,7 @@ import { call, errText, invoke } from '../lib/api'
 import { fileSavedInModels } from '../lib/capabilities'
 import { appendLog, buildQuantRecipe, defaultOutputName, mergeSnapshot, quantBlockReason, upsertQuantJob, type QuantBlockState } from '../lib/quant'
 import { refreshModelLists, useApp } from './app'
+import { useQueue } from './queue'
 
 /** The four parts of the Quantize page. */
 export type QuantSection = 'quick' | 'measure' | 'mixes' | 'verify'
@@ -56,6 +57,8 @@ interface QuantStore {
   /** Resolves when the engine check and the source check are not running (starting them when they never ran). */
   ensureReady: () => Promise<void>
   start: () => Promise<void>
+  /** Puts the form's job in the queue (the same recipe the start button sends). Resolves true when it was added. */
+  addToQueue: () => Promise<boolean>
   /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
   cancel: (id: string) => Promise<boolean>
   init: () => () => void
@@ -244,6 +247,12 @@ export const useQuant = create<QuantStore>((set, get) => ({
     } finally {
       set({ starting: false })
     }
+  },
+
+  addToQueue: async () => {
+    const { source, format, outputName } = get()
+    if (!source) return false
+    return useQueue.getState().add({ kind: 'quantize', recipe: buildQuantRecipe(source, format, outputName) })
   },
 
   cancel: async (id) => {

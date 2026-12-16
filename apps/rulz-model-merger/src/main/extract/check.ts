@@ -1,5 +1,5 @@
 // Pure checks for "Extract a LoRA": can B - A be saved as a LoRA, how big can the file get, and how much memory it takes.
-import { EXTRACT_RANK_MAX, EXTRACT_RANK_MIN, type ExtractCheck } from '@shared/extract'
+import { EXTRACT_RANK_MAX, EXTRACT_RANK_MIN, extractMemoryProblem, type ExtractCheck } from '@shared/extract'
 import type { MergeSourceKind, ModelFileInfo } from '@shared/merge'
 import { comparableKeys, comparePair, QUANT_META_KEY } from '../merge/inspect'
 import type { SafetensorsHeader, SafetensorsTensor } from '../models/safetensors'
@@ -8,6 +8,12 @@ const GIB = 1024 ** 3
 const gib = (n: number): string => (n / GIB).toFixed(1)
 
 export const RANK_PROBLEM = `The rank must be a whole number from ${EXTRACT_RANK_MIN} to ${EXTRACT_RANK_MAX}.`
+
+/** The blocking sentence about memory (needed above what is free). The job queue takes it out of `problems` by this exact
+ *  text (the same function builds both) and waits for memory before it fails the job. */
+export function memoryProblem(needed: number, free: number): string {
+  return extractMemoryProblem(needed, free)
+}
 
 export function isExtractRank(rank: unknown): rank is number {
   return Number.isInteger(rank) && (rank as number) >= EXTRACT_RANK_MIN && (rank as number) <= EXTRACT_RANK_MAX
@@ -142,7 +148,7 @@ export function checkExtract(input: {
   const mem = input.ramFreeBytes
   if (ram !== null && mem !== null) {
     if (ram > mem) {
-      problems.push(`This needs about ${gib(ram)} GiB of memory and only ${gib(mem)} GiB is free. Close other programs or use a lower rank.`)
+      problems.push(memoryProblem(ram, mem))
     } else if (ram > mem * 0.8) {
       warnings.push(`This needs about ${gib(ram)} GiB of memory and only ${gib(mem)} GiB is free. It may fail if other programs take more.`)
     }

@@ -2,6 +2,7 @@
 import {
   EXTRACT_RANK_MAX,
   EXTRACT_RANK_MIN,
+  extractMemoryProblem,
   type ExtractCheck,
   type ExtractJob,
   type ExtractKept,
@@ -206,4 +207,16 @@ export function resultCounts(out: ExtractOutput): ResultCount[] {
     { label: 'Unchanged, left out', value: n(out.unchanged) },
     { label: 'Only in one model, left out', value: n(out.unmatched) }
   ]
+}
+
+/** Too little memory right now does not stop a job from being queued (the queue frees memory and waits before it fails the
+ *  job), so the check's memory sentence is taken out before the form's reasons are looked at. A running extract does not matter. */
+export function extractQueueReason(s: Omit<ExtractStartState, 'check'> & { check: (Pick<ExtractCheck, 'problems'> & Partial<Pick<ExtractCheck, 'ramNeededBytes' | 'ramFreeBytes'>>) | null }): string | null {
+  const c = s.check
+  let check: ExtractStartState['check'] = c
+  if (c && typeof c.ramNeededBytes === 'number' && typeof c.ramFreeBytes === 'number' && c.ramNeededBytes > c.ramFreeBytes) {
+    const memory = extractMemoryProblem(c.ramNeededBytes, c.ramFreeBytes)
+    check = { problems: c.problems.filter((p) => p !== memory) }
+  }
+  return extractStartReason({ ...s, check, jobs: [], starting: false })
 }
