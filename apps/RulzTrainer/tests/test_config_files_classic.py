@@ -63,8 +63,8 @@ def test_load_of_the_repos_example_appends_nothing(run):
     # 381 before 4.81.0's sample_sampler, sample_lcm_noise, sample_lcm_noise_end and sample_downscale; 385 before 4.118.0's
     # keel_lookahead_holdout, keel_lookahead_switch1 / 2 and their lrs; 390 before 4.119.0's four keel_lookahead_stage1 /
     # stage2 _min / _max step limits; 394 before 4.120.0's module_dropout; 395 before 4.122.0's five mgit_ settings
-    assert ". 400 newer options use their defaults: preset, experiment," in s["status"]
-    assert s["status"].endswith(" and 388 more")
+    assert ". 405 newer options use their defaults: preset, experiment," in s["status"]
+    assert s["status"].endswith(" and 393 more")
 
 
 def test_load_of_a_file_that_cannot_be_written_says_so(run):
