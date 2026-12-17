@@ -1,4 +1,4 @@
-import { Cloud, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch, Gauge, Globe, Play, RefreshCw, Repeat, Search, Tag, Trash2, X } from 'lucide-react'
+import { ArrowUpCircle, Cloud, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch, Gauge, Globe, Play, RefreshCw, Repeat, Search, Tag, Trash2, X } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { adapterChoices } from '@shared/adapters'
@@ -14,10 +14,11 @@ import { ModeDefaultsEditor, type ModeScope } from '../components/models/ModeDef
 import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, type MenuItem } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
 import { badgesFor, priceLine, priceShort } from '../lib/cloud'
-import { cn, formatBytes, formatTokens } from '../lib/format'
+import { cn, formatBytes, formatTokens, relativeTime } from '../lib/format'
 import { activeFilterCount, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../lib/modelFilters'
 import { useApp } from '../stores/app'
 import { useModels } from '../stores/models'
+import { updateSummary, useModelUpdates } from '../stores/modelUpdates'
 
 type SortKey = 'name' | 'size' | 'modified'
 
@@ -44,6 +45,11 @@ export function ModelsPage() {
   const [benchId, setBenchId] = useState<string | null>(null)
   // Set by "Edit label…": the details panel opens with the label's name field focused.
   const [labelFocus, setLabelFocus] = useState(0)
+  const updates = useModelUpdates((s) => s.report)
+  const checkUpdates = useModelUpdates((s) => s.check)
+  useEffect(() => void useModelUpdates.getState().init(), [])
+  const updateOf = (id: string) => updates.models.find((u) => u.modelId === id)
+  const updateCount = updates.models.filter((u) => u.state === 'updated').length
 
   const list = useMemo(() => {
     const filtered = models.filter((m) => matchesSearch(m, query, labels) && passesFilters(m, filters, labels))
@@ -78,6 +84,7 @@ export function ModelsPage() {
           <div className="min-w-0 flex-1">
             <h1 className="font-[family-name:var(--font-display)] text-base font-semibold">My Models</h1>
             <div className="truncate text-xs text-muted">
+              {updateCount > 0 && <span className="text-accent-text">{updateCount} update{updateCount === 1 ? '' : 's'} on Hugging Face · </span>}
               {localModels.length} models · {formatBytes(totalSize)}{models.length - cloudCount > localModels.length ? ` · ${models.length - cloudCount - localModels.length} on vast.ai` : ''}{cloudCount > 0 ? ` · ${cloudCount} at OpenRouter` : ''} · <span className="font-mono">{settings?.modelsDir}</span>
             </div>
           </div>
@@ -95,6 +102,14 @@ export function ModelsPage() {
           </Button>
           <Button size="sm" onClick={() => setConvertOpen(true)}>
             <Repeat size={14} /> Convert PEFT adapter
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void checkUpdates()}
+            disabled={updates.running}
+            title={updates.checkedAt ? `Last checked ${relativeTime(updates.checkedAt)}` : 'Compares your models with their Hugging Face repositories'}
+          >
+            <ArrowUpCircle size={14} className={updates.running ? 'animate-pulse' : undefined} /> {updates.running ? 'Checking…' : 'Check for updates'}
           </Button>
           <Button size="sm" onClick={() => void doRescan()} disabled={scanning}>
             <RefreshCw size={14} className={scanning ? 'animate-spin' : undefined} /> Rescan
@@ -249,6 +264,18 @@ export function ModelsPage() {
                           )}
                           {inst && <Badge tone={inst.status === 'ready' ? 'ok' : 'accent'}>{inst.status === 'ready' ? (m.cloud ? 'Connected' : 'Loaded') : m.cloud ? 'Connecting' : 'Loading'}</Badge>}
                           {m.error && <Badge tone="danger">Unreadable</Badge>}
+                          {updateOf(m.id)?.state === 'updated' && (
+                            <span title={updateSummary(updateOf(m.id)!)}>
+                              <Badge tone="accent">
+                                <ArrowUpCircle size={11} /> Update
+                              </Badge>
+                            </span>
+                          )}
+                          {updateOf(m.id)?.state === 'removed' && (
+                            <span title={updateSummary(updateOf(m.id)!)}>
+                              <Badge tone="warn">Removed upstream</Badge>
+                            </span>
+                          )}
                         </div>
                         {label?.name && <div className="truncate text-[11px] text-muted">{m.name}</div>}
                         <div className="truncate text-[11px] text-faint">{m.remote ? 'Runs on a rented instance. Edit it on the vast.ai page.' : m.cloud ? `Runs at OpenRouter. Edit it on the OpenRouter page. ${priceLine(m.cloud.info)}` : m.folder || 'Models folder'}</div>
@@ -523,6 +550,7 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
         {model.error && <div className="rounded-md border border-danger-border bg-danger-bg p-2 text-xs text-danger-text">{model.error}</div>}
         <LabelEditor ref={labelRef} model={model} />
+        {!model.remote && !cloud && <UpdateSection model={model} />}
         <dl className="grid grid-cols-[120px_1fr] gap-x-3 gap-y-1.5 text-xs">
           {rows
             .filter(([, v]) => v)
@@ -605,5 +633,60 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
         )}
       </div>
     </aside>
+  )
+}
+
+/** Where the model came from on Hugging Face and whether a newer version is there (0.71.0). */
+function UpdateSection({ model }: { model: ModelEntry }) {
+  const u = useModelUpdates((s) => s.report.models.find((m) => m.modelId === model.id))
+  const running = useModelUpdates((s) => s.report.running)
+  const queuing = useModelUpdates((s) => s.queuing.includes(model.id))
+  const check = useModelUpdates((s) => s.check)
+  const download = useModelUpdates((s) => s.downloadUpdate)
+  const loaded = useModels((s) => s.instances.some((i) => i.modelId === model.id))
+  if (!u) {
+    return (
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="text-muted">Not checked for updates yet.</span>
+        <Button size="sm" variant="ghost" disabled={running} onClick={() => void check(model.id)}>
+          <ArrowUpCircle size={12} /> Check
+        </Button>
+      </div>
+    )
+  }
+  const changed = u.files.filter((f) => f.state === 'changed')
+  return (
+    <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-semibold text-faint">Hugging Face</h3>
+        {u.state === 'updated' ? <Badge tone="accent">Update</Badge> : u.state === 'removed' ? <Badge tone="warn">Removed upstream</Badge> : u.state === 'current' ? <Badge tone="ok">Newest</Badge> : <Badge>Unknown</Badge>}
+      </div>
+      <a className="block truncate font-mono text-accent-text hover:underline" href={`https://huggingface.co/${u.repo}`} target="_blank" rel="noreferrer">
+        {u.repo}
+      </a>
+      <p className="text-muted">
+        {updateSummary(u)} Checked {relativeTime(u.checkedAt)}
+        {u.lastModified ? `; the repository last changed ${relativeTime(Date.parse(u.lastModified))}` : ''}.
+      </p>
+      {changed.length > 0 && (
+        <ul className="space-y-0.5 text-muted">
+          {changed.map((f) => (
+            <li key={f.localPath} className="truncate" title={f.path}>
+              {f.path.split('/').pop()}: {formatBytes(f.localBytes)} → {f.remoteBytes !== null ? formatBytes(f.remoteBytes) : '?'}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap justify-end gap-1.5">
+        <Button size="sm" variant="ghost" disabled={running} onClick={() => void check(model.id)}>
+          Check again
+        </Button>
+        {u.state === 'updated' && (
+          <Button size="sm" disabled={queuing || loaded} title={loaded ? 'Unload the model first: Windows does not let a file in use be replaced.' : 'The old files go to the Recycle Bin once the new ones are checked.'} onClick={() => void download(model.id)}>
+            <ArrowUpCircle size={12} /> Download update
+          </Button>
+        )}
+      </div>
+    </div>
   )
 }

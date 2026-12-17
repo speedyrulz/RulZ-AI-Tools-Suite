@@ -29,6 +29,20 @@ export interface EnqueueFile {
   role: 'model' | 'mmproj' | 'draft'
   /** The choice it was asked for with. */
   group: string
+  /** An update of a file that is already there: the old file goes to the Recycle Bin once the new one is checked. */
+  replace?: boolean
+}
+
+/** What a finished download was: Discover keeps it to tell later whether the repository changed. */
+export interface FinishedFile {
+  repo: string
+  revision: string
+  path: string
+  /** Absolute. */
+  target: string
+  size: number
+  /** The Hub's sha256, set only when the file was checked against it. */
+  sha256: string | null
 }
 
 export interface DownloadDeps {
@@ -42,8 +56,8 @@ export interface DownloadDeps {
   /** Free bytes on the drive of `dir`; null = cannot be told (no check). */
   freeBytes?: (dir: string) => Promise<number | null>
   onChange: (list: DiscoverDownload[]) => void
-  /** A file was renamed into place. */
-  onDone?: (d: DiscoverDownload) => void
+  /** A file was renamed into place (or was already there). `file` is set only for a file this manager downloaded. */
+  onDone?: (d: DiscoverDownload, file?: FinishedFile) => void
   /** Parallel connections for one file (default 4). */
   connections?: number
   /** A file is split into several ranges only when every range holds at least this much (default 32 MiB). */
@@ -73,6 +87,7 @@ interface Item {
   target: string
   size: number
   sha256: string | null
+  replace: boolean
   state: DiscoverDownloadState
   error: string | null
   note: string | null
@@ -325,7 +340,9 @@ export class DownloadManager {
       let onDisk = false
       if (!existing) {
         const st = await fs.stat(target).catch(() => null)
-        if (st) {
+        if (st && f.replace) {
+          if (!st.isFile()) throw new Error(`"${f.target.split('/').pop()}" in the models folder is not a file.`)
+        } else if (st) {
           if (!st.isFile() || st.size !== f.size) throw new Error(`A different file named "${f.target.split('/').pop()}" is already in the models folder. Move or delete it first.`)
           onDisk = true
         }
@@ -361,6 +378,7 @@ export class DownloadManager {
         target: p.target,
         size: p.f.size,
         sha256: p.f.sha256,
+        replace: !!p.f.replace,
         state: p.onDisk ? 'done' : 'queued',
         error: null,
         note: p.onDisk ? 'Already in the models folder.' : null,
@@ -496,14 +514,18 @@ export class DownloadManager {
     }
     this.save(true)
     this.touch(true)
-    if (item.state === 'done') this.deps.onDone?.(this.view(item))
+    if (item.state === 'done') {
+      const file: FinishedFile = { repo: item.repo, revision: item.revision, path: item.path, target: item.target, size: item.size, sha256: item.verified ? item.sha256 : null }
+      this.deps.onDone?.(this.view(item), file)
+    }
   }
 
   /** Downloads, checks and renames. True = the file is in place; false = stopped by pause or cancel. Throws on failure. */
   private async transfer(item: Item, rt: Runtime): Promise<boolean> {
     const root = this.deps.modelsDir()
     await assertInsideModels(root, item.target)
-    const st = await fs.stat(item.target).catch(() => null)
+    // An update downloads beside the old file, whatever its size: the old one is replaced only after the check.
+    const st = item.replace ? null : await fs.stat(item.target).catch(() => null)
     if (st) {
       if (st.isFile() && st.size === item.size) {
         item.note = 'Already in the models folder.'
@@ -595,6 +617,15 @@ export class DownloadManager {
         where = 'The Recycle Bin refused it, so it was deleted'
       }
       throw new Error(`${bad} ${where} and not added to your models. Try the download again.`)
+    }
+    // An update: the old file goes to the Recycle Bin only now that the new one is checked. Windows refuses while a
+    // model server has the file open; the checked download is kept, so Resume finishes it after the model is unloaded.
+    if (item.replace && (await fs.stat(item.target).then(() => true, () => false))) {
+      try {
+        await this.deps.trash(item.target)
+      } catch {
+        throw new Error('The new version is downloaded and checked, but the old file could not be moved to the Recycle Bin. Unload the model, then resume.')
+      }
     }
     // Never replace a file that appeared meanwhile: a hard link fails when the target exists, and the partial file is
     // removed only after it. Where links are not supported, check and rename instead.
@@ -800,6 +831,7 @@ export function cleanItem(raw: unknown): Item | null {
     target,
     size,
     sha256: sha,
+    replace: r.replace === true,
     state: state === 'failed' ? 'failed' : 'paused',
     error: state === 'failed' ? (str(r.error) ?? 'The download failed.') : null,
     note: null,

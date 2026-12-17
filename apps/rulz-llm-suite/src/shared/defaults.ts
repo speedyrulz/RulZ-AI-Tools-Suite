@@ -95,6 +95,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   themeChosen: false,
   unloadPreviousOnLoad: true,
+  checkModelUpdates: false,
   defaultLoadConfig: DEFAULT_LOAD_CONFIG,
   defaultSampling: DEFAULT_SAMPLING,
   defaultSystemPrompt: '',

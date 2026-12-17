@@ -173,6 +173,9 @@ export function SettingsPage() {
           <Field inline label="Unload the previous model when loading another" hint="Turn off to keep several models loaded at once">
             <Switch checked={settings.unloadPreviousOnLoad} onCheckedChange={(v) => void update({ unloadPreviousOnLoad: v })} />
           </Field>
+          <Field inline label="Check for model updates once a day" hint="Compares your models with their Hugging Face repositories, which tells Hugging Face which ones you have. My Models also has Check for updates.">
+            <Switch checked={settings.checkModelUpdates} onCheckedChange={(v) => void update({ checkModelUpdates: v })} />
+          </Field>
         </Card>
 
         <Card id="load" title="Default load settings" description="Used when a model has no load settings of its own. A model's own settings are set in the model picker (Ctrl+L) or on My Models.">
