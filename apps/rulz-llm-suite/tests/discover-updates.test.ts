@@ -18,7 +18,8 @@ const dirs: string[] = []
 const live: ModelUpdates[] = []
 afterEach(async () => {
   await Promise.all(live.splice(0).map((u) => u.flush()))
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  // Windows can still hold a file the service just closed (ENOTEMPTY): retry the cleanup.
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 function tmp(): { root: string; models: string; data: string; trash: string } {
