@@ -1301,7 +1301,7 @@ _ITEM_TYPES = {"samples": str, "saved": str, "states": str, "probes": dict, "fac
 _STATUS_KEYS = frozenset((
     "stage", "stage_since", "stage_frac", "resolution", "res_stage", "res_stages", "step", "total", "loss",
     "avg_loss", "lr", "lr_working", "braked_share", "eta", "elapsed", "error", "done", "resume_notice",
-    "likeness_notice", "slowdown", "losses", "id_losses", "grad_norm", "grad_norms", "grad_clip", "step_times", "probes", "likeness", "race",
+    "likeness_notice", "merge_notice", "slowdown", "losses", "id_losses", "grad_norm", "grad_norms", "grad_clip", "step_times", "probes", "likeness", "race",
     "race_step", "run_id", "samples", "saved", "states", "face_scores", "region_watch", "loss_watch",
     "near_duplicates", "second_gpu", "peak_mem", "peak_ram", "gpu_total_gb", "optimizer"))
 

@@ -314,6 +314,8 @@ export function banners(i: BannerInput): Banner[] {
   if (resume) out.push({ id: 'resume', tone: 'warn', text: resume })
   const likeness = String(i.status?.likeness_notice ?? '').trim()
   if (likeness) out.push({ id: 'likeness', tone: 'warn', text: likeness })
+  const merge = String(i.status?.merge_notice ?? '').trim()
+  if (merge) out.push({ id: 'merge', tone: 'warn', text: merge })
   const slow = i.status?.slowdown?.message
   if (slow) out.push({ id: 'slowdown', tone: 'warn', text: String(slow) })
   const stage = timestepStageText(i.status?.timestep_stage)

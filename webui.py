@@ -25908,6 +25908,8 @@ def build_page(local: bool = True):
                 resume_box.visible = False
                 likeness_box = ui.label("").classes("rz-banner warning")  # scoring that could not start (likeness_notice)
                 likeness_box.visible = False
+                merge_box = ui.label("").classes("rz-banner warning")  # LoRAs merged into the model (merge_notice)
+                merge_box.visible = False
                 slow_box = ui.label("").classes("rz-banner warning")  # steps getting slower (status "slowdown")
                 slow_box.visible = False
                 disk_box = ui.label("").classes("rz-banner warning")
@@ -26782,6 +26784,7 @@ def build_page(local: bool = True):
                         show(key, "-")
                     resume_box.visible = False
                     likeness_box.visible = False
+                    merge_box.visible = False
                     slow_box.visible = False
                     stage_box.visible = False
                     return
@@ -26830,6 +26833,9 @@ def build_page(local: bool = True):
                 notice = str(st.get("likeness_notice") or "").strip()
                 likeness_box.text = notice
                 likeness_box.visible = bool(notice)
+                notice = str(st.get("merge_notice") or "").strip()
+                merge_box.text = notice
+                merge_box.visible = bool(notice)
                 slow = st.get("slowdown") if isinstance(st.get("slowdown"), dict) else None
                 slow_box.text = str(slow.get("message") or "") if slow else ""
                 slow_box.visible = bool(slow_box.text)

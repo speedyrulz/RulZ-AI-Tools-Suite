@@ -782,6 +782,59 @@ def test_saves_record_the_merge_the_model_loaded_with(tmp_path):
     assert plain._merge_meta() == {} and plain._merged_ident() == []
 
 
+def _noticing_trainer(cfg, arch=None):
+    from rulztrainer.trainer import Trainer
+
+    tr = Trainer.__new__(Trainer)
+    tr.cfg, tr.arch = cfg, arch or FakeArch()
+    data = {}
+    tr.status = SimpleNamespace(data=data, update=lambda **k: data.update(k))
+    return tr, data
+
+
+def test_the_monitor_notice_holds_each_merge_warning_once_and_the_bad_fit_first(tmp_path):
+    """status merge_notice: the header checks' warnings, then what the load found, before them; whole sentences, and a
+    text-encoder warning (which both give, in two wordings) once."""
+    state = base_state()
+    t = {"diffusion_model.layers.0.q.lora_down.weight": torch.randn(2, D),
+         "diffusion_model.layers.0.q.lora_up.weight": torch.randn(D, 2),
+         "diffusion_model.layers.5.q.lora_down.weight": torch.randn(2, D),
+         "diffusion_model.layers.5.q.lora_up.weight": torch.randn(D, 2),
+         "lora_te_text_model_encoder_layers_0_mlp_fc1.lora_down.weight": torch.randn(2, D),
+         "lora_te_text_model_encoder_layers_0_mlp_fc1.lora_up.weight": torch.randn(D, 2)}
+    save_file(t, str(tmp_path / "part.safetensors"))
+    zero, _, _ = adapter_file(tmp_path, state, name="zero.safetensors")
+    rs = [row(tmp_path / "part.safetensors"), row(zero, 0.0)]
+    tr, data = _noticing_trainer(cfg_of(*rs))
+    tr._merge_preflight(tr.cfg)
+    first = data["merge_notice"]
+    assert "strength 0 merges nothing." in first and first.count("text-encoder entries") == 1
+    assert data["merged_loras"]
+    m = load(rs, state)
+    tr._merge_loaded(m, "the training model")
+    text = data["merge_notice"]
+    assert text.startswith("Merge LoRA 1 (part.safetensors): 1 of its 2 entries match no layer")
+    assert text.endswith(". " + first) and text.count("text-encoder entries") == 1
+    tr._merge_loaded(m, "the training model")  # (the same warnings again)
+    assert data["merge_notice"] == text
+
+
+def test_a_merge_without_warnings_shows_no_notice(tmp_path):
+    state = base_state()
+    path, _, _ = adapter_file(tmp_path, state)
+    tr, data = _noticing_trainer(cfg_of(row(path, 0.75)))
+    tr._merge_preflight(tr.cfg)
+    tr._merge_loaded(load([row(path, 0.75)], state), "the training model")
+    assert data["merged_loras"] and "merge_notice" not in data
+
+
+def test_a_rented_run_s_status_keeps_the_merge_notice():
+    from rulztrainer.app import remoterun
+
+    out = remoterun.clean({"run_id": "r1", "merge_notice": "Merge LoRA 1 (a.safetensors): x.", "secret": "no"}, "job")
+    assert out["merge_notice"] == "Merge LoRA 1 (a.safetensors): x." and "secret" not in out
+
+
 def test_a_soup_carries_the_merge_its_ingredients_agree_on(tmp_path):
     from rulztrainer import soup
 
