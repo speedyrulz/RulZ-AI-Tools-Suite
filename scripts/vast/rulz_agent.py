@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -2845,6 +2846,589 @@ def cmd_unzip_stop(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- saved dataset caches: cache-pack, cache-place
+
+PACK_PROGRAM = r'''#!/usr/bin/env python3
+"""Packs datasets/<name>/.rulz_cache into output/_cachepack/<name>.rulzcache.zip, detached from the agent that started
+it (rulz_agent.py cache-pack). The job (folder, root, zip, state file, password) arrives as one JSON line on stdin: the
+password is never on a command line, on disk or in the state file. The zip holds rulzcache.json (each picture of the
+dataset by relative path: [size, mtime_ns, sha256], so cache-place can give the pictures of a fresh unzip their old
+times back, which makes every cache key the same again) and cache/<every file of .rulz_cache>. AES-256 (pyzipper,
+installed once when missing) with the dataset zip's password; a plain zip when the dataset has none. Written as .part
+and renamed when whole."""
+import errno
+import hashlib
+import importlib
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+import zipfile
+
+PIP_TIMEOUT = 900
+PYZIPPER = "pyzipper"
+PIP_COMMAND = [sys.executable, "-m", "pip", "install", "-q", "pyzipper"]
+BLOCK = 8 * 1024 * 1024
+DISK_MARGIN = 256 * 1024 * 1024
+MANIFEST = "rulzcache.json"
+PLACED = "rulzcache_placed.json"
+STORED_SUFFIXES = (".safetensors", ".npz", ".pt", ".npy")  # dense already: deflating them costs time for nothing
+
+
+class PackFailed(Exception):
+    """kind: empty, disk, pyzipper, error. The message is safe to show."""
+
+    def __init__(self, message, kind="error"):
+        super().__init__(message)
+        self.kind = kind
+
+
+class State:
+    def __init__(self, job):
+        self.job, self.done, self.size, self.last = job, 0, 0, 0.0
+
+    def write(self, state="running", force=False, **extra):
+        now = time.time()
+        if not force and now - self.last < 1.0:
+            return
+        self.last = now
+        data = {"name": self.job["name"], "state": state, "done": min(self.done, self.size) if self.size else self.done,
+                "size": self.size, "pid": os.getpid(), "updated": now}
+        data.update((k, v) for k, v in extra.items() if v is not None)
+        try:
+            data["created"] = __import__("psutil").Process().create_time()
+        except Exception:
+            data["created"] = None
+        tmp = "%s.%d.tmp" % (self.job["state"], os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, self.job["state"])
+
+
+def pictures(folder):
+    """[(relative posix path, path, size)] of every file below the dataset folder: hidden files and folders left out,
+    as hfzip.folder_digest and rulz_remote.dataset_digest walk it (symbolic links too: cache-place never follows one)."""
+    rows = []
+    for dirpath, dirs, names in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(names):
+            if name.startswith("."):
+                continue
+            path = os.path.join(dirpath, name)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                rows.append((os.path.relpath(path, folder).replace(os.sep, "/"), path, st.st_size))
+    return rows
+
+
+def cache_files(cache):
+    """[(relative posix path, path, size)] of every file below .rulz_cache to pack: symbolic links, the placed record
+    and partial files (*.tmp, *.part) left out."""
+    rows = []
+    if not os.path.isdir(cache) or os.path.islink(cache):
+        return rows
+    for dirpath, dirs, names in os.walk(cache):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(dirpath, d)))
+        for name in sorted(names):
+            if name == PLACED or name.endswith((".tmp", ".part")):
+                continue
+            path = os.path.join(dirpath, name)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                rows.append((os.path.relpath(path, cache).replace(os.sep, "/"), path, st.st_size))
+    return rows
+
+
+def sha256_of(path, progress=None):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            data = f.read(BLOCK)
+            if not data:
+                return h.hexdigest()
+            h.update(data)
+            if progress:
+                progress(len(data))
+
+
+def load_pyzipper():
+    """pyzipper, installed once with this Python's pip when it is missing."""
+    try:
+        return importlib.import_module(PYZIPPER)
+    except ImportError:
+        pass
+    try:
+        subprocess.run(PIP_COMMAND, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=PIP_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    importlib.invalidate_caches()
+    sys.modules.pop(PYZIPPER, None)
+    try:
+        return importlib.import_module(PYZIPPER)
+    except ImportError:
+        raise PackFailed("pyzipper could not be installed on the instance (the cache is packed with AES).", "pyzipper")
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def run(job):
+    """Pack the cache; returns the final state name. The state file says how it went."""
+    state = State(job)
+    password = job.get("password") or ""
+    job["password"] = ""
+    out = job["zip"]
+    part = out + ".part"
+
+    def safe(text):
+        text = str(text)
+        if password:
+            text = text.replace(password, "<password>")
+        return re.sub(r"https?://\S+", "<address>", text)[:300]
+
+    def progress(n):
+        state.done += n
+        state.write("running")
+
+    try:
+        state.write("running", force=True)
+        for p in (part, out):
+            _remove(p)
+        folder = job["folder"]
+        files = cache_files(os.path.join(folder, ".rulz_cache"))
+        if not files:
+            raise PackFailed("datasets/%s has no cache to save (.rulz_cache is empty or missing)." % job["name"],
+                             "empty")
+        pics = pictures(folder)
+        cache_bytes = sum(size for _, _, size in files)
+        state.size = cache_bytes + sum(size for _, _, size in pics)
+        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+        free = shutil.disk_usage(os.path.dirname(out) or ".").free
+        if free < cache_bytes + DISK_MARGIN:
+            raise PackFailed("Not enough free disk on the instance to pack the cache (%.1f GB needed, %.1f GB free)."
+                             % ((cache_bytes + DISK_MARGIN) / 1e9, free / 1e9), "disk")
+        zipmod = load_pyzipper() if password else zipfile
+        listed = {}
+        for rel, path, size in pics:
+            try:
+                before = os.stat(path)
+                sha = sha256_of(path, progress)
+                after = os.stat(path)
+            except OSError:
+                continue  # gone since the walk
+            if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+                listed[rel] = [after.st_size, after.st_mtime_ns, sha]  # (one that changed while read: left out)
+        manifest = {"version": 1, "dataset": job["name"], "root": job["root"], "made": int(time.time()),
+                    "pictures": listed}
+        state.write("running", force=True)
+        if password:
+            zf = zipmod.AESZipFile(part, "w", compression=zipmod.ZIP_DEFLATED, encryption=zipmod.WZ_AES,
+                                   encryption_kwargs={"nbits": 256}, strict_timestamps=False)
+            zf.setpassword(password.encode("utf-8"))
+        else:
+            zf = zipfile.ZipFile(part, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False)
+        with zf:
+            zf.writestr(MANIFEST, json.dumps(manifest, indent=1), compress_type=zipmod.ZIP_DEFLATED)
+            for rel, path, size in files:
+                kind = zipmod.ZIP_STORED if rel.lower().endswith(STORED_SUFFIXES) else zipmod.ZIP_DEFLATED
+                try:
+                    zf.write(path, "cache/" + rel, compress_type=kind)
+                except FileNotFoundError:
+                    pass  # removed since the walk (a run cleaning its cache)
+                progress(size)
+        password_used = bool(password)
+        sha = sha256_of(part)
+        size = os.path.getsize(part)
+        os.replace(part, out)
+        password = ""
+        state.done = state.size
+        state.write("done", force=True, path=job["rel"], bytes=size, sha256=sha, encrypted=password_used)
+        return "done"
+    except PackFailed as e:
+        _remove(part)
+        state.write("failed", force=True, error=safe(e), kind=e.kind)
+        return "failed"
+    except OSError as e:
+        _remove(part)
+        full = e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+        state.write("failed", force=True, kind="disk" if full else "error",
+                    error="The instance's disk is full: the cache was not packed." if full
+                    else safe(e) or type(e).__name__)
+        return "failed"
+    except Exception as e:
+        _remove(part)
+        state.write("failed", force=True, error=safe(e) or type(e).__name__, kind="error")
+        return "failed"
+
+
+def main():
+    for name in ("SIGHUP", "SIGPIPE"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+    job = json.loads(sys.stdin.readline())
+    return 0 if run(job) == "done" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+# As UNZIP_BOOT: the program comes as the first line of the child's stdin, the job (with the password) as the second.
+PACK_BOOT = "import json, sys; exec(compile(json.loads(sys.stdin.readline()), '<rulz_cachepack>', 'exec'))"
+
+CACHE_DIR = ".rulz_cache"  # a dataset's own cache (config.resolved_cache_dir without cache_dir)
+CACHEPACK_DIR = OUTPUT / "_cachepack"  # the finished packs, for the PC to pull
+CACHE_MANIFEST = "rulzcache.json"
+CACHE_PLACED = "rulzcache_placed.json"
+CACHEPACK_SUFFIX = ".rulzcache.zip"
+KEYED_BY_PATH = ("faces.json", "bodies.json")  # caches whose keys start with the picture's absolute path
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def cachepack_paths(name: str) -> tuple[Path, Path]:
+    key = hashlib.sha1(("cachepack:" + name).encode("utf-8")).hexdigest()[:16]
+    # in _fetch, like the unzip's: the watchdog counts a pack that is going as arriving, so it never stops the
+    # instance in the middle of one
+    return FETCH_DIR / f"cachepack-{key}.json", FETCH_DIR / f"cachepack-{key}.lock"
+
+
+def cachepack_zip(name: str) -> Path:
+    return CACHEPACK_DIR / f"{name}{CACHEPACK_SUFFIX}"
+
+
+def cachepack_status(name: str, again: bool = True) -> dict:
+    """{"name", "state": none | starting | running | done | failed | interrupted, "done", "size", "error", "kind",
+    and when done "path", "bytes", "sha256"}."""
+    state_path, _ = cachepack_paths(name)
+    data = read_json(state_path)
+    if not isinstance(data, dict):
+        return {"name": name, "state": "none", "done": 0, "size": 0}
+    state = data.get("state")
+    if state in ("starting", "running"):
+        alive = data.get("pid") is not None and pid_running(data["pid"], data.get("created"))
+        if not alive and (data.get("pid") is not None or time.time() - (data.get("updated") or 0) > 30):
+            if again:  # it may have written its last state and ended between the read and the look for it
+                return cachepack_status(name, again=False)
+            state = "interrupted"
+    if state == "done":
+        z = cachepack_zip(name)
+        if not z.is_file() or z.stat().st_size != data.get("bytes"):
+            state = "none"  # removed (or replaced) since
+    out = {"name": name, "state": state, "done": data.get("done") or 0, "size": data.get("size") or 0}
+    for key in ("error", "kind") if state != "done" else ("path", "bytes", "sha256"):
+        if data.get(key) is not None:
+            out[key] = data[key]
+    return out
+
+
+def has_cache_files(cache: Path) -> bool:
+    """Is there anything in .rulz_cache that cache-pack would pack?"""
+    if not cache.is_dir() or cache.is_symlink():
+        return False
+    for dirpath, dirs, names in os.walk(cache):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(dirpath, d))]
+        for n in names:
+            p = os.path.join(dirpath, n)
+            if n != CACHE_PLACED and not n.endswith((".tmp", ".part")) and os.path.isfile(p) and not os.path.islink(p):
+                return True
+    return False
+
+
+def cache_listing(cache: Path) -> str:
+    """A digest of what cache-pack would pack from this .rulz_cache: each file's relative posix path and size, sorted
+    (symbolic links, the placed record and partial files left out, as the pack's cache_files). "" when there is
+    nothing. Recorded by cache-place and given again by cache-state: the same listing means the run computed nothing
+    new, so the PC does not pack and upload the cache again."""
+    if not cache.is_dir() or cache.is_symlink():
+        return ""
+    rows = []
+    for dirpath, dirs, names in os.walk(cache):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(dirpath, d)))
+        for n in sorted(names):
+            if n == CACHE_PLACED or n.endswith((".tmp", ".part")):
+                continue
+            path = os.path.join(dirpath, n)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                rows.append(f"{os.path.relpath(path, cache).replace(os.sep, '/')}\t{st.st_size}")
+    if not rows:
+        return ""
+    return hashlib.sha256("\n".join(sorted(rows)).encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def dataset_folder(name: str) -> Path:
+    folder = DATASETS_DIR / name
+    if folder.is_symlink() or not folder.is_dir():
+        raise Refused(f"There is no dataset folder datasets/{name}.")
+    return folder
+
+
+def cmd_cache_pack(args) -> int:
+    """Start (or find already going) the detached packing of datasets/<name>/.rulz_cache into
+    output/_cachepack/<name>.rulzcache.zip; the password comes in the sent config (stdin of this program) and goes to
+    the child through a pipe. A pack is made afresh on each call unless one is going. Answers cache-pack-state's
+    shape: "failed" with kind "empty" at once when there is no cache to save."""
+    name = unzip_name(args.name)
+    try:
+        job = json.loads(base64.b64decode(SENT_CONFIG).decode("utf-8")) if SENT_CONFIG else None
+        password = str(job.get("password") or "")
+    except (ValueError, TypeError, AttributeError, UnicodeError) as e:
+        raise Refused(f"cache-pack needs {{password}} in the sent config ({type(e).__name__}).") from e
+    folder = dataset_folder(name)
+    state_path, lock_path = cachepack_paths(name)
+    lock = hold_lock(lock_path)
+    if lock is None:
+        show(cachepack_status(name))
+        return 0
+    with lock:
+        now = cachepack_status(name)
+        if now["state"] in ("starting", "running"):
+            show(now)
+            return 0
+        if not has_cache_files(folder / CACHE_DIR):
+            write_json(state_path, {"name": name, "state": "failed", "done": 0, "size": 0, "pid": None,
+                                    "updated": time.time(), "kind": "empty",
+                                    "error": f"datasets/{name} has no cache to save (.rulz_cache is empty or missing)."})
+            show(cachepack_status(name))
+            return 0
+        write_json(state_path, {"name": name, "state": "starting", "done": 0, "size": 0, "pid": None,
+                                "updated": time.time()})
+        CACHEPACK_DIR.mkdir(parents=True, exist_ok=True)
+        z = cachepack_zip(name)
+        child = {"name": name, "folder": str(folder), "root": folder.resolve().as_posix(), "zip": str(z),
+                 "rel": z.as_posix(), "state": str(state_path), "password": password}
+        password = ""
+        flags = {"start_new_session": True} if sys.platform != "win32" else {
+            "creationflags": getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+        proc = subprocess.Popen([sys.executable, "-c", PACK_BOOT], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, close_fds=True, **flags)
+        proc.stdin.write((json.dumps(PACK_PROGRAM) + "\n" + json.dumps(child) + "\n").encode("utf-8"))
+        proc.stdin.close()
+        child = None
+    time.sleep(0.5)
+    show(cachepack_status(name))
+    return 0
+
+
+def cmd_cache_pack_state(args) -> int:
+    show(cachepack_status(unzip_name(args.name)))
+    return 0
+
+
+def pack_parts(rel) -> tuple[str, ...]:
+    """The parts of a relative posix path read from a pack, or Refused for one that could leave its folder."""
+    if (not isinstance(rel, str) or not rel or "\0" in rel or "\\" in rel or rel.startswith("/")
+            or re.match(r"^[A-Za-z]:", rel)):
+        raise Refused(f"The cache pack names a path that is not allowed ({str(rel)[:80]!r}): nothing was placed.")
+    parts = tuple(rel.split("/"))
+    if any(p in ("", ".", "..") for p in parts):
+        raise Refused(f"The cache pack names a path that leads out of its folder ({rel[:80]!r}): nothing was placed.")
+    return parts
+
+
+def no_links_below(base: Path, parts) -> bool:
+    """No part of base/parts[0]/.../parts[-1] that exists is a symbolic link (base itself included)."""
+    p = base
+    for part in ("",) + tuple(parts):
+        p = p / part if part else p
+        try:
+            if stat.S_ISLNK(os.lstat(p).st_mode):
+                return False
+        except OSError:
+            return True  # missing from here on
+    return True
+
+
+def moved_keys(data: dict, old_root: str, new_root: str) -> dict:
+    """A faces.json / bodies.json with each key under old_root (posix) moved under new_root (this system's form)."""
+    out = {}
+    for key, value in data.items():
+        norm = key.replace("\\", "/") if os.sep == "\\" else key
+        if norm.startswith(old_root + "/"):
+            key = new_root + norm[len(old_root):].replace("/", os.sep)
+        out[key] = value
+    return out
+
+
+def read_manifest(pack: Path) -> dict:
+    """The pack's rulzcache.json, checked: Refused when it is missing, not ours or names an unsafe path."""
+    path = pack / CACHE_MANIFEST
+    if path.is_symlink() or not path.is_file():
+        raise Refused(f"datasets/{pack.name} has no {CACHE_MANIFEST}: it is not a cache pack.")
+    data = read_json(path)
+    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("pictures"), dict) \
+            or not isinstance(data.get("root"), str):
+        raise Refused(f"datasets/{pack.name}/{CACHE_MANIFEST} is not a cache pack's manifest (version 1).")
+    for rel, row in data["pictures"].items():
+        pack_parts(rel)
+        if (not isinstance(row, list) or len(row) != 3 or not all(isinstance(v, int) and not isinstance(v, bool)
+                                                                   for v in row[:2])
+                or not isinstance(row[2], str) or not SHA256_HEX.fullmatch(row[2])):
+            raise Refused(f"datasets/{pack.name}/{CACHE_MANIFEST} has a picture row that is not [size, mtime_ns, "
+                          f"sha256] ({rel[:80]!r}): nothing was placed.")
+    return data
+
+
+def pack_cache_files(pack: Path) -> list[tuple[str, ...]]:
+    """The parts of every file below <pack>/cache to place; Refused for a symbolic link anywhere in it."""
+    root = pack / "cache"
+    if not os.path.lexists(root):
+        return []
+    if root.is_symlink() or not root.is_dir():
+        raise Refused(f"datasets/{pack.name}/cache is not a folder: nothing was placed.")
+    rows = []
+    for dirpath, dirs, names in os.walk(root):
+        for n in list(dirs) + list(names):
+            if os.path.islink(os.path.join(dirpath, n)):
+                raise Refused(f"datasets/{pack.name} holds a symbolic link ({n[:80]!r}): nothing was placed.")
+        for n in names:
+            if n == CACHE_PLACED or n.endswith((".tmp", ".part")):
+                continue
+            rel = os.path.relpath(os.path.join(dirpath, n), root).replace(os.sep, "/")
+            rows.append(pack_parts(rel))
+    return sorted(rows)
+
+
+def cmd_cache_place(args) -> int:
+    """Put an unpacked cache pack (datasets/<pack>, unpacked by dataset-unzip) back into datasets/<name>: each listed
+    picture with the same size and sha256 gets its recorded mtime back (so the cache keys match again), every cache
+    file goes into datasets/<name>/.rulz_cache (one already there is kept), faces.json / bodies.json keys are moved to
+    this folder's path when the pack was made elsewhere; then rulzcache_placed.json is written and the pack folder
+    removed. Answers that record. Run again (the pack gone, or the same pack): the record that is there."""
+    name, pack_name = unzip_name(args.name), unzip_name(args.pack)
+    if name == pack_name:
+        raise Refused("The cache pack and the dataset cannot be the same folder.")
+    folder = dataset_folder(name)
+    pack = DATASETS_DIR / pack_name
+    cache = folder / CACHE_DIR
+    placed_path = cache / CACHE_PLACED
+    _, lock_path = cachepack_paths(name)
+    lock = hold_lock(lock_path.with_name(lock_path.stem + "-place.lock"))
+    if lock is None:
+        raise Refused(f"A cache is being placed into datasets/{name} right now: try again.")
+    with lock:
+        before = read_json(placed_path) if not cache.is_symlink() else None
+        if not os.path.lexists(pack):
+            if isinstance(before, dict):
+                show(before)
+                return 0
+            raise Refused(f"There is no unpacked cache pack datasets/{pack_name}.")
+        if pack.is_symlink() or not pack.is_dir():
+            raise Refused(f"datasets/{pack_name} is not a folder: nothing was placed.")
+        mark = folder_mark(pack_name)
+        if not UNZIP_MARK.fullmatch(mark):
+            raise Refused(f"datasets/{pack_name} carries no hfzip mark: it is not an unpacked cache pack (left alone).")
+        if isinstance(before, dict) and before.get("mark") == mark:  # placed already; only its removal was missed
+            shutil.rmtree(pack, ignore_errors=True)
+            show(before)
+            return 0
+        manifest = read_manifest(pack)
+        files = pack_cache_files(pack)
+        if os.path.lexists(cache) and (cache.is_symlink() or not cache.is_dir()):
+            raise Refused(f"datasets/{name}/{CACHE_DIR} is not a folder: nothing was placed.")
+        if not all(no_links_below(cache, parts[:-1]) for parts in files):
+            raise Refused(f"datasets/{name}/{CACHE_DIR} holds a symbolic link where the pack's files go: nothing was "
+                          f"placed.")
+        resolved = folder.resolve()
+        root_same = manifest["root"] == resolved.as_posix()
+        matched = changed = missing = unrestored = 0
+        for rel, (size, mtime_ns, sha) in sorted(manifest["pictures"].items()):
+            parts = pack_parts(rel)
+            if not no_links_below(folder, parts):
+                missing += 1
+                continue
+            p = folder.joinpath(*parts)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                missing += 1
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                missing += 1
+            elif st.st_size != size:
+                changed += 1
+            elif st.st_mtime_ns == mtime_ns:
+                matched += 1  # its key is the recorded one already
+            elif sha256_file(p) != sha:
+                changed += 1
+            else:
+                os.utime(p, ns=(st.st_atime_ns, mtime_ns))
+                try:  # a file system that rounds times (or refuses them) does not give the key back
+                    ok = os.lstat(p).st_mtime_ns == mtime_ns
+                except OSError:
+                    ok = False
+                if ok:
+                    matched += 1
+                else:
+                    unrestored += 1
+        placed = kept = 0
+        cache.mkdir(exist_ok=True)
+        for parts in files:
+            src, dst = pack.joinpath("cache", *parts), cache.joinpath(*parts)
+            if not no_links_below(cache, parts[:-1]):
+                raise Refused(f"datasets/{name}/{CACHE_DIR} changed while the cache was placed (a symbolic link).")
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:  # a file where the pack has a folder: its files are left out
+                kept += 1
+                continue
+            if os.path.lexists(dst):
+                kept += 1
+                continue
+            data = read_json(src) if (not root_same and parts[-1] in KEYED_BY_PATH) else None
+            if isinstance(data, dict):
+                write_json(dst, moved_keys(data, manifest["root"], str(resolved)))
+                src.unlink()
+            else:
+                try:
+                    os.rename(src, dst)
+                except OSError:  # another file system
+                    shutil.move(str(src), str(dst))
+            placed += 1
+        record = {"mark": mark, "placed": placed, "matched": matched, "changed": changed, "root_same": root_same,
+                  "kept": kept, "missing": missing, "unrestored": unrestored, "pictures": len(manifest["pictures"]),
+                  "at": time.time(), "listing": cache_listing(cache)}
+        if unrestored:
+            record["note"] = (f"{unrestored} picture(s) did not take their recorded time (the file system may round "
+                              "times): their cache entries are computed again.")
+        write_json(placed_path, record)
+        shutil.rmtree(pack, ignore_errors=True)
+    show(record)
+    return 0
+
+
+def cmd_cache_state(args) -> int:
+    name = unzip_name(args.name)
+    """{"name", "mark" (of the pack last placed, or ""), "listing" (cache_listing of .rulz_cache now), "placed_listing"
+    (the listing right after that pack was placed, or "")}."""
+    folder = DATASETS_DIR / name
+    rec = read_json(folder / CACHE_DIR / CACHE_PLACED) if folder.is_dir() and not folder.is_symlink() else None
+    rec = rec if isinstance(rec, dict) else {}
+    show({"name": name, "mark": str(rec.get("mark") or ""),
+          "listing": cache_listing(folder / CACHE_DIR) if folder.is_dir() and not folder.is_symlink() else "",
+          "placed_listing": str(rec.get("listing") or "")})
+    return 0
+
+
 # ---------------------------------------------------------------- watchdog
 
 WATCH_PROGRAM = r'''#!/usr/bin/env python3
@@ -3509,6 +4093,15 @@ def parser() -> argparse.ArgumentParser:
     p = command("unzip-state", cmd_unzip_state)
     p.add_argument("--name", required=True)
     p = command("unzip-stop", cmd_unzip_stop)
+    p.add_argument("--name", required=True)
+    p = command("cache-pack", cmd_cache_pack)
+    p.add_argument("--name", required=True, help="the dataset folder datasets/<name>; {password} in the sent config")
+    p = command("cache-pack-state", cmd_cache_pack_state)
+    p.add_argument("--name", required=True)
+    p = command("cache-place", cmd_cache_place)
+    p.add_argument("--name", required=True, help="the dataset folder the cache goes into")
+    p.add_argument("--pack", required=True, help="the unpacked cache pack folder in datasets/ (removed when placed)")
+    p = command("cache-state", cmd_cache_state)
     p.add_argument("--name", required=True)
     p = command("watchdog", cmd_watchdog)
     p.add_argument("action", choices=("arm", "disarm", "status", "alive"))

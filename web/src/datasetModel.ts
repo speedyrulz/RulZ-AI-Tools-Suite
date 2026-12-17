@@ -18,6 +18,16 @@ export interface DatasetHf {
   has_password: boolean
   downloaded: boolean
   link: string
+  /** "Save cache for reuse" (a vast.ai run saves the dataset's cache next to the zip); absent from an older server. */
+  save_cache?: boolean
+  /** The cache saved next to the zip (bytes, Hugging Face commit, unix time or null), or null when none. */
+  cache?: DatasetHfCache | null
+}
+
+export interface DatasetHfCache {
+  size: number
+  commit: string
+  saved: number | null
 }
 
 export interface DatasetItem {
@@ -313,6 +323,12 @@ export function bytesText(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
   if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+}
+
+/** "Saved cache: 1.2 GB, 2026-12-17" (the date is omitted when the server does not know it). */
+export function cacheText(c: DatasetHfCache): string {
+  const day = c.saved == null ? '' : new Date(c.saved * 1000).toISOString().slice(0, 10)
+  return `Saved cache: ${bytesText(c.size)}${day ? `, ${day}` : ''}`
 }
 
 /** Pictures worst first (lowest score), those without a score last; ties by name. */

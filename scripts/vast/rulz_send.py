@@ -4,7 +4,7 @@ sections 7, 9 and 10).
 
 A send is one run on its way to an instance: rent (or start, or pick) the instance -> wait for vast.ai -> reach it by ssh
 -> wait for RulZ AI Trainer there -> (update it) -> model files -> datasets -> the agent's dry run -> the Fleet's queue ->
-the run -> its downloads -> the after-run action (stop, destroy or leave running). `SendManager.tick()` moves every send
+the run -> its downloads -> (save the dataset caches) -> the after-run action (stop, destroy or leave running). `SendManager.tick()` moves every send
 one step on and never blocks for long: uploads, the dry run and an update run on a worker per instance. A restart of the
 program continues where it was (every step that was going starts again; all of them can be repeated).
 
@@ -47,7 +47,7 @@ from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library o
 STEPS = (("rent", "Rent the instance"), ("boot", "Instance starting"), ("reach", "Connect"),
          ("setup", "RulZ AI Trainer ready"), ("update", "Update RulZ AI Trainer"), ("files", "Model files"),
          ("datasets", "Datasets"), ("check", "Check the run"), ("queue", "Queue the run"), ("run", "Training"),
-         ("download", "Download results"), ("after", "After the run"))
+         ("download", "Download results"), ("cache", "Save dataset caches"), ("after", "After the run"))
 STEP_KEYS = tuple(k for k, _ in STEPS)
 LABELS = dict(STEPS)
 WORK_STEPS = ("update", "files", "datasets", "check")  # the steps a worker does (the rest are looks of tick())
@@ -64,6 +64,13 @@ IDLE_STEP_CAP = 120.0  # the most one tick adds to the queue deadline (a long ga
 STOP_EVERY = rulz_market.STOP_EVERY
 STOP_LIMIT = rulz_market.STOP_LIMIT
 RENT_GRACE = 120.0  # a rent call in flight is waited for this long before no intent and no rental means failure
+# The "cache" step (contract section 13) is in a send only when one of its Hugging Face zip datasets saves its cache:
+# a send without it (every send made before it existed included) has the same steps as before.
+OPTIONAL_STEPS = ("cache",)
+CACHE_LIMIT = 60 * 60.0  # the most the cache step may keep the after-run action waiting (from the step's start)
+CACHE_TRIES = 2  # tries per dataset when the instance drops out of reach while its cache is saved
+RESTORE_LIMIT = 20 * 60.0  # the most putting a saved cache back (fetch, unzip, place) may hold up the datasets step
+UPLOADS = "cache_uploads"  # in the state folder: the packs pulled here while they go up to Hugging Face
 
 
 def job_name_problem(job) -> str:
@@ -195,6 +202,28 @@ def zip_password(source: dict) -> str | None:
     return hfzip.password_for(source["repo_type"], source["repo_id"], source["path"])
 
 
+def reached_training(rec: dict | None) -> bool:
+    """Whether a run got past its caching (its cache is whole then): it finished, or it counted training steps."""
+    if not rec:
+        return False
+    if rec.get("state") == "done":
+        return True
+    return (rec.get("step") or 0) > 0 and not str(rec.get("stage") or "").startswith("caching")
+
+
+def cache_text(s: dict) -> str:
+    """The cache step's text: each dataset's word on it ("anna: saved (12 MB)")."""
+    return "; ".join(f"{k}: {v}" for k, v in (s.get("cache_saved") or {}).items())
+
+
+def own_cache_dir(config: dict) -> bool:
+    """A run config (or one of its race rows) that keeps its cache outside the datasets' folders on the instance: a
+    relative cache_dir (an absolute one is cleared for the instance, rulz_plan's changes)."""
+    rows = [config] + [row for _, row in rulz_plan.race_rows(config)]
+    return any(isinstance(r.get("cache_dir"), str) and r["cache_dir"].strip() and not rulz_plan._absolute(r["cache_dir"])
+               for r in rows)
+
+
 def strip_link_token(link: str) -> str:
     """A model link without a pasted token= (rulztrainer.modellink.strip_token), as it may be kept in a send."""
     try:
@@ -244,6 +273,12 @@ class SendManager:
         self._rows_ok = False
         self._noted: dict[str, float] = {}
         self._gone_seen: dict[int, float] = {}
+        self._caching: set[str] = set()  # sends whose cache step has a worker now
+        self._cache_halt: set[str] = set()  # sends whose cache step is over: their worker stops at its next look
+        self._staged: set[str] = set()  # the folders below UPLOADS whose upload runs in this process
+        # uploader(func): runs a pulled pack's upload to Hugging Face after the cache step ended (a thread of this
+        # process: the instance is not kept for it; a process that exits mid-upload records nothing)
+        self.uploader = lambda func: threading.Thread(target=func, daemon=True, name="rulz-cache-upload").start()
 
     # ---------------------------------------------------------------- the lock
 
@@ -271,6 +306,11 @@ class SendManager:
                 if (s.get("dcheck") or {}).get("state") == "going":
                     s["dcheck"] = None
         self._running.clear()
+        uploads = self.home / UPLOADS  # packs of uploads a closed program never finished: the next run saves again
+        if uploads.is_dir():
+            for stage in uploads.iterdir():
+                if str(stage) not in self._staged:
+                    shutil.rmtree(stage, ignore_errors=True)
         try:
             with self._edit() as data:
                 reset(data)
@@ -494,7 +534,8 @@ class SendManager:
             row = s["steps"][key]
             row.update(state="done", ended=now, frac=1.0, text=clean(text) or row["text"])
             s["fails"] = 0
-            later = [k for k in STEP_KEYS[STEP_KEYS.index(key) + 1:] if s["steps"][k]["state"] != "skipped"]
+            later = [k for k in STEP_KEYS[STEP_KEYS.index(key) + 1:]
+                     if k in s["steps"] and s["steps"][k]["state"] != "skipped"]
             if not later:
                 s["state"] = "done"
                 return
@@ -823,6 +864,12 @@ class SendManager:
         if not update:
             steps["update"].update(state="skipped")
         steps[first].update(state="going", started=now)
+        caches = [{"name": d["name"], "source": {k: d["source"][k] for k in ("repo_type", "repo_id", "path")},
+                   "protected": bool(d.get("protected"))}
+                  for d in plan.datasets if d.get("kind") == "hf_zip" and d.get("save_cache")]
+        if not caches:
+            for k in OPTIONAL_STEPS:
+                steps.pop(k)
         send = {"id": sid, "job": job, "created": now, "instance": int(instance) if instance else None, "label": "",
                 "after": after, "idle_minutes": idle, "update": bool(update), "state": "going", "step": first,
                 "steps": steps, "error": None, "warnings": {}, "per_hour": per_hour, "rented": bool(rent),
@@ -832,6 +879,8 @@ class SendManager:
                 "queue_tick": None, "renting_since": now if rent else None, "watch": {}, "failed_step": None,
                 "started_event": False, "tree": None, "after_at": None, "links": dict(plan.links),
                 "press": press if isinstance(press, str) and press else None}
+        if caches:  # the datasets whose cache is saved after the run (their sources are asked again then)
+            send["caches"] = caches
         with self._edit() as data:  # the taken-name check and the save are one step: two dialogs cannot both pass
             if job.casefold() in queued | {x["job"].casefold() for x in data["sends"] if x["state"] in LIVE}:
                 raise SendError(f"A run called {job} is already being sent or queued.")
@@ -897,7 +946,8 @@ class SendManager:
     def _view(self, s: dict) -> dict:
         now = self.now()
         steps = [{"key": k, "label": LABELS[k], **{f: s["steps"][k].get(f) for f in
-                                                  ("state", "text", "frac", "started", "ended")}} for k in STEP_KEYS]
+                                                  ("state", "text", "frac", "started", "ended")}} for k in STEP_KEYS
+                 if k in s["steps"]]
         return {"id": s["id"], "job": s["job"], "created": s["created"], "instance": s["instance"],
                 "label": s["label"], "after": s["after"], "idle_minutes": s["idle_minutes"], "state": s["state"],
                 "step": s["step"], "steps": steps, "error": s["error"], "warnings": list(s["warnings"].values()),
@@ -990,7 +1040,7 @@ class SendManager:
             now = self.now()
             x["state"], x["error"], x["step"], x["fails"], x["countdown_at"] = "going", None, step, 0, None
             for k in STEP_KEYS[STEP_KEYS.index(step):]:
-                if x["steps"][k]["state"] != "skipped":
+                if k in x["steps"] and x["steps"][k]["state"] != "skipped":
                     x["steps"][k].update(state="waiting", ended=None, text="", frac=None)
             x["steps"][step].update(state="going", started=now)
             x["queue_idle"], x["queue_tick"], x["failed_step"] = 0.0, None, None
@@ -1116,7 +1166,7 @@ class SendManager:
                 if self.executor(s["instance"], ("send", s["id"]), lambda sid=s["id"]: self._work(sid)) is False:
                     self._running.discard(s["id"])  # not taken (the lane still had its mark): next tick again
             return
-        if step in ("download", "after") and self._late_guard(s):
+        if step in ("download", "cache", "after") and self._late_guard(s):
             return
         handler = getattr(self, "_do_" + step, None)
         if handler is not None:
@@ -1125,7 +1175,8 @@ class SendManager:
     # ---- instance guard: gone and interrupted
 
     def _late_guard(self, s: dict) -> bool:
-        """The download and after steps: an instance that stopped (the watchdog, by hand, outbid) or is gone ends them;
+        """The download, cache and after steps: an instance that stopped (the watchdog, by hand, outbid) or is gone ends
+        them;
         one that is running but out of reach for 30 minutes is an alert, and is stopped (never destroyed) when the run
         is over and the choice is stop or destroy. True when the send is over."""
         sid, iid, now = s["id"], s["instance"], self.now()
@@ -1137,6 +1188,8 @@ class SendManager:
             self._mut(sid, lambda x: x.update(result=(x["result"] + " " + text.capitalize() + ".").strip()))
             if s["step"] == "download":
                 self._advance(sid, "download", text)
+            self._cache_halt.add(sid)
+            self._advance(sid, "cache", "not saved: " + text)  # (nothing unless the send is at that step now)
             self._mut(sid, lambda x: x.update(countdown_at=None, action=None))
             self._advance(sid, "after", "the instance is gone" if gone else "already stopped")
             self._release_reserved(s)
@@ -1567,17 +1620,24 @@ class SendManager:
         never the token) and unpacks it into datasets/<name> with the mark hfzip:<sha256>. The same mark there: nothing
         to do. That name there with other files: datasets/<name>_<sha8> (recorded in renames), so nothing is ever
         unpacked over a folder a run may be reading. The password is read from this PC's password file only now, for
-        the unpack call's ssh stdin, and kept nowhere."""
+        the unpack call's ssh stdin, and kept nowhere. Then, when a cache was saved for its source (contract section
+        13), that cache is put back (_put_back_cache: a failure there is only a warning)."""
+        final = self._hf_zip_folder(s, ds, have, marks, base, total)
+        if isinstance(ds["source"].get("cache"), dict):
+            self._put_back_cache(s, ds, final)
+
+    def _hf_zip_folder(self, s: dict, ds: dict, have: set, marks: dict, base: int, total: int) -> str:
+        """_hf_zip's dataset part; returns the folder's name on the instance."""
         sid, name, src = s["id"], ds["name"], ds["source"]
         mark, final = hf_mark(ds), name
         if name in have and marks.get(name) == mark:
-            return
+            return final
         if name in have:
             final = hf_versioned(ds)
             self._mut(sid, lambda x, a=name, b=final: x["renames"].__setitem__(a, b))
             if final in have:
                 if marks.get(final) == mark:
-                    return
+                    return final
                 raise _Fatal(f"{name}: datasets/{final} on the instance holds other files; rename or remove it there.")
         size = max(1, int(src["size"]))
         cancel = lambda: self._cancelled(sid)  # noqa: E731
@@ -1607,6 +1667,283 @@ class SendManager:
                                          sleep=self.sleep, note=noted)
         finally:
             password = None
+        return final
+
+    # ---- saved dataset caches (contract section 13)
+
+    def _put_back_cache(self, s: dict, ds: dict, final: str) -> None:
+        """The cache saved for an hf_zip dataset goes back into datasets/<final>/.rulz_cache: nothing when the folder's
+        cache-state already names this pack; else the instance downloads the pack zip (fetch_from_repo, pinned to its
+        commit), unpacks it into datasets/<final>.rulzcache with the mark hfzip:<pack sha256> and the DATASET's
+        password (read only now), and cache-place (at most twice) moves it in. All of it within RESTORE_LIMIT. Any
+        failure, and running out of time, is a warning: the run still goes and computes its cache. A cancel of the
+        send goes through. A pack made in another folder (root_same false) is a warning too: only the caches keyed
+        by name (face and body analysis, text features) are found there."""
+        sid, name, src = s["id"], ds["name"], ds["source"]
+        cache = src["cache"]
+        key = f"cache_put:{name}"
+        began = self.now()
+        cancel = lambda: self._cancelled(sid) or self.now() - began > RESTORE_LIMIT  # noqa: E731
+        try:
+            remote_ = self._remote(s)
+            mark = "hfzip:" + str(cache.get("sha256") or "").lower()
+            if self.files.cache_mark(remote_, final, cancel=cancel, sleep=self.sleep) == mark:
+                self._warn(sid, key, None)
+                return
+            self._note(sid, f"{name}: putting back the saved cache")
+            pack_src = {"repo_type": src["repo_type"], "repo_id": src["repo_id"],
+                        **{k: cache.get(k) for k in ("path", "sha256", "size", "commit")}}
+            dest = self.files.zip_dest(pack_src)
+            if not rulz_plan.remote_ok(dest):
+                raise rulz_files.FilesError("its name is not one the instance accepts", "local")
+            pack = f"{final}.rulzcache"
+            self.files.fetch_from_repo(remote_, pack_src, dest, cancel=cancel, sleep=self.sleep)
+            password = zip_password(src)
+            try:
+                self.files.unzip_on_instance(remote_, dest, pack, mark, password, cancel=cancel, sleep=self.sleep)
+            finally:
+                password = None
+            left = max(60.0, RESTORE_LIMIT - (self.now() - began))
+            placed = self.files.place_cache(remote_, final, pack, cancel=cancel, sleep=self.sleep, timeout=left)
+            self._warn(sid, key, None)
+            placed = placed if isinstance(placed, dict) else {}
+            if placed.get("root_same") is False:
+                self._warn(sid, f"cache_root:{name}", f"{name}: the saved cache was made in another folder, so only "
+                                                      "face and body analysis and text features are reused.")
+            matched = placed.get("matched")
+            self._note(sid, f"{name}: the saved cache is back" + (
+                f" ({matched} pictures matched)" if isinstance(matched, int) else ""))
+        except rulz_files.Cancelled:
+            if self._cancelled(sid):
+                raise
+            self._warn(sid, key, f"Putting back the saved cache of {name} took longer than "
+                                 f"{int(RESTORE_LIMIT // 60)} minutes, so it was left: the run computes it again.")
+        except (Exception, SystemExit) as e:  # noqa: BLE001  (optional: the run computes its cache instead)
+            why = rulz_files.scrub(getattr(e, "message", None) or str(e) or type(e).__name__)
+            self._warn(sid, key, f"The saved cache of {name} could not be put back ({why}): the run computes it again.")
+
+    def _datasets_root(self, s: dict) -> Path:
+        """The WebUI's datasets folder of a send (where its Hugging Face zip sources are kept: rulz_plan's default)."""
+        return Path(s["root"]).resolve() / "datasets"
+
+    def _cache_note(self, sid: str, text: str, frac=None) -> None:
+        """A note on the cache step only while the send is at it (a worker that outlived its step writes nothing)."""
+        now = time.monotonic()
+        if frac is not None and frac < 1.0 and now - self._noted.get(sid, -1e9) < 2.0:
+            return
+        self._noted[sid] = now
+
+        def change(s):
+            if s["state"] in FINAL or s["step"] != "cache":
+                return
+            row = s["steps"]["cache"]
+            row["text"] = clean(text)
+            if frac is not None:
+                row["frac"] = round(max(0.0, min(1.0, frac)), 4)
+        self._mut(sid, change)
+
+    def _cache_skip(self, s: dict) -> str:
+        """Why the cache step saves nothing for this send ("" when it goes on): the run did not get past its caching,
+        or the run keeps its cache outside the dataset folders."""
+        if not reached_training(self._run_of(s)):
+            return "not saved: the run did not reach training"
+        if own_cache_dir(s.get("config_in") or {}):
+            self._warn(s["id"], "cache", "The dataset caches were not saved: the run sets its own cache folder "
+                                         "(cache_dir), so they are not in the dataset folders.")
+            return "not saved: the run sets its own cache folder"
+        return ""
+
+    def _do_cache(self, s: dict) -> None:
+        """Save the dataset caches (the worker _w_cache). The after-run action waits for this step (it acts only on
+        sends at "after"), but never longer than CACHE_LIMIT from the step's start, across restarts: then the step
+        ends with a warning and the worker is told to stop."""
+        sid = s["id"]
+        started = s["steps"]["cache"].get("started") or self.now()
+        if self.now() - started > CACHE_LIMIT:
+            self._cache_halt.add(sid)
+            self._warn(sid, "cache", f"Saving the dataset caches took longer than {int(CACHE_LIMIT // 60)} minutes, so "
+                                     "it was left: the next run computes what is missing.")
+            self._advance(sid, "cache", "not saved: it took too long")
+            return
+        if sid in self._caching:
+            return
+        skip = self._cache_skip(s)
+        if skip:
+            self._advance(sid, "cache", skip)
+            return
+        self._cache_halt.discard(sid)
+        self._caching.add(sid)
+        if self.executor(s["instance"], ("cache", sid), lambda: self._w_cache(sid)) is False:
+            self._caching.discard(sid)  # not taken (the lane still had its mark): next tick again
+
+    def _w_cache(self, sid: str) -> None:
+        """The worker of the cache step: each dataset of the send that saves its cache, in turn (one already done
+        before a restart is not done again). Never fails the send: what goes wrong is a warning and the step ends."""
+        uploads = []
+        try:
+            s = self._raw(sid)
+            if s is None or s["state"] in FINAL or s["step"] != "cache":
+                return
+            items = [i for i in s.get("caches") or [] if isinstance(i, dict) and i.get("name")]
+            for n, item in enumerate(items):
+                name = item["name"]
+                if self._cache_over(sid):
+                    return
+                if not (s.get("cache_saved") or {}).get(name):
+                    result, upload = self._save_cache(s, item, n, len(items))
+                    self._mut(sid, lambda x, a=name, b=result: x.setdefault("cache_saved", {}).__setitem__(a, b))
+                    if upload is not None:
+                        uploads.append(upload)
+            s = self._raw(sid) or s
+            if not self._cache_over(sid):
+                self._advance(sid, "cache", cache_text(s) or "nothing to save")
+        except rulz_files.Cancelled:
+            return
+        except Exception as e:  # noqa: BLE001  (a bug: the send goes on to its after-run action all the same)
+            self.errors.append(f"{sid}: {e!r}")
+            self._warn(sid, "cache", f"The dataset caches were not saved: internal error {type(e).__name__}.")
+            self._advance(sid, "cache", "not saved")
+        finally:
+            self._caching.discard(sid)
+            for upload in uploads:  # the instance is not needed for these: they go up while "after" goes on
+                self.uploader(upload)
+
+    def _cache_result(self, sid: str, name: str, result: str) -> None:
+        """An upload's end: its word in the send's cache_saved and the cache step's text (the send may have ended)."""
+        def change(x):
+            x.setdefault("cache_saved", {})[name] = result
+            row = x["steps"].get("cache")
+            if row is not None and row.get("state") != "waiting":
+                row["text"] = clean(cache_text(x))
+        self._mut(sid, change)
+
+    def _cache_over(self, sid: str) -> bool:
+        return sid in self._cache_halt or self._cancelled(sid)
+
+    def _cache_source(self, s: dict, item: dict) -> tuple[dict | None, str]:
+        """The dataset's source as it is now ((source, "") or (None, why not)): still saving its cache, and still the
+        same zip the send unpacked (a name pointed at another zip since is not saved over)."""
+        try:
+            from rulztrainer import hfzip
+            src = next((x for x in hfzip.list_sources(self._datasets_root(s), digests=False)
+                        if x["name"] == item["name"]), None)
+        except Exception as e:  # noqa: BLE001
+            return None, f"its source could not be read ({type(e).__name__})"
+        if src is None:
+            return None, "its source is no longer in the list"
+        if not src.get("save_cache"):
+            return None, "save cache was turned off"
+        if any(src.get(k) != item["source"].get(k) for k in ("repo_type", "repo_id", "path")):
+            return None, "its source points at another zip now"
+        return src, ""
+
+    def _save_cache(self, s: dict, item: dict, n: int, count: int):
+        """One dataset: the instance packs its .rulz_cache (with the zip's password, read only now) and the pack comes
+        to a folder below the state folder's UPLOADS, checked. Returns (the step's word on it, the upload job or None):
+        the job (run by `uploader` once the step is over) uploads it to the source's repository, records it in the
+        source and deletes the folder. Not saved, with the reason: the dataset sits in a renamed folder there (its cache
+        would not match later), nothing new was computed since the saved pack was placed (cache-state: the same mark
+        and the same listing), a password-protected zip whose password is no longer here (never uploaded
+        unencrypted). A dropped connection is tried again CACHE_TRIES times in all; anything else is a warning."""
+        sid, name = s["id"], item["name"]
+        folder = (s.get("renames") or {}).get(name, name)
+        key = f"cache:{name}"
+        if folder != name:
+            return (f"not saved: on the instance it is in another folder ({folder}), whose cache would not match "
+                    "later", None)
+        src, why = self._cache_source(s, item)
+        if src is None:
+            return f"not saved: {why}", None
+        over = lambda: self._cache_over(sid)  # noqa: E731
+        share = 1.0 / max(1, count)
+
+        def part(lo, hi, text):
+            def progress(d, t):
+                self._cache_note(sid, text, (n + lo + (hi - lo) * (min(d, t) / t if t else 0)) * share)
+            return progress
+
+        saved = src.get("cache") if isinstance(src.get("cache"), dict) else None
+        if saved and saved.get("sha256"):
+            try:
+                state = self.files.cache_state(self._remote(s), folder, cancel=over, sleep=self.sleep)
+            except rulz_files.Cancelled:
+                raise
+            except (Exception, SystemExit):  # noqa: BLE001  (not known: it is packed)
+                state = {}
+            if (state.get("mark") == "hfzip:" + str(saved["sha256"]).lower() and state.get("listing")
+                    and state.get("listing") == state.get("placed_listing")):
+                return "cache unchanged: nothing to save", None
+        password = zip_password(src)
+        try:
+            if not password and (item.get("protected") or src.get("has_password")):
+                self._warn(sid, key, f"The dataset cache of {name} was not saved: the zip's password is no longer on "
+                                     "this PC, and a password-protected dataset's cache is never uploaded unencrypted.")
+                return "not saved: no password", None
+            tries = 0
+            while True:
+                stage = None
+                try:
+                    self._cache_note(sid, f"{name}: packing the cache on the instance", n * share)
+                    remote_ = self._remote(s)
+                    state = self.files.pack_on_instance(remote_, folder, password, cancel=over, sleep=self.sleep,
+                                                        progress=part(0.0, 0.5, f"{name}: packing the cache on the "
+                                                                                "instance"))
+                    stage = self.home / UPLOADS / f"{sid}-{n}"
+                    shutil.rmtree(stage, ignore_errors=True)
+                    stage.mkdir(parents=True)
+                    local = self.files.pull_pack(remote_, state["path"], stage, size=state["bytes"],
+                                                 sha256=state["sha256"], cancel=over,
+                                                 progress=part(0.5, 1.0, f"{name}: copying the cache to this PC"))
+                    upload = self._upload_job(s, name, src, local, stage)
+                    stage = None  # the upload job owns it now
+                    return "uploading to Hugging Face", upload
+                except rulz_files.Cancelled:
+                    raise
+                except rulz_files.FilesError as e:
+                    if e.kind == "empty":
+                        return "nothing to save (no cache on the instance)", None
+                    why = rulz_files.scrub(e.message)
+                    again = e.kind == "ssh"
+                except (SystemExit, remote.Unreachable, OSError, subprocess.SubprocessError) as e:
+                    why, again = clean(str(e) or type(e).__name__), True
+                finally:
+                    if stage is not None:
+                        shutil.rmtree(stage, ignore_errors=True)
+                tries += 1
+                if again and tries < CACHE_TRIES and not over():
+                    self._cache_note(sid, f"{name}: trying again after a failure: {why}")
+                    continue
+                if over():
+                    raise rulz_files.Cancelled()
+                self._warn(sid, key, f"The dataset cache of {name} was not saved: {why}")
+                return "not saved", None
+        finally:
+            password = None
+
+    def _upload_job(self, s: dict, name: str, src: dict, local: Path, stage: Path):
+        """The job that uploads a pulled pack (no instance needed): upload_pack, hfzip.set_cache, the folder deleted;
+        its result goes to the send (_cache_result, and a warning when it failed)."""
+        sid, root, key = s["id"], self._datasets_root(s), f"cache:{name}"
+        self._staged.add(str(stage))
+
+        def job():
+            try:
+                info = self.files.upload_pack(src, local, name=name)
+                from rulztrainer import hfzip
+                hfzip.set_cache(name, info, root=root)
+                result = f"saved ({info['size'] / 1e6:.0f} MB)"
+                self._warn(sid, key, None)
+            except Exception as e:  # noqa: BLE001  (FilesError, a source forgotten meanwhile, a bug: all say so)
+                if not isinstance(e, (rulz_files.FilesError, ValueError)):
+                    self.errors.append(f"{sid}: {e!r}")
+                why = rulz_files.scrub(getattr(e, "message", None) or str(e) or type(e).__name__)
+                result = "not saved"
+                self._warn(sid, key, f"The dataset cache of {name} was not saved: {why}")
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+                self._staged.discard(str(stage))
+            self._cache_result(sid, name, result)
+        return job
 
     def _entry(self, s: dict, config: dict) -> dict:
         modes = kinds_for(s["after"], self.fleet.read()["settings"]["download"])
