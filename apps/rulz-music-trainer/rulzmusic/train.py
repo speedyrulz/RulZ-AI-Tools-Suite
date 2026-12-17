@@ -286,6 +286,8 @@ FAMILY_LOOP_DEFAULTS: dict[str, dict[str, Any]] = {
     "stableaudio3": {"timestep_mode": "reference", "caption_dropout": 0.1, "max_grad_norm": 0.0},
     # YuE2: ai-toolkit's flow-matching default (sigmoid of a standard normal) and no caption dropout
     "yue2": {"timestep_mode": "logit_normal", "caption_dropout": 0.0},
+    # HeartMuLa: next-token loss (no timesteps); 10% of steps without the prompt keep classifier-free guidance working
+    "heartmula": {"caption_dropout": 0.1},
 }
 
 
@@ -299,6 +301,8 @@ def check_loop_for_family(family_name: str, loop: LoopConfig) -> None:
         raise ValueError("stableaudio3 trains with batch_size 1; raise grad_accum instead")
     if family_name == "yue2" and loop.batch_size != 1:
         raise ValueError("yue2 trains with batch_size 1; raise grad_accum instead")
+    if family_name == "heartmula" and loop.batch_size != 1:
+        raise ValueError("heartmula trains with batch_size 1; raise grad_accum instead")
     if family_name == "yue2" and loop.timestep_mode == "reference":
         raise ValueError("yue2 has no reference timestep distribution: use timestep_mode uniform or logit_normal")
 
