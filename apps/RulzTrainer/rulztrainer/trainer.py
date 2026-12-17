@@ -1536,9 +1536,10 @@ class Trainer(RaceParallelMixin):
             frac = None
         self.status.update(stage=text, stage_frac=frac)
 
-    def _likeness_notice(self, text: str) -> None:
+    def _likeness_notice(self, text: str, first: bool = False) -> None:
         """Add a sentence to the Monitor's likeness notice (status likeness_notice): which scoring is off in this run,
-        why and what to do. Keeps what is there, never the same sentence twice; no status, nothing to show."""
+        why and what to do. Keeps what is there, never the same sentence twice; no status, nothing to show. first: before
+        what is there (the Monitor shows one line until it is clicked, so the worst news leads)."""
         status = getattr(self, "status", None)
         if status is None:
             return
@@ -1547,8 +1548,8 @@ class Trainer(RaceParallelMixin):
         old = str(data.get("likeness_notice") or "") if isinstance(data, dict) else " ".join(mine)
         if text in old:
             return
-        self._likeness_notes = [*mine, text]
-        status.update(likeness_notice=" ".join(filter(None, [old, text])))
+        self._likeness_notes = [text, *mine] if first else [*mine, text]
+        status.update(likeness_notice=" ".join(filter(None, [text, old] if first else [old, text])))
 
     @staticmethod
     def _notice_why(err) -> tuple[str, bool]:
@@ -1575,9 +1576,9 @@ class Trainer(RaceParallelMixin):
     def _detector_off(self, why: str, fix: str) -> None:
         """The likeness notice for a face detector that did not load. Faces found in earlier runs (faces.json) still
         count, and what does not need a face goes on (region sweeps, say), so nothing is called off here."""
-        self._likeness_notice(f"The face detector could not be loaded ({why}). Training goes on, but in photos it has "
-                              f"not looked at in an earlier run the faces stay unknown to region weights, face crops, "
-                              f"the curriculum and identity alignment. To fix that, {fix}.")
+        self._likeness_notice(f"The face detector could not be loaded when the run needed it ({why}). Training goes "
+                              f"on, but in photos it had not looked at in an earlier run the faces stay unknown to "
+                              f"region weights, face crops, the curriculum and identity alignment. To fix that, {fix}.")
 
     def _ensure_face_detector(self):
         """A buffalo_l FaceScorer used as a detector (no references needed); the likeness scorer too, unless face_model
@@ -10272,8 +10273,8 @@ class Trainer(RaceParallelMixin):
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise face scoring (%s); disabled", e)
             why, download = self._notice_why(e)
-            if download and getattr(self, "_detector_download_failed", False):  # the same download, told above
-                self._likeness_notice("There are no face scores in this run either, for the same reason.")
+            if download and getattr(self, "_detector_download_failed", False):  # the same download: its notice says the rest
+                self._likeness_notice("No face scores in this run: the face model could not be downloaded.", first=True)
             else:
                 self._scoring_off("face", f"the face model could not be loaded ({why})", download)
             return None

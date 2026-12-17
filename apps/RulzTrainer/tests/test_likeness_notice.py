@@ -98,7 +98,7 @@ def test_a_detector_that_failed_keeps_its_notice_when_the_scorer_then_works(monk
     tr = _trainer(face_refs=["a.png"], region_weights=True, likeness_curriculum=True)
     assert tr._ensure_face_detector() is None
     first = _notice(tr)
-    assert first.startswith("The face detector could not be loaded (") and "in an earlier run" in first
+    assert first.startswith("The face detector could not be loaded when the run needed it (") and "in an earlier run" in first
     assert "the download is tried again" in first
     assert tr._make_face_scorer() is not None  # the second load works
     assert _notice(tr) == first and "No face scores" not in _notice(tr)
@@ -119,7 +119,7 @@ def test_the_same_failed_download_is_explained_once(monkeypatch):
     tr = _trainer(face_refs=["a.png"])
     assert tr._ensure_face_detector() is None and tr._make_face_scorer() is None
     assert _notice(tr).count("the download is tried again at the start") == 1
-    assert _notice(tr).endswith("There are no face scores in this run either, for the same reason.")
+    assert _notice(tr).startswith("No face scores in this run: the face model could not be downloaded. The face detector")
 
 
 def test_nothing_failing_sets_no_notice(monkeypatch):

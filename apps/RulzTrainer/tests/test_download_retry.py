@@ -32,6 +32,12 @@ class Handler(BaseHTTPRequestHandler):
         if mode == "flaky" and type(self).flaky_left > 0:
             type(self).flaky_left -= 1
             mode = "503"
+        if mode == "moved":  # as GitHub's release files answer
+            self.send_response(302)
+            self.send_header("Location", "/ok")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if mode in ("503", "404"):
             self.send_response(int(mode))
             self.send_header("Content-Length", "0")
@@ -135,8 +141,8 @@ def test_the_attempts_alternate_urllib_curl_urllib_curl(monkeypatch, fake_curl, 
 def test_a_real_curl_run_against_the_local_server(monkeypatch, server, tmp_path):
     monkeypatch.setattr(downloads.urllib.request, "urlopen", _ssl_eof)  # attempt 1 fails, attempt 2 is the real curl
     dest = tmp_path / "m.bin"
-    downloads.download_url(f"{server}/ok", dest, "m")
-    assert dest.read_bytes() == BODY and not (tmp_path / "m.bin.part").exists() and Handler.hits == ["ok"]
+    downloads.download_url(f"{server}/moved", dest, "m")
+    assert dest.read_bytes() == BODY and not (tmp_path / "m.bin.part").exists() and Handler.hits == ["moved", "ok"]
 
 
 @pytest.mark.skipif(shutil.which("curl") is None, reason="curl is not installed")
