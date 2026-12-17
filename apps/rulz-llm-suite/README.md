@@ -80,6 +80,14 @@ Document folders (RAG) and the other features still to come are planned (see [do
   the llama.cpp build the app uses. Python with `torch`, `safetensors` and `transformers` is needed. Give a base model
   folder (only its `config.json` is read) or a Hugging Face model id; with neither, the converter reads the base named in
   `adapter_config.json` from the Hub.
+- **Quantize** (0.79.0) — **Quantize** on My Models (or **Quantize…** in a model's menu) makes smaller GGUF files with
+  llama.cpp's `llama-quantize`, found next to the `llama-server` the app uses: pick a model of the library (F16, BF16,
+  F32 or Q8_0 is best) or a Hugging Face folder (converted first with `convert_hf_to_gguf.py`; Python with llama.cpp's
+  requirements is needed), and tick any number of types (Q8_0 down to IQ1_M), each with a rough size. An importance
+  matrix can be a file you have, or made with `llama-imatrix` from a text file you choose (this runs the model, on the
+  GPUs unless you set GPU layers to 0); the smallest IQ types need one. Files are named `<name>-<TYPE>.gguf` and written
+  next to the source (or a folder you pick); each is built in a hidden folder and moved into place when done, so a
+  stopped or failed run leaves nothing half-written in the library, and an existing file is never replaced.
 - **Load-settings benchmark** — **Benchmark** on My Models runs one fixed prompt over every combination of the settings
   you pick (GPU layers, MoE offload, KV cache type, draft tokens, context length, batch and micro-batch sizes; at most
   48 combinations), starting from the model's saved settings. For each it loads the model, sends an untimed warm-up and

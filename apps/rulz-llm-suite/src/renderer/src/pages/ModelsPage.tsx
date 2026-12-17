@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Cloud, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch, Gauge, Globe, Play, RefreshCw, Repeat, Search, Tag, Trash2, X } from 'lucide-react'
+import { ArrowUpCircle, Cloud, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch, Gauge, Globe, Minimize2, Play, RefreshCw, Repeat, Search, Tag, Trash2, X } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { adapterChoices } from '@shared/adapters'
@@ -7,6 +7,7 @@ import { displayName, labelOf } from '@shared/modelLabels'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import { AdapterConvertDialog } from '../components/models/AdapterConvertDialog'
 import { BenchmarkView } from '../components/models/BenchmarkView'
+import { QuantizeDialog } from '../components/models/QuantizeDialog'
 import { EstimateView, useEstimate } from '../components/models/EstimateView'
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
 import { ColorDot, FilterSelect, LabelEditor, TagBadges } from '../components/models/ModelLabels'
@@ -42,6 +43,8 @@ export function ModelsPage() {
   const [trashTarget, setTrashTarget] = useState<ModelEntry | null>(null)
   const [adapterTrash, setAdapterTrash] = useState<AdapterEntry | null>(null)
   const [convertOpen, setConvertOpen] = useState(false)
+  /** The quantize dialog: open, with the model it was opened for (0.79.0). */
+  const [quantize, setQuantize] = useState<{ modelId: string | null } | null>(null)
   const [benchId, setBenchId] = useState<string | null>(null)
   // Set by "Edit label…": the details panel opens with the label's name field focused.
   const [labelFocus, setLabelFocus] = useState(0)
@@ -102,6 +105,9 @@ export function ModelsPage() {
           </Button>
           <Button size="sm" onClick={() => setConvertOpen(true)}>
             <Repeat size={14} /> Convert PEFT adapter
+          </Button>
+          <Button size="sm" onClick={() => setQuantize({ modelId: null })}>
+            <Minimize2 size={14} /> Quantize
           </Button>
           <Button
             size="sm"
@@ -315,6 +321,7 @@ export function ModelsPage() {
                               ...(!m.remote && !m.cloud
                                 ? ([
                                     { label: 'Benchmark load settings…', icon: <Gauge size={13} />, onSelect: () => setBenchId(m.id), disabled: !!m.error },
+                                    { label: 'Quantize…', icon: <Minimize2 size={13} />, onSelect: () => setQuantize({ modelId: m.id }), disabled: !!m.error },
                                     { label: 'Show in Explorer', icon: <FolderOpen size={13} />, onSelect: () => void invoke('shell:showItem', m.path) },
                                     'sep',
                                     { label: 'Move to Recycle Bin…', icon: <Trash2 size={13} />, onSelect: () => setTrashTarget(m), danger: true }
@@ -405,6 +412,7 @@ export function ModelsPage() {
       </Dialog>
 
       <AdapterConvertDialog open={convertOpen} onClose={() => setConvertOpen(false)} />
+      <QuantizeDialog open={!!quantize} modelId={quantize?.modelId ?? null} onClose={() => setQuantize(null)} />
     </div>
   )
 }

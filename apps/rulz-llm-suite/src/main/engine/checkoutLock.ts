@@ -2,10 +2,11 @@
 // (src/main/models/convert.ts), and the updater's git steps change its files (src/main/engine/updater.ts). Each takes
 // this lock first; check and take happen in one synchronous call, so the two can never both pass.
 
-export type CheckoutUser = 'convert' | 'git'
+export type CheckoutUser = 'convert' | 'quantize' | 'git'
 
 const SENTENCES: Record<CheckoutUser, string> = {
   convert: 'A LoRA conversion is running from the llama.cpp folder. Wait for it to finish.',
+  quantize: 'A model is being converted for quantizing with convert_hf_to_gguf.py from the llama.cpp folder. Wait for it to finish.',
   git: 'The llama.cpp updater is changing the llama.cpp folder. Wait for its git steps to finish.'
 }
 
