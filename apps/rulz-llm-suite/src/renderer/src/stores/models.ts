@@ -4,6 +4,7 @@ import type { AllModelLabels, ModelLabel } from '@shared/modelLabels'
 import type { AllModeDefaults, AppMode, ModelModeDefaults } from '@shared/modes'
 import type { AdapterEntry, HardwareSnapshot, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, ModelEntry } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
+import { moeCacheToast } from '../lib/engineOptions'
 import { pickActive } from '../lib/activeModel'
 import { modesFor } from '../lib/modes'
 import { once } from '../lib/once'
@@ -42,6 +43,10 @@ interface ModelsState {
   setLabel: (modelId: string, label: ModelLabel | null) => Promise<boolean>
   unload: (instanceId: string) => Promise<void>
   unloadAll: () => Promise<void>
+  /** Instances whose GPU cache is being given back or taken again (Free VRAM, Take VRAM back). */
+  moeBusy: string[]
+  /** Gives the GPU cache of a loaded model back, or takes it again; says in a toast how it went. */
+  setMoeCache: (instanceId: string, action: 'release' | 'restore') => Promise<void>
   setActive: (modelId: string) => void
 }
 
@@ -250,6 +255,24 @@ export const useModels = create<ModelsState>((set, get) => {
     unloadAll: async () => {
       if (wbenchRunning()) return void toast(WBENCH_BUSY)
       await invoke('instances:unloadAll').catch((e) => toast.error(errorMessage(e)))
+    },
+
+    moeBusy: [],
+    setMoeCache: async (instanceId, action) => {
+      if (wbenchRunning()) return void toast(WBENCH_BUSY)
+      if (get().moeBusy.includes(instanceId)) return
+      set({ moeBusy: [...get().moeBusy, instanceId] })
+      const name = get().instances.find((i) => i.instanceId === instanceId)?.modelName ?? 'The model'
+      try {
+        const r = await invoke('instances:moeCache', instanceId, action)
+        const t = moeCacheToast(action, name, r)
+        if (t.ok) toast.success(t.text)
+        else toast.error(t.text)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      } finally {
+        set({ moeBusy: get().moeBusy.filter((id) => id !== instanceId) })
+      }
     },
 
     setActive: (activeModelId) => set({ activeModelId })

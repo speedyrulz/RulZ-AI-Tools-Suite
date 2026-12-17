@@ -2,6 +2,7 @@ import { effectiveKvTypes } from '@shared/kv'
 import { planLoopSplit } from '@shared/loopSplit'
 import type { LoadConfig, ModelEntry } from '@shared/types'
 import { splitArgs } from './process'
+import type { EngineOptionsPlan } from './engineOptions'
 import { PROMPT_CACHE_MIN_TOKENS, type CacheGrant } from './promptCache'
 
 /** "pattern=buffer" rules from the settings text: one per line or comma (llama.cpp splits on commas too), blanks dropped. */
@@ -23,10 +24,12 @@ export interface ServerArgsInput {
   gpus?: { index: number; freeBytes: number }[]
   /** Fast resume: where llama-server keeps long processed prompts on disk, when this load takes part. */
   cacheDisk?: CacheGrant | null
+  /** The engine options this load gets (see engineOptionsFor); absent = none, as for rentals. */
+  engineOptions?: Pick<EngineOptionsPlan, 'moeCache' | 'ngramSuffix'>
 }
 
 /** Turns a LoadConfig into llama-server arguments. Unset values are left to llama.cpp (incl. --fit). */
-export function buildServerArgs({ model, config: c, port, alias, adapters = [], gpus, cacheDisk }: ServerArgsInput): string[] {
+export function buildServerArgs({ model, config: c, port, alias, adapters = [], gpus, cacheDisk, engineOptions }: ServerArgsInput): string[] {
   const args = [
     '--model', model.path,
     '--host', '127.0.0.1',
@@ -46,7 +49,9 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
   if (c.contextLength !== null) args.push('--ctx-size', String(c.contextLength))
   if (c.gpuLayers !== 'auto') args.push('--n-gpu-layers', String(c.gpuLayers))
 
-  if (c.cpuMoe === 'all') args.push('--cpu-moe')
+  // The cache sizes itself from free memory and keeps the experts in RAM; --cpu-moe / --n-cpu-moe would fight it.
+  if (engineOptions?.moeCache) args.push('--moe-cache-fit', '--moe-cache-cpu-share', '0', '--endpoint-moe-cache')
+  else if (c.cpuMoe === 'all') args.push('--cpu-moe')
   else if (typeof c.cpuMoe === 'number') args.push('--n-cpu-moe', String(c.cpuMoe))
   const rules = overrideTensorRules(c.overrideTensors)
   if (rules.length) args.push('--override-tensor', rules.join(','))
@@ -73,7 +78,8 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
   }
   if (c.useDraft && model.draft?.kind) {
     // Built-in MTP layers run on the main model's weights, so there is no file and no separate offload.
-    args.push('--spec-type', `draft-${model.draft.kind}`)
+    // A second --spec-type would replace the first, so the types go in one comma-separated list.
+    args.push('--spec-type', engineOptions?.ngramSuffix ? `draft-${model.draft.kind},ngram-suffix` : `draft-${model.draft.kind}`)
     if (!model.draft.builtIn) args.push('--spec-draft-model', model.draft.path)
     if (c.draftTokens !== null) args.push('--spec-draft-n-max', String(c.draftTokens))
     if (c.draftMinTokens !== null) args.push('--spec-draft-n-min', String(c.draftMinTokens))
@@ -82,6 +88,8 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
     if (c.draftGpu !== 'auto' && !model.draft.builtIn) args.push('--spec-draft-ngl', c.draftGpu === 'gpu' ? 'all' : '0')
     if (kv.draftK !== 'f16') args.push('--spec-draft-type-k', kv.draftK)
     if (kv.draftV !== 'f16') args.push('--spec-draft-type-v', kv.draftV)
+  } else if (engineOptions?.ngramSuffix) {
+    args.push('--spec-type', 'ngram-suffix')
   }
   // Plain --lora (scale 1): --lora-scaled splits on ':' and breaks on Windows paths. Scales are set after loading.
   for (const a of adapters) args.push('--lora', a.path)

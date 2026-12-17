@@ -161,11 +161,4 @@ export function freePort(): Promise<number> {
   })
 }
 
-/** Splits a command-line string into arguments, honouring double quotes. */
-export function splitArgs(input: string): string[] {
-  const out: string[] = []
-  const re = /"((?:[^"\\]|\\.)*)"|(\S+)/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(input))) out.push(m[1] !== undefined ? m[1].replace(/\\"/g, '"') : m[2])
-  return out
-}
+export { splitArgs } from '@shared/engineOptions'

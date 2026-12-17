@@ -29,17 +29,20 @@ export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]>
   return index
 }
 
-const ignored = new Set(['sampling', 'seed', 'threads', 'draftMinTokens', 'draftPMin', 'draftSampling', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
-const placement = ['gpuLayers', 'cpuMoe', 'overrideTensors', 'splitMode', 'mainGpu', 'tensorSplit', 'useMmproj', 'mmprojOnCpu', 'useDraft', 'draftGpu', 'draftFile', 'adapters', 'extraArgs'] as const
+const ignored = new Set(['sampling', 'seed', 'threads', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
+const placement = ['gpuLayers', 'cpuMoe', 'moeCache', 'overrideTensors', 'splitMode', 'mainGpu', 'tensorSplit', 'useMmproj', 'mmprojOnCpu', 'useDraft', 'draftGpu', 'draftFile', 'adapters', 'extraArgs'] as const
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
   if (value && typeof value === 'object') return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${JSON.stringify(k)}:${stable(v)}`).join(',')}}`
   return JSON.stringify(value) ?? 'undefined'
 }
+// Runs saved before 0.69.0 have no moeCache: that is the same as off.
+const norm = (c: LoadConfig): LoadConfig => ({ ...c, moeCache: c.moeCache === true })
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
-  return stable(Object.fromEntries(Object.entries(a).filter(([k]) => !ignored.has(k)))) === stable(Object.fromEntries(Object.entries(b).filter(([k]) => !ignored.has(k))))
+  const keep = (c: LoadConfig): object => Object.fromEntries(Object.entries(norm(c)).filter(([k]) => !ignored.has(k)))
+  return stable(keep(a)) === stable(keep(b))
 }
-function samePlacement(a: LoadConfig, b: LoadConfig): boolean { return placement.every((key) => stable(a[key]) === stable(b[key])) }
+function samePlacement(a: LoadConfig, b: LoadConfig): boolean { return placement.every((key) => stable(norm(a)[key]) === stable(norm(b)[key])) }
 function compatible(s: VramSample, model: ModelEntry, gpus: GpuFree[]): boolean {
   return s.modelId === model.id && (s.modelSize === undefined || s.modelSize === model.sizeBytes) && s.gpus.length === gpus.length &&
     gpus.every((g) => s.gpus.some((p) => p.index === g.index && p.name === g.name))
@@ -56,7 +59,8 @@ function trim(samples: VramSample[], value: (s: VramSample) => number): VramSamp
 
 /** Apply only evidence for the same file, devices and build; never alter the raw input. */
 export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntry, samples: VramSample[], gpus: GpuFree[], build?: string): MemoryEstimate {
-  if (!raw.perGpu.length || !gpus.length) return raw
+  // The cache's size depends on what is free, not on the config: a measurement of it says nothing about another load.
+  if (!raw.perGpu.length || !gpus.length || cfg.moeCache) return raw
   let pool = samples.filter((s) => compatible(s, model, gpus) && raw.perGpu.every((g) => s.gpus.some((p) => p.index === g.index)))
   const current = build === undefined ? [] : pool.filter((s) => s.build === build)
   const otherBuild = build !== undefined && !current.length

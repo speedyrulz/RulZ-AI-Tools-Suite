@@ -30,6 +30,7 @@ import type {
   Conversation,
   ConversationSummary,
   EngineInfo,
+  EngineOptionSupport,
   HardwareSnapshot,
   InstanceErrorEvent,
   LoadConfig,
@@ -40,6 +41,7 @@ import type {
   McpConfigState,
   McpServerStatus,
   MemoryEstimate,
+  MoeCacheResult,
   ModelEntry,
   Preset,
   PromptCacheStatus,
@@ -117,6 +119,8 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'shell:openPath': (path: string) => void
 
   'engine:info': (refresh: boolean) => EngineInfo
+  /** Which of the options only some llama.cpp builds have (automatic GPU cache, repeated-text speed-up) the build in use lists. */
+  'engine:options': () => EngineOptionSupport
 
   'models:list': () => ModelEntry[]
   'models:rescan': () => ModelEntry[]
@@ -163,6 +167,8 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string, choice?: LoadUnloadChoice, guard?: LoadGuard) => LoadedInstance | LoadNeedsUnload
   'instances:unload': (instanceId: string, gateToken?: string) => void
   'instances:unloadAll': (gateToken?: string) => void
+  /** Gives the GPU cache of a loaded model back ('release') or takes it again ('restore'); rejects with the sentence when it cannot be tried. */
+  'instances:moeCache': (instanceId: string, action: 'release' | 'restore', gateToken?: string) => MoeCacheResult
   'instances:log': (instanceId: string) => string[]
 
   'hardware:snapshot': () => HardwareSnapshot
