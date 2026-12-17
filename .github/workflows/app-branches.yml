@@ -11,7 +11,8 @@ name: App branches
 # gets a source tag on the branch commit that holds the same files: <id>-v4.110.0 -> <id>-src-v4.110.0 (the tag prefix
 # with its final "v" turned into "src-v"; sourceTagPrefix in src/shared/versions.ts has the same rule). The launcher's
 # "Other versions" installs a source app's older release from that tag. The tags are made for every release tag there is,
-# on each run, and for a release tag as soon as it is pushed (a tag pushed after the branch was split). Tags pushed with
+# on each run, and for a release tag as soon as it is pushed (a tag pushed after the branch was split): a tag pushed by
+# hand starts this workflow itself, and auto-tag.yml starts it for the tags it makes. Tags pushed with
 # the workflow's own token start no other workflow, and "<id>-src-v*" matches none of the "<id>-v*" filters of apps.yml
 # (nor release.yml's "v*"), so they build and release nothing.
 

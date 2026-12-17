@@ -57,14 +57,17 @@ apps' own source in `apps/`.
 
 ## Releasing an app
 
-Raise the version in the app's source, merge it, then push a tag named after the app, such as
-`image-organizer-v1.3.0`. GitHub Actions builds the app and publishes the release, where the launcher finds it.
+Raise the version in the app's source and merge it. GitHub Actions (`.github/workflows/auto-tag.yml`) tags the merge
+commit with the app's name and version, such as `image-organizer-v1.3.0`, then builds the app and publishes the release,
+where the launcher finds it.
 
 <details>
 <summary>More details</summary>
 
+Only if the *Auto tag* run failed, push the tag on the merge commit by hand:
+
 ```
-git tag image-organizer-v1.3.0
+git tag image-organizer-v1.3.0 <merge commit>
 git push origin image-organizer-v1.3.0
 ```
 
@@ -81,7 +84,7 @@ tags and are the only ones marked *Latest*.
   The tag has to match the version in the app's source, or the build stops.
 - **Apps installed from source** get a release with the change notes and no files: installs still come from the
   app's branch (see below).
-- **The launcher** is released by pushing a `v<version>` tag: `release.yml` builds the installer and attaches it to the
+- **The launcher** gets a `v<version>` tag the same way: `release.yml` builds the installer and attaches it to the
   release. It does not compare the tag with `package.json`, so set the same version in `package.json` and
   `package-lock.json` first.
 
@@ -116,7 +119,9 @@ holds just their folder, and update with `git pull`.
 
 The branches are `app/rulz-trainer`, `app/music-trainer`, `app/llm-trainer`, `app/trainer-optimizer`, `app/training-captioner`,
 `app/rulz-image-crawler`, `app/image-preparer`, `app/hf-manager` and `app/model-library`.
-`.github/workflows/app-branches.yml` rebuilds them from `main` with `git subtree split` on every change.
+`.github/workflows/app-branches.yml` rebuilds them from `main` with `git subtree split` on every change. It also gives
+each release a source tag (such as `rulz-trainer-src-v4.123.2`), which **Other versions** in the launcher installs from;
+`auto-tag.yml` starts it after tagging a release of one of these apps.
 
 The older apps were imported from their own repositories with their full history (those repositories are archived),
 so the branch continues the old repository commit for commit and copies cloned from there update with a
