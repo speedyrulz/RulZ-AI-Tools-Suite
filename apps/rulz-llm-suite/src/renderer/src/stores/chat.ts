@@ -56,6 +56,7 @@ import { META_TOOLS, resolveTool } from '@shared/tools'
 import { loadToolNames, runLoaderTool } from '@shared/toolSession'
 import { isStaleChatError } from '@shared/batch'
 import { activeBenchRun, useBench } from './bench'
+import { useVoice } from './voice'
 
 export const NEW_CHAT_TITLE = 'New Chat'
 
@@ -595,6 +596,11 @@ export const useChat = create<ChatState>((set, get) => {
         }))
         const conv = get().genConversation
         set({ generation: null, genConversation: null })
+        // Voice (0.81.0): a finished reply is read aloud when that setting is on.
+        if (e.type === 'done' && !e.toolCalls?.length && useApp.getState().settings?.voice.autoRead) {
+          const reply = conv?.messages.find((m) => m.id === gen.messageId)
+          if (reply?.content.trim()) void useVoice.getState().speak(reply.id, reply.content)
+        }
         const note = interject?.requestId === gen.requestId ? interject : null
         interject = null
         if (conv && note) {

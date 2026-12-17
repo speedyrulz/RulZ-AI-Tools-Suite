@@ -43,6 +43,7 @@ import { AdapterConverter } from './models/convert'
 import { QuantizeService } from './models/quantize'
 import { ServerEmbedder } from './rag/embedder'
 import { RagService } from './rag/service'
+import { VoiceService } from './voice/service'
 import { ragBlock, withinBudget } from '@shared/rag'
 import { createModelCatalog } from './models/catalog'
 import { ModelLibrary } from './models/library'
@@ -698,6 +699,20 @@ async function main(): Promise<void> {
       return { block: '', sources: [] }
     }
   })
+  // Voice in and out (0.81.0).
+  const voice = new VoiceService({
+    dataDir: join(userData, 'voice'),
+    settings: () => settings.get().voice,
+    resolveEngineExe: () => engine.resolveExe(),
+    onAudio: (e) => broadcast('voice:audio', e),
+    onDownload: (d) => broadcast('voice:download', d)
+  })
+  handle('voice:status', () => voice.status())
+  handle('voice:transcribe', (wav) => voice.transcribe(wav instanceof Uint8Array ? wav : new Uint8Array(0)))
+  handle('voice:speak', (id, text) => voice.speak(String(id), String(text ?? '')))
+  handle('voice:stopSpeaking', () => voice.stopSpeaking())
+  handle('voice:get', (what) => voice.get(what))
+  handle('voice:cancelGet', () => voice.cancelGet())
   handle('rag:list', () => rag.list())
   handle('rag:add', (path) => rag.add(String(path ?? '')))
   handle('rag:remove', (id) => rag.remove(String(id)))
@@ -1787,6 +1802,7 @@ async function main(): Promise<void> {
     quantizer.disposeSync()
     rag.dispose()
     embedder.dispose(true)
+    voice.dispose()
     // A running llama.cpp build (cmake and MSBuild) would otherwise outlive the app.
     updater.disposeSync()
     setGenerator.disposeSync()
