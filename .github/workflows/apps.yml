@@ -41,6 +41,9 @@ on:
       - 'comfyui-android-remote-v*'
   pull_request:
     paths: ['apps/**', '.github/workflows/apps.yml', '.github/scripts/**']
+  # auto-tag.yml starts the release of a tag it pushed this way (run on the tag, so GITHUB_REF is refs/tags/...): a tag
+  # pushed with the workflow token starts no push run.
+  workflow_dispatch:
 
 permissions:
   contents: write

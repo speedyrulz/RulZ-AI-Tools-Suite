@@ -4,9 +4,9 @@ name: Auto tag
 # .claude/ship.json): {id}-v{version} for an app, v{version} for the launcher, on the pushed commit. The tag then runs
 # apps.yml or release.yml, which build and publish the release, exactly as a hand-pushed tag does.
 #
-# A tag pushed with the workflow's own GITHUB_TOKEN does not start other workflows (GitHub's rule), so the tags are
-# pushed with the RELEASE_TAG_TOKEN secret: a fine-grained personal access token for this repository with
-# "Contents: Read and write". Without that secret the tags are still made, but no release is built: the run says so.
+# A tag pushed with the workflow's GITHUB_TOKEN starts no push run (GitHub's rule), but a workflow_dispatch does, so
+# after pushing each tag this starts its release workflow on the tag (apps.yml for an app, release.yml for the
+# launcher). No personal token is needed.
 #
 # Run it by hand (Actions > Auto tag > Run workflow) with a before and after commit to tag a bump that was merged
 # before this workflow existed, e.g. before = <merge commit>^1, after = <merge commit>.
@@ -25,6 +25,7 @@ on:
 
 permissions:
   contents: write
+  actions: write   # gh workflow run
 
 concurrency:
   group: auto-tag
@@ -37,7 +38,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.RELEASE_TAG_TOKEN || github.token }}
       - name: Find version bumps
         id: find
         env:
@@ -54,7 +54,7 @@ jobs:
       - name: Push tags
         env:
           AFTER: ${{ steps.find.outputs.after }}
-          HAS_TOKEN: ${{ secrets.RELEASE_TAG_TOKEN != '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           [ -s "$RUNNER_TEMP/new.txt" ] || { echo "No version changed."; exit 0; }
           git config user.name "github-actions[bot]"
@@ -64,9 +64,8 @@ jobs:
             git tag "$tag" "$AFTER"
             # One tag per push: GitHub starts no workflows for a push of more than three tags at once.
             git push origin "refs/tags/$tag"
-            echo "- \`$tag\` on ${AFTER:0:7}" >> "$GITHUB_STEP_SUMMARY"
+            # The launcher's tags are v{version}; every other tag is an app's.
+            if [[ "$tag" == v* ]]; then wf=release.yml; else wf=apps.yml; fi
+            gh workflow run "$wf" --ref "$tag"
+            echo "- \`$tag\` on ${AFTER:0:7}, release started ($wf)" >> "$GITHUB_STEP_SUMMARY"
           done < "$RUNNER_TEMP/new.txt"
-          if [ "$HAS_TOKEN" != "true" ]; then
-            echo "::warning::RELEASE_TAG_TOKEN is not set, so these tags start no release build. Add the secret, then delete and re-push the tags, or run apps.yml/release.yml by tag."
-            echo "RELEASE_TAG_TOKEN is not set: the tags start no release build." >> "$GITHUB_STEP_SUMMARY"
-          fi

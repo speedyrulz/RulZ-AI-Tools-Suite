@@ -5,6 +5,9 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # auto-tag.yml starts the release of a tag it pushed this way (run on the tag): a tag pushed with the workflow token
+  # starts no push run.
+  workflow_dispatch:
 
 permissions:
   contents: write

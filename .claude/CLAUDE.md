@@ -20,5 +20,4 @@ approval and the exact steps (`approval.default: "auto"`):
 ## Cloud sessions
 
 A cloud session's GitHub access may only allow pushing its own branch. That is enough now: tags and the wiki are
-pushed by the workflows above. If auto-tag says RELEASE_TAG_TOKEN is missing, tell the owner (the tag exists but no
-release was built).
+pushed by the workflows above.

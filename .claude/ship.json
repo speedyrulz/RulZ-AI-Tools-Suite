@@ -22,7 +22,7 @@
     "pattern": "{id}-v{version}",
     "create": "ci",
     "ciWorkflow": "auto-tag.yml",
-    "ciNotes": "auto-tag.yml tags the merge commit when a component's version files change on main (pushed with the RELEASE_TAG_TOKEN secret so the release workflows start). Check the tag exists after the merge; push by hand only if that run failed. To tag a bump merged before the workflow existed, run it by hand with before=<merge>^1 and after=<merge>."
+    "ciNotes": "auto-tag.yml tags the merge commit when a component's version files change on main (then starts its release with gh workflow run on the tag: apps.yml, or release.yml for the launcher). Check the tag exists after the merge; push by hand only if that run failed. To tag a bump merged before the workflow existed, run it by hand with before=<merge>^1 and after=<merge>."
   },
   "release": {
     "mode": "ci-on-tag",
