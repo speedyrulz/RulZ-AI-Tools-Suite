@@ -20,7 +20,9 @@
   },
   "tag": {
     "pattern": "{id}-v{version}",
-    "create": "push"
+    "create": "ci",
+    "ciWorkflow": "auto-tag.yml",
+    "ciNotes": "auto-tag.yml tags the merge commit when a component's version files change on main (pushed with the RELEASE_TAG_TOKEN secret so the release workflows start). Check the tag exists after the merge; push by hand only if that run failed. To tag a bump merged before the workflow existed, run it by hand with before=<merge>^1 and after=<merge>."
   },
   "release": {
     "mode": "ci-on-tag",
@@ -33,11 +35,12 @@
     "when": "every-ship",
     "url": "https://github.com/speedyrulz/RulZ-AI-Tools-Suite.wiki.git",
     "branch": "master",
-    "clone": "scratchpad",
+    "source": "wiki/",
+    "sync": "wiki-sync.yml copies every file a push to main changes in wiki/ to the wiki; edit pages in wiki/ in the pull request, never on github.com or in a wiki clone",
     "public": true,
     "review": ["Home.md", "_Sidebar.md"],
-    "order": "after-release",
-    "rules": "Each app's home page (<Prefix>.md) has a 'Recent versions' or 'What's new' list: add the new version there. The launcher's release-history table is in Settings-and-Launcher-Updates.md (Home.md links to it). Pages are CRLF: keep CRLF (the scratchpad clone uses core.autocrlf=false). Stage edited pages by name, never git add -A / commit -a (on 2026-11-13 that swept line-ending-only rewrites of six other apps' pages into a commit); git diff --cached --stat must list only your pages. Fetch and rebase before pushing: parallel sessions push wiki commits too. New pages must be linked from _Sidebar.md. Public wiki: no personal details, local paths, dataset specifics or secrets."
+    "order": "with-pr",
+    "rules": "Each app's home page (<Prefix>.md) has a 'Recent versions' or 'What's new' list: add the new version there. The launcher's release-history table is in Settings-and-Launcher-Updates.md (Home.md links to it). Pages have mixed line endings (most CRLF, some LF): keep each page's own (wiki/** is -text in .gitattributes). Stage edited pages by name, never git add -A / commit -a (on 2026-11-13 that swept line-ending-only rewrites of six other apps' pages into a commit); git diff --cached --stat must list only your pages. New pages must be linked from _Sidebar.md. Public wiki: no personal details, local paths, dataset specifics or secrets."
   },
   "pulls": {
     "mainCheckout": true

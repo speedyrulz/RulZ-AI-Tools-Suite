@@ -1,0 +1,56 @@
+# Studio for Android
+
+**RulZ Studio for Android** lets you use [RulZ Studio](RulZ-Studio) from your phone: start picture and video renders, watch and cancel the queue, browse the gallery, and get a notification when a batch finishes. The models, the ComfyUI servers and your files stay on the computer; the phone is the screen.
+
+The phone reaches the computer over [Tailscale](https://tailscale.com), so it works from anywhere without opening anything to the internet.
+
+## What you need
+
+- An Android phone with Android 7.0 or later.
+- RulZ Studio **0.7.0** or later on the computer, running (with phone access on, its window can be in the tray).
+- Tailscale on the computer and on the phone, signed in to the same account.
+
+## Install the app
+
+1. Open the RulZ AI Tools Suite launcher on the computer (1.38.0 or later). On the home page press **Studio for Android**, or open the RulZ Studio page: its **Phone app** card shows the QR code.
+2. Scan the code with the phone's camera and open the link. It downloads the APK.
+3. Open the APK to install it. Android asks you to allow installing apps from that source the first time.
+
+The APKs are also on the suite's [Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) page as `RulZ-Studio-<version>.apk`, in releases tagged `studio-android-v<version>`. The app doesn't update itself; install the newest APK the same way.
+
+## Pair with the computer
+
+1. In RulZ Studio open **Settings → Phone access** and turn on **Let my phone connect**. The first time, Windows may ask whether RulZ Studio may use your networks: allow it.
+2. Settings shows a QR code with the computer's Tailscale address, the port (7422 by default) and a pairing code.
+3. Scan the QR code with the phone's camera and tap the link. The app opens, saves the computer and connects.
+
+No camera? In the app tap **Add computer** and type the address, port and pairing code, or paste the pairing link.
+
+The computer listens only on its Tailscale address, and every phone must show the pairing code. After 10 wrong codes from one address the computer stops listening to it for 10 minutes. **New pairing code** in Settings cuts off every paired phone at once; **Disconnect** cuts off one. The app keeps the computer's address and code in its private storage, left out of Android backups.
+
+While phone access is on, closing Studio's window hides it in the tray, so the phone can still reach it; **Quit** in the tray menu ends it. With phone access off, closing the window quits as before.
+
+## What you can do
+
+- **Create**: pick a recipe, models and LoRAs, write the prompt, and start a batch (count, seeds, size, the server to use or Auto). Your last settings are kept per computer.
+- **Video**: start a video clip, with a start picture from the gallery or from the phone.
+- **Queue**: running and waiting jobs with their progress; cancel a job or a whole batch.
+- **Gallery**: thumbnails, a full-screen preview, rating, the picture's settings, **Use these settings**, **Use as video start**, and share or save the file (pictures and video clips).
+- **Notifications**: "Batch finished" when a batch you started from any device ends, also for batches that finished while the phone was asleep or the app was closed (announced when it connects again).
+- **Several computers**: add more than one computer running Studio and switch between them.
+
+## Good to know
+
+- Files are sent in pieces of 2 MiB; a large video takes a while on a slow connection.
+- A photo from the phone used as a video start is scaled down on the phone and sent as PNG.
+- The phone never sees file paths on the computer, or the addresses of ComfyUI servers you added by hand.
+- Settings, servers and recipes are changed on the computer.
+
+## Status
+
+| Version | Highlights |
+| --- | --- |
+| **0.1.3** (2026-12-16) | Kept in step with RulZ Studio 0.13.0. A rented card is neither shown nor usable on the phone. |
+| **0.1.2** (2026-12-16) | Kept in step with RulZ Studio 0.12.0. Pictures made with a ComfyUI workflow show without their prompt or settings. |
+| **0.1.1** (2026-12-16) | Kept in step with RulZ Studio 0.11.0. Nothing changes in how the app works. |
+| **0.1.0** (2026-12-13) | First release: Create, Video, Queue and Gallery, several computers, batch-finished notifications. Not yet tried on a real phone. |

@@ -1,0 +1,269 @@
+# Using the Grid
+
+![Editing a caption in the grid](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/Rulz-Training-Captioner/docs/screenshots/04-edit-caption.png)
+
+## Adding images
+
+Add images or folders (with or without subfolders) from the File menu or by dragging them in.
+
+<details>
+<summary>More details</summary>
+
+| Action | How |
+| --- | --- |
+| Add individual images | **Add Images…** (`Ctrl+O`) |
+| Add a folder | **Add Folder…** (`Ctrl+Shift+O`): images directly inside the folder |
+| Add a folder and its subfolders | **File ▸ Add Folder (with subfolders)…** |
+| Drag and drop | Drop files or folders on the window. **Folders dropped this way include their subfolders.** |
+
+Supported formats: JPG, JPEG, PNG, WebP, BMP, GIF, TIF, TIFF. Images already in the list are not added twice. Each batch you add is sorted folder by folder, then in natural order (`img2` before `img10`), so images from different subfolders don't get mixed together.
+
+Folders are read in the background (since 1.4.0): the status bar counts the images as they are read, and you can keep working meanwhile. A folder that can't be opened (no permission, a disconnected drive) is skipped and named in **View ▸ Log**; the rest is still added. **Clear List** also cancels a folder that is still being read.
+
+If images you add share a name with different extensions (`photo.png` and `photo.jpg`), the app warns you: they would share one caption file, `photo.txt`. Rename or remove one of each pair.
+
+Removing images from the list never deletes files on disk. Images you remove (or clear) while a run is going are skipped by it (since 1.5.0), instead of being captioned for nothing.
+
+A caption file that is there but can't be read (another program has it locked, no permission) is named in **View ▸ Log** and its card is red. *Caption All* with *Skip images that already have a caption* leaves it out, and it is never replaced by a caption you haven't seen: if you type in its box later, the app reads the file again first and shows its caption if it can.
+
+</details>
+
+## Video clips (2.0.0)
+
+Video clips (`.mp4 .mov .webm .mkv .avi .m4v`, the types RulZ Trainer reads) are added like images and get a caption file with the same name: `clip.mp4` gets `clip.txt`, which is what RulZ Trainer reads for that clip.
+
+<details>
+<summary>More details</summary>
+
+- **Needs ffmpeg and ffprobe on PATH** (for example `winget install Gyan.FFmpeg`, then restart the app). Without them clips are still listed, with a plain "no preview" card, and captioning a clip fails with a message saying so; images are still captioned.
+- **What the model sees:** captioning models read pictures, so the app cuts evenly spaced still frames from the clip and sends them in time order, **in one request**. **Settings ▸ Video clips** sets the number of frames (1-8, default 4) and their size (long side, default 768 px, never above *Max image side*). A model that reads only one picture per request needs *Frames per clip* = 1; the error message says so.
+- **Video prompt:** clips use the video system prompt and user message from **Settings ▸ Video clips**, instead of the main prompt and any folder prompt. The caption prefix, suffix and trigger word (also a folder's own) still apply, and `{folder}` `{filename}` `{trigger}` work in the video prompt.
+- **Grid:** a clip's thumbnail is its middle frame, with a red **clip** mark. The status bar counts clips: "5 files (4 clips)".
+- **Large preview** (Space): shows the frames the model gets, no playback.
+- **Export dataset** copies clips and their captions. **Compare prompts** and **Caption on vast.ai** leave clips out and say how many.
+- A clip and an image with the same name in one folder (`clip.mp4` and `clip.jpg`) would share `clip.txt`; the app warns, as it does for images.
+
+</details>
+
+## Each card
+
+- **Thumbnail** with a coloured status dot (see below)
+- **File name**, and when the [caption check](#needs-review-caption-check) found something, an amber **!** on the thumbnail and a short reason (*cut off*, *chat text*…) at the right of the name. Hover the card for the whole reason.
+- **Caption box**: the contents of the matching `.txt` file
+
+### Status dots
+
+| Colour | Meaning |
+| --- | --- |
+| Green | Has a caption |
+| Amber | No caption yet |
+| Purple | Queued for captioning |
+| Blue | Being captioned right now (before 1.4.0 this dot never appeared) |
+| Red | Captioning failed, the caption couldn't be saved, or the caption file couldn't be read (see **View ▸ Log**) |
+
+## Editing captions
+
+Click inside a caption box, type, and click anywhere else; the `.txt` file is written right then.
+
+<details>
+<summary>More details</summary>
+
+1. **Click inside the caption box** of a card. It turns into a text editor.
+2. Type, delete or paste.
+3. **Click anywhere else** to finish. The `.txt` file is written at that moment.
+
+Rules:
+
+- If the image has **no `.txt` yet**, one is **created** as soon as you add text.
+- Removing text **updates** the file. If you delete everything, an empty `.txt` is left in place (some trainers need the file to exist).
+- Clicking into a box and leaving without typing does **not** create or change the file (before 1.5.0, a file with Windows line endings or a trailing new line was rewritten, and during a run the model's new caption was then thrown away as if you had edited it).
+- What you type stays put while the card updates (its thumbnail finishing, its status dot changing). Before 1.5.0 those updates could erase it.
+- Pressing **Caption All** or **Caption Selected** while a box is open saves what you typed first, so *skip existing* counts it as a caption.
+- `Esc` while editing cancels the change.
+- If you edit a caption while its image is waiting for or being captioned, your edit wins: the model's caption is not saved, and the log shows it (*Kept your edit of …*).
+- `Enter` starts a new line inside the caption. The *single line* option in Settings only applies to captions the model generates.
+- Files are saved as UTF-8. Existing captions that aren't UTF-8 are read as Windows-1252 (the usual Windows encoding for Western languages), so older files load without odd characters. Notepad's "Unicode" files (UTF-16) are read too, since 1.5.0.
+- A caption is saved as a new file that then replaces the old one (since 1.5.0), so a full disk, a dropped network drive or a crash while saving leaves the old caption as it was. If another program keeps the file open, it is written in place instead, as before.
+
+Edits are made directly in your dataset folder, so there is no separate "save" step and nothing is lost if the app closes.
+
+</details>
+
+## Selecting
+
+- Click a card to select it. `Ctrl`+click and `Shift`+click select several.
+- **Caption Selected** (`Ctrl+Shift+Enter`) captions the selection and **overwrites** existing captions.
+- **Remove Selected** (`Del`) takes them out of the list (files stay on disk).
+
+## Large preview (1.12.0)
+
+Press `Space` on the grid, or double-click a thumbnail (not the caption box), to open the image at full size
+next to its caption. **View ▸ Preview** and the right-click menu open it too. The window stays open while
+captioning runs.
+
+- `Page Down` / `Page Up`: next / previous image, in the order and filter the grid shows. `Right` / `Left` do the
+  same when the caption box is not selected.
+- `Ctrl+Enter`: save and go to the next image. `Tab`: switch between the image and the caption box. `Esc`: close.
+- Only text you type is saved, when you move on or close, the same way as in a card's caption box (undo and the
+  caption check included). A caption that arrives from a run while you type does not replace your text; what
+  you typed counts as your edit.
+- If a caption file can't be written, the window stays on that image with your text. Closing again asks before
+  the text is dropped.
+
+## Tags and words (1.12.0)
+
+**View ▸ Tags and words** opens a panel on the right with every tag in the captions and how many captions use
+it, with their share. Use it to spot a misspelled trigger word, a tag in nearly every caption, or rare junk.
+
+- **Tags (comma separated)** counts the parts between commas (also semicolons and line breaks), ignoring case,
+  extra spaces and a closing period. **Words** counts single words; **Hide common words** leaves out words such
+  as *a*, *the*, *and*.
+- The counts cover every image in the list, not just the shown ones. Each caption counts once per term.
+- Click a term to show only the images that have it (together with **Show** and **Search**); **Clear** shows all
+  again.
+- **Rename…** and **Delete…** change the selected term in every caption after a preview, as one undo step. A
+  rename that makes a tag appear twice in a caption keeps it once. A caption that would become empty is left
+  alone. Captions a running job changes while the confirm dialog is open are left as they are, and the app says
+  how many.
+
+## Right-click menu
+
+- **Preview**: the [large preview](#large-preview-1120) of this image
+- **Caption selected**
+- **Compare prompts…**: try 2-3 prompts on 1-4 selected images side by side (see [Prompts](Training-Captioner-Prompts#compare-prompts-1130))
+- **Export selected…**: copy the selected images and captions into a new dataset folder (see [Export dataset](#export-dataset-1140))
+- **Clear caption(s)**: empties the caption of every selected image (asks first)
+- **Mark as checked**: only shown when a selected caption is flagged by the [caption check](#needs-review-caption-check); the same as **Edit ▸ Mark Selected as Checked**
+- **Show in Explorer**: opens the folder with the image highlighted
+- **Remove from list**
+
+## Finding things
+
+The toolbar has:
+
+- **Show**: *All*, *Missing captions*, *Captioned*, *Needs review*, *Failed*
+- **Search**: filters by file name **or** caption text once you pause typing (pressing *Caption All* right away still uses what you typed)
+- **Thumbnails** slider: card size from small to large
+
+**Caption All** works on what is currently **shown**. Filter to *Missing captions* first if you only want to fill gaps (or just leave *Skip images that already have a caption* ticked).
+
+The status bar shows totals: images, captioned and missing, how many are flagged to review, and how many the grid shows when a filter or search hides some.
+
+## Needs review (caption check)
+
+Every caption is checked for signs that the model got it wrong, and those are marked for review.
+
+<details>
+<summary>More details</summary>
+
+Since 1.6.0 every caption is checked for signs that the model got it wrong. The check reads the text only
+(no model), so it is quick even on 20,000 captions, and it can be wrong. It looks for:
+
+| Check | Card shows | Example |
+| --- | --- | --- |
+| Cut off | *cut off* | Stopped by *Max new tokens*, or ends in the middle of a sentence |
+| Refusal | *refusal* | "I'm sorry, I can't…" |
+| Chat text | *chat text* | "Sure, here is…", "Let me know if…" |
+| About the image | *about the image* | "This image shows…" ("A photo of…" is fine) |
+| Markup | *markup* | Markdown, lists, or leftover model tokens |
+| Repeats | *repeats* | A phrase or tag repeated over and over |
+| Length | *length* | Much shorter or longer than the other captions (needs 8 or more captions to compare) |
+| Duplicate | *duplicate* | The same caption as another image (captions of 5 words or more) |
+| Flagged word | *flagged word* | One of the words you list in Settings |
+| Missing word | *missing word* | Lacks one of your **Required words** (since 1.11.0) |
+| Banned word | *banned word* | Has one of your **Banned words** (since 1.11.0) |
+
+- **Show ▸ Needs review** lists the flagged images, plus the ones whose captioning failed.
+- Your caption prefix and suffix are left out when the check looks at how a caption starts and ends, so a
+  trigger word in front doesn't hide a refusal behind it.
+- **Captions ▸ Re-caption flagged** (since 1.11.0) captions again just the marked images the grid shows (not the
+  ones marked as checked). A small window picks the prompt (the current one or a saved one) and *Max new
+  tokens* for that run only; your settings stay as they are. The run is one undo step.
+- A caption that is fine after all: select it and use **Edit ▸ Mark Selected as Checked**. The mark stays away
+  until the caption changes.
+- Each check can be switched off in [Settings ▸ Caption check](Training-Captioner-Settings-Reference#caption-check-tab).
+- A card whose caption box is open stays in the list while you type, even if the filter would drop it now.
+
+</details>
+
+## Editing many captions at once
+
+Find and replace, or add text to the start or end, across many captions at once.
+
+<details>
+<summary>More details</summary>
+
+**Edit ▸ Find and Replace** (`Ctrl+H`) and **Edit ▸ Add Text to Captions** open one dialog:
+
+- **Action**: find and replace, add to the start, or add to the end.
+- **Find** / **Replace with**: leave *Replace with* empty to remove what is found. Options: *Match case*,
+  *Whole words* ("cat" in "a cat sits", not in "category"), *Regular expression* (Python syntax; the
+  replacement may use `\1`, `\2`… for groups).
+- **Apply to**: the selected images, or all images the grid shows (so a filter or search narrows it).
+- Before you press **Apply** the dialog says how many matches and captions would change.
+- Adding text skips empty captions and ones that already start (or end) with it, whatever its case or spacing.
+- The dialog stays open for the next edit. Each **Apply** is one undo step.
+
+**Edit ▸ Remove banned words** (since 1.11.0) takes your **Banned words** out of the selected images or all images
+the grid shows. It lists each caption before and after, and changes nothing until you press **Remove**. Only the
+words go (whole words, any case), plus the commas and spaces left around them; the grammar is not repaired. A
+caption that would be left empty is skipped. If captions change while the window is open, **Remove** first shows
+the new list. Each **Remove** is one undo step.
+
+</details>
+
+## Export dataset (1.14.0)
+
+**File ▸ Export dataset…** (or **Export selected…** in the right-click menu) copies the images and their captions
+into a **new dataset folder**, ready for training. Your original images and caption files are only read, never
+moved or changed.
+
+1. **Dataset name** and **In folder**: by default the new folder goes in RulZ Trainer's datasets folder, so it
+   shows up in the Trainer's dataset list. **Trainer datasets** switches back to it, **Browse…** picks any other
+   folder. The Captioner finds RulZ Trainer next to itself in the suite; if it can't, **Find RulZ Trainer…** lets
+   you point to it once.
+2. **All listed images** or **Only the selected images**. Images without a caption are always left out. Tick
+   **Leave out flagged images** to also leave out the ones the [caption check](#needs-review-caption-check) flags.
+3. **Repeats** per folder: each source folder keeps its name in the dataset; a count above 1 exports it as
+   `N_name` (for example `10_anna`). RulZ Trainer reads these names only when its **Folder repeats** setting is
+   on (off by default); Kohya and OneTrainer read the same names. A subfolder set to 1 inside a repeated folder
+   is exported as `1_name`, so it is not repeated too.
+4. **Also write metadata.jsonl** (off by default) adds one line per image (`file_name`, `text`) for trainers that
+   use that format. RulZ Trainer doesn't need it: it reads the `.txt` next to each image.
+5. **Export**. The copy goes into a temporary `<name>.rulz-partial` folder that is renamed when everything is
+   copied; **Cancel** or an error removes only that folder. Export checks the free space first and refuses a
+   folder inside one of the folders the images come from.
+
+The captions exported are the ones the list shows at that moment, also while captioning is running.
+
+## Undo and redo
+
+**Edit ▸ Undo** (`Ctrl+Z`) and **Edit ▸ Redo** (`Ctrl+Y`) take back caption changes made in the app: typing in a
+box, bulk edits, clearing captions, and the captions a captioning run wrote (the whole run is one step). The
+menu names the step and how many captions it holds.
+
+- The last 30 steps are kept (at most 200,000 captions in all).
+- A caption file another program changed since is left alone; the status bar says how many were.
+- Undo and redo are off while captioning runs.
+- Undo forgets everything when the app closes or the list is cleared.
+
+## Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+O` | Add images |
+| `Ctrl+Shift+O` | Add folder |
+| `Del` | Remove selected from list |
+| `Space` | Large preview of the current image |
+| `Ctrl+Enter` | Caption all |
+| `Ctrl+Shift+Enter` | Caption selected |
+| `Esc` | Stop captioning |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo a caption change |
+| `Ctrl+H` | Find and replace in captions |
+| `Ctrl+,` | Settings |
+
+## Themes
+
+**View ▸ Light mode** switches between the dark (black and red) and light theme immediately.
+
+![Caption grid, light theme](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/Rulz-Training-Captioner/docs/screenshots/02-main-light.png)

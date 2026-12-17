@@ -1,0 +1,72 @@
+name: Auto tag
+
+# Tags a release when a push to main changes a component's version (the components and their version files are in
+# .claude/ship.json): {id}-v{version} for an app, v{version} for the launcher, on the pushed commit. The tag then runs
+# apps.yml or release.yml, which build and publish the release, exactly as a hand-pushed tag does.
+#
+# A tag pushed with the workflow's own GITHUB_TOKEN does not start other workflows (GitHub's rule), so the tags are
+# pushed with the RELEASE_TAG_TOKEN secret: a fine-grained personal access token for this repository with
+# "Contents: Read and write". Without that secret the tags are still made, but no release is built: the run says so.
+#
+# Run it by hand (Actions > Auto tag > Run workflow) with a before and after commit to tag a bump that was merged
+# before this workflow existed, e.g. before = <merge commit>^1, after = <merge commit>.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      before:
+        description: 'Commit to compare from (e.g. a merge commit followed by ^1)'
+        required: true
+      after:
+        description: 'Commit to compare to, and to tag'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TAG_TOKEN || github.token }}
+      - name: Find version bumps
+        id: find
+        env:
+          BEFORE: ${{ github.event_name == 'workflow_dispatch' && inputs.before || github.event.before }}
+          AFTER: ${{ github.event_name == 'workflow_dispatch' && inputs.after || github.sha }}
+        run: |
+          after=$(git rev-parse --verify "$AFTER^{commit}")
+          before=$BEFORE
+          if [ "$before" != "0000000000000000000000000000000000000000" ]; then before=$(git rev-parse --verify "$BEFORE^{commit}"); fi
+          git ls-remote --tags origin | sed 's#.*refs/tags/##; s#\^{}##' | sort -u > "$RUNNER_TEMP/tags.txt"
+          python3 .github/scripts/auto_tag.py "$before" "$after" --existing "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/new.txt"
+          echo "after=$after" >> "$GITHUB_OUTPUT"
+          echo "Tags to create:"; cat "$RUNNER_TEMP/new.txt"
+      - name: Push tags
+        env:
+          AFTER: ${{ steps.find.outputs.after }}
+          HAS_TOKEN: ${{ secrets.RELEASE_TAG_TOKEN != '' }}
+        run: |
+          [ -s "$RUNNER_TEMP/new.txt" ] || { echo "No version changed."; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            git tag "$tag" "$AFTER"
+            # One tag per push: GitHub starts no workflows for a push of more than three tags at once.
+            git push origin "refs/tags/$tag"
+            echo "- \`$tag\` on ${AFTER:0:7}" >> "$GITHUB_STEP_SUMMARY"
+          done < "$RUNNER_TEMP/new.txt"
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::warning::RELEASE_TAG_TOKEN is not set, so these tags start no release build. Add the secret, then delete and re-push the tags, or run apps.yml/release.yml by tag."
+            echo "RELEASE_TAG_TOKEN is not set: the tags start no release build." >> "$GITHUB_STEP_SUMMARY"
+          fi

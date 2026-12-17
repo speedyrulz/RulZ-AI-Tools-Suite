@@ -1,0 +1,199 @@
+# Searches and Settings
+
+## The checklist
+
+Your description is turned into a checklist (SUBJECT, REQUIRE, EXCLUDE, FALSE IF) that the model uses to judge every
+picture. Editing it is how you make a search stricter or looser:
+
+- Too many wrong matches? Add them to **EXCLUDE**, for example *"drawings or cartoons"* or *"soccer players"*.
+- Missing pictures you wanted? Make **REQUIRE** less demanding, or remove a line from EXCLUDE.
+
+**People are treated as adults.** When a description is about people, the checklist says the person must be an
+adult and lists children and teenagers under EXCLUDE, unless your description itself names a child.
+
+**Tag name** is a short name for the search, made from your description. It's used in the name of the results folder.
+If you change it, use only lowercase letters, digits and underscores (up to 64), such as `red_hair_women`.
+
+## Saved checklists
+
+A checklist you have tuned can be kept for next time. Under the checklist, type a name in **Save this description
+and checklist as** and click **Save checklist** (if the name is taken, the app asks before replacing it). Next time,
+pick it from **Saved checklists** under the description and click **Use**: the description, tag name and checklist
+are filled in and no checklist is generated. **Rename** and **Delete** act on the one picked; deleting a saved
+checklist never touches your past searches.
+
+They are kept in `checklists.json` in the app's folder. If that file is ever damaged, the app moves it aside (as
+`checklists.json.bad-<date>`) and starts a new list instead of overwriting it.
+
+## Several descriptions
+
+One search can look for up to 8 things at once. Click **Add another description** under the first one; each
+description gets its own **Generate checklist**, checklist, tag name and **Save if confidence**. **Remove** takes a
+description out. Tag names must all be different (the app adds `_2`, `_3` to generated ones that clash).
+
+With more than one description, choose **Keep a picture when**:
+
+- **any description matches**: a picture is saved if at least one description matches it.
+- **all descriptions match**: a picture is saved only if every description matches it.
+
+Each description is checked in its own model call, so a search with 3 descriptions takes about 3 times as long per
+new picture. (Checking several in one call was measured on the real model and changed some answers.)
+
+In the results, the chips **All** and one per description filter the cards; the confidence slider applies to the
+chosen description, and each card lists the descriptions it matched. **Download shown as zip** puts each
+description's pictures in a folder named after its tag (a picture that matched two descriptions is in both
+folders); with a description's chip chosen, only that folder. **Saved checklists → Use** fills the first empty
+description, or adds one.
+
+## Near-duplicates
+
+The same picture often appears on a site several times: as a thumbnail, a medium size and the full size, or saved
+again at a different quality. **Near-duplicates** finds these copies by what the picture looks like, not by its
+exact bytes:
+
+| Choice | What it does |
+| --- | --- |
+| Off | Every copy is checked and saved |
+| Strict (default) | Only copies that look the same at a glance are treated as one picture |
+| Loose | Also groups copies that differ a little more; it can occasionally group two different but very similar photos |
+
+A copy the same size or smaller than one already checked is skipped without asking the model (Progress shows
+**near-duplicates skipped**). A larger copy is checked, and if it matches everything the smaller saved copy matched,
+the smaller one is hidden from the results and the zip. Hidden files stay in the run folder; nothing is deleted.
+Cropped versions of a picture are not detected as copies.
+
+## Settings
+
+Every setting of a search: how sure the model must be to save a picture, how far to crawl, how many pictures to collect, and more.
+
+<details>
+<summary>Show the settings</summary>
+
+![A website search set up: address, description, checklist and the website options](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-image-crawler/screenshots/04-website.png)
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| Save if confidence ≥ | Only matches the model is at least this sure of are saved (0 to 1). For small details such as hands or eyes, **0.8** works better; **Generate checklist** sets 0.8 for you when your description mentions one | 0.7 |
+| Max pages | Website only: how many pages to visit at most | 10 |
+| Max link depth | Website only: how many clicks away from the first page it may go (0 = just that page) | 3 |
+| Max images | Stop after finding this many pictures | 300 |
+| Delay between pages (s) | Website only: a pause between pages, to be polite to the site. With **Respect robots.txt** on, a longer wait the site asks for (up to 10 s) is used instead | 1 |
+| Min size (megapixels, 0 = any) | Skip pictures smaller than this. 1 megapixel is about 1000 × 1000 pixels | 0 |
+| Get full-size originals | Website only: see below | On |
+| Stay in this folder | Website only: only visit pages in the start address's folder and below. See below | Off |
+| Only follow links containing | Website only: see [Link patterns](#link-patterns) | Empty (every link) |
+| Never follow links containing | Website only: see [Link patterns](#link-patterns) | Empty |
+| Keep a picture when | With several descriptions: any or all must match. See [Several descriptions](#several-descriptions) | Any |
+| Near-duplicates | Off, Strict or Loose. See [Near-duplicates](#near-duplicates) | Strict |
+| Respect robots.txt | Website only: skip pages and pictures the site asks robots not to visit. A picture is checked against the robots.txt of the site that serves it; if a full-size original is ruled out, the page's own copy is used. An address that redirects is checked again at every step | Off |
+
+Tiny pictures (under 96 pixels on their short side, such as icons and buttons) are always skipped. Pictures in
+the newer AVIF format, which many sites now use, are kept like JPEG, PNG and WebP ones.
+
+Folder searches look at JPEG, PNG, GIF, WebP, BMP and AVIF files. TIFF and SVG files are left out, and HEIC photos
+are listed under **Problems** as an unsupported type. The app's own `output` folder is never scanned.
+
+</details>
+
+## Full-size originals
+
+Websites often show small copies of pictures. With **Get full-size originals** on, the app first tries to get the
+original: the picture a thumbnail links to, or the address without the site's "make it smaller" markers (it knows
+the ones used by Wikimedia, WordPress, Shopify, Google/Blogger and common image services). If that doesn't work, it
+saves the page's own copy.
+
+It downloads at most two pictures at a time from each site. If a site answers "too many requests" when asked for an
+original, the app uses the page's copies for that site until the site says it's fine again. If it answers that for
+the page's own copy, the app waits as long as the site asks before downloading more from it, then tries once more.
+Either way it's noted under **Problems**.
+
+## Stay in this folder
+
+Normally the app follows any link on the same website, so a search that starts in one gallery can drift to the
+home page and other sections. Tick **Stay in this folder** to keep it inside the address you started from and
+anything below it.
+
+| You start at | It visits | It skips |
+| --- | --- | --- |
+| `example.com/gallery/cats` | `/gallery/cats/…` | `/gallery/dogs/`, `/blog/`, the home page |
+
+`…/cats`, `…/cats/` and `…/cats/index.html` all mean the same folder. Pictures on those pages are still saved even
+if the site stores them somewhere else.
+
+With or without this option, a link that turns out to redirect to another website (or, with it, out of the folder)
+is skipped as soon as the app sees where it landed, and so is a page **Respect robots.txt** rules out at its new
+address. These count as **pages skipped** and toward **Max pages**.
+
+## Link patterns
+
+Two boxes limit which links a website search follows, one pattern per line:
+
+- **Only follow links containing**: a link is followed only if it contains at least one of these.
+- **Never follow links containing**: a link that contains any of these is never followed, even if it also matches
+  the first box.
+
+A pattern is plain text found anywhere in the link's address, upper or lower case alike; `*` stands for anything.
+
+| Pattern | Matches | Doesn't match |
+| --- | --- | --- |
+| `/gallery/` | `example.com/gallery/cats` | `example.com/blog/cats` |
+| `/photos/*2024` | `example.com/photos/trip-2024` | `example.com/photos/trip-2023` |
+| `login` | `example.com/login?next=/` | `example.com/gallery` |
+
+The patterns only apply to links found on pages: the start address is always visited, and pictures are never
+filtered. Progress shows **links filtered out**. If no link on the start page passes, only the start page is read
+and **Problems** says so. Folder searches don't use these boxes.
+
+## Sites that need a sign-in
+
+Since 1.13.0. Some sites only show their pictures to members. To search one of them:
+
+1. Open **Sign-ins**, type the site and press **Open sign-in window**.
+2. A normal browser window opens at the site. Sign in there yourself: the app never sees your password. CAPTCHAs and
+   two-step sign-in are done in that window too.
+3. Press **Save sign-in** (or **Discard**). Closing the window saves nothing until you press Save.
+
+Only the cookies of that site and its subdomains are kept (a Google or other provider sign-in leaves its own cookies
+out), one file per site in the app's `sessions` folder. They are never shown, logged, zipped or exported. **Forget**
+deletes a saved sign-in.
+
+A search of a site with a saved sign-in shows **Use my saved sign-in for this site**, ticked. Its pages and pictures
+are then loaded signed in. After three pages in a row that send it to a sign-in page, the search stops with "The site
+seems to have signed you out; sign in again."
+
+Sign-ins can only be made, and signed-in searches started, on this PC itself, never from a phone or another device.
+The results of a signed-in search can be viewed and downloaded like any other search's.
+
+**What keeps your account safe while signed in:**
+
+- The crawler never opens an address that looks like log out, delete, remove, unsubscribe or deactivate: not as a
+  link, a start address (refused) or a redirect step.
+- Every request of the page and its frames (pictures, scripts, the page's own requests and WebSockets) is checked by
+  the browser, each redirect step included.
+- A window the page opens gets every request blocked and is closed at once; the crawl's page stays where it is.
+- Background workers do not start, and the page cannot send requests meant to outlive it (beacons, pings).
+
+**Limits:**
+
+- The guard is strong against ordinary sites, but not a guarantee against a page written to defeat it.
+- A site's own preloading markup (speculation rules, which prefetch or prerender pages in the background) is not
+  checked: no browser setting stops it. It does the same when you visit that page in Chrome.
+- A script or picture file is not refused for its name alone when the name is more than a risky word
+  (`logout-modal.js` loads, `logout.js` does not), so a site action dressed up as such a file is not caught.
+- Some sites ban accounts that crawl. Google and some other providers may refuse a sign-in from an automated
+  browser. A sign-in at a shared address such as `github.io` is refused.
+
+## Confidence
+
+Confidence is how sure the model is of its yes-or-no answer, from 0 to 1. Clear-cut pictures score about 1.00 and
+borderline ones lower. For simple descriptions almost everything is near 1.00; the slider on the results is most
+useful for subtle ones.
+
+## Speed and graphics cards
+
+Each new picture takes about 1 to 2 seconds for each description. The app remembers its answers, so pictures it checked before with the
+same checklist are instant and running a search again is quick. Changing the checklist means pictures are checked
+again.
+
+The app loads one copy of the model on **every** NVIDIA card with at least about 12 GB of memory and shares the work
+between them. A card that's busy with something else is skipped.

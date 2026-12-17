@@ -1,0 +1,138 @@
+# Run and Share
+
+## Run my app
+
+**Run my app** starts the project and shows its output in a panel.
+
+<details>
+<summary>More details</summary>
+
+![Run my app panel](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-coding-agent/docs/screenshots/run-my-app.png)
+
+**Run my app** starts the project and shows its output in a panel:
+- Node projects run `npm start` or `npm run dev` (with `npm install` first if the packages aren't installed yet).
+- Python projects run `main.py` (or `app.py`, `gui.py` or `run.py`), with the project's `.venv` if it has one.
+- Websites open `index.html` (or `public/index.html` or `src/index.html`) in your web browser.
+
+Web servers get an **Open in browser** button. **Stop my app** in the top bar (or **Stop app** in the panel) closes it.
+
+If the app can't tell how to run the project, the panel says so and offers **Ask the AI to work it out**, which has the agent find the command and remembers it, or **I know the command**, where you type a PowerShell command and click **Save and run**. **Show details** in the panel shows the command in use, and **Reset how to run** forgets a saved one.
+
+Since 0.19.0 the start command is checked like the agent's own commands. One the agent would refuse is never started or saved, whoever wrote it, and the panel asks for the right one. One the AI worked out is also turned down when it hides what it runs, and a page it names must be an `.html` file in the project. When a saved command carries a risk the agent would normally ask about (such as installing something for the whole PC), the notice that saves it names that risk.
+
+</details>
+
+## Fix this
+
+When the running app stops with an error, or prints one while it runs, **Fix this** appears in the panel. It stops the app and hands the error to the agent to find and fix. It's greyed out while a task is running.
+
+## Check my app
+
+*New in 0.28.0.* **Check my app** makes the agent run your app, try it out and tell you in plain words what works and what is broken. It changes no files: the agent isn't even given the tools that write or delete files.
+
+<details>
+<summary>More details</summary>
+
+- For websites it opens the pages and tries the main features: add something, click, fill in a form, reload to see what was saved.
+- For apps with their own window it starts them and reads their output for errors. It can't click buttons in those windows.
+- Commands ask first, as usual.
+- When it finds problems, the conversation shows **Fix these**. That starts a normal task that fixes them.
+- If something did change while it ran (a command can do that), a warning names the files, and **Undo last task** puts them back. Changes in folders the restore point skips (such as `dist/`, caches and very large files) are not seen or undone. Without Git for Windows (a copy restore point), changes made by commands are not seen at all, and the check says so.
+- Commands it started in the background are stopped when it ends.
+
+</details>
+
+## Trying out pages
+
+*New in 0.28.0.* The agent's page check can now try a page out, not only look at it. It can click, type, pick an option, press a key, wait and reload, then read the page again. It does this in a hidden, sandboxed window, and the page can't send anything to the internet while it does.
+
+<details>
+<summary>More details</summary>
+
+- One check can have up to 20 steps. The agent names buttons and fields by the labels the report lists.
+- The report says what each step did, stops at the first step that fails (a hidden, disabled or covered button), lists errors after each step, and shows which text appeared or went away.
+- Pop-ups (`alert`, `confirm`, `prompt`) are answered without showing anything. Links and windows that would leave the app are reported, not followed.
+- A page may send data only to its own server or other servers on this computer. Requests that send data to the internet (fetch, forms, beacons, WebSockets) are blocked. Pictures, styles and scripts from the web still load.
+- A whole check, steps included, takes at most 60 seconds.
+- At the **careful** level the agent asks before clicking and typing in the page (see [Approvals and Safety](Coding-Agent-Approvals-and-Safety#saved-checks)). Afterwards the task's changed files are checked again, because a local server may save what a click sends it.
+
+</details>
+
+### Page screenshots
+
+*New in 0.29.0.* When the model can see images, the page check can also take a screenshot. The option is not offered to a model that can't see images.
+
+- The picture is taken after the page's steps, scaled to at most 1,280 pixels, and given to the model together with the step results.
+- Only the newest screenshot of a task goes to the model. Older ones are deleted from disk and become text.
+- **Check my app** and saved checks take no screenshots.
+- See also [Pictures](Coding-Agent-Projects-and-Tasks#pictures) for pictures you attach yourself.
+
+## Saved checks
+
+*New in 0.28.0.* Once the agent gets a feature of a web app working, it can save a short check for it. After later tasks, the app runs these checks again by itself, so a feature that worked keeps working.
+
+<details>
+<summary>More details</summary>
+
+- A check is a page (a local address or an HTML file in the project), a few steps (type, click, ...) and texts that must then be on the page, with no errors. It is saved only if it passes right away.
+- After every later coding task that changes files, the app runs the project's checks, one at a time, two minutes at most each. It then posts one notice, such as "3 of 4 saved checks still work.", with a line for each broken check and for each one that could not run (the app could not start, or time ran out).
+- **Fix these** starts a task that fixes the broken checks.
+- **This changed on purpose** retires the checks that failed because you asked for that change.
+- **Checks** in the top bar lists the checks with their last result. There you can use **Run now**, **Run all now** and **Delete**. Not while a task is running, and not from the phone.
+- For pages of a server, the app uses **Run my app** when it is running (and leaves it running). Otherwise it starts the app with the Run my app command and stops it again afterwards.
+- **Undo** of a task also undoes the checks that task saved or retired.
+- A project keeps at most 20 checks. They are kept in the app's data, not in the project.
+
+</details>
+
+## Share my app
+
+**Share my app** packages the project into one file you can give to other people:
+
+| Project | Result |
+| --- | --- |
+| Electron app | a single portable `.exe` (electron-builder) |
+| Python app | a single `.exe` (PyInstaller, one file) |
+| Website | a `.zip` |
+
+Click **Package it** to confirm. A running app is stopped first. The file goes in the project's `dist` folder, and the first time the agent may need to download packaging tools. When it's done, the conversation names the file and shows a **Show in folder** button. Packaging runs commands, so it asks first at your approval level, as usual.
+
+## Save to GitHub
+
+*New in 0.31.0. Never run against real GitHub yet.* **Save to GitHub** in the top bar backs the open project up to a **private** repository under your own GitHub account. The app does every step itself; the AI model is not involved.
+
+**What you need:**
+
+- [Git for Windows](https://git-scm.com), version 2.32 or newer.
+- The [GitHub CLI](https://cli.github.com), signed in once. Open a terminal and run `gh auth login`.
+
+The app finds both on the computer's PATH, never in the project folder. It runs Git without any of your own Git settings.
+
+**How it goes:**
+
+- The first save asks for a repository name (the project folder's name, tidied up) and makes a new private repository. If you already have a repository with that name, pick another: the app only saves into a repository it made itself.
+- Every save first shows what will be sent: the repository (marked Private), how many files and how big, what is left out, and the description of the save. Nothing is sent until you press **Save to GitHub** there. Afterwards the conversation shows a link to the repository.
+- It saves one project folder, following the project's own `.gitignore` files. A `.git` folder you already have in the project is never read or changed.
+
+<details>
+<summary>More details</summary>
+
+**Always left out:** `node_modules`, `.env` files, key and certificate files (`*.pem`, `*.key`, `*.pfx` and similar), password vaults, `.npmrc`, `.netrc`, `.ssh`, `.aws` and `.gnupg` folders, Terraform state, Python environments and cache folders, and `.github/workflows` (workflows would run on GitHub on your Actions minutes). **Databases are never saved** (`*.db`, `*.sqlite`, `*.sqlite3`), because they often hold people's data and sign-ins. If a `.gitignore` lets one of these back in, the save stops instead of sending it. Folders that are Git projects of their own are left out and named.
+
+**The password and key check:** every file that would be sent is read first (files over 50 MB are never sent). The check looks for private keys, common service keys (AWS, GitHub, OpenAI, Anthropic, Slack, Google, Stripe, Hugging Face and others), web addresses with a password in them, and long random values given to names like `password`, `secret`, `token` or `api_key`. If it finds one, the save stops and names the file and line, showing only the first 4 characters. Then either take the secret out, or press **Leave this file out**. That list is kept in the app's own data, not in your project, and holds at most 500 files and folders (leave out a whole folder instead). **Put back** brings a file back.
+
+The save also stops for folder and file links, a file that changes while it is being checked, and binary files the check can't read. Pictures, PDFs, archives, fonts, sound and video are sent after being checked.
+
+**What makes it stop, for your safety:**
+
+- The repository is no longer private, was renamed or moved, or is not yours.
+- GitHub has changes the app didn't make. It never overwrites them.
+- The folder is a whole drive, your user folder, a folder that holds the app's own data, something inside Windows or Program Files, or has more than 20,000 files.
+
+The app never makes a repository public and never forces a push. If the app's data folder is lost (a new PC), the next save carries on from what is on GitHub.
+
+**Known limits:** the check looks for common kinds of keys, so it can't find every secret. Short plain passwords (`hunter2`, `password = summer2024`) and long passwords made only of letters (`password = correcthorsebatterystaple`) look like ordinary words and are not found. A hard link (a second name for a file somewhere else on the disk) can't be told apart from an ordinary file. A secret that was already saved to GitHub stays in the repository's history when you take it out later: change that password or key. Look over what you save.
+
+**Computer only.** The phone can't start a save or see its dialog. While a save is going, nothing else (a task, the queue, a practice run, Undo, a check) runs. See also [Approvals and Safety](Coding-Agent-Approvals-and-Safety#save-to-github-and-coding-practice).
+
+</details>

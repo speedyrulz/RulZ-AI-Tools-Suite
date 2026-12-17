@@ -1,0 +1,71 @@
+# RulZ ComfyUI Launcher
+
+Starts and stops ComfyUI servers that run inside WSL. Save a configuration for each way you run ComfyUI (GPUs, port,
+options, environment), then start one or several with a click and watch their logs in one window.
+
+![The settings of a configuration](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/comfyui-launcher/screenshots/01-settings.png)
+
+## What it does
+
+- **Configurations:** create, duplicate, reorder and delete them. Tick the ones that belong together and start them all
+  with **Start checked**.
+- **GPUs by name:** pick one or more cards, all cards, CPU only, or the least used card at start. Memory use, load
+  and temperature are shown live.
+- **ComfyUI options:** every command line option of your own ComfyUI, with its help text, searchable.
+- **Environment:** variables and bash commands that run before ComfyUI starts, with an import from `~/.bashrc`.
+- **Browser:** opens ComfyUI when the server is ready, or the **RulZFlow page** instead if you tick that option.
+- **Checks before starting:** a port used twice, a port another program already uses, options that exclude each other,
+  missing values and two configurations on the same GPU (a warning you can accept).
+- **Clean stop:** **Stop** sends Ctrl+C to ComfyUI and forces it only after the waiting time in **Preferences**.
+  **Force stop**, shown while it is stopping, skips the wait, and a server stopped before ComfyUI has started ends at once.
+- **Crash restart:** a configuration can restart by itself after a crash, a set number of times.
+- **Notifications:** Windows messages when a server is ready, crashes, is restarted or stops, and when WSL runs low on RAM.
+- **WSL RAM:** how much RAM WSL has left, next to the GPU readings, and a warning before a start when it is low.
+- **Server status:** each running server shows its queue and the VRAM it holds, and **Not responding** when it
+  stops answering.
+- **Start with Windows:** opens the launcher in the tray at sign-in and, if you want, starts the checked
+  configurations once WSL answers.
+- **Remote control:** the `rcl` command and an optional HTTP control service on this PC only; see
+  [Remote control](ComfyUI-Launcher-Remote-Control).
+- **Keep running when the launcher closes:** a configuration's server can outlive the launcher; the next
+  launcher finds it again. See [Servers that keep running](ComfyUI-Launcher-Keep-Running).
+- **Stop when idle:** a configuration can stop its server after its queue has been empty for a set time.
+- **Logs:** one per server, shown the way a terminal shows them, with search (Ctrl+F), error lines in red,
+  **Save log...** and, if you want, a file for every run.
+- **Dark or light:** black and red, or white and red, like the other RulZ apps.
+
+## Start here
+
+| If you want to… | Read |
+| --- | --- |
+| Install it and start your first server | [Getting Started](ComfyUI-Launcher-Getting-Started) |
+| Know what a setting does, or open the RulZFlow page | [Configurations](ComfyUI-Launcher-Configurations) |
+| Keep a server running after the launcher closes | [Servers that keep running](ComfyUI-Launcher-Keep-Running) |
+| Start or stop servers from a script | [Remote control](ComfyUI-Launcher-Remote-Control) |
+| Find your settings, or fix a problem | [Settings and Troubleshooting](ComfyUI-Launcher-Settings-and-Troubleshooting) |
+
+## Requirements
+
+- Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI. The launcher installs neither.
+- The NVIDIA driver on Windows (for `nvidia-smi`) if you want to pick GPUs.
+
+## Links
+
+- Source code: <https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-ComfyUI-Launcher>
+- Full technical README: [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-ComfyUI-Launcher/README.md#readme)
+- Report a bug or request a feature: [Issues](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues)
+- License: MIT. The RulZ name and logo are excluded from it (see [LOGO-NOTICE](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-ComfyUI-Launcher/LOGO-NOTICE.md)).
+
+## What's new
+
+| Version | Highlights |
+| --- | --- |
+| **2.0.0** | **Keep running when the launcher closes** (per configuration, off by default): the server survives the launcher closing or crashing, and the next launcher re-attaches to it (status, log, Stop, crash restart and idle stop work again) after checking that it is really the same process; a server that is gone is reported in its log and the tray. Closing asks as before and says how many servers keep running (**Exit** leaves them, **Stop all and exit** stops them). While the launcher is closed nothing looks after them. See [Servers that keep running](ComfyUI-Launcher-Keep-Running). |
+| **1.6.0** | **Start with Windows** (Preferences, off by default): a shortcut in your Startup folder opens the launcher in the tray at sign-in; **Then start the checked configurations** waits until their WSL distros answer, then starts them. **Remote control**: `rcl.exe` next to the launcher (`--status`, `--start NAME [--wait N]`, `--stop NAME`, `--stop-all`) and an optional HTTP control service on 127.0.0.1 with a token only your Windows user can read. A start nobody watches (remote, sign-in, crash restart) never opens a question: anything a normal start would warn about refuses it, with the reasons in the log. See [Remote control](ComfyUI-Launcher-Remote-Control). |
+| **1.5.0** | **Server status**: the list shows each running server's queue and VRAM ("2 running · 5 waiting · 14.2 GB"), and the header the VRAM per card. **Not responding** (amber, with a log line and a tray message) when a server that answered before misses 3 answers in a row; it is never stopped for that. **Stop when idle for ... minutes** (per configuration, off by default): a normal stop after the queue has been empty that long, with a warning one minute before; time without answers never counts as idle. **Least used GPU**: a fourth GPU choice that picks, at start, the allowed card with the most free memory that the launcher's other servers do not use; **Start checked** spreads a batch over different cards. |
+| **1.4.0** | **Restart if it crashes** (per configuration, off by default): at most 3 restarts in 10 minutes unless you change it, never after a **Stop**, a clean exit or a failed start check, and with the settings the server was started with. Several crashes at once restart one after the other, and a restart is skipped when something would normally ask you first (low RAM, two servers on one GPU). **Notifications** for ready, crash and restart, stopped and low WSL RAM, each switchable in **Preferences**. A **WSL RAM** bar next to the GPU readings while a server runs, and a warning in **Start anyway?** when RAM is low. The log gets search (Ctrl+F), error lines in red, **Save log...**, and **Save the log of each run to a file** with **Open log folder**. |
+| **1.3.0** | The option list builds only the sections you open, so switching configurations is several times faster. While the window is in the tray, GPU readings pause and ports are checked less often. Signing out of Windows or shutting down saves the configuration and stops the servers cleanly instead of being held up by the tray or a question. Deleting a configuration no longer redraws the whole list. |
+| **1.2.0** | Fixes and speed-ups from an audit. A config file that cannot be read is never saved over: if it cannot be set aside either, changes are not saved until it can. A config file of the wrong shape no longer stops the launcher from starting. Typing in the ComfyUI folder, Python, user or distro field no longer rebuilds the option list on every key (it follows 0.6 s after you stop typing), switching configurations builds it once, and **Move up/down** is faster. Selecting several GPUs on an older ComfyUI that takes only one is refused before the start, with an explanation. A newly typed port is checked at once. Repeated errors no longer open a pile of error boxes. |
+| **1.1.1** | The buttons of the question shown when you close the launcher with instances still running (**Keep running in the tray**, **Stop all and exit**) are no longer cut off; every dialog's buttons are now as wide as their labels. |
+| **1.1.0** | First version in the RulZ AI Tools Suite. A configuration can open the **RulZFlow page** instead of ComfyUI's own. Dark and light look, with the same colours, buttons and keyboard focus outline as the launcher, and its own icon. The current **Open the browser when the server is ready** setting is used when a server becomes ready, also if you changed it after pressing Start. Only one button per view is red: **Start**, or **Open in browser** while the server runs. |
+| **1.0.0** | Before the suite: configurations, GPU selection, options from your own ComfyUI, environment, logs and close to tray. |

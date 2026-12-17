@@ -1,0 +1,80 @@
+# RulZ Image Organizer
+
+**RulZ Image Organizer** is a free Windows app that works like the People view in Google Photos. Point it at your photo folders and it finds every face, groups the same person together, and lets you search by who is in a photo, their **expression**, which way they're **facing**, and their **pose**.
+
+Everything runs on your own PC. Your photos and face data never leave your computer, and your files are never changed. They are only copied, moved or sent to the Recycle Bin when you ask. The optional [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]] sends photos only to an AI server you choose, and only after you turn it on.
+
+![People page with named and unnamed groups](images/image-organizer/people-dark.jpg)
+
+## Start here
+
+| I want to... | Read |
+| --- | --- |
+| Install the app and add my photos | [[Getting Started|Image-Organizer-Getting-Started]] |
+| Understand scanning and my folders | [[Library and Scanning|Image-Organizer-Library-and-Scanning]] |
+| Copy or move photos to a folder on my PC | [[Library and Scanning|Image-Organizer-Library-and-Scanning#copy-or-move-photos-to-a-folder]] |
+| Name people, merge groups, fix mistakes | [[People and Corrections|Image-Organizer-People-and-Corrections]] |
+| Find photos by person, smile, direction, pose or date | [[Search and Filters|Image-Organizer-Search-and-Filters]] |
+| Mark favourites, make albums, see photos from this day | [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]] |
+| See and search photos by where they were taken | [[Places|Image-Organizer-Places]] |
+| Play videos and find the people in them | [[Videos|Image-Organizer-Videos]] |
+| Find and remove duplicate photos | [[Duplicates|Image-Organizer-Duplicates]] |
+| Undo a change with Ctrl+Z | [[Undo|Image-Organizer-Undo]] |
+| Export a person for LoRA training or a family tree, or share names with other photo programs | [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]] |
+| Tag photos with an AI model, or look for things like "red sweater" | [[AI Tagging and Search|Image-Organizer-AI-Tagging-and-Search]] |
+| Use the full-size viewer, tag a missed face | [[Photo Viewer|Image-Organizer-Photo-Viewer]] |
+| Switch between dark and light | [[Appearance|Image-Organizer-Appearance]] |
+| Fix a problem or answer a question | [[FAQ and Troubleshooting|Image-Organizer-FAQ-and-Troubleshooting]] |
+| Build it from source, or see how it works | [[How It Works|Image-Organizer-How-It-Works]] |
+
+## Highlights
+
+- **Automatic people groups** that you name, merge and correct. Your corrections are never undone by later scans.
+- **Search like you talk:** `Mom smiling, Dad`, `facing left`, `standing`, `June 2019`, `on this day`.
+- **Favourites and albums:** mark photos with a heart, collect photos in your own albums, and see **On this day** on the Photos page. See [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]].
+- **Places:** browse your photos by country and town, or search `Mom in Paris 2019`. It works offline from the GPS position in your photos. See [[Places|Image-Organizer-Places]].
+- **Videos:** your home videos show with your photos, and RulZ finds the people in them. Click a face to go to that moment. See [[Videos|Image-Organizer-Videos]].
+- **Duplicates:** find identical and look-alike photos and send the extra ones to the Recycle Bin. Your albums and favourites move to the photo that stays. See [[Duplicates|Image-Organizer-Duplicates]].
+- **Exports:** one person's photos as a LoRA training set or a family-tree folder, and names as XMP sidecars for other photo programs. See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]].
+- **Optional AI tagging and Look for:** a vision model (Ollama, LM Studio, or the Training Captioner's server) lists what is in each photo and answers "is there a red sweater?"; results are kept and searchable.
+- **Handles big libraries:** tens of thousands of photos, with thumbnails cached on disk.
+- **Formats:** JPG, PNG, WebP, BMP, GIF, TIFF and HEIC (iPhone), and the usual video types (MP4, MOV, MKV, AVI, WebM, MTS and more).
+- **Dark (black and red) or light**, remembered between runs.
+- **Open source** under the MIT License.
+
+## Recent versions
+
+| Version | What changed |
+| --- | --- |
+| 2.0.1 | The export windows and **Copy to folder** open at once when the folder used last is on a network drive that doesn't answer, and pressing Export no longer freezes the app. While a folder is checked you can wait, choose another one or cancel. |
+| 2.0.0 | **Videos**: the videos in your library folders show with your photos and play in the viewer. RulZ finds the people in them; click a face to go to that moment. The search word `videos` finds only videos. Finding people in videos runs after your photos and takes a while the first time; **Find people in videos** on the Library page turns it off. Going back to 1.14.0 takes the videos, and the names given in them, out of the library. See [[Videos|Image-Organizer-Videos]]. |
+| 1.14.0 | **Places**: a new page in the sidebar shows your photos by country and town, from the GPS position saved in them. Search by town, state or country (`Paris`, `Mom smiling in Paris 2019`), or with `place:Florence` when a person has the same name. The viewer names the place of a photo. It all works offline. `Ctrl+4` now opens Places and `Ctrl+5` opens Library. See [[Places|Image-Organizer-Places]]. |
+| 1.13.1 | Calmer colours: the folder icons on the Library page, the expression and pose line under a face in the viewer, and **Add a name** are no longer red. |
+| 1.13.0 | **Find duplicates...** on the Library page finds identical files and photos that look alike, and sends the ones you tick to the Recycle Bin. Favourites and albums move to the photo that stays, and for identical files names do too. Every photo is checked before and after it goes. **Photo dates from 1800 to 1900** now count, also in the search box. Photos added before 1.13.0 are read once more in the background for this. See [[Duplicates|Image-Organizer-Duplicates]]. |
+| 1.12.0 | **Send to Image Preparer** for the selected photos on the Photos page, and for the folder after **Export training set**. Needs launcher 1.44.0 or newer, which asks first; nothing is moved or copied. Missing files and files on a network path are left out, and the message says how many. See [Send to](Settings-and-Launcher-Updates#send-to). |
+| 1.11.0 | **Export training set...** saves one person's faces as 1024-pixel pictures for LoRA training, with an optional `.txt` each. **Export for family tree...** copies one person's photos with a portrait and a `photos.csv`. **Write XMP sidecars** puts names, face positions and favourites in `.xmp` files next to your photos for other photo programs, only when you ask. **Copy to folder...** gives a photo another name if a sidecar with its name is already there, and doesn't move a photo that changed since the last scan into a library folder. See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]]. |
+| 1.10.0 | **Undo**: `Ctrl+Z` and the **Undo** button at the bottom of the sidebar undo your changes to people, faces, favourites and albums, up to the last 50, even after a restart. The first start updates an older library once and keeps a copy of it as it was (`library-before-1.10.0.db`). A library can be open in one RulZ at a time. See [[Undo|Image-Organizer-Undo]]. |
+| 1.9.0 | **Date search**: `2019`, `2010-2014`, `june`, `June 2019`, `Mom 2010-2014` and `on this day`; see [[Search and Filters|Image-Organizer-Search-and-Filters#dates]]. **Favourites**: the heart button in the viewer (or `H`), **Favourite** in the selection bar, and the search word `favourites`. **Albums**: a new page in the sidebar for your own collections, with **Add to album...** everywhere you pick photos and `album:Name` in the search box. An **On this day** card on the Photos page shows photos taken on today's date in earlier years. A person's page gets **Often with** and a **Timeline** tab. `Ctrl+3` now opens Albums and `Ctrl+4` opens Library. See [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]] and [[People and Corrections|Image-Organizer-People-and-Corrections#a-persons-page]]. |
+| 1.8.0 | **Copy to folder...**: select photos on the Photos page and copy them to a folder on your PC, or untick **Keep the originals where they are** to move them. Nothing is overwritten (a taken name becomes `photo (2).jpg`). A move into a library folder keeps names, faces and AI tags; a move to another drive removes the original only after the copy reads back identical. See [[Library and Scanning|Image-Organizer-Library-and-Scanning#copy-or-move-photos-to-a-folder]]. |
+| 1.7.0 | Fixes from an audit. A photo that can't be opened during a scan (a drive or share that went away) is tried again on the next scan instead of being counted as having no faces, and the scan says how many are waiting. Overlapping people are detected correctly again. The photo grids work from the keyboard (arrow keys, Home/End, Page Up/Down, Enter, Space, Shift+arrows, Menu key). Repeated searches on big libraries show at once; the viewer, Library page and AI panel no longer freeze the window while they work. **Merge with...** asks first and says which name is kept. AI answers like "yes, maybe" count as unclear. |
+| 1.6.0 | New look: the same dark and light colours, fonts, buttons and keyboard focus outline as the launcher. The app has its own icon, a scanned face. |
+| 1.5.0 | Optional [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]]: tag photos with a vision model and **Look for** anything you type (`red sweater`) in one, several or all photos, with answers kept for later and found by the search box. Use your own OpenAI-compatible server (Ollama by default) or the Rulz Training Captioner's server settings. The built-in prompts can be changed under **Advanced...**, behind a warning. |
+| 1.4.0 | Your face tags are kept when a photo's file date changes, when another program writes a rating or tags into it, when a folder can't be read during a scan, when duplicate copies are moved, and on faces you tag before the scan reaches a photo; a "No" given while a scan is grouping is kept. Grouping is about 4-5 times faster on big libraries; the timeline builds faster; removing a folder runs in the background; thumbnails update after a photo is edited; the viewer's arrow keys keep working after clicking the info panel. |
+
+<details>
+<summary>Older versions</summary>
+
+| Version | What changed |
+| --- | --- |
+| 1.3.0 | Scanning no longer locks the library (no more "database is locked"); faces are found on several threads; the photo viewer loads in the background; thumbnails load the ones you're looking at first; 16-bit images no longer turn white; closing during a scan finishes cleanly. |
+| 1.2.0 | Light mode. Switch with the button at the bottom of the sidebar, in **Library ▸ Appearance** or with `Ctrl+Shift+L`; the first launch asks **Choose your look**. Your preferences (look and window size) moved into `settings.ini` in the data folder. |
+
+</details>
+
+## Links
+
+- [Download the latest release](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)
+- [Source code](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-Image-Organizer)
+- [Report a problem](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues)
+
+<sub>The screenshots in this wiki use public-domain NASA photographs. See [[Credits|Image-Organizer-Credits]].</sub>

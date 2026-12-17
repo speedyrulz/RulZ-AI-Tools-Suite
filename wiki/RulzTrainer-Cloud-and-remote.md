@@ -1,0 +1,560 @@
+# Cloud and remote
+
+Train on GPUs rented from vast.ai, run several of them at once from your own computer, or use the WebUI from your phone. Each section starts with the short version; click **More details** for the rest.
+
+Since 4.104.0 the new UI (*Try the new UI* in the classic header) does this too: the **GPUs** place rents, watches and destroys instances, **Send to vast.ai** on Train sends a run with a preview of what changes on the instance, and runs on an instance show in the Runs list with live status and log. Rent, start and destroy work only from a browser on the PC; Stop instance and Stop run also work from a phone.
+
+## vast.ai
+
+A ready-made vast.ai template installs RulZ AI Trainer on a rented GPU, so you can train there in the same WebUI.
+
+<details>
+<summary>More details</summary>
+
+The repo is public, so a vast.ai template only has to point at it. Everything is in `scripts/vast/`.
+
+1. Install the CLI and log in: `pip install vastai`, then `vastai set api-key <your key>`.
+2. Create the template once with `bash scripts/vast/create_template.sh` (`NAME=...`, `DISK=...` or
+   `MODEL_BUCKET=...` before the command change its name, its disk size in GB, or add a model bucket), or in the web editor with the settings in the
+   README's *Running on vast.ai* section (image `vastai/pytorch:cuda-12.8.1-auto`, ports 1111 / 7870 / 8080 / 22, the
+   provisioning script URL, 120 GB of disk).
+3. Rent a GPU from the template. The instance installs RulZ AI Trainer and starts the WebUI; open it from the instance's
+   *RulzTrainer* link. On a host that already has the image this is usually done a minute or two after the instance
+   starts running; a host that first has to download the image (12 GB) needs several minutes more, shown as *loading*
+   on vast.ai. The Instance Portal's log viewer shows the install and how long each step took (4.69.2). If the link
+   does not load, see [Troubleshooting](RulzTrainer-Troubleshooting#the-webui-on-a-vastai-instance-does-not-load-or-takes-long-4692).
+4. Upload your dataset on the **Dataset** tab (uploads go to the instance), train, and download the LoRA.
+
+Models download from Hugging Face on the first run; none of Comfy-Org's single-file repos needs a token. A token
+(`HF_TOKEN`, in your vast.ai account's environment variables) is needed for gated repos: FLUX 3 Klein's and FLUX.2
+Klein 9B's diffusion models (Black Forest Labs' own repos; accept the license on the model page first), SAM 3, or the
+original diffusers repos of MOSS-Image, FIBO 2.0 and Krea 2 (`model_source: hf`).
+
+</details>
+
+### The page on an instance (3.0.0)
+
+On a rented instance the WebUI shows the free disk space (a save that doesn't fit ends the run), the model download's progress and how far the run is, and keeps CPU use within the rental's quota.
+
+<details>
+<summary>More details</summary>
+
+- **Disk.** A rental's disk has a fixed size, and a save that does not fit ends the run. The chip at the top right
+  shows the free space (amber under 15 GB, red under 5 GB), the Monitor has a *Disk* tile on every view (since
+  3.16.0; before, on the *Overview* only), and a banner
+  on the Monitor warns when space is low. Download what you want to keep and remove old runs on **Previous Runs**.
+- **Model download.** While the first-boot download of your model bucket is still going, the Monitor says so and how
+  much has arrived. A run that needs a file that is not there yet fails at loading.
+- **Progress without looking.** The run strip under the tabs and the browser tab's title show how far the run is.
+  Since 3.16.0 a second line in the strip shows how long the current stage has run, how far it is, the trainer's
+  CPU use (since 3.19.1 in cores against the container's quota, "1.3 of 11.5 cores"), how fresh its status and log
+  are, and the newest log line, so a long setup step (loading a model, scoring the face references) does not look
+  hung.
+- **CPU quota.** A vast.ai container can show more CPUs than its quota allows (24 shown, 11.5 allowed), and too many
+  threads make CPU work crawl. The trainer caps PyTorch's CPU threads to the quota at start (3.16.0), and face
+  scoring follows the same cap (3.18.0); the log says so. A thread count you set yourself (`OMP_NUM_THREADS`) is kept.
+- **Uploads from a phone.** Dataset uploads go one file at a time in 8 MB pieces (3.16.0), so a dropped mobile
+  connection costs one piece, which is sent again, instead of the whole batch.
+
+</details>
+
+### Stop the instance when the runs are done (3.0.0)
+
+An instance bills while it sits idle. One switch stops it a few minutes after its last run ends.
+
+<details>
+<summary>More details</summary>
+
+An instance bills while it sits idle. On an instance, open the Monitor's *Queue* section and switch on **Stop this
+vast.ai instance when the runs are done**. Three minutes after the last run ends (finished, stopped or failed) with
+nothing left in the queue, the instance stops itself.
+
+- Stopping ends the GPU's billing. The disk stays and its storage charge goes on; *Start* on vast.ai brings the
+  instance back with every file. Nothing is destroyed.
+- The run strip counts the three minutes down. Switching it off, or starting a run, cancels. **Kill** switches it off.
+- Runs waiting in a paused queue keep the instance running. So does an instance where no run has run since you
+  switched it on: it never stops one you have only just opened.
+- It works with the browser closed, and the switch is switched off before the stop is sent, so a restarted instance
+  does not stop again.
+- **Stop the instance now** beside the switch does the same at once, after a confirmation. A running job ends without
+  a final save.
+
+Both use the key vast.ai gives every instance for itself (`CONTAINER_API_KEY`: start, stop and destroy of that one
+instance). The page only ever sends "stop". The stop request has not been run on a real instance yet: the first time,
+check on vast.ai that the instance did stop.
+
+</details>
+
+### Free disk space when you switch models (4.90.0)
+
+A rental's disk has a fixed size, and every model you try stays on it. On an instance, picking a different model opens **Free disk space?** when other models are already downloaded. Picking a model means the Train page's model list, a Wizard model card, or a typed path or repo id once you leave the box or press Enter. It works in the classic page and the new UI.
+
+- Each downloaded model is listed with its size: the diffusers folders in `models/`, single files in Hugging Face's download cache, model-link downloads, files sent from your PC, and the large files of a bucket download.
+- Models the trainer knows are ticked. Link downloads, sent files, bucket files and unknown folders are not, since some of them cannot be downloaded again.
+- **Delete ticked** removes them and says how much space was freed. **Keep all** leaves everything as it is.
+- Never offered: what the new model needs (its sampling model, text encoder and VAE too), what a run waiting in the instance's queue needs, face and body scorers, tokenizers, the compile cache, and anything still downloading or uploading.
+- While a run, a LoRA test or a probe is going, nothing is deleted. When the trainer cannot tell what a model or a queued run needs, nothing can be ticked.
+- **Don't ask again** turns the question off. The same list, with **Ask when I change models** to turn it back on, is on the Monitor (**Downloaded models**) and in the new UI's Settings. The drive icon beside the disk chip opens it. There, the model set on the Train page is kept.
+- Hugging Face keeps large files in one shared folder, so two models can use the same file (a text encoder, say). Such a file stays until the last model that uses it is deleted, and the model's line says how much is shared. Versions 4.90.0 to 4.116.0 could leave Hugging Face models out of the list: update the instance to 4.116.1 or later.
+- On your home PC none of this appears.
+- Runs still waiting in your PC's Fleet queue are not known to the instance until they are sent, so their models are not kept for them.
+
+## Work on an instance from your own computer
+
+A script that reaches the trainer on an instance over ssh: read runs, logs and probes, start and stop runs, and fetch files. Made for an AI assistant to use for you.
+
+<details>
+<summary>More details</summary>
+
+`scripts/vast/rulz_remote.py` reaches the RulZ AI Trainer on an instance over ssh: its runs, logs and likeness probes,
+starting and stopping runs, and fetching their files. It is made for an AI assistant with a shell as much as for you:
+tell Claude Code that an instance is up and ask it to run a test, and it can start the run, watch it and read the probes
+itself.
+
+You need the `vastai` CLI with your API key, and an ssh key added to your vast.ai account (*Account*, *SSH Keys*). Nothing
+is installed on the instance, and one that is already running works as it is.
+
+```bash
+python scripts/vast/rulz_remote.py connect                  # find the instance, test ssh, show its state
+python scripts/vast/rulz_remote.py jobs                     # every run: step, loss, best probe
+python scripts/vast/rulz_remote.py log my_lora -n 200       # train.log; --console for tracebacks, --grep REGEX
+python scripts/vast/rulz_remote.py probes my_lora --last 5  # the likeness scores of the last probes
+python scripts/vast/rulz_remote.py pull my_lora --what logs --what probes   # to ~/.rulz_vast/runs/<instance>; also samples, maps, loras, best, all
+python scripts/vast/rulz_remote.py start --job test1 --from my_lora --set steps=300 --dry-run
+python scripts/vast/rulz_remote.py wait test1               # blocks until the run ends
+```
+
+- `start` puts the run in the WebUI's queue, so it shows on the **Monitor** like one you queued yourself, waits its turn
+  behind a running job, and *Stop* on the page stops it. `--dry-run` shows what would change and queues nothing. With or without it, the settings get the trainer's full check first, so what training would refuse is refused here. `--config FILE` starts from a local config of any size. Since v3.20.0 a job name whose folder already holds an earlier run's files is refused with the next free name; `--overwrite` starts afresh under the same name by first moving the earlier run's folder aside to `<job>_replaced_<date-time>` (nothing is deleted).
+- `sync` copies your own checkout's code to the instance, to test a change before a release. It refuses while a job
+  runs unless `--force`, and `--restart-webui` restarts the WebUI on the new code.
+- `push PATH datasets` copies a dataset up. Its hidden files and folders stay behind (v2.46.0), including its
+  `.rulz_cache` of prepared latents, which can be gigabytes and which the instance makes for itself; `--with-cache`
+  sends them too.
+- `connect --wait 600` waits for an instance that is still installing. `connect --attach-key` adds your ssh key to an
+  instance you rented before you added the key to your account.
+
+Reading changes nothing on the instance. The tool never rents, stops or destroys an instance, so one you leave running
+keeps billing, and its disk goes with it when you destroy it: `pull` what you want to keep first. The README's *Running
+on vast.ai* section lists every command.
+
+</details>
+
+## Rent a GPU and send a run there (4.5.0)
+
+The WebUI on your own computer can rent a vast.ai GPU, send a run to it and bring the results back. It needs your vast.ai API key once.
+
+<details>
+<summary>More details</summary>
+
+The WebUI on your computer finds and rents a vast.ai instance, sends a run to it and brings the results back. It needs
+your vast.ai API key (`vastai set api-key <your key>` once, from https://cloud.vast.ai/manage-keys/) and your ssh key on
+your vast.ai account (the rent dialog can add it). Nothing of this shows on an instance's own WebUI.
+
+</details>
+
+### The Rent GPUs tab
+
+Shows your vast.ai credit, searches the GPU offers with all of vast.ai's filters, rents one, and starts, stops or destroys your instances.
+
+<details>
+<summary>More details</summary>
+
+- **Credit**: what is left, what bills now per hour (running instances and the disks of stopped ones apart) and when the
+  credit runs out at that rate. A chip at the top right shows it on every tab while anything bills: amber under 6 hours,
+  red under 1. Traffic is not included.
+- **Your instances**: Start, Stop and Destroy, each after a question that says what it costs or what is lost.
+- **Search**: every filter of vast.ai's own search page (rental type, number and model of GPUs, region and countries,
+  container size, reliability, duration, secure cloud, unverified / incompatible / unavailable offers, static IP, CUDA,
+  driver and Ubuntu versions, every price, GPU and machine range) and its nine sort orders, kept for next time. Search
+  and Enter only look.
+- **Rent** shows the price per hour and day, the disk, the template and how long the credit lasts with it, then rents on
+  its red button. Right before that the offer is looked up again: one that is gone or costs more is refused. Templates
+  are your own that set up RulZ AI Trainer, the newest first; without one the setup of `create_template.sh` is used.
+  On-demand and interruptible offers can be rented (an interruptible run can be paused when someone bids more);
+  reserved ones link to vast.ai.
+- A rent whose answer was lost is never sent again: your account is searched for it, and no other rent is possible until
+  that is settled.
+
+</details>
+
+### Favorite and ignored machines (4.34.0)
+
+Mark a vast.ai machine as a favorite or ignore it. The lists are shared with every RulZ app that rents on vast.ai.
+
+- **Favorite:** the star on an offer lists that machine first in later searches. **Ignore** hides it from every later search. Both take an optional note, such as "slow download".
+- **Show hidden machines:** "N ignored · Show" brings the hidden ones back, with **Un-ignore** on each. A machine you ignored after searching is refused at **Rent**.
+- **Machines you already rent:** **Your instances** has **Favorite** and **Ignore this machine**, and so has each Fleet card's **⋮** menu (4.66.0). They only change the list; the instance keeps running.
+- **What is marked:** the machine (vast.ai's machine id), not the single offer. A machine is on one list only.
+- **See and edit the lists:** the **vast.ai machines** card lists both, with the date, the $/hour seen for favorites and the note.
+- **Shared file:** the lists live in `%APPDATA%\RulZ AI Tools Suite\vast-machines.json`. If the file cannot be read, nothing is hidden or listed first, and the app says so.
+
+### Spend (4.20.0)
+
+What your rentals cost today, this week and this month, per instance.
+
+<details>
+<summary>More details</summary>
+
+The **Spend** card on the Rent GPUs tab shows what your rentals cost today, in the last 7 days and in the last 30 days:
+
+- **Billed:** vast.ai's own charges (GPU, disk, upload and download) for each instance, up to 15 minutes old.
+- **Estimated:** worked out from the hourly prices the page sees once a minute, split into training, idle (an instance
+  running with no run on it) and stopped disks, also per instance and per run. Time while the page was closed is not
+  estimated; the card says how much was missed.
+- **Credit drop:** how much your credit fell over the week, an approximate total that includes traffic (a top-up between
+  two readings can hide charges).
+
+Set a **Daily budget** and a **low credit** number of hours, and the notifications (Monitor, Queue, *Notifications*)
+tell you once when today's spend passes the budget or the credit will last less than that. On Previous Runs a vast.ai
+run shows its cost. Nothing on the card can rent, stop or pay for anything.
+
+</details>
+
+### Resume points off the instance (4.21.0)
+
+The newest training state is copied to your computer (every 30 minutes on an interruptible rental, otherwise at the end), so the run can continue here or on another instance. That is the *Automatic* rule of *Training state (newest)* under **Automatic downloads** on the Fleet tab; pick *Never* there to keep states on the instance only (respected since 4.78.1; before that the card showed *Never* while Automatic was still in effect).
+
+<details>
+<summary>More details</summary>
+
+A run keeps training states while *Save training state* is on (the default, under *Resume and training states*). The
+Fleet now downloads the newest complete state (the LoRA plus `train_state.pt`) to this PC as a download kind of its own, **Training
+state (newest)**:
+
+- **When:** every 30 minutes during the run on an interruptible rental, once at the end otherwise (change it under
+  *Automatic downloads*). Races and full fine-tunes download no states. Each file is checked against the instance's
+  checksum, and older downloaded states of the same run are removed.
+- **Continue:** a run with a downloaded state gets a **Continue** button on Fleet's *Past runs* and on Previous Runs:
+  - *Continue on this PC* fills the Train tab with the run's settings and the state folder; training starts when you
+    press Start. Settings the instance wrote (no config kept from your own Send) that name a network path are not
+    opened (4.69.1+): pick the files on the Train tab instead.
+  - *Continue on an instance* sends the state to the instance you pick and queues the run there.
+  - *Continue on the same instance* (a lost run) asks that instance to carry on from the state still on its disk.
+  - From the command line: `python scripts/vast/rulz_fleet.py continue <run key> [--instance ID]`.
+- **On its own:** when an interruptible rental is outbid and later runs again, its run is continued there from the
+  newest state, at most 3 times per run. Never after you stopped or destroyed the instance yourself, and it never
+  rents, starts, stops or destroys anything.
+- **Destroy after run** waits for the final state download. If it fails, or the instance's RulZ AI Trainer is older
+  than 4.21.0, the instance is stopped instead and you are told. A run that saved no state (*Save training state*
+off) does not hold it up.
+
+**Safe loading.** Training states are read with PyTorch's safe loader, which cannot run code. A state downloaded
+from an instance is never loaded any other way. An old state made on this PC that the safe loader refuses is
+loaded only when you set the environment variable `RULZ_ALLOW_UNSAFE_STATE=1`; do that only for a state you trust.
+
+**A resume is checked against the run.** It is refused when the state was trained as a different model family,
+network type, rank, LoKr factor, OFT block size, DoRA setting or target groups (the family is checked again after
+the model is read), and when a downloaded state has no saved settings. A different model file or quantization only
+gives a warning on the Monitor. *Resume even when the model, rank or targets differ* on the Train tab turns the
+refusals into warnings.
+
+</details>
+
+### Send to vast.ai
+
+Switch **Run on** to **vast.ai** and the red button sends the run to a running instance, a stopped one, or a new rental.
+
+<details>
+<summary>More details</summary>
+
+**Run on: This PC | vast.ai**, beside the buttons on Train, Dataset and Monitor and on the wizard's last page, turns the
+red button into **Send to vast.ai**. The dialog asks where (a running instance, a stopped one it starts, or a new one),
+then lists what goes up and what it costs. One send goes through these steps, shown with their progress in the dialog
+and on the Fleet tab; it goes on when the dialog is closed, and after a restart of the WebUI:
+
+1. rent or start the instance, wait until vast.ai runs it, ssh answers and RulZ AI Trainer is set up there;
+2. **model files** that exist only on this computer (your own fine-tune, a LoRA or state to carry on from): for each one
+   *Upload to the instance*, *Via a Hugging Face bucket* or, where there is one, *Use the standard file* the instance
+   downloads itself. Uploads are resumable and checked with sha256. The bucket route uploads to your bucket and the
+   instance downloads from it over 16 connections; your Hugging Face token stays on this computer (the instance only
+   gets a short-lived address). A default bucket can be saved; it is shown to confirm each time, and asked for when
+   there is none;
+3. **datasets**: every folder the run reads (a race's, the regularisation folder and reference photos included). A
+   folder already there and unchanged is not sent again; a changed one goes beside it. A dataset from a
+   [Hugging Face zip](RulzTrainer-Dataset-tools#datasets-from-a-hugging-face-zip-4350) (4.35.0) is downloaded and
+   unpacked by the instance itself, so nothing of it uploads from this computer;
+4. the settings, with this computer's paths rewritten, are checked there and put into the Fleet's queue for that
+   instance; the run starts once everything is in place;
+5. the results are downloaded by the Fleet's rules, and then the instance is **stopped** (the default), **destroyed**
+   (only one this app rented, only when every run ended well and every file but the resume states is here; otherwise it
+   is stopped and says why) or **left running**. A three-minute countdown with **Keep running** comes first, and nothing
+   happens while anything runs, waits or downloads there.
+
+A send that fails before its run starts stops the instance it rented or started (it never destroys it), unless *Leave it
+running* was chosen. With stop or destroy a small watchdog on the instance stops it after 60 idle minutes (the dialog's **Stop it after this
+many idle minutes**, 10 to 1440), so a closed computer does not keep the GPU billing; it needs the instance's own API
+key, and the send says when there is none. **Destroy** is offered only for an instance this app rented. When the
+instance runs an older RulZ AI Trainer than this computer, the dialog offers **Update RulZ AI Trainer on the instance
+first**. A send that is refused shows its reason (for example a run of that name already being sent) instead of a
+general message (4.25.1). Renting, starting and destroying work only in a browser on the computer that runs the WebUI.
+
+`python scripts/vast/rulz_market.py search|account|templates|instances|rentals` prints the same as JSON (it only reads).
+The rules all of this keeps to are in [docs/vast-send-contract.md](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulzTrainer/docs/vast-send-contract.md).
+
+*Not tried yet on a real rental: it was built and tested against stand-ins, with only the reading calls (search, credit,
+templates, instances) run against vast.ai.*
+
+</details>
+
+## Several instances at once: the fleet (3.1.0)
+
+The **Fleet** tab treats all your running vast.ai instances as one: it queues runs on them, shows their progress and downloads the results.
+
+<details>
+<summary>More details</summary>
+
+The **Fleet** tab of the WebUI on your own computer, and `scripts/vast/rulz_fleet.py` on the command line, treat every
+vast.ai instance you have running as one fleet. Start the WebUI on your computer (`python webui.py`; this tab needs no
+GPU). It needs what `rulz_remote.py` needs: the `vastai` CLI with your API key, and your ssh key on your vast.ai
+account. The tab is not shown on an instance.
+
+![The Fleet tab: two instances, the fleet queue](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/06-fleet.png)
+
+| Part of the tab | What it does |
+|---|---|
+| Instance cards | One card per instance: its run, progress, loss, time left, cost so far, the last likeness probe, a small loss and likeness chart, disk and GPU, and the RulZ AI Trainer version it runs. **Find instances** asks vast.ai which instances are running: new RulZ AI Trainer ones join, stopped and destroyed ones are marked. **Stop run** is that instance's Stop. **Open WebUI** and the card's **⋮** menu: see below. **Takes queued runs** keeps the queue off an instance when switched off. **Download files** (3.39.0) fetches files of the card's run now (its running run, else its newest), and **Region watch** folds out the run's region charts |
+| Fleet queue | A run added here goes to the first instance with nothing running and nothing waiting in its own queue; when an instance finishes its run, it takes the next one. The settings come from the Train tab, a config file or a past run, with changes like `steps=300` on top. You can tie a run to one instance. Files of this computer the settings name (a sampling, turbo or merge LoRA, a model file, reference pictures, the regularisation folder) are listed with their sizes before anything is queued, and go to the instance's `models/sent/` when the run starts only after **Upload and queue** (4.69.1). A past run's settings were written by the instance, so they never upload files of this computer: a drive path in them is refused |
+| Dataset folder to send first | A local dataset folder is copied to the instance's `datasets` folder when it is not there yet, and the settings' paths into that folder are pointed at it. Model files left empty in the settings are downloaded on the instance. Since 3.18.0 the copy is unpacked beside the datasets and moved into place only once it is whole, with a note of what was sent; a folder changed here since (captions fixed, pictures added), or another folder of the same name, goes beside the old copy as `datasets/<name>_<8 hex>`, since a run there may still read the old one |
+| Split a race over the instances | Deals a race's configurations over the instances, one part each (or the number of parts you give). A part with one configuration trains as a plain run with that row's settings, a part with several as a race among them. The parts are compared by best likeness in the run's details under Past runs. A relay (`race_follow`) cannot be split |
+| Automatic downloads | Logs and settings, probe images, sample images, training maps, the best LoRA and every LoRA / checkpoint each have their own rule: never, when the run ends, or while it runs (every 300 seconds by default). Files land in `~/.rulz_vast/runs/<instance>/<job>`, or in the folder set with **Change save folder** (4.2.0, see [Previous runs](RulzTrainer-Previous-runs#save-folder)). Since 3.39.0 a run that had already ended when the fleet first saw it (say you opened RulZ AI Trainer after it finished) is downloaded by the same rules too |
+| Watches and events | A watch raises an event when a number goes above or below a value: the run's (loss, step, progress, cost, ...), its last probe's (face, body, combined, best, probes since the last improvement, ...) or the machine's (free disk, GPU temperature). Once per run, or with **Repeat** every time the number comes back to that side. Below it: what happened, newest first |
+| Past runs | Every run the fleet has seen on any instance, with settings, probe scores, loss, time and cost. It stays after the instance is destroyed. Tick a run for its details, to download its files now, or to drop it from the list; tick two or more and click **Compare** to chart them together (3.39.0). The cloud icon on a row downloads that run's files without ticking it |
+
+Defaults for the downloads: logs and probe images while a run goes; sample images, training maps and the best LoRA when
+it ends; every LoRA never (a LoRA is about 230 MB and a run keeps many).
+
+</details>
+
+### Downloads, region watch and compare (3.39.0)
+
+Download a fleet run's logs, pictures and LoRAs with progress shown, see its region readings, and compare runs side by side.
+
+<details>
+<summary>More details</summary>
+
+- **Download by hand.** The cloud icon on a row of Past runs and **Download files** on an instance's card open one
+  dialog (a run's details keep their own **Download** with the same choices): tick logs, probe images, sample
+  images, training maps, the best LoRA or every LoRA, and click **Download**. Only files not already on your computer at their size are fetched. A run that
+  is already being downloaded, by the WebUI or by the `daemon`, is not fetched a second time; an instance that is gone
+  says its files can no longer be downloaded.
+- **Download progress.** A *Downloads* strip under the header shows each download as it goes: a bar, MB and files done,
+  speed and time left, then the result for a few seconds. Downloads done by the `daemon` show too. A download that
+  stops answering for a minute is shown as failed, and a dropped ssh connection now ends a download as failed
+  instead of with an error.
+- **Region watch.** The Monitor's region block (the region line and table, the block audit line, the sweep gap chart
+  and one chart per region) is in a run's details and, folded, on an instance's card. It is read from the run's
+  downloaded logs, so on a card it can be up to one download interval behind, and a run whose logs are not
+  downloaded shows nothing yet.
+- **Compare.** Tick two or more past runs and click **Compare**: face, body, combined likeness and loss, one line per
+  run, with *Compare on one scale* as on Previous Runs, and the runs' downloaded probe images side by side at a step
+  you pick; tick two images for the two-image compare. A run whose probe images are not downloaded says so.
+  Since 4.3.0 a **Region sweeps** chart follows: a region picker and Training / Held-out switches, held-out dashed,
+  from each run's downloaded logs (the same chart as on Previous Runs). Runs with no downloaded sweeps are named.
+- **Open downloads folder** (header) and **Open folder** (a run's details) open the folder in your file browser. It
+  opens on the computer that runs the WebUI, not on the phone or other computer you browse from, so the path is
+  shown too.
+- **Remove (3.44.0).** Tick runs under Past runs and click **Remove**, or click **Remove and delete files** in one
+  run's details. A confirmation lists each run with the MB downloaded for it and the total. The runs leave the list
+  and their downloaded folders on this computer go to the Recycle Bin; nothing on the instance is touched. A run
+  that is still going or being downloaded is skipped. On a network drive Windows deletes the files for good, and
+  where there is no Recycle Bin (Linux) they are deleted outright. **Forget this run** still drops a run and keeps
+  its files.
+
+</details>
+
+### Run reports on the Fleet tab (3.41.0)
+
+Makes the same run report (a summary picture and a PDF) for a fleet run as Previous Runs does for a local one.
+
+<details>
+<summary>More details</summary>
+
+**Run report** makes the same [run report](RulzTrainer-Training-options#run-report) as Previous Runs (a summary
+picture and a PDF) for a fleet run, and downloads both files to your browser.
+
+- **Where:** on an instance's card (its running run, else its newest; hidden when the card has no run), in a run's
+  details (that run), and under Past runs for every ticked run, one after another.
+- **Files first:** it downloads what the run's folder on this computer lacks: the logs and settings always, the
+  probe images when there are none yet, and the training maps when the run made them. The settings can arrive with
+  that first download, so it looks again afterwards and fetches the maps then too.
+- **When the download fails:** an instance that is gone, or a download that fails, still gives a report from the
+  files already here; the notice is a warning that says why, and which parts are missing. A run with no downloaded
+  folder at all gives no report.
+- One report per run is made at a time, also when the WebUI is open in more than one browser tab. The files are
+  written under `report/` in the run's folder in the downloads folder.
+
+**Something has to keep looking.** The queue, the downloads and the watches work while the WebUI on your computer runs.
+With it closed, run `python scripts/vast/rulz_fleet.py daemon` instead; without either, nothing moves. Only one of them
+looks at a time, the other shows what it sees.
+
+</details>
+
+### An instance's own controls (3.17.0)
+
+Each instance's card opens that instance's own WebUI and can update RulZ AI Trainer on it, among other controls.
+
+<details>
+<summary>More details</summary>
+
+- **Open WebUI** opens that instance's own RulZ AI Trainer page in a new tab, already signed in through vast.ai's Instance
+  Portal: the link carries the portal's token, as vast.ai's Open button does. The token is asked of the instance on
+  each click and never kept on your computer. If the instance's portal uses https, the browser may warn about vast.ai's
+  certificate, as it does from vast.ai's own button.
+- **Update RulZ AI Trainer…** (in the card's **⋮** menu) first asks the instance what an update would change: the version
+  it runs, the newest one (the `app/rulz-trainer` branch it was installed from), how many commits newer, files changed
+  on the instance (by `rulz_remote.py sync`, say, which the update replaces), and whether the requirements changed.
+  Then it puts the newest code in place, installs the requirements when they changed (a few minutes), renews the
+  WebUI's service files and restarts the WebUI. It waits while a run is going, keeps the queue off the instance and
+  holds the instance's own queue meanwhile, and a dropped connection does not stop it half way: `output/_update.log`
+  on the instance says how it went. An update that failed or was cut off is done again, in full, the next time.
+- **Reboot the instance…** (same menu) has vast.ai stop and start its container. The disk (the install, datasets,
+  models, runs) is kept and the GPU stays yours. A run going there is killed without a final save; the dialog says so
+  first. The fleet waits up to 15 minutes for it to come back before calling it out of reach or gone, and sends it no
+  queued run meanwhile.
+- **Favorite this machine…** and **Ignore this machine…** (same menu, 4.66.0) put the vast.ai machine the instance
+  runs on in the shared list of favorite and ignored machines (see *Favorite and ignored machines* above), with an
+  optional note. Once it is on the list, the same item takes it off again. The instance itself is not touched: it keeps
+  running, billing and taking queued runs. The card's title shows **Favorite machine** or **Machine ignored**.
+
+The command line does the same and is made for an AI assistant with a shell as well:
+
+```bash
+python scripts/vast/rulz_fleet.py instances --refresh      # find the running instances
+python scripts/vast/rulz_fleet.py status                   # every instance, its run, the queue, the watches
+python scripts/vast/rulz_fleet.py queue add --job t1 --from my_lora --set steps=300
+python scripts/vast/rulz_fleet.py queue add --job race1 --config race.yaml --split
+python scripts/vast/rulz_fleet.py download probes=during loras=end --every 300
+python scripts/vast/rulz_fleet.py watch add avg_loss above 0.5 --note "diverging?"
+python scripts/vast/rulz_fleet.py wait                     # blocks until a watch fires or a run ends
+python scripts/vast/rulz_fleet.py runs --last 20           # past runs; run NAME for one, group NAME for a split race
+python scripts/vast/rulz_fleet.py run NAME --delete        # drop a run, its downloaded files to the Recycle Bin
+python scripts/vast/rulz_fleet.py update 1234 --check      # installed and newest RulzTrainer; update 1234 installs it
+python scripts/vast/rulz_fleet.py reboot 1234              # --kill even while a run goes
+python scripts/vast/rulz_fleet.py webui 1234 --open        # its own WebUI in the browser here, signed in
+```
+
+`queue add` runs the trainer's own checks on an instance before it queues anything. When the settings name files of
+this computer, it lists them and queues nothing unless you add `--upload-local-files`, and with it prints the list
+before queuing (4.69.1); `--from` (a past run's settings) never uploads them. `wait` prints the events and
+ends, so an assistant sets watches, starts `wait` in the background and is woken when a number crosses its line or a
+run ends. The README's *Several instances at once: the fleet* section lists every command.
+
+The fleet never rents, stops or destroys an instance; it reboots one, or updates its RulZ AI Trainer, only when you ask.
+A run it starts goes through that instance's own queue, so it
+shows on that instance's Monitor. An instance's disk goes with the instance: what the download rules have not fetched
+by then is gone.
+
+Not yet run on real instances as of 3.1.0: sending a queued run, a split race, sending a dataset from the queue, and
+two or more instances at once. Reading an instance, the run history and the downloads were run on one real instance.
+Not yet run on a real instance as of 3.17.0: Update, Reboot and Open WebUI (tested against fake instances and local
+git checkouts only).
+Not yet run on a real instance as of 3.39.0: the download dialog, live download progress and the cut-off ssh
+copy (tested against fake instances and a fake tar stream only).
+
+</details>
+
+### Safe downloads, and RulZ Music Trainer instances (4.15.1, 4.12.2, 4.113.1)
+
+Files an instance names are checked before anything is written, and instances of RulZ Music Trainer are left alone.
+
+<details>
+<summary>More details</summary>
+
+- **Plain Windows file names only (4.15.1).** A file name an instance sends (download lists and archives, remote-render
+  pictures, LoRA test images) must be a plain Windows file name: no `:` (which would write a hidden stream into a file
+  such as `status.json`), no device names such as `CON`, `NUL` or `COM1` (with any extension), no trailing dot or space,
+  no control characters. A download unpacks only the files the instance listed, with no symlinks. A list that breaks
+  these rules is refused before anything is written, and a destroy after a send then stops the instance instead.
+- **Instances of RulZ Music Trainer (4.12.2).** Finding running instances and picking one for a command skip instances
+  that RulZ Music Trainer set up (a `rulz-music-` label or `RULZMUSIC_` settings), so the two apps can share one vast.ai
+  account without taking each other's instances.
+- **A broken download never damages a file you have (4.113.1).** Each downloaded file is written into a hidden
+  `.rulz_partial-...` folder inside the downloads folder and moved over the old file only once it is complete, so a
+  connection that drops in the middle of a file leaves the old file as it was (files that finished are kept). If the
+  old file is open in another program and cannot be replaced, the complete copy stays in that hidden folder and the
+  error says where. Leftover hidden folders from a crashed download are removed on the next one. Files the instance
+  no longer has are not counted as downloaded, and a LoRA test with a missing image is pulled again next time.
+- **A damaged Fleet state file (4.113.1).** The Fleet keeps a backup of its state (`state.json.bak`) after every
+  change. If `state.json` is cut short or damaged, the backup is used and the damaged file is kept as
+  `state.json.corrupt-<time>`. If neither can be read, the Fleet refuses every change, look and daemon round and says
+  which file to fix, rather than starting over with an empty queue.
+
+</details>
+
+## Samples and probes on your PC (3.37.0)
+
+A run on vast.ai can hand its sample pictures and likeness probes to a GPU in your own computer, so training doesn't pause for them.
+
+<details>
+<summary>More details</summary>
+
+A run on a vast.ai instance can hand its sample pictures and likeness probes to a GPU in your own computer, so
+training on the instance does not pause for rendering. Open the Fleet tab of the WebUI **on your computer**, pick a
+GPU on the instance's card and turn on **Render on this PC**. A helper then connects to the instance over ssh, renders
+each round with the trainer's own renderer and sends the pictures back. Keep the local WebUI open for the run: the
+helper stops when it closes. The card's status line shows Connecting, Preparing, Ready, Rendering, Not ready, Stopped
+or Error, with the GPU, the rounds done and the last render time.
+
+- The instance never waits on your computer. It renders a round itself when the helper is late (for samples, 90
+  seconds or three times its own render time for that many pictures, whichever is longer; a probe has until about the
+  next probe is due, 1.5 times the time between the last two probes, since 3.39.1), when the helper's heartbeat is
+  older than 30 seconds, after two misses in a row (then for the rest of the run), or when the two installs differ
+  (**Not ready**). Both must run the same RulZ AI Trainer version.
+- The helper copies each round's LoRA over 4 connections at once (3.39.1), and its log shows how long each step of a
+  round took.
+- Probes are scored when their pictures come back, at most one probe interval late, and a best checkpoint saves the
+  weights that were scored. MiniMax H3 sample clips that start from a first or last frame, or from reference pictures,
+  always render on the instance, because those pictures are files there. Step 0, the final samples and the final probe always render on the instance. The first
+  probe handed out renders on both machines, and probes stay on the instance if the two scores differ by more than
+  `likeness_noise_band`.
+- **Sampling model (samples only)** renders samples with another model, for example a distilled one. For probes on a
+  distilled model, set `sample_model_path` in the run itself.
+- The helper needs the run's model files on your computer: files the instance downloaded from Hugging Face are
+  downloaded the same way, other files are matched by name and size under the models folder. The text encoder is not
+  needed.
+- `remote_render: off` in a run turns it off. It is not used in a configuration race, a fine-tune or with `multi_gpu`.
+- **Several GPUs** (3.52.0): pick more than one GPU in the card's list and each round's pictures are split between
+  them. The model loads once on each GPU, one GPU after another; the round's LoRA is fetched once. Probes go to the
+  GPUs in a fixed even split, samples by each GPU's measured speed, and the pictures go back in their own order. A
+  GPU that fails, runs out of memory or stops answering is left out for the rest of the run (the status line names
+  it), and its pictures go to the other GPUs once if that still fits the round's deadline; otherwise the instance
+  renders the round. A GPU that cannot load the model is skipped. If every GPU drops out, the helper loads the
+  model on all of them again. Not yet run on real GPUs as of 3.52.0.
+
+Not yet run on a real instance or GPU as of 3.37.0 (tested with fake renderers and connections only).
+
+</details>
+
+## From your phone or another computer (Tailscale)
+
+Turn on *Tailscale remote access* on the app's page in the launcher and the WebUI opens on your own phone and laptops over Tailscale.
+
+<details>
+<summary>More details</summary>
+
+Start the WebUI with Tailscale: turn on *Tailscale remote access* on RulZ AI Trainer's page in the launcher (1.13.0 or
+newer) and press **Launch**, double-click `run_webui_tailscale.bat` on Windows, or run `./run_webui.sh 7870 127.0.0.1
+tailscale` on Linux. The tray icon's menu has **Open Tailscale address** (the address is also in the log, tray icon > **Open log**). It runs `tailscale serve`, so the WebUI stays on `127.0.0.1` and Tailscale publishes it over HTTPS at
+`https://<machine>.<tailnet>.ts.net:7870`. Only devices logged in to your tailnet can open it. You need Tailscale
+installed and logged in, and HTTPS certificates turned on for the tailnet.
+
+Remote browsers get no native *Browse* buttons (those dialogs would open on the training machine's screen): type paths,
+or use the in-page file browser and the dataset upload.
+
+</details>
+
+## A job keeps running without the page
+
+Closing the browser tab doesn't stop training; open the page again and it reconnects.
+
+<details>
+<summary>More details</summary>
+
+Training is its own process. Closing the tab, opening the WebUI from another device or restarting the WebUI does not stop
+it; the page reconnects to the running job and opens on the Monitor. Its *Log & files* view (*Saved files*) downloads any
+LoRA the run has saved (pick it in the dropdown), all of them as one zip, the logs and settings as a zip, or every
+probe or sample image as a zip, so the files
+come straight to the computer you are browsing from. **Previous Runs** offers the same downloads for earlier runs.
+
+</details>
