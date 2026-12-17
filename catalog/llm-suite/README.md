@@ -44,6 +44,13 @@ Document folders (RAG) and the other features still to come are planned (see [do
   on the GPU) and custom tensor overrides (`--override-tensor`), single-GPU or split across GPUs, flash attention, KV cache quantization, threads, batch sizes, mmap/mlock, chat template override and
   extra arguments; per-model saved defaults; memory estimate with a fits/partial/likely-OOM verdict; load progress;
   live server log; several models loaded at once.
+  - **A llama.cpp build per model** (0.73.0): **llama.cpp build** in a model's advanced load settings (My Models or the
+    load dialog, also per mode) pins it to one build: the app's engine (the default), a build the llama.cpp updater made,
+    the build used before the last switch, or any folder with `llama-server.exe`. A pinned model keeps loading with its
+    build when the app's engine is updated or switched, and **Clean up** never offers a pinned build. If the pinned folder
+    stops working, the load says so and names the folder instead of falling back. The engine options (automatic GPU
+    cache, faster repeated text) are asked of the pinned build. Rentals always use the build that matches the app's
+    engine, and the API server's load settings never show or change the folder.
   - **Make room by unloading idle models** (0.64.0): with **Unload the previous model** off, **Load** and **Reload**
     check whether the model fits in GPU memory, GPU by GPU (with benchmark measurements where there are some). If it
     won't, and unloading idle models on this PC would make room, the app asks "Unload X and Y to load Z?" (least recently

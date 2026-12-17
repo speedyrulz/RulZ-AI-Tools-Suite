@@ -35,6 +35,7 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   draftCacheTypeV: 'q8_0',
   seed: null,
   chatTemplateFile: '',
+  engineDir: '',
   thinking: 'auto',
   reasoningEffort: 'default',
   thinkingBudget: null,

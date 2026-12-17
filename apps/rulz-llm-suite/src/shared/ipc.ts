@@ -30,6 +30,7 @@ import type {
   ChatTrainingExportResult,
   Conversation,
   ConversationSummary,
+  EngineBuildChoice,
   EngineInfo,
   EngineOptionSupport,
   HardwareSnapshot,
@@ -122,6 +123,10 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'engine:info': (refresh: boolean) => EngineInfo
   /** Which of the options only some llama.cpp builds have (automatic GPU cache, repeated-text speed-up) the build in use lists. */
   'engine:options': () => EngineOptionSupport
+  /** The builds a model can be pinned to: the app's engine, the updater's ready builds and the previous one, each asked for its version. */
+  'engine:builds': () => EngineBuildChoice[]
+  /** Asks the llama-server in one folder (no fallback) for its version. */
+  'engine:probeDir': (dir: string) => EngineInfo
 
   'models:list': () => ModelEntry[]
   'models:rescan': () => ModelEntry[]

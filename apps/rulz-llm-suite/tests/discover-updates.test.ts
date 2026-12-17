@@ -14,7 +14,10 @@ import { bytesOf, fakeHub, sha256 } from './helpers/discoverFakes'
 const REPO = 'acme/model-GGUF'
 const REV = 'a'.repeat(40)
 const dirs: string[] = []
-afterEach(() => {
+/** Checkers whose state files may still be being written: the folders go only after they are on disk. */
+const live: ModelUpdates[] = []
+afterEach(async () => {
+  await Promise.all(live.splice(0).map((u) => u.flush()))
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
 })
 
@@ -86,6 +89,7 @@ describe('the update check', () => {
     const hub = fakeHub({ files })
     const reports: ModelUpdateReport[] = []
     const u = new ModelUpdates({ hub: { fetch: hub.fetch, token: async () => null }, userData: dirsOf.data, modelsDir: () => dirsOf.models, models, onChange: (r) => reports.push(r) })
+    live.push(u)
     return { u, hub, reports, ...dirsOf }
   }
 
@@ -109,6 +113,7 @@ describe('the update check', () => {
     // Kept between runs.
     await u.flush()
     const again = new ModelUpdates({ hub: { fetch: hub.fetch, token: async () => null }, userData: d.data, modelsDir: () => d.models, models: () => list, onChange: () => undefined })
+    live.push(again)
     await again.init()
     expect(again.get().models.map((m) => m.state)).toEqual(['updated', 'current'])
   })

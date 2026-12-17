@@ -64,6 +64,8 @@ export interface LoadConfig {
   draftCacheTypeV: KvCacheType
   seed: number | null
   chatTemplateFile: string
+  /** The llama.cpp build to load with: the folder of its llama-server (0.73.0). '' = the app's engine (Settings). Never used on a rental. */
+  engineDir: string
   /** The model's thinking default (--reasoning on/off); 'auto' = the template's own. Requests that set it themselves win. */
   thinking: 'auto' | 'on' | 'off'
   /** Server-wide reasoning effort (--reasoning-effort); 'default' = none. Not sent while thinking is 'off'. */
@@ -809,6 +811,17 @@ export interface EngineInfo {
   devices: EngineDevice[]
   error?: string
   searched: string[]
+}
+
+/** A llama.cpp build a model can be pinned to (0.73.0). */
+export interface EngineBuildChoice {
+  /** The folder to store in LoadConfig.engineDir ('' = the app's engine). */
+  dir: string
+  /** 'app' = the engine set in Settings; 'updater' = a build the llama.cpp updater made; 'previous' = the build used before the last switch. */
+  source: 'app' | 'updater' | 'previous'
+  ok: boolean
+  version?: string
+  error?: string
 }
 
 export type InstanceStatus = 'loading' | 'ready' | 'stopping'
