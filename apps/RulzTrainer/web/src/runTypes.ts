@@ -252,6 +252,7 @@ export interface RunStatusData {
   error?: string | null
   done?: boolean
   resume_notice?: string | null
+  likeness_notice?: string | null
   slowdown?: { message?: string; level?: string } | null
   timestep_stage?: { stage?: number; count?: number; sampling?: string; since?: number; starts?: number[]; source?: string } | null
   losses?: (number | null)[]

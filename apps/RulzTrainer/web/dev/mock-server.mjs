@@ -101,6 +101,7 @@ function statusOf(d) {
   }
   if (live && d.worst) {
     st.resume_notice = 'Resumed from step 12,000 of an earlier run: the optimizer state was not kept, so the first steps use a fresh Adam estimate and the loss may jump for a few hundred steps.'
+    st.likeness_notice = 'No face scores in this run: the face model could not be loaded (the download failed). Training goes on. To get likeness scores, stop the run and start it again: the download is tried again at the start.'
     st.slowdown = { level: 'warn', message: 'Steps are 2.4 times slower than at the start: another program may be using the GPU, or the card is throttling (temperature 87 C).' }
     st.error = null
   }

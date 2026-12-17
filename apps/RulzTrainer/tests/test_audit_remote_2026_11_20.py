@@ -260,9 +260,10 @@ def test_a_complete_download_replaces_the_file_and_reports_progress(server, tmp_
     assert seen[0] == 0.0 and seen[-1] == 1.0
 
 
-def test_a_short_body_keeps_the_good_file_and_leaves_no_part_file(server, tmp_path):
+def test_a_short_body_keeps_the_good_file_and_leaves_no_part_file(server, tmp_path, monkeypatch):
     dest = tmp_path / "m.bin"
     dest.write_bytes(b"good")
+    monkeypatch.setattr(downloads, "RETRY_WAITS", (0.0, 0.0, 0.0))  # every attempt fails: no waiting between them
     with pytest.raises(Exception):
         downloads.download_url(f"{server}/short", dest, "m")
     assert dest.read_bytes() == b"good" and not (tmp_path / "m.bin.part").exists()
@@ -270,6 +271,7 @@ def test_a_short_body_keeps_the_good_file_and_leaves_no_part_file(server, tmp_pa
 
 def test_a_server_gone_quiet_times_out(server, tmp_path, monkeypatch):
     monkeypatch.setattr(downloads, "READ_TIMEOUT", 0.5)
+    monkeypatch.setattr(downloads, "RETRY_WAITS", ())  # one attempt: the bound below is for one
     dest = tmp_path / "m.bin"
     dest.write_bytes(b"good")
     started = time.monotonic()

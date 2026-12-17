@@ -1893,6 +1893,12 @@ Likeness section and in the wizard, lists the datasets ticked for the run and ad
 
 Model downloads (the InsightFace pack, the MediaPipe pose model and SAM 3) happen on first use with a progress
 bar in the UI (reference checks) and in the status line during training.
+Since 4.123.1 a small scoring model fetched from a plain web
+address (the InsightFace pack, the MediaPipe models, the AdaFace, FaceNet and SSCD weights) is tried up to four times,
+switching between Python's own downloader and `curl` where the machine has it: on one rented machine Python could not
+reach GitHub while `curl` could. When face or body scoring still cannot start, training goes on without those scores, and
+the Monitor shows a warning that says what is off, why, and what to do (status key `likeness_notice`); before that
+version only the log said so.
 
 Requirements: `insightface` + `onnxruntime-gpu` (face), `mediapipe` (body); `facebook/sam3` is a gated
 Hugging Face model (accept the license, then `hf auth login`), or point `sam3_model` at a local
