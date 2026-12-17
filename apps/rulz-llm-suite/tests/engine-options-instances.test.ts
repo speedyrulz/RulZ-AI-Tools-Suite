@@ -64,6 +64,8 @@ class Rig {
   /** A POST waits for this before it answers. */
   hold: Promise<void> | null = null
   posts: string[] = []
+  /** How many reads of /moe-cache fail before one is answered. */
+  failReads = 0
   mgr: InstanceManager
 
   constructor(help: string | null, over: Partial<InstanceManagerDeps> = {}, perGpu = [{ index: 0, bytes: 5 * G, share: 1 }]) {
@@ -100,7 +102,8 @@ class Rig {
       unloadPreviousOnLoad: () => true,
       estimate: (_m, cfg, _k, moeCache) => {
         this.estimates.push({ cfg, moeCache })
-        return estimateOf()
+        // Without the cache the experts are on the GPU too.
+        return cfg.moeCache ? estimateOf() : { ...estimateOf(), gpuBytes: 12 * G, moeCache: undefined }
       },
       pidFile: join(mkdtempSync(join(tmpdir(), 'rulz-eoi-pid-')), 'pids.json'),
       onChange: () => undefined,
@@ -147,7 +150,7 @@ vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
   }
   if (u.pathname === '/props') return new Response('{"default_generation_settings":{"n_ctx":8192}}', { status: 200 })
   if (!r.cache) return new Response('{}', { status: 404 })
-  if (init?.method !== 'POST') return r.json(r.cache)
+  if (init?.method !== 'POST') return r.failReads-- > 0 ? new Response('', { status: 500 }) : r.json(r.cache)
   const action = (JSON.parse(String(init.body)) as { action: string }).action
   r.posts.push(action)
   await r.hold
@@ -171,7 +174,7 @@ describe('a load with the fork options', () => {
     expect(inst.moeCache).toEqual({ state: 'active', configuredMiB: 8192, reclaimedMiB: 0 })
     expect(inst.config).toEqual({ ...DEFAULT_LOAD_CONFIG, ...cfg })
     // The estimate is asked for what is launched: the cache is in.
-    expect(r.estimates.at(-1)?.moeCache).toBe('yes')
+    expect(r.estimates[0]?.moeCache).toBe('yes')
     expect(r.mgr.getLog(inst.instanceId).filter((l) => l.includes('[option skipped]'))).toEqual([])
   })
 
@@ -257,6 +260,35 @@ describe('the estimate of a loaded model with a cache', () => {
     expect(inst.estimate!.gpuBytes).toBe(6 * G + 14445 * MiB)
     await r.mgr.setMoeCache(inst.instanceId, 'release')
     expect(r.mgr.get(inst.instanceId)!.estimate!.perGpu.map((g) => g.bytes)).toEqual([3 * G, 3 * G])
+  })
+
+  it('remembers the split: taking the cache back after its log line is gone counts the same', async () => {
+    const r = new Rig(FORK_HELP, {}, [
+      { index: 0, bytes: 3 * G, share: 0.5 },
+      { index: 1, bytes: 3 * G, share: 0.5 }
+    ])
+    r.cache = { state: 'active', configured: 9000, reclaimed: 0 }
+    r.logLines = ['--moe-cache-split      : 8000,1000 (MiB for each device)']
+    const inst = await r.load('moe', { moeCache: true })
+    r.servers.get('moe')!.stdout.emit('data', 'x\n'.repeat(4000))
+    expect(latestCacheSplit(r.mgr.getLog(inst.instanceId))).toBeNull()
+    await r.mgr.setMoeCache(inst.instanceId, 'release')
+    await r.mgr.setMoeCache(inst.instanceId, 'restore')
+    expect(r.mgr.get(inst.instanceId)!.estimate!.perGpu.map((g) => g.bytes)).toEqual([3 * G + 8000 * MiB, 3 * G + 1000 * MiB])
+  })
+
+  it('is the one without a cache when the server ends up with none', async () => {
+    const r = new Rig(FORK_HELP)
+    r.cache = { state: 'disabled', configured: 0, reclaimed: 0 }
+    expect((await r.load('moe', { moeCache: true })).estimate!.gpuBytes).toBe(12 * G)
+  })
+
+  it('reads the cache again when the first answers fail', async () => {
+    const r = new Rig(FORK_HELP)
+    r.failReads = 2
+    const inst = await r.load('moe', { moeCache: true })
+    expect(inst.moeCache?.state).toBe('active')
+    expect(inst.estimate!.gpuBytes).toBe(5 * G + 8192 * MiB)
   })
 
   it('follows the estimate shares when the log gave no list and there are several GPUs', async () => {

@@ -124,6 +124,16 @@ export interface EngineOptionsPlan {
 
 export const NO_ENGINE_OPTIONS: EngineOptionsPlan = { moeCache: false, ngramSuffix: false, notes: [] }
 
+/**
+ * Whether a load with this config can get the cache, for estimates made before a load has asked the build: an extra argument
+ * or environment variable that decides where the experts go rules it out, as it does in engineOptionsFor. `unknown` is the
+ * answer while the build has not said.
+ */
+export function moeCacheForEstimate(cfg: Pick<LoadConfig, 'extraArgs'>, known: EngineSupport | null, env: NodeJS.ProcessEnv, unknown: 'yes' | 'no'): 'yes' | 'no' {
+  if (moeCacheConflict(cfg.extraArgs, env)) return 'no'
+  return known?.moeCache === 'yes' || known?.moeCache === 'no' ? known.moeCache : unknown
+}
+
 const left = (what: string, why: string): string => `[option skipped] ${what}: ${why}`
 
 /**

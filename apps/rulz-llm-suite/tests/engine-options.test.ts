@@ -10,7 +10,7 @@ import { calibrate, type VramSample } from '../src/shared/calibration'
 import { comboConfig } from '../src/shared/benchmark'
 import { moeCacheExtraArg, specTypeExtraArg } from '../src/shared/engineOptions'
 import { buildServerArgs } from '../src/main/engine/args'
-import { EngineOptions, engineOptionsFor, parseEngineHelp, toOptionSupport, type EngineSupport } from '../src/main/engine/engineOptions'
+import { EngineOptions, engineOptionsFor, moeCacheForEstimate, parseEngineHelp, toOptionSupport, type EngineSupport } from '../src/main/engine/engineOptions'
 import { addMoeCache, estimateMemory } from '../src/main/models/estimate'
 import { applyRemoteLoadPatch, parseRemoteLoadPatch, remoteLoadView } from '../src/main/server/helpers'
 import { buildRemoteArgs } from '../src/main/remote/remoteArgs'
@@ -133,6 +133,17 @@ describe('extra arguments that decide instead', () => {
     expect(specTypeExtraArg('--spec-type ngram-mod')).toBe('--spec-type')
     expect(specTypeExtraArg('--spec_type=draft-mtp')).toBe('--spec-type')
     expect(specTypeExtraArg('--spec-ngram-suffix-n 3 --spec-draft-n-max 4')).toBeNull()
+  })
+})
+
+describe('moeCacheForEstimate', () => {
+  it('follows the build, the caller while the build has not said, and an argument or variable that rules the cache out', () => {
+    expect(moeCacheForEstimate(cfg(), yes, {}, 'no')).toBe('yes')
+    expect(moeCacheForEstimate(cfg(), { moeCache: 'no', ngramSuffix: 'no' }, {}, 'yes')).toBe('no')
+    expect(moeCacheForEstimate(cfg(), null, {}, 'yes')).toBe('yes')
+    expect(moeCacheForEstimate(cfg(), { moeCache: 'failed', ngramSuffix: 'failed' }, {}, 'no')).toBe('no')
+    expect(moeCacheForEstimate(cfg({ extraArgs: '--cpu-moe' }), yes, {}, 'yes')).toBe('no')
+    expect(moeCacheForEstimate(cfg(), yes, { LLAMA_ARG_N_CPU_MOE: '3' }, 'yes')).toBe('no')
   })
 })
 

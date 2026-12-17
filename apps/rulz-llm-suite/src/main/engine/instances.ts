@@ -31,6 +31,7 @@ const QUIT_SETTLE_MS = 3000
 /** Giving the cache back or taking it again waits for the running batch of requests, which can be long. */
 const MOE_CACHE_CHANGE_MS = 120_000
 const MOE_CACHE_READ_MS = 5000
+const MOE_CACHE_READ_TRIES = 3
 /** The log line of a load with the cache: the MiB each GPU holds, in llama.cpp's device order. */
 const MOE_CACHE_SPLIT = /--moe-cache-split\s*:\s*([\d,\s.]+?)\s*\(MiB for each device\)/
 
@@ -45,6 +46,10 @@ interface Running {
   baseEstimate: MemoryEstimate | null
   /** The load passed --moe-cache-fit, so the server's cache is read once it is up. */
   moeCacheAsked?: boolean
+  /** The estimate for when the server ends up without a cache (llama.cpp then places the model as without the option). */
+  noCacheEstimate?: MemoryEstimate | null
+  /** The cache's MiB per GPU, kept from the load: its log line scrolls out of the kept log. */
+  cacheSplit?: number[] | null
   /** A release or restore is under way. */
   moeBusy?: boolean
   /** Null only while a remote server is still being started (nothing to stop yet). */
@@ -830,7 +835,11 @@ export class InstanceManager {
       estimate: this.deps.estimate(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no')
     }
     const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...adapterNotes, ...engineOptions.notes])
-    if (engineOptions.moeCache) run.moeCacheAsked = true
+    if (engineOptions.moeCache) {
+      run.moeCacheAsked = true
+      // Worked out now: once the model is loaded, the free memory it is based on is gone.
+      if (info.estimate?.moeCache) run.noCacheEstimate = this.deps.estimate(model, { ...cfg, moeCache: false, cpuMoe: 'off' }, kept, 'no')
+    }
     if (cacheDisk) run.diskCache = { long: false, open: 0, saving: false }
     this.running.set(instanceId, run)
     this.attachHandle(run, handle)
@@ -871,24 +880,33 @@ export class InstanceManager {
       return
     }
     const { moeCache: _flag, ...plain } = base
-    run.info.estimate = cache.state === 'active' ? addMoeCache(plain, cache.configuredMiB * 1024 ** 2, latestCacheSplit(run.log)) : plain
+    run.info.estimate = cache.state === 'active' ? addMoeCache(plain, cache.configuredMiB * 1024 ** 2, run.cacheSplit ?? null) : plain
   }
 
   /**
    * Reads the server's GPU cache once it is up (informational: a server without the route, or an answer that cannot be
-   * read, leaves the instance without a cache and the load goes on).
+   * read, leaves the instance without a cache and the load goes on). Tried a few times: without the answer auto-unload does
+   * not know of the cache's memory and the window has no Free VRAM button.
    */
   private async readMoeCache(run: Running, base: string): Promise<void> {
     if (!run.moeCacheAsked) return
-    try {
-      const res = await fetch(`${base}/moe-cache`, { signal: AbortSignal.timeout(MOE_CACHE_READ_MS) })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const info = parseMoeCache(await res.json())
-      if (!info) return
-      run.info.moeCache = info
-      this.refreshEstimate(run)
-    } catch (err) {
-      run.log.push(`[GPU cache not read] ${(err as Error).message}`)
+    for (let left = MOE_CACHE_READ_TRIES; left > 0 && !run.exited && !run.unloading; left--) {
+      try {
+        const res = await fetch(`${base}/moe-cache`, { signal: AbortSignal.timeout(MOE_CACHE_READ_MS) })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const body = (await res.json()) as { moe_cache?: { state?: unknown } } | null
+        const info = parseMoeCache(body)
+        if (info) {
+          run.cacheSplit = latestCacheSplit(run.log)
+          run.info.moeCache = info
+        } else if (body?.moe_cache?.state !== 'disabled') throw new Error('the answer cannot be read')
+        else if (run.noCacheEstimate) run.baseEstimate = run.noCacheEstimate
+        this.refreshEstimate(run)
+        return
+      } catch (err) {
+        if (left === 1) run.log.push(`[GPU cache not read] ${(err as Error).message}`)
+        else await new Promise((r) => setTimeout(r, 300))
+      }
     }
   }
 
