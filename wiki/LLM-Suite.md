@@ -35,6 +35,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.76.0** | **Judge model.** **Judge…** in a compare or a writing benchmark run lets a model you choose say which of two answers is better, with a reason, asking in both orders. Its verdicts sit beside your votes, and the scoreboards switch between **Your votes** and **Judge's verdicts** ([Chat](LLM-Suite-Chat#judge-model-0760)). |
 | **0.75.0** | **Token probabilities.** Switch on **Token probabilities** in a chat's settings and each reply keeps how sure the model was of every token and its five likeliest other picks. The **%** button under a reply shows it; pick another token to branch the chat from there ([Chat](LLM-Suite-Chat#token-probabilities-0750)). |
 | **0.74.0** | **Dataset generator.** A **Datasets** page writes training data with your local models: inputs (typed, or a `.jsonl`, `.csv` or `.txt` file), a prompt with `{{fields}}`, one to four models and outputs. Keep, reject or edit each output, then **Export training data…** writes `train.jsonl` and `pairs.jsonl` for RulZ LLM Trainer ([Datasets](LLM-Suite-Datasets)). |
 | **0.73.0** | **A llama.cpp build per model.** **llama.cpp build** in a model's advanced load settings pins it to one build (the app's engine, an updater build, the previous one or any folder), so updating the engine does not change how that model runs ([Loading Models](LLM-Suite-Loading-Models#a-llamacpp-build-per-model-0730)). |
