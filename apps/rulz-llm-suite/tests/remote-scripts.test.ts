@@ -280,6 +280,12 @@ describe('script text', () => {
       { name: 'b.gguf', size: 5, sha256: '-', source: '-' }
     ])
   })
+
+  it('reads when the container started, and takes anything implausible as unknown', () => {
+    const b = '0b1c2d3e-0000-4000-8000-123456789abc'
+    expect(parseProbe(`@rz BOOT=${b}:4711|90`).boot).toEqual({ id: `${b}:4711`, ageSeconds: 90 })
+    for (const bad of ['', '@rz BOOT=', `@rz BOOT=${b}:|90`, `@rz BOOT=${b}:4711|-5`, `@rz BOOT=${b}:4711|`, '@rz BOOT=:4711|90', `@rz BOOT=${b}:4711|9e9x`]) expect(parseProbe(bad).boot, bad).toBeNull()
+  })
 })
 
 // ---------- Real bash ----------
@@ -613,6 +619,38 @@ describe.skipIf(!hasBash)('bash: foreign process check (probe)', () => {
       expect(p.watchdogRunning).toBe(false)
       expect(p.foreign).toBe(false)
       expect(p.root).toMatch(/\/root$/)
+    })
+  )
+
+  bashIt('tells when the container started, the same at every look', () =>
+    withBox((box) => {
+      const a = probe(box, {}).boot
+      const b = probe(box, {}, 'sleep 1.2').boot
+      expect(a).not.toBeNull()
+      expect(b!.id).toBe(a!.id)
+      expect(b!.ageSeconds).toBeGreaterThan(a!.ageSeconds)
+    })
+  )
+
+  bashIt('takes the uptime as the age where it is shorter than the start ticks (lxcfs)', () =>
+    withBox((box) => {
+      // One tick per second makes the start later than the uptime, as a container with its own uptime has it.
+      box.put('bin/getconf', '#!/bin/bash\necho 1\n', true)
+      box.put('bin/sed', '#!/bin/bash\n[ "$2" = /proc/1/stat ] && { echo "S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 999999999 0"; exit; }\nexec /bin/sed "$@"\n', true)
+      const b = probe(box, {}).boot
+      expect(b!.id).toMatch(/:999999999$/)
+      expect(b!.ageSeconds).toBeGreaterThan(0)
+    })
+  )
+
+  bashIt('takes the uptime as the age where the container has its own, also when the start ticks are fewer (lxcfs)', () =>
+    withBox((box) => {
+      box.put('bin/cut', '#!/bin/bash\n[ "$3" = /proc/uptime ] && { echo 7200; exit; }\nexec /usr/bin/cut "$@"\n', true)
+      box.put('bin/getconf', '#!/bin/bash\necho 100\n', true)
+      box.put('bin/sed', '#!/bin/bash\n[ "$2" = /proc/1/stat ] && { echo "S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 360000 0"; exit; }\nexec /bin/sed "$@"\n', true)
+      expect(probe(box, {}).boot!.ageSeconds).toBe(3600)
+      box.put('bin/grep', '#!/bin/bash\n[ "$3" = /proc/self/mounts ] && exit 0\nexec /bin/grep "$@"\n', true)
+      expect(probe(box, {}).boot!.ageSeconds).toBe(7200)
     })
   )
 

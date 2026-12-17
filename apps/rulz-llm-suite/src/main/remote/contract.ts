@@ -30,6 +30,8 @@ export interface ProbeResult {
   watchdog: { armed: boolean; error?: string }
   /** Model ids whose files are complete there. */
   models: string[]
+  /** This start of the container: an id that is the same at every look until it starts again. null = could not be read. */
+  boot?: { id: string; ageSeconds: number } | null
 }
 
 export interface TransferProgress {
