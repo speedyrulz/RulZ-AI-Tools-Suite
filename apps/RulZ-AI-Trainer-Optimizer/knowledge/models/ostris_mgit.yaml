@@ -23,7 +23,7 @@ facts:
   - text: "ai-toolkit's samples: 1024 x 1024, 30 steps, guidance 3.5, temperature 1.0 falling to 0.2 over the steps. Prompts are cut at 256 tokens."
     confidence: DOC
     sources: [atk_ostris_mgit_2026_12]
-  - text: "Peak GPU memory measured on an RTX 5090 (rank 16, 1 MP, batch 1, every block checkpointed, previews and probes included): bf16 19.2 GB, int8 12.2 GB, nvfp4 9.2 GB; int8 with 18 blocks swapped 8.6 GB, nvfp4 with 14 swapped 7.5 GB. 0.55 to 0.70 seconds a step. The decoded-picture loss costs about 1.5 GB of it and makes an average step about 70% longer."
+  - text: "Peak GPU memory measured on an RTX 5090 (rank 16, 1 MP, batch 1, every block checkpointed, previews and probes included): bf16 19.2 GB, int8 12.2 GB, nvfp4 9.2 GB; int8 with 18 blocks swapped 8.6 GB, nvfp4 with 14 swapped 7.5 GB. 0.55 to 0.70 seconds a step. The decoded-picture loss costs about 1.5 GB of it and makes the steps that use it (about 7 in 10) 70 to 80% longer."
     confidence: MEAS
     sources: [meas_mgit_2026_12]
   - text: "A small set of portraits of one person, defaults, single runs: raw face likeness 18% untrained, about 40% at 200 to 600 steps, 45% at step 2000 (bf16); int8 45% at step 600; nvfp4 28% at step 200 against 37% (bf16) and 42% (int8). 4e-4 scored the same as 1e-4 up to step 1000."

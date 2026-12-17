@@ -36,7 +36,8 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
   card), plain captions as written or JSON ones, 12-step previews without guidance, and Fizgig-style starting values
   that are not tested here yet; non-commercial licence ([details](#ideogram-46)).
 - **MiniMax H3** (33B video + audio): experimental LoRAs for H3 video generation from pictures (one-frame, as
-  musubi-tuner trains them) and video clips, with clip samples and probes; two 16 GB cards or one with block swap
+  musubi-tuner trains them) and video clips, with clip samples and probes; clips with sound and plain sound recordings
+  can teach a voice (experimental, not tested on the real weights); two 16 GB cards or one with block swap
   ([details](#minimax-h3), [video clips](#video-clip-training-pan-2-minimax-h3)).
 - **P-H3-Image** (33B, PrunaAI): experimental text-to-image LoRAs for PrunaAI's 8-step, guidance-free H3 image model,
   with ostris' P-H3-Image training adapter; two 16 GB cards or one with block swap ([details](#p-h3-image)).
@@ -2634,7 +2635,19 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   original ceiling (a full fine-tune's next layer window starts from the configured ceiling again). No pull while the score rose since the previous probe, so a slow climb is never pulled and an
   oscillating run is damped to its best. One fp32 copy of the LoRA; needs probes with face references. With
   `probe_async` the anchor is the copy that was sent to the probe GPU, and the decision lands up to `probe_every` steps
-  later, on the weights of that moment.
+  later, on the weights of that moment. Three opt-in extras (all off by default, bit for bit as before):
+  `keel_lookahead_holdout` makes the lookahead follow the held-out photos' subject score from the region sweeps (needs
+  `holdout_images` above 0; the sweeps read a fourth noise level, 0.9, so held-out scores are not comparable with runs
+  on three levels), and `keel_lookahead_switch1` / `keel_lookahead_switch2` (with `keel_lookahead_switch1_lr` /
+  `keel_lookahead_switch2_lr`) change the timestep sampling at the first and second pull, for example style, then
+  logit_normal, then identity with a falling learning rate. The early stops wait for the last type; only a resume from
+  a training state keeps the stage. `keel_lookahead_stage1_min` / `_max` and `keel_lookahead_stage2_min` / `_max` (0 =
+  no limit) bound the steps each timestep type runs: before its minimum nothing is pulled, and at its maximum the
+  switch happens even while the score improves (with a pull back first), which is also the only way the timesteps
+  switch when there are no probes or held-out sweeps to follow. At each switch a LoRA is saved as
+  `<job>_switch1_<type that finished>_<step>.safetensors` (`switch2` for the second): the weights after the pull, the
+  weight average when that is on, so a new run started from it starts from the average. `keep_checkpoints` and trimming
+  never delete these files.
 - **Face-token gain** (`keel_face_gain` off, `keel_face_gain_max` 2, `keel_face_gain_beta` 0.9): weights whose
   gradient mostly flows through the face's tokens take a larger step, weights serving the background a smaller one.
   A tap in every LoRA layer (armed per micro-batch with each sample's face box from its region map, so it needs
@@ -5406,7 +5419,8 @@ file, train again, and keep the file's name or date with the LoRA.
   step of generation does. The Wizard sets it, with the shift at 1.
 - **The extra loss.** The guesses are decoded to a picture and compared with the real one in a SigLIP 2 model's features
   (`mgit_feature_weight` 1.0, only for pictures with at least `mgit_feature_cutoff` 0.2 of their codes known). It costs about
-  1.5 GB of GPU memory at 1 MP and makes an average step about 70% longer; set the weight to 0 to turn it off.
+  1.5 GB of GPU memory at 1 MP, and the steps that use it (about 7 in 10) take 70 to 80% longer; set the weight to 0 to
+  turn it off.
 - **Previews.** 30 steps at CFG 3.5, 1024 px, on the model itself (no turbo LoRA, no sampling LoRA). Each step picks the
   hidden codes at random at a temperature that goes in a line from `mgit_temperature` (1.0) to `mgit_temperature_end`
   (0.2). Remote renders keep both in their recipe, so a render on another machine is not mixed with another temperature.
@@ -5439,7 +5453,8 @@ file, train again, and keep the file's name or date with the LoRA.
 | int8 | 12.2 GB | 0.55 | 19.3 GB | 0.50 |
 | nvfp4 | 9.2 GB | 0.63 | 16.3 GB | 0.54 |
 
-With block swap: int8 with 18 blocks swapped 8.6 GB (0.57 s), nvfp4 with 14 blocks swapped 7.5 GB (0.61 s).
+With block swap: int8 with 18 blocks swapped 8.6 GB (0.57 s), nvfp4 with 14 blocks swapped 7.5 GB (0.61 s),
+measured with previews but without probes.
 
 On a small set of portraits of one person, face likeness (the probes' raw score) rose from 18% on the untrained model to about 40% after
 200 to 600 steps and 45% at step 2000 in bf16; a photo's best match among the
@@ -6464,12 +6479,18 @@ training clip* (`train_frames`, on the Training tab next to the flip switch, sho
 Pictures in the same folder still train as stills, so one dataset can mix both. With `train_frames: 1` (the default)
 video files are left out, and the log says how many. The Dataset tab's upload and folder copy take video files too.
 
+**Voices on MiniMax H3 (experimental, not tested on the real weights).** Clips in real time train with their own sound.
+Plain sound recordings (`.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`) train a voice with no video: one spoken
+line per file, with a `.txt` of the same name holding the exact words, up to 15.083 s. The Dataset tab takes and counts
+them. Train only your own voice or a voice you have permission to use. The MiniMax H3 help topic (Voices and sound) has
+the rules.
+
 | Setting | What it does |
 |---|---|
 | `train_frames` | Frames per clip at 24 frames per second. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 s), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 s), MiniMax H3 up to 17n + 5 (22, 39, 56, ...: the H3 VAE encodes 17 frames into 5 latent frames). 1 = pictures only |
 | `train_video_mode` | `fps` (default): the clip is the start of the video in real time at 24 fps, so motion keeps its speed and the rest of a longer video is left out; a video too short for that is spread instead. `spread`: the whole video squeezed onto the clip's frames, evenly spaced, which speeds motion up (on LTX-2.3 and LTX-2.5, `spread` clips train video only without sound). These are ai-toolkit's two modes (`auto_frame_count` + `trim_auto_frame_count_tail`, which it recommends for MiniMax H3, and `shrink_video_to_frames`). Trim your videos to the part you want |
 | `video_resolution` | A clip's size as a square-equivalent side in px, the video's aspect ratio kept (default 512; 0 = the run's first training resolution). A clip costs about one picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 frames, LTX-2.3 and LTX-2.5: one per 8 frames, H3: 5 per 17), so a 39-frame H3 clip at 512 holds 12 latent frames |
-| `audio_loss_weight` | LTX-2.3 and LTX-2.5 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only) |
+| `audio_loss_weight` | LTX-2.3, LTX-2.5 and MiniMax H3 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only). On MiniMax H3 it also weights sound recordings (0 leaves them out); H3 sound is experimental and not tested on the real weights |
 
 **Training data presets.** For a video model the Train tab has a *Training data* menu beside the model:
 
