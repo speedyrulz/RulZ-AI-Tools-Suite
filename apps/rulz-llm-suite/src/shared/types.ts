@@ -177,6 +177,8 @@ export interface AppSettings {
   /** False until the user picks a look in the first-run "Choose your look" dialog (or changes the theme). */
   themeChosen: boolean
   unloadPreviousOnLoad: boolean
+  /** Compare the models with their Hugging Face repositories once a day (0.71.0). Off by default: it tells the Hub which repositories you have. */
+  checkModelUpdates: boolean
   defaultLoadConfig: LoadConfig
   defaultSampling: SamplingParams
   defaultSystemPrompt: string

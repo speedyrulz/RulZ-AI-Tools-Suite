@@ -373,9 +373,23 @@ async function main(): Promise<void> {
     fit: (model, cfg) => fitEstimate(model, cfg, []),
     trash: (path) => shell.trashItem(path),
     onDownloaded: () => void library.scan().catch(() => undefined),
-    onChange: (list) => broadcast('discover:changed', list)
+    onChange: (list) => broadcast('discover:changed', list),
+    models: () => library.list(),
+    isLoaded: (modelId) => instances.list().some((i) => i.modelId === modelId),
+    onUpdates: (report) => broadcast('discover:updatesChanged', report)
   })
   await discover.init()
+  // Model update notices (0.71.0): with the setting on, compare the models with their repositories once a day. The first
+  // check waits a few minutes after the start, so it never slows the launch.
+  const DAY_MS = 24 * 60 * 60 * 1000
+  const autoUpdateCheck = (): void => {
+    if (!settings.get().checkModelUpdates) return
+    const last = discover.updateReport().checkedAt ?? 0
+    if (Date.now() - last < DAY_MS) return
+    void discover.checkUpdates().catch((err) => console.warn(`Model update check failed: ${(err as Error).message}`))
+  }
+  setTimeout(autoUpdateCheck, 3 * 60 * 1000).unref?.()
+  setInterval(autoUpdateCheck, 60 * 60 * 1000).unref?.()
 
   const mcpConfigPath = join(userData, 'mcp.json')
   // The RE calculator (a sandboxed Python MCP server from the RE training kit) runs when Python 3 is installed.

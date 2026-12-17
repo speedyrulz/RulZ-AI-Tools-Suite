@@ -123,6 +123,7 @@ export const settingsSchema = z.object({
   theme: z.enum(['dark', 'light', 'system']).catch(D.theme),
   themeChosen: z.boolean().catch(D.themeChosen),
   unloadPreviousOnLoad: z.boolean().catch(D.unloadPreviousOnLoad),
+  checkModelUpdates: z.boolean().catch(D.checkModelUpdates),
   defaultLoadConfig: loadConfigSchema.catch(D.defaultLoadConfig),
   defaultSampling: samplingSchema.catch(D.defaultSampling),
   defaultSystemPrompt: z.string().catch(D.defaultSystemPrompt),

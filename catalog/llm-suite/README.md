@@ -29,6 +29,16 @@ Document folders (RAG) and the other features still to come are planned (see [do
   (`<models folder>\<owner>\<repo>\`): several connections per large file, pause, resume (also after a restart),
   a free-space check, and a sha256 check against the Hub before the file is added; a file is never overwritten, and a
   partial or bad file goes to the Recycle Bin. Gated repositories use the Hugging Face token set on the vast.ai page.
+- **Model update notices** (0.71.0) — **Check for updates** on My Models compares your models with the Hugging Face
+  repositories they came from and marks the ones with a newer version there (**Update**: a re-uploaded quant, a fixed chat
+  template) or whose files were taken down (**Removed upstream**; yours keep working). A model's details show the
+  repository, what changed and **Download update**: the new files download beside the old ones, are checked against the
+  Hub's sha256, and only then do the old files go to the Recycle Bin (unload the model first; if Windows still refuses,
+  the checked download waits until you resume it). Files that Discover downloaded are compared by their sha256, kept
+  when the download finished; a model from elsewhere counts when it sits in `<models folder>\<owner>\<repo>\`, and is
+  compared by size only. Projectors and draft files are checked when Discover downloaded them. **Settings ▸ Check for
+  model updates once a day** (off at first, because it tells Hugging Face which repositories you have) runs the check
+  in the background. The last result is kept in `%APPDATA%\RulZ LLM Suite\model-updates.json`.
 - **Model loading** (`Ctrl+L`) — context length, GPU offload (auto-fit / all / N layers), MoE expert offload
   (`--cpu-moe` / `--n-cpu-moe`: keep all experts, or those of the first N layers, in system RAM while attention stays
   on the GPU) and custom tensor overrides (`--override-tensor`), single-GPU or split across GPUs, flash attention, KV cache quantization, threads, batch sizes, mmap/mlock, chat template override and

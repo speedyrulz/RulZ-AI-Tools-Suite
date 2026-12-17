@@ -37,6 +37,9 @@ export function discoverHandlers(s: DiscoverService): DiscoverHandlers {
     'discover:pause': (id) => s.pause(text(id, 100)),
     'discover:resume': (id) => s.resume(text(id, 100)),
     'discover:cancel': (id) => s.cancel(text(id, 100)),
-    'discover:clear': () => s.clear()
+    'discover:clear': () => s.clear(),
+    'discover:updates': () => s.updateReport(),
+    'discover:checkUpdates': (modelId) => s.checkUpdates(modelId === undefined || modelId === null ? undefined : text(modelId, 1000)),
+    'discover:downloadUpdate': (modelId) => s.downloadUpdate(text(modelId, 1000))
   }
 }
