@@ -381,6 +381,10 @@ def build() -> None:
                 with ui.row().classes("w-full no-wrap gap-3"):
                     number("Seed", "seed", integer=True)
                     number("Save every (steps)", "save_every", minimum=0, integer=True, hint="0 saves only at the end")
+                with ui.row().classes("w-full no-wrap gap-3"):
+                    number("Weight average (EMA decay)", "ema_decay", minimum=0, maximum=0.999, fmt="%g",
+                           hint="0 is off. 0.98: samples, probes and exports use a running average of the LoRA") \
+                        .mark("ema-decay")
 
         with card("Full fine-tune", "tune", FINETUNE_EXPLAIN):
             ft_switch = ui.switch("Full fine-tune (train the model's weights, not a LoRA)",
