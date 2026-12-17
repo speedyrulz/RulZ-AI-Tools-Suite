@@ -118,6 +118,13 @@ Document folders (RAG) and the other features still to come are planned (see [do
   can still change it before sending. `{{date}}`, `{{time}}` and `{{clipboard}}` fill themselves. The library (the book
   button by the chat box, or **Save as prompt** on any message you wrote) adds, edits and deletes prompts, and imports or
   exports them as JSON. The most used prompts come first. Kept in `%APPDATA%\RulZ LLM Suite\prompts.json`.
+- **Document folders** (0.80.0) — add folders of notes, Markdown, text, code or PDFs in **Settings ▸ Document folders**
+  and tick them in a chat's settings panel: each message then gets the parts of those files most related to it (6 by
+  default, within a token budget), and the reply lists the files and lines they came from. The folders are indexed
+  with a small GGUF embedding model you choose (nomic-embed-text, bge-small, multilingual-e5...), run in its own
+  `llama-server` on the CPU by default so the chat model keeps the GPUs; the index lives in the app's data (your
+  files are only read) and is updated when files change. A **Try a search** box shows what a message would get. Chats
+  with OpenRouter models get no parts unless you allow it.
 - **Token probabilities** (0.75.0) — turn on **Token probabilities** in a chat's settings panel and each reply keeps how
   likely every token was, with the model's five likeliest other picks. The **%** button under a reply shows it token by
   token, shaded by how unsure the model was; click a token to see the other picks and their odds, and the fast-forward

@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell, Tray, type WebContents } from 'electron'
 import { batchAdapters } from '@shared/batch'
-import { isLocalInstance, type CloudIpcInvoke } from '@shared/cloud'
+import { isLocalInstance, isLocalModel, type CloudIpcInvoke } from '@shared/cloud'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
@@ -41,6 +41,9 @@ import { estimateMemory, freeForFit, type FreeMemory, type MoeCacheSupport } fro
 import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
 import { AdapterConverter } from './models/convert'
 import { QuantizeService } from './models/quantize'
+import { ServerEmbedder } from './rag/embedder'
+import { RagService } from './rag/service'
+import { ragBlock, withinBudget } from '@shared/rag'
 import { createModelCatalog } from './models/catalog'
 import { ModelLibrary } from './models/library'
 import { ApiServer } from './server/apiServer'
@@ -663,6 +666,50 @@ async function main(): Promise<void> {
     }
   }, (conversationId, round) => void traces.record(conversationId, round))
   const conversations = new ConversationStore(join(userData, 'conversations'))
+
+  // Document folders (0.80.0): an embedding model in its own llama-server (CPU by default) and an index per folder.
+  const embedder = new ServerEmbedder({
+    resolveExe: () => engine.resolveExe(),
+    model: () => {
+      const r = settings.get().rag
+      const m = r.embeddingModelId ? library.list().find((x) => x.id === r.embeddingModelId && isLocalModel(x)) : undefined
+      return m ? { path: m.path, gpuLayers: r.gpuLayers } : null
+    }
+  })
+  const rag = new RagService({
+    dataDir: join(userData, 'rag'),
+    embedder,
+    watch: true,
+    readPdf: async (path, signal) => {
+      const r = await pdfReader.run(new Uint8Array(await fs.readFile(path)), { type: 'pages', pages: null, maxChars: 20_000_000 }, signal)
+      return r.pages ?? []
+    },
+    onChange: (folders) => broadcast('rag:changed', folders)
+  })
+  await rag.init()
+  chat.setRagRetriever(async (folderIds, query, cloud, signal) => {
+    const s = settings.get().rag
+    if (cloud && !s.allowCloud) return { block: '', sources: [] }
+    try {
+      const hits = withinBudget(await rag.search(folderIds, query, s.topK, signal), s.budgetTokens)
+      return { block: hits.length ? ragBlock(hits) : '', sources: hits.map(({ text: _t, ...src }) => src) }
+    } catch (e) {
+      console.warn(`Document search failed: ${(e as Error).message}`)
+      return { block: '', sources: [] }
+    }
+  })
+  handle('rag:list', () => rag.list())
+  handle('rag:add', (path) => rag.add(String(path ?? '')))
+  handle('rag:remove', (id) => rag.remove(String(id)))
+  handle('rag:reindex', (id, full) => rag.reindex(String(id), !!full))
+  handle('rag:search', async (ids, query) => {
+    try {
+      const list = Array.isArray(ids) ? ids.map(String) : []
+      return { ok: true as const, hits: await rag.search(list, String(query ?? '').slice(0, 4000), settings.get().rag.topK) }
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message }
+    }
+  })
 
   // ---- IPC ----
   handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform }))
@@ -1738,6 +1785,8 @@ async function main(): Promise<void> {
     // A running LoRA conversion or set generation would otherwise outlive the app and leave its partial output behind.
     converter.disposeSync()
     quantizer.disposeSync()
+    rag.dispose()
+    embedder.dispose(true)
     // A running llama.cpp build (cmake and MSBuild) would otherwise outlive the app.
     updater.disposeSync()
     setGenerator.disposeSync()
