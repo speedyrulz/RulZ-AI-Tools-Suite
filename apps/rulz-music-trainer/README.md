@@ -231,6 +231,25 @@ Measured on a rented RTX 5090 (32 GB):
   renders moved away from the base model's (CLAP similarity to the step-0 render about 0.93 for Small and 0.86 for
   Medium), and nothing was flagged as copied. Keep this one matched the run's own export.
 
+## YuE2
+
+Choose **YuE2** at the top of the Train page (the wizard offers ACE-Step 1.5 and Stable Audio 3 only). YuE2-3B makes
+songs with vocals from a caption and lyrics, in two stages: an autoregressive expert writes the song as codec tokens
+and a second expert turns them into 48 kHz audio. One LoRA trains both (rank 16, alpha 16, 60 s crops by default);
+`experts: nar` or `experts: ar` in the config trains only one.
+
+- **Licence:** the weights are under CC BY-NC 4.0: a LoRA trained on them, and the songs made with it, may not be used
+  commercially. Choosing YuE2 shows this and asks you to confirm; nothing is downloaded before that. The first run
+  downloads about 8 GB: the ComfyUI bf16 checkpoint (`Comfy-Org/YuE2`), MERT-v2-FullSong and the community tokenizer
+  head. The model code is adapted from ostris/ai-toolkit (MIT).
+- **Training:** batch size 1, timesteps `logit_normal` or `uniform`, no caption dropout. The loss is the audio
+  expert's flow loss plus the token expert's next-token loss (`ar_loss_weight`). Songs need captions and lyrics.
+- **Exports:** `<name>.safetensors` with ComfyUI's YuE2 key names; Keep this one and Try it work as for the other
+  families. **Render on this PC** does not support YuE2 yet.
+- **Not checked yet:** YuE2 has only been run on a tiny model in the tests. It has not been trained on the real
+  weights, its LoRA has not been loaded in ComfyUI, and its memory use is not measured. Example:
+  `configs/yue2-example.yaml`.
+
 ## Probes and scores
 
 With **Probes and scores** on (the default), every sample step renders a fixed set of probe songs at several seeds
@@ -550,6 +569,7 @@ behaviour.
 
 ## What has been checked
 
+- 0.20.0 adds YuE2, checked with tests on a tiny model only (see [YuE2](#yue2)).
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,
   Small sound effects and Medium, base; LoRA and DoRA). Stable Audio 3's measurements are in its section above; its
   ComfyUI files were checked with ComfyUI's own loader on tiny weights, not by generating in ComfyUI.
