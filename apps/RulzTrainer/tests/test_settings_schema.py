@@ -190,6 +190,8 @@ def parse_available(note: str):
 # Notes capabilities does not back: the page shows the setting for these families only, and capabilities has no rule
 # for the key (nothing is refused or ignored at the start, the setting just means nothing elsewhere).
 PAGE_ONLY = {
+    "keel_lookahead_holdout_band": "acts only with keel_lookahead_holdout, which capabilities refuses on these families "
+                                   "(the note is that setting's); the band itself has no rule",
     "transformer_file_2": "the second expert's file: a Wan 2.2 A14B pair setting, read only by the pair loader",
     "wan_experts": "which experts to train: a Wan 2.2 A14B pair setting, read only by the pair loader",
     "expert_switch_every": "how often the pair swaps: a Wan 2.2 A14B pair setting, read only by the pair loader",

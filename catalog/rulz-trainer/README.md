@@ -2243,6 +2243,7 @@ between two sweeps only the weights change and a picture's learned share is meas
 | `region_sweep_every` | 0 (off) | Epochs between sweeps of the training pictures. With `holdout_images` a sweep runs every epoch unless this says otherwise. |
 | `region_sweep_pictures` | 0 | Training pictures per sweep: 0 = all, K = K in turn, -1 = none (the held-out photos only). The first sweep always takes all of them. |
 | `holdout_images` | 0 | Photos kept out of training (with every crop made from them) and swept every time. |
+| `holdout_percent` | 0 (off) | Hold out a share of the photos instead of a fixed number: N% of the set, at least 10 photos and at most a fifth (0 to 20). Not together with `holdout_images`. |
 | `holdout_track_best` | off | Saves `<job>_holdout_best.safetensors` at each new best of the held-out subject score (face, hair and skin together). |
 | `holdout_patience` | 0 (never) | Stops training after this many sweeps without the held-out subject score rising more than 0.5 points (counted from its last such rise, so a slow creep does not stop the run). The best checkpoint and the chart's "best" marker follow every rise. |
 | `region_steer_signal` | `steps` | With region steering: `sweep` makes the per-picture rules read the sweeps' contrast, not the training steps'. |

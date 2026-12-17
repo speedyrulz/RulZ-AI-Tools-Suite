@@ -290,6 +290,15 @@ the LoRA is saved as `<job>_switch<1|2>_<type that finished>_<6-digit step>.safe
 there is one, the save dtype); a failed save is a warning. `ckptnames` reads these as kind `switch`, so
 `keep_checkpoints` and trimming never touch them.
 
+**Resolution at a pull.** `keel_lookahead_step_up` (needs `resolution_step_up`) ties the resolution
+stages to the pulls: every pull (a stall's, or a type's maximum steps) also enters the next resolution
+stage, after that pull's timestep switch, and logs one line ("Lookahead pull 2: timestep sampling style ->
+logit_normal, resolution 0.5 -> 1 MP (stage 3 of 3)"). The controller's own stall trigger
+(`step_up_patience`) then steps up nothing, unless the lookahead has nothing to follow (no probes): it steps
+up as before, so a run is never held at its lowest resolution. The stop at the highest stage
+(`step_up_stop_patience`) is unchanged. The stage is the step-up's own (`res_stage` in the training state,
+the controller's `stage`), so a resume keeps it; the lookahead's state also keeps the pull count.
+
 **Relation to what exists.** `likeness_track_best` saves the best file but training goes on from wherever
 it is; `likeness_lr_control` scales the lr by the trend but never moves the weights; `race_follow` is this
 across configurations. Lookahead makes a single run the best of its own path.
@@ -400,6 +409,7 @@ keel_lookahead_pullback: 0.5
 keel_lookahead_lr: 0.7
 keel_lookahead_grace: 2         # probes before the first pull
 keel_lookahead_holdout: false   # follow the held-out photos' subject score (region sweeps) instead of the probes
+keel_lookahead_holdout_band: 0.5  # points the held-out score must rise to count as a gain / rising (0 = any rise)
 keel_lookahead_switch1: ""      # timestep sampling to switch to at the 1st pull ("" = none)
 keel_lookahead_switch1_lr: 0.0  # lr set at the 1st pull (0 = the normal pull setting)
 keel_lookahead_stage1_min: 0    # steps the starting type runs before a pull can switch it (0 = no limit)
@@ -408,6 +418,7 @@ keel_lookahead_switch2: ""      # the same at the 2nd pull (needs switch1)
 keel_lookahead_switch2_lr: 0.0
 keel_lookahead_stage2_min: 0    # the same limits for the type after the 1st switch
 keel_lookahead_stage2_max: 0
+keel_lookahead_step_up: false   # each pull also steps up to the next resolution (needs resolution_step_up)
 keel_gauge: true                # r x r preconditioner on LoRA pairs
 keel_gauge_eps: 0.01
 keel_cautious: true

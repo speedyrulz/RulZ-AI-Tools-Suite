@@ -732,7 +732,13 @@
   ]
  },
  "holdout_images": {
-  "long": "Experimental. Keeps N photos, and every crop made from them, out of training. They are spread evenly through the set by file name. In a sweep the model is run on them at three fixed noise levels and compared with the training pictures: what the model learns on photos it never trained on, it has learned of the subject and not of the photos. The gap to the training pictures is memorising. Default: 0 (none). Needs at least 10 photos, and at most a fifth held out; 2 or 3 of a set of 20 or more is typical. A held-out photo that nearly matches a training photo is not unseen. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and cannot be combined with resolution step-up. In a race the sweeps only report. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
+  "long": "Experimental. Keeps N photos, and every crop made from them, out of training. They are spread evenly through the set by file name. In a sweep the model is run on them at three fixed noise levels and compared with the training pictures: what the model learns on photos it never trained on, it has learned of the subject and not of the photos. The gap to the training pictures is memorising. Default: 0 (none). Needs at least 10 photos, and at most a fifth held out; 2 or 3 of a set of 20 or more is typical. To hold out a share of the photos instead of a fixed number, use [Or hold out N% of photos](setting:holdout_percent); the two cannot both be set. A held-out photo that nearly matches a training photo is not unseen. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and cannot be combined with resolution step-up. In a race the sweeps only report. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "holdout_percent": {
+  "long": "Experimental. Holds out a share of the photos instead of a fixed number: the same photos, spread evenly through the set by file name, kept out of training with every crop made from them and swept like [Hold out N photos](setting:holdout_images). The count is the percentage of the set's photos, but at least 10 photos and never more than a fifth of the set, so a set under 50 photos holds out a fifth (fewer than 10), and 12% of 140 photos is 17. Default: 0 (off). From 0 to 20. Needs at least 10 photos. Cannot be set together with Hold out N photos; the run log says how many photos were held out. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and cannot be combined with resolution step-up. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
   "topics": [
    "likeness-probes"
   ]
@@ -1084,7 +1090,14 @@
   ]
  },
  "keel_lookahead_holdout": {
-  "long": "Makes the lookahead follow the held-out photos' subject score from the region sweeps instead of the likeness probes: what the model learns of the subject on photos it never trained on. Off by default. Needs Hold out N photos (`holdout_images` above 0) and a Keel optimizer with Lookahead on; it is refused with a race, and on LTX-2 and Wan 2.2 A14B. The grace count then counts held-out sweeps. The sweeps read four noise levels (0.25, 0.5, 0.75 and 0.9; the first three are drawn as before), so the held-out best, `holdout_patience` and `region_steer_holdout` read a mean over four levels, and their scores are not comparable with runs on three. Turn on Pull lowers Max lr so the rate cannot climb back after a pull. If the held-out sweeps stop working, the lookahead falls back to the probes and says so in the log.",
+  "long": "Makes the lookahead follow the held-out photos' subject score from the region sweeps instead of the likeness probes: what the model learns of the subject on photos it never trained on. Off by default. Needs Hold out N photos (`holdout_images` above 0) and a Keel optimizer with Lookahead on; it is refused with a race, and on LTX-2 and Wan 2.2 A14B. The grace count then counts held-out sweeps. The sweeps read four noise levels (0.25, 0.5, 0.75 and 0.9; the first three are drawn as before), so the held-out best, `holdout_patience` and `region_steer_holdout` read a mean over four levels, and their scores are not comparable with runs on three. Turn on Pull lowers Max lr so the rate cannot climb back after a pull. If the held-out sweeps stop working, the lookahead falls back to the probes and says so in the log. Not with Step up resolution at each pull: held-out photos cannot run with Resolution step-up.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_holdout_band": {
+  "long": "With Use held-out photos on, how far the held-out photos' subject score must rise, in percent points, to count as a gain (a new anchor) and to count as still rising (no pull). Default 0.5, the value used before this setting existed. 0 counts any rise at all, so the lookahead pulls back only when the score did not go up; a larger value pulls back sooner on a slow climb. Between 0 and 10. Stop after N sweeps without a better score and the held-out best file keep their own 0.5. Ignored unless Lookahead and Use held-out photos are on.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1141,6 +1154,13 @@
  },
  "keel_lookahead_stage2_min": {
   "long": "The fewest steps the second timestep type (the one after the first switch) runs before a lookahead pull can switch it, counted from the step it began. Default 0 (no limit). Before it, nothing is pulled: a pull that is due waits, and the first check after the minimum that is still a miss (and not rising) pulls at once. Needs the second timestep switch and Lookahead on; otherwise it is ignored. Must not be above the maximum when both are set.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_step_up": {
+  "long": "Each Keel lookahead pull also moves training to the next resolution of Resolution step-up, so a pull can change the timestep sampling (its timestep switch, when one is set) and the resolution together. Default off. The pulls then decide the step-ups: Resolution step-up's own count of probes without improvement before the next resolution is not used, except when the lookahead has no likeness probes to follow, so that a run is never kept at its lowest resolution. A pull at the highest resolution changes nothing more, and the stop after probes without improvement at the highest resolution still applies. A pull made at a timestep type's maximum steps steps up too. The log says each one, for example \"Lookahead pull 2: timestep sampling style -> logit_normal, resolution 0.5 -> 1 MP (stage 3 of 3)\". A resume from a training state keeps the resolution and the count of pulls. Acts only with a Keel optimizer, Lookahead and Resolution step-up on; otherwise it is ignored and the log says so at the start. Refused with Use held-out photos, which cannot run with Resolution step-up.",
   "topics": [
    "optimizers-keel",
    "optimizers"
