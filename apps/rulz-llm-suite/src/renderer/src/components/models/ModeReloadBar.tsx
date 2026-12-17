@@ -119,7 +119,7 @@ export const ModeReloadBar = memo(function ModeReloadBar({ modelId, mode }: { mo
         </>
       }
     >
-      {name} is loaded with other settings than its {own ? MODE_LABELS[mode] : 'default'} settings.
+      {name} is running with different settings from its {own ? MODE_LABELS[mode] : 'default'} settings. Reload it to use them.
     </Banner>
   )
 })

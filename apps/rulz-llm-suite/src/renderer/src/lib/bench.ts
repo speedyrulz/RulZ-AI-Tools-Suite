@@ -208,7 +208,8 @@ export function buildBenchRequest(
 export function baseSummary(c: LoadConfig): string {
   const parts = [
     `GPU layers ${c.gpuLayers}`,
-    c.cpuMoe !== 'off' ? `MoE offload ${c.cpuMoe}` : null,
+    c.moeCache ? 'automatic MoE GPU cache' : c.cpuMoe !== 'off' ? `MoE offload ${c.cpuMoe}` : null,
+    c.ngramSuffix ? 'faster repeated text' : null,
     `context ${c.contextLength ? c.contextLength : 'auto'}`,
     c.cacheTypeK === c.cacheTypeV ? `KV cache ${c.cacheTypeK}` : `KV cache ${c.cacheTypeK}/${c.cacheTypeV}`,
     `flash attention ${c.flashAttention}`,

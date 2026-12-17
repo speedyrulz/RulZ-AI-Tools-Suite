@@ -603,6 +603,10 @@ def check_model_section(family: str, model, hf_cache_dir: str) -> dict:
     clean = {k: v for k, v in model.items() if k not in MODEL_PATH_KEYS and k not in ("device", "license_accepted")}
     if hf_cache_dir:
         clean["hf_cache_dir"] = hf_cache_dir
+    if family in ("yue2", "heartmula"):
+        name = "YuE2" if family == "yue2" else "HeartMuLa"
+        raise NotReady(f"Render on this PC does not support {name} yet: its samples render on the instance.",
+                       retry=False)
     if family == "stableaudio3":
         clean["license_accepted"] = True  # this PC's own acceptance (checked by the caller), never the instance's flag
     try:

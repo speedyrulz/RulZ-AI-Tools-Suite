@@ -657,7 +657,7 @@ def kind_files(d: Path, kind: str, tag_step: int | None) -> list[Path]:
     if kind == "exports":
         name, rels = export_names(d)
         picked = [d / f"{name}.safetensors", d / f"{name}_sa3.safetensors", d / f"{name}.NOTICE.txt",
-                  d / f"{name}.LICENSE.md", *tree(d / f"{name}_peft")]
+                  d / f"{name}.LICENSE.md", d / f"{name}.workflow.json", *tree(d / f"{name}_peft")]
         for rel in rels:
             if PurePosixPath(rel.replace("\\", "/")).name == DELTA_FILE:
                 continue  # the multi-GB delta is status-visible but only the "delta" kind downloads it

@@ -90,7 +90,7 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
     <>
       <div className="overflow-x-auto rounded-lg border border-border">
         <table className="w-full min-w-[960px] text-[12px]">
-          <thead className="bg-panel-2 text-[10.5px] tracking-wide text-faint uppercase">
+          <thead className="bg-panel-2 text-[11px] text-faint">
             <tr>
               {cols.length === 0 ? (
                 <th className="px-3 py-1.5 text-left font-medium">Settings</th>

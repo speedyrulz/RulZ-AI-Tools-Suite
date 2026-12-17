@@ -1,4 +1,5 @@
 import { cn } from '../../lib/format'
+import { rovingKeys } from '../ui'
 import { useNovel, type PanelTab } from '../../stores/novel'
 import { ChecksPanel, useVisibleFindings } from './ChecksPanel'
 import { ContextPanel } from './ContextPanel'
@@ -27,13 +28,19 @@ export function SidePanel() {
   const labelOf = (id: PanelTab, label: string): string => (id === 'checks' && checks > 0 ? `${label} (${checks})` : id === 'state' && stateProblems > 0 ? `${label} (${stateProblems})` : label)
   return (
     <aside className="flex w-80 shrink-0 flex-col border-l border-border bg-panel">
-      <div className="grid grid-cols-3 gap-1 border-b border-border p-2" role="tablist" aria-label="Side panel">
+      <div
+        className="grid grid-cols-3 gap-1 border-b border-border p-2"
+        role="tablist"
+        aria-label="Side panel"
+        onKeyDown={(e) => rovingKeys(e, TABS.map((t) => t.id), tab, setTab)}
+      >
         {TABS.map((t) => (
           <button
             key={t.id}
             role="tab"
             id={`wtab-${t.id}`}
             aria-selected={tab === t.id}
+            tabIndex={tab === t.id ? 0 : -1}
             aria-controls="wpanel"
             onClick={() => setTab(t.id)}
             className={cn('h-8 rounded-md text-[13px] font-medium', tab === t.id ? 'bg-hover text-text' : 'text-muted hover:bg-hover hover:text-text')}

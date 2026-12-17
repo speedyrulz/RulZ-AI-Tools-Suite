@@ -36,42 +36,45 @@ export const PassageBlock = memo(function PassageBlock({
     const leaf = id ? newestLeaf(adv, id) : undefined
     if (leaf) actions.onSwitch(leaf.id)
   }
+  // Only the passage you are at keeps its tools in the Tab order: a long story would otherwise put dozens of stops
+  // before the choices. Earlier passages are reached with the mouse or from the Map tab.
+  const tab = isPosition ? undefined : -1
   return (
     <div className="group relative">
-      <div className="absolute -top-3 right-0 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-panel px-1 py-0.5 opacity-0 shadow-sm transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+      <div role="toolbar" aria-label="Passage tools" className="absolute -top-3 right-0 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-panel px-1 py-0.5 opacity-0 shadow-sm transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
         {sib.count > 1 && (
           <>
-            <IconButton label="Previous path" className={small} disabled={!sib.prev} onClick={() => goTo(sib.prev)}>
+            <IconButton label="Previous path" className={small} tabIndex={tab} disabled={!sib.prev} onClick={() => goTo(sib.prev)}>
               <ChevronLeft size={15} />
             </IconButton>
             <span className="text-[11px] text-muted tabular-nums" title="Other paths from the same step">
               Path {sib.index + 1} of {sib.count}
             </span>
-            <IconButton label="Next path" className={small} disabled={!sib.next} onClick={() => goTo(sib.next)}>
+            <IconButton label="Next path" className={small} tabIndex={tab} disabled={!sib.next} onClick={() => goTo(sib.next)}>
               <ChevronRight size={15} />
             </IconButton>
           </>
         )}
         {!isPosition && (
-          <IconButton label="Go back here" className={small} onClick={() => actions.onGoHere(node.id)}>
+          <IconButton label="Go back here" className={small} tabIndex={tab} onClick={() => actions.onGoHere(node.id)}>
             <CornerUpLeft size={15} />
           </IconButton>
         )}
         {isPosition && node.parentId !== null && (
-          <IconButton label="Try again" className={small} disabled={busy} onClick={() => actions.onTryAgain(node.id)}>
+          <IconButton label="Try again" className={small} tabIndex={tab} disabled={busy} onClick={() => actions.onTryAgain(node.id)}>
             <RotateCcw size={15} />
           </IconButton>
         )}
         {isPosition && (
-          <IconButton label="New choices" className={small} disabled={busy} onClick={() => actions.onNewChoices(node.id)}>
+          <IconButton label="New choices" className={small} tabIndex={tab} disabled={busy} onClick={() => actions.onNewChoices(node.id)}>
             <Shuffle size={15} />
           </IconButton>
         )}
-        <IconButton label="Edit" className={small} disabled={busy} onClick={() => actions.onEdit(node.id)}>
+        <IconButton label="Edit" className={small} tabIndex={tab} disabled={busy} onClick={() => actions.onEdit(node.id)}>
           <Pencil size={15} />
         </IconButton>
         {node.parentId !== null && (
-          <IconButton label="Delete branch" className={small} disabled={busy} onClick={() => actions.onDeleteBranch(node.id)}>
+          <IconButton label="Delete branch" className={small} tabIndex={tab} disabled={busy} onClick={() => actions.onDeleteBranch(node.id)}>
             <Trash2 size={15} />
           </IconButton>
         )}

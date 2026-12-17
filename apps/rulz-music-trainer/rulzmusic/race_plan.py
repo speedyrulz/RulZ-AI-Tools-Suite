@@ -29,6 +29,8 @@ RACE_SETTINGS: dict[str, dict[str, str]] = {
     "timestep_mode": {"label": "Timestep mode", "type": "text",
                       "note": "One of reference, logit_normal, uniform."},
     "steps": {"label": "Steps", "type": "int", "note": "Each run trains for its own number of steps."},
+    "ema_decay": {"label": "Weight average (EMA decay)", "type": "ema",
+                  "note": "0 is off; for example 0, 0.98 to hear whether the average helps."},
     "adapter": {"label": "Adapter (LoRA or LoKr)", "type": "adapter",
                 "note": "LoRA or LoKr; a LoKr usually needs another learning rate: give one with @, e.g. lokr@1e-3."},
 }
@@ -37,10 +39,12 @@ RACE_SETTINGS: dict[str, dict[str, str]] = {
 # ---------------------------------------------------------------------------------------------------- values
 
 def family_adapters(family: str = "acestep15") -> tuple[str, ...]:
-    """Allowed adapters for a model family (`acestep15` or `stableaudio3`)."""
+    """Allowed adapters for a model family (`acestep15`, `stableaudio3`, `yue2` or `heartmula`)."""
     fam = str(family or "acestep15").strip() or "acestep15"
     if fam == "acestep15":
         return ACESTEP_ADAPTERS
+    if fam in ("yue2", "heartmula"):
+        return ("lora",)
     if fam == "stableaudio3":
         from .webui.runconfig import sa3_adapters  # pulls in the family stage: only when it is asked for
 
@@ -60,6 +64,16 @@ def _validate_family_model(cfg: dict) -> None:
     model = cfg.get("model") or {}
     if family == "stableaudio3":
         _validate_sa3_model(model)
+    elif family == "yue2":
+        from .families.yue2 import settings_from_model as yue2_settings
+
+        yue2_settings(model)
+        if str((cfg.get("train") or {}).get("timestep_mode") or "") == "reference":
+            raise ValueError("YuE2 has no reference timestep table: use logit_normal or uniform.")
+    elif family == "heartmula":
+        from .families.heartmula import settings_from_model as heartmula_settings
+
+        heartmula_settings(model)
     else:
         fields = {f.name for f in dataclasses.fields(AceStepSettings)}
         settings = AceStepSettings(**{k: v for k, v in model.items() if k in fields})
@@ -109,6 +123,10 @@ def _parse_one(setting: str, raw: Any, family: str = "acestep15") -> Any:
         raise ValueError(f"{raw!r} is not a number ({label}).") from None
     if number != number or number in (float("inf"), float("-inf")):
         raise ValueError(f"{raw!r} is not a usable number ({label}).")
+    if kind == "ema":
+        if not 0.0 <= number < 1.0:
+            raise ValueError(f"The EMA decay must be from 0 (off) to below 1, not {raw!r}.")
+        return number
     if kind == "int":
         if number != int(number):
             raise ValueError(f"{raw!r} is not a whole number ({label}).")
@@ -143,6 +161,9 @@ def validate(setting: str, values: Iterable, family: str = "acestep15") -> list:
     if setting not in RACE_SETTINGS:
         raise ValueError(f"Unknown race setting {setting!r}: use one of {', '.join(RACE_SETTINGS)}.")
     family = str(family or "acestep15")
+    if family in ("yue2", "heartmula") and setting == "adapter":
+        name = "YuE2" if family == "yue2" else "HeartMuLa"
+        raise ValueError(f"{name} trains a LoRA only: race another setting.")
     parsed: list = []
     for v in values:
         value = _parse_one(setting, v if isinstance(v, dict) else str(v), family=family)
@@ -174,6 +195,11 @@ def apply_setting(config: dict, setting: str, value: Any) -> dict:
         train["timestep_mode"] = str(value)
     elif setting == "steps":
         train["steps"] = int(value)
+    elif setting == "ema_decay":
+        if float(value) > 0:
+            train["ema_decay"] = float(value)
+        else:
+            train.pop("ema_decay", None)  # off: a config an older instance still reads
     elif setting == "adapter":
         item = _parse_one("adapter", value, family=family)
         model["adapter"] = str(item["adapter"])

@@ -21,8 +21,11 @@ from ..families.acestep15.stage import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS
 from ..train import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
 from .jobs import job_name_error
 
-FAMILIES = ("acestep15", "stableaudio3")
-FAMILY_LABELS = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3"}
+FAMILIES = ("acestep15", "stableaudio3", "yue2", "heartmula")
+FAMILY_LABELS = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3", "yue2": "YuE2",
+                 "heartmula": "HeartMuLa"}
+YUE2_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 60.0, "caption_dropout": 0.0, "lr": 1e-4}
+HEARTMULA_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 120.0, "caption_dropout": 0.1, "lr": 1e-4}
 TRAIN_VARIANT_LABELS = {v: (f"XL {v[3:]}" if v.startswith("xl-") else v) for v in TRAIN_VARIANTS}
 ADAPTER_LABELS = {"lora": "LoRA", "lokr": "LoKr"}
 BASE_PRECISION_LABELS = {p: p for p in BASE_PRECISIONS}
@@ -134,9 +137,9 @@ def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
         "name": "my-style", "dataset": dataset, "output_root": output_root,
         "variant": "base", "adapter": "lora", "dora": False, "lokr_factor": 8, "base_precision": "bf16",
         "rank": 8, "alpha": 16.0, "max_seconds": 30.0, "gradient_checkpointing": True,
-        "audio_source": "mix", "loudness_lufs": None,
+        "audio_source": "mix", "loudness_lufs": None, "section_crops": False,
         "steps": 300, "lr": 1e-4, "lr_scheduler": "cosine", "warmup_steps": 15, "grad_accum": 4,
-        "caption_dropout": 0.1, "seed": 0, "save_every": 75, "timestep_mode": "reference",
+        "caption_dropout": 0.1, "seed": 0, "save_every": 75, "timestep_mode": "reference", "ema_decay": 0.0,
         "samples_every": 75, "samples_at_start": True, "samples_seconds": 30.0, "samples_steps": 50,
         "samples_guidance": 7.0, "samples_seed": 42,
         "prompts": [],
@@ -158,6 +161,7 @@ def apply_finetune_switch(form: dict, enabled: bool) -> None:
         form["lr"] = FINETUNE_DEFAULT_LR
         form["adapter"] = "lora"
         form["dora"] = False
+        form["ema_decay"] = 0.0  # a fine-tune has no weight average
         form.setdefault("ft_optimizer", "adafactor")
     elif form.get("lr") == FINETUNE_DEFAULT_LR:
         form["lr"] = 1e-4
@@ -352,7 +356,21 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
         family = "acestep15"
     audio_source = str(form["audio_source"]) if "audio_source" in form and form["audio_source"] is not None else "mix"
     adapter = str(form["adapter"]) if "adapter" in form and form["adapter"] is not None else "lora"
-    if family == "stableaudio3":
+    if family == "yue2":
+        raw_lic = form.get("license_accepted", None)
+        if raw_lic not in (None, True, False):
+            raise ValueError(f"license_accepted must be true or false, not {raw_lic!r}")
+        model = {
+            "rank": _int(form, "rank"), "alpha": _float(form, "alpha"), "max_seconds": _float(form, "max_seconds"),
+            "gradient_checkpointing": bool(form.get("gradient_checkpointing")), "audio_source": audio_source,
+            "license_accepted": bool(raw_lic),
+        }
+    elif family == "heartmula":
+        model = {
+            "rank": _int(form, "rank"), "alpha": _float(form, "alpha"), "max_seconds": _float(form, "max_seconds"),
+            "gradient_checkpointing": bool(form.get("gradient_checkpointing")), "audio_source": audio_source,
+        }
+    elif family == "stableaudio3":
         variant = (str(form["variant"])
                    if "variant" in form and form["variant"] is not None else "small-music-base")
         raw_lic = form.get("license_accepted", None)
@@ -386,6 +404,8 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
             "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
             "audio_source": audio_source, "loudness_lufs": _optional_float(form, "loudness_lufs"),
         }
+        if form.get("section_crops"):  # left out when off, so a config stays readable by an older instance
+            model["section_crops"] = True
     if hf_cache_dir.strip():
         model["hf_cache_dir"] = hf_cache_dir.strip()
     train = {
@@ -395,6 +415,11 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
         "caption_dropout": _float(form, "caption_dropout"), "save_every": _int(form, "save_every"),
         "seed": _int(form, "seed"),
     }
+    if family == "yue2" and train["timestep_mode"] == "reference":
+        train["timestep_mode"] = "logit_normal"  # YuE2 has no reference sampler: ai-toolkit's sigmoid default
+    ema = _optional_float(form, "ema_decay")
+    if ema:  # left out when off, so a config stays readable by an instance with an older version
+        train["ema_decay"] = ema
     samples = {
         "every": _int(form, "samples_every"), "at_start": bool(form.get("samples_at_start")),
         "seconds": _float(form, "samples_seconds"), "steps": _int(form, "samples_steps"),
@@ -504,6 +529,14 @@ def validate_config(cfg: dict) -> list[str]:
             raise ValueError(f"unknown family {family!r}; expected one of {', '.join(FAMILIES)}")
         if family == "stableaudio3":
             _validate_sa3_model(model)
+        elif family == "yue2":
+            from ..families.yue2 import settings_from_model as yue2_settings
+
+            yue2_settings(model)
+        elif family == "heartmula":
+            from ..families.heartmula import settings_from_model as heartmula_settings
+
+            heartmula_settings(model)
         else:
             fields = {f.name for f in dataclasses.fields(AceStepSettings)}
             unknown = sorted(set(model) - fields - set(FILE_KEYS))

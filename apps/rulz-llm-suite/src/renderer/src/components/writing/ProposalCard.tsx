@@ -183,7 +183,7 @@ function Card({ title, note, tone, children }: { title: string; note?: string; t
   return (
     <section className={`space-y-3 border-b px-4 py-4 ${tone === 'danger' ? 'border-danger-border bg-danger-bg/40' : 'border-border bg-panel-2'}`} aria-label={title}>
       <div>
-        <h3 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Proposal</h3>
+        <h3 className="text-xs font-semibold text-faint">Proposal</h3>
         <div className="mt-0.5 text-[13px] font-medium">{title}</div>
         {note && <div className="mt-0.5 text-[11px] text-faint">{note}</div>}
       </div>

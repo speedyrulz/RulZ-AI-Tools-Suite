@@ -1229,4 +1229,184 @@ describe('review fixes', () => {
     expect(h.state().intents[0].state).toBe('checking')
     await expect(h.m.dismissIntent(label)).rejects.toThrow(/still checking/)
   })
+
+  describe('a rental restarted without the app seeing it', () => {
+    const boot = (id: string, ageSeconds: number) => ({ id, ageSeconds })
+    const lastArm = (h: Harness): number => (h.armed[h.armed.length - 1] as { capAt: number }).capAt
+    /** A running rental whose start the app has recorded. */
+    const started = async (h: Harness): Promise<number> => {
+      h.probeResult = { ...h.probeResult, boot: boot('a:1', 0) }
+      return h.running()
+    }
+    const reopen = async (h: Harness): Promise<void> => {
+      h.restart()
+      await h.m.load()
+    }
+    const steps = async (h: Harness, n: number, ms: number): Promise<void> => {
+      for (let i = 0; i < n; i++) await h.step(ms)
+    }
+
+    it('restarted after its limit while the app was closed: gets a fresh limit and is not stopped', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      h.t += 13 * HOUR
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 300) }
+      const bootAt = h.t - 5 * MIN
+      await reopen(h)
+      await steps(h, 18, 10_000)
+      expect(h.calls).not.toContain('stop')
+      expect(Math.abs(rental(h, id).capAt! - (bootAt + 12 * HOUR))).toBeLessThan(MIN)
+      expect(lastArm(h)).toBe(rental(h, id).capAt)
+      expect(rental(h, id).countdown).toBeNull()
+      expect(rental(h, id).spent).toBeLessThan(0.1)
+    })
+
+    it('the same start, still running past its limit: is stopped', async () => {
+      const h = new Harness()
+      await started(h)
+      h.t += 13 * HOUR
+      h.probeResult = { ...h.probeResult, boot: boot('a:1', 13 * 3600) }
+      await reopen(h)
+      await steps(h, 18, 10_000)
+      expect(h.calls).toContain('stop')
+    })
+
+    it('restarted before its limit while the app was closed: the fresh limit is not cut short', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      h.t += 10 * HOUR
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 60) }
+      await reopen(h)
+      await steps(h, 3, 10_000)
+      expect(rental(h, id).capAt!).toBeGreaterThan(h.t + 11.9 * HOUR)
+      expect(lastArm(h)).toBe(rental(h, id).capAt)
+    })
+
+    it('restarted within ten minutes of stopping itself, with the app open: is not stopped again', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      await h.m.setAutoStop(id, { enabled: false })
+      await h.step(rental(h, id).capAt! - h.t - MIN)
+      h.instances.get(id)!.status = 'exited'
+      await steps(h, 3, MIN)
+      expect(rental(h, id).rentalStatus).toBe('stopped')
+      h.instances.get(id)!.status = 'running'
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 30) }
+      await steps(h, 30, 10_000)
+      expect(h.calls).not.toContain('stop')
+      expect(rental(h, id).capAt!).toBeGreaterThan(h.t + 11 * HOUR)
+      expect(lastArm(h)).toBe(rental(h, id).capAt)
+    })
+
+    it('restarted within ten minutes of the stop the app sent: gets a fresh limit, also when its start cannot be read', async () => {
+      const h = new Harness()
+      const id = await h.running()
+      await h.m.setAutoStop(id, { enabled: false })
+      await h.step(rental(h, id).capAt! - h.t)
+      await h.step(MIN)
+      expect(h.calls.filter((c) => c === 'stop')).toHaveLength(1)
+      await steps(h, 2, MIN)
+      expect(rental(h, id).rentalStatus).toBe('stopped')
+      h.instances.get(id)!.status = 'running'
+      await steps(h, 30, 10_000)
+      expect(h.calls.filter((c) => c === 'stop')).toHaveLength(1)
+      expect(rental(h, id).capAt!).toBeGreaterThan(h.t + 11 * HOUR)
+    })
+
+    it('a restart nobody saw while connected begins a new period and arms again', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      await h.m.setAutoStop(id, { enabled: false })
+      await h.step(2 * HOUR)
+      const n = h.armed.length
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 20) }
+      await steps(h, 2, MIN)
+      expect(h.armed.length).toBe(n + 1)
+      expect(lastArm(h)).toBeGreaterThan(h.t + 11.9 * HOUR)
+      expect(rental(h, id).watchdog.state).toBe('armed')
+    })
+
+    it('hours added with Extend are kept over a restart', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      await h.m.extendCap(id, 24)
+      const cap = rental(h, id).capAt
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 20) }
+      await steps(h, 2, MIN)
+      expect(rental(h, id).capAt).toBe(cap)
+    })
+
+    it('a changed identity without a later start is not a restart', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      const cap = rental(h, id).capAt
+      for (let i = 1; i < 6; i++) {
+        h.probeResult = { ...h.probeResult, boot: boot(`x:${i}`, i * 60) }
+        await h.step(MIN)
+      }
+      expect(rental(h, id).capAt).toBe(cap)
+    })
+
+    it('state saved before starts were recorded: a start after the limit is a restart, an earlier one is not', async () => {
+      for (const [age, stops] of [[300, false], [13 * 3600, true]] as const) {
+        const h = new Harness()
+        await h.running()
+        expect(JSON.parse(readFileSync(h.statePath, 'utf8')).rentals[0].boot ?? null).toBeNull()
+        h.t += 13 * HOUR
+        h.probeResult = { ...h.probeResult, boot: boot('b:2', age) }
+        await reopen(h)
+        await steps(h, 18, 10_000)
+        expect(h.calls.includes('stop')).toBe(stops)
+      }
+    })
+
+    it('state saved before starts were recorded: a start after the app last saw it running is a restart', async () => {
+      const h = new Harness()
+      const id = await h.running()
+      h.t += 10 * HOUR
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 60) }
+      await reopen(h)
+      await steps(h, 3, 10_000)
+      expect(rental(h, id).capAt!).toBeGreaterThan(h.t + 11.9 * HOUR)
+    })
+
+    it('an instance that keeps reporting restarts is believed once, then stopped at its limit', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      await h.m.setAutoStop(id, { enabled: false, capHours: 1 })
+      for (let i = 1; i <= 3 * 60 && !h.calls.includes('stop'); i++) {
+        h.probeResult = { ...h.probeResult, boot: boot(`x:${i}`, 0) }
+        await h.step(MIN)
+      }
+      expect(h.calls).toContain('stop')
+    })
+
+    it('a status that flaps does not restart the wait for the first look', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      h.t += 13 * HOUR
+      h.probeFails = true
+      await reopen(h)
+      for (let i = 0; i < 5 && !h.calls.includes('stop'); i++) {
+        h.instances.get(id)!.status = 'exited'
+        await h.step(MIN)
+        if (h.calls.includes('stop')) break
+        h.instances.get(id)!.status = 'running'
+        await steps(h, 3, MIN)
+      }
+      expect(h.calls).toContain('stop')
+    })
+
+    it('an old limit waits five minutes for the first look at the rental, then stops it all the same', async () => {
+      const h = new Harness()
+      await started(h)
+      h.t += 13 * HOUR
+      h.probeFails = true
+      await reopen(h)
+      await steps(h, 4, MIN)
+      expect(h.calls).not.toContain('stop')
+      await steps(h, 4, MIN)
+      expect(h.calls).toContain('stop')
+    })
+  })
 })

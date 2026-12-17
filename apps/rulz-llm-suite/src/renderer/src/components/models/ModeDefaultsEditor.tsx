@@ -148,8 +148,8 @@ function Editor({ modelId, model, remote, rentalId, scope, onScope, allView }: P
 
   return (
     <div className="space-y-4">
-      <Field label="Settings for">
-        <Select value={scope} onChange={(e) => onScope(e.target.value as ModeScope)} aria-label="Settings for">
+      <Field label="Settings for" hint={mode ? `Used only when ${MODE_LABELS[mode]} loads or uses this model` : 'Used by every mode without settings of its own'}>
+        <Select value={scope} onChange={(e) => onScope(e.target.value as ModeScope)}>
           <option value="all">All modes (default)</option>
           {APP_MODES.map((m) => (
             <option key={m} value={m}>

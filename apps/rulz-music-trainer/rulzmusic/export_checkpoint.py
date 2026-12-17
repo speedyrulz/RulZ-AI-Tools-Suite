@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import logging
 import os
 import re
 import shutil
@@ -16,6 +17,7 @@ from safetensors.torch import load_file
 from torch import nn
 
 from .common.lora import LoRALinear, factorization
+from .core.ema import checkpoint_weights_file
 from .families.acestep15.export import is_plain_lora, save_ace_peft, save_peft_folder
 from .families.acestep15.stage import AceStepSettings
 from .train import RunConfig, resolve_rights
@@ -40,7 +42,31 @@ def check_export_name(name: object) -> str:
 
 
 def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> dict:
-    """Export a complete checkpoint and return its output paths and step."""
+    """Export a complete checkpoint and return its output paths and step, with a ComfyUI workflow next to the LoRA
+    ("workflow", only when there is a LoRA; None when it could not be written: the LoRA files are what counts)."""
+    result = _export_checkpoint(run, step, name)
+    if result.get("lora"):
+        result["workflow"] = None
+        try:
+            from .comfy_workflow import write_workflow
+
+            path = write_workflow(_run_config(Path(run)), result["lora"])
+            result["workflow"] = str(path) if path is not None else None
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("rulzmusic").warning("could not write the ComfyUI workflow: %s", e)
+    return result
+
+
+def _run_config(run: Path) -> RunConfig:
+    config = run / "run_config.json"
+    if config.is_file():
+        return RunConfig.from_dict(json.loads(config.read_text(encoding="utf-8")))
+    if (run / "config.yaml").is_file():
+        return RunConfig.from_yaml(run / "config.yaml")
+    raise FileNotFoundError(f"no run_config.json or config.yaml in {run}")
+
+
+def _export_checkpoint(run: str | Path, step: int, name: str | None = None) -> dict:
     run = Path(run)
     config = run / "run_config.json"
     if config.is_file():
@@ -63,7 +89,7 @@ def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> di
     checkpoint = run / "checkpoints" / f"checkpoint-{step:06d}"
     if not (checkpoint / "state.json").is_file():
         raise FileNotFoundError(f"checkpoint is incomplete or missing state.json: {checkpoint}")
-    tensors = load_file(str(checkpoint / "trainable.safetensors"), device="cpu")
+    tensors = load_file(str(checkpoint_weights_file(checkpoint)), device="cpu")  # the weight average when it has one
     adapters = _rebuild_adapters(tensors, settings)
     name = name or f"{cfg.name}-chosen"
     check_export_name(name)

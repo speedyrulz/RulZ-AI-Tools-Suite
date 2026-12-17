@@ -45,7 +45,7 @@ Document folders (RAG) and the other features still to come are planned (see [do
   - **Inkling 2 Mini (loop model) GPU split** (0.39.0): llama.cpp divides this model's cache slots, not its weights, over the GPUs, so a plain `--tensor-split 55,45` puts every layer on the first GPU. LLM Suite converts your split (or, with two or more GPUs and an automatic split, the free memory of each GPU) so the weights land as the percentages say, and shows the value it passes under **GPUs**. Inkling models also need a large prompt scratch buffer that grows with context length and micro-batch size; the memory estimate counts it and, when it does not fit, says which micro-batch (512 down to 32) would. Your settings are never changed for you.
   - **Settings per mode** (0.33.0): each model can have its own load settings, sampling and system prompt for Chat,
     Coding (0.35.0, used by RulZ Coding Agent), Reverse engineering, Adventure and Writing (**My Models**, pick a model, **Settings for**). Anything a mode leaves
-    out stays as it is without it. The load dialog has **Load for** and, for a mode, its **Own sampling** (0.34.1).
+    out stays as it is without it. The load dialog has **Settings for** (called Load for before 0.70.0) and, for a mode, its **Own sampling** (0.34.1).
     **API server sampling** is only for other programs and is set for all modes. When a model is loaded with other settings than the
     mode wants, a bar offers to reload it; it never reloads by itself. Existing chats, sessions and Writing projects keep
     their settings.
@@ -97,6 +97,32 @@ Document folders (RAG) and the other features still to come are planned (see [do
   rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still
   exported). Cut-off, stopped, errored and empty replies are never training targets; prompts with images and email
   addresses are left out. Regenerated and edited replies are only recorded from this version on.
+- **Easier screens** (0.70.0) — an audit of the loading screens, Settings, Developer, Writing and Adventure against the
+  RulZ AI Tools design guide. The model picker shows **Fits in VRAM** (or the other verdicts) next to **Load model**, and
+  its switch says what it does: **Save as this model's default settings**. Settings has **On this page** links, the
+  default load settings sit under **Models** and save as you change them (no **Save load defaults** button any more).
+  The Writing status bar reads "12 words in this scene · 340 in the chapter · 5,120 in the book", and the writing
+  actions are grouped as Write, Change the selected text and Review; a greyed-out button says why when you point at it.
+  The Developer page says where RulZ Coding Agent's **Coding** settings are. Keyboard: every setting is named by its
+  label for screen readers, tabs and option rows move with the arrow keys, Esc also stops a Writing action or an
+  adventure passage, 1 to 4 pick an adventure choice (now written under the choices), the page buttons show their
+  Ctrl+number, and rows on **My Models** open with Enter.
+- **Engine options of the llama.cpp fork** (0.69.0) — three additions of the fork (b13411 or newer) now have their own settings
+  instead of needing **Extra arguments**. Good to know:
+  - **Automatic GPU cache**: a choice in **MoE expert offload** for models with experts. When the whole model fits in VRAM nothing
+    changes. Otherwise the experts stay in RAM and the free VRAM holds the ones used most, which can be a lot faster than
+    **All experts on CPU**. It takes almost all free VRAM, so it works best with a set context length, batch and micro-batch left
+    on default and GPU offload on Auto. The estimate counts the experts as being in RAM and the rest of the free VRAM as the cache.
+  - **Free VRAM** / **Take VRAM back**: a button on the loaded model's chip in the top bar gives the cache back to the GPU (for a game or
+    another model) and takes it again later. Replies are slower while it is given back (with a fork build older than b13413 also for a while after: its cache starts empty and fills as the model writes), and a model that is running keeps running. If the
+    VRAM is taken by another program meanwhile, taking it back is refused and the model works without the cache until you try again.
+  - **Faster repeated text**: a switch (off by default) next to the speculative decoding settings. It copies longer passages that
+    already appeared in the chat, so repeating long text or code is faster; new writing gains nothing, short edits can be a little
+    slower, and the output quality is unchanged.
+    It also works together with a draft head (MTP and others).
+  - Rentals never use these options. With a llama.cpp build that does not have them, or when an extra argument (`--cpu-moe`,
+    `--n-cpu-moe`, `--moe-cache-*`, `--spec-type`) or the matching `LLAMA_ARG_*` environment variable already decides, the option
+    is left out, the form says so and the load log has a line for it. A load never fails because of them.
 - **Fast resume** (0.68.0) — when a model on this PC is unloaded or the app closes, llama.cpp writes the long prompts it has
   processed (8,000 tokens or more) to disk. After the next load with the same model and settings, a long chat or Writing
   project continues without being read all over again. It is on by default, with a limit of 50 GB (the files used longest ago go
@@ -147,7 +173,8 @@ Document folders (RAG) and the other features still to come are planned (see [do
   after an idle timeout. Optional API key, CORS, localhost-only or LAN, and a live request log with token counts.
   `GET /v1/models/{id}/load-config` returns a model's saved load settings, and `POST` with
   `{ "config": { … }, "reload": true }` changes them (other apps, like RulZ Coding Agent, use this). `POST` accepts only
-  context length, GPU layers, MoE expert offload (`cpuMoe`: `"off"`, `"all"` or a layer count), flash attention,
+  context length, GPU layers, MoE expert offload (`cpuMoe`: `"off"`, `"all"` or a layer count; a change of `cpuMoe` alone turns
+  `moeCache`, the automatic GPU cache, off), flash attention, `ngramSuffix` (faster repeated text),
   KV cache types, parallel slots, the GPU split (mode, main GPU,
   per-GPU proportions), whether the vision projector runs on the CPU (`mmprojOnCpu`), the model's sampling
   defaults (`sampling`: any subset, merged value by value; `null` clears one), LoRA adapters (`adapters`: a list of
@@ -160,6 +187,12 @@ Document folders (RAG) and the other features still to come are planned (see [do
   the memory estimate. A chat-completions request may also carry llama.cpp's own `lora` field (`[{ "id", "scale" }]`,
   ids in load order) to set adapter strengths for that request. `POST /v1/models/{id}/unload` unloads every running instance of a model (replying with how many it
   `unloaded`), so a client can free the memory when it is done with a model.
+  `GET /v1/moe-cache` lists the loaded models that have an automatic GPU cache (`state` `active` or `released`, `configured_mib`,
+  `reclaimed_mib`), and `POST /v1/moe-cache` with `{ "action": "release" }` gives their VRAM back, `"restore"` takes it again; add
+  `"model": "<id>"` for one model. The reply is 200 with `ok` true only when every change worked (`ok` and `error` are also per model),
+  for example:
+  `{"object":"moe_cache","ok":true,"models":[{"id":"qwen-moe","state":"released","configured_mib":7661,"reclaimed_mib":7661,"ok":true}]}`.
+  A model on a rental or at OpenRouter gets 409, as does a model without a cache; like an unload it is refused with 503 while a job holds the model.
   Settings per mode for other apps (0.35.0, Coding and Reverse engineering only): `GET /v1/models/{id}/modes` returns
   each mode's sampling, system prompt and whether the loaded model matches its load settings;
   `GET` / `POST /v1/models/{id}/modes/{coding|re}/load-config` reads and changes a mode's load settings (a reload only
@@ -420,6 +453,9 @@ Document folders (RAG) and the other features still to come are planned (see [do
 - GPU/RAM meters (nvidia-smi), keyboard shortcuts (see Settings).
 
 ## Engine
+
+The engine options of 0.69.0 (automatic GPU cache, faster repeated text) need the llama.cpp fork at b13411 or newer; the app asks the build
+once (`llama-server --help`) and leaves an option out when the build does not list it.
 
 Build `llama-server` with CUDA in a separate folder (sm_89 = RTX 40xx, sm_120 = RTX 50xx):
 

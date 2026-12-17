@@ -20,6 +20,11 @@ export interface LoadConfig {
    * weights stay on the GPU. 'all' = --cpu-moe, a number N = --n-cpu-moe N (experts of the first N layers).
    */
   cpuMoe: 'off' | 'all' | number
+  /**
+   * Automatic GPU cache for the experts (--moe-cache-fit): the experts stay in RAM and the free VRAM holds the ones used
+   * most. While it is on, cpuMoe is not used for the launch. Only llama.cpp builds of the fork have it.
+   */
+  moeCache: boolean
   /** Custom tensor placement rules (--override-tensor), one "pattern=buffer" per line, e.g. "exps=CPU". */
   overrideTensors: string
   splitMode: 'auto' | 'single' | 'custom'
@@ -53,6 +58,8 @@ export interface LoadConfig {
   draftSampling: 'auto' | 'greedy' | 'probabilistic'
   /** Where the draft head runs (--spec-draft-ngl): 'gpu' = all layers, 'cpu' = none. */
   draftGpu: 'auto' | 'gpu' | 'cpu'
+  /** Copy longer passages that already appeared in the chat (--spec-type ngram-suffix), also without a draft. Only builds of the fork have it. */
+  ngramSuffix: boolean
   draftCacheTypeK: KvCacheType
   draftCacheTypeV: KvCacheType
   seed: number | null
@@ -752,6 +759,8 @@ export interface MemoryEstimate {
   scratch?: ScratchEstimate
   /** Inkling loop models: the --tensor-split LLM Suite passes so the weights land as the settings say. */
   loopSplit?: LoopSplitInfo
+  /** The automatic GPU cache is part of this load: the rest of the free VRAM becomes the cache (the numbers are for the base placement). */
+  moeCache?: boolean
 }
 
 export interface ScratchEstimate {
@@ -826,6 +835,29 @@ export interface LoadedInstance {
   reconnecting?: boolean
   /** A connected OpenRouter model: no process, no port (0), no GPU; requests go through InstanceManager.fetch. */
   cloud?: { provider: 'openrouter'; free: boolean }
+  /** The automatic GPU cache of this server; absent when the load has none. */
+  moeCache?: MoeCacheInfo
+}
+
+/** What a server says about its MoE GPU cache (GET /moe-cache). 'released' = its VRAM was given back. */
+export interface MoeCacheInfo {
+  state: 'active' | 'released'
+  configuredMiB: number
+  reclaimedMiB: number
+}
+
+/** The answer of instances:moeCache. */
+export interface MoeCacheResult {
+  ok: boolean
+  moeCache: MoeCacheInfo
+  /** Why it did not work, in a sentence. */
+  error?: string
+}
+
+/** Whether the llama.cpp build in use has an option, for the load form. 'unknown' = it could not be asked. */
+export interface EngineOptionSupport {
+  moeCache: 'yes' | 'no' | 'unknown'
+  ngramSuffix: 'yes' | 'no' | 'unknown'
 }
 
 export interface InstanceErrorEvent {

@@ -185,7 +185,7 @@ def rulz_status() -> dict:
     try:
         st = state.get()
         for job, label in ((st.jobs, "A training run"), (st.race, "A race"), (st.prep, "A dataset preparation"),
-                           (st.encoder, "An encode")):
+                           (st.encoder, "An encode"), (st.tryit, "A Try it render")):
             if _own_process_alive(job):
                 what.append(label)
     except Exception:  # noqa: BLE001
@@ -227,7 +227,7 @@ def register_pages() -> None:
     from starlette.responses import RedirectResponse
 
     from . import (compare_page, dataset_page, fleet_page, monitor_page, player, rent_page, settings_page, train_page,
-                   wizard_page)
+                   tryit_page, wizard_page)
     from .jobs import list_runs
 
     if not hasattr(app.config, "reconnect_timeout"):
@@ -248,6 +248,7 @@ def register_pages() -> None:
     ui.page("/train")(train_page.build)
     ui.page("/monitor")(monitor_page.build)
     ui.page("/compare")(compare_page.build)
+    ui.page("/tryit")(tryit_page.build)
     ui.page("/rent")(rent_page.build)
     ui.page("/fleet")(fleet_page.build)  # MT 0.9.0: nothing of it on a vast.ai instance (fleet_page.build checks)
     ui.page("/settings")(settings_page.build)

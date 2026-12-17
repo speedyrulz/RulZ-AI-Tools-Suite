@@ -37,7 +37,7 @@ export function AdventureList() {
           </Button>
         </div>
         <section>
-          <h2 className="mb-2 text-[11px] font-semibold tracking-wide text-faint uppercase">Your adventures</h2>
+          <h2 className="mb-2 text-xs font-semibold text-faint">Your adventures</h2>
           {!loaded ? (
             <p className="text-[13px] text-faint">Loading…</p>
           ) : list.length === 0 ? (

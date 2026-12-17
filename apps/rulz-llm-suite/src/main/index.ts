@@ -23,9 +23,11 @@ import { EngineUpdater } from './engine/updater'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
 import { InstanceManager, LoadNeedsUnloadError, resolveAdapters, type LoadOptions } from './engine/instances'
+import { EngineOptions, moeCacheForEstimate, toOptionSupport } from './engine/engineOptions'
+import { engineEnv } from './engine/process'
 import { PromptCache } from './engine/promptCache'
 import { broadcast, handle, handleFrom } from './ipc'
-import { estimateMemory, freeForFit, type FreeMemory } from './models/estimate'
+import { estimateMemory, freeForFit, type FreeMemory, type MoeCacheSupport } from './models/estimate'
 import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
 import { AdapterConverter } from './models/convert'
 import { createModelCatalog } from './models/catalog'
@@ -223,11 +225,15 @@ async function main(): Promise<void> {
     resolveAdapters(cfg.adapters ?? [], (id) => library.getAdapter(id)).loaded.reduce((sum, a) => sum + (library.getAdapter(a.id)?.sizeBytes ?? 0), 0)
   let sampleIndex = new Map<string, VramSample[]>()
   let calibrationBuild: string | undefined
+  // What the llama.cpp build can do. An estimate cannot wait for the answer: it uses the latest one, and where there is
+  // none the preview assumes the build has the options, while auto-unload (which frees memory on it) assumes it has not.
+  const engineOptions = new EngineOptions()
+  const moeCacheSupport = (cfg: LoadConfig, unknown: 'yes' | 'no'): MoeCacheSupport => moeCacheForEstimate(cfg, engineOptions.known(), engineEnv(), unknown)
   const rawEstimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) =>
-    estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept), adapterBytes(cfg))
-  const estimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) => {
+    estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept), adapterBytes(cfg), moeCacheSupport(cfg, 'yes'))
+  const estimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[], moeCache?: MoeCacheSupport) => {
     const free = freeMemory(cfg, kept)
-    const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg))
+    const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg), moeCache ?? moeCacheSupport(cfg, 'yes'))
     return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
   }
   // VRAM-aware auto-unload (InstanceManager.makeRoom): the same calibrated estimate, with the `freed` instances' memory
@@ -239,7 +245,7 @@ async function main(): Promise<void> {
       .map((g) => ({ index: g.index, name: g.name, totalBytes: g.memTotalMiB * MiB, freeBytes: Math.max(0, (g.memTotalMiB - g.memUsedMiB) * MiB) }))
     const local = instances.list().filter((i) => isLocalInstance(i))
     const free = freeForFit(read, snap.ramTotalBytes - snap.ramUsedBytes, cfg, local, freed)
-    const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg))
+    const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg), moeCacheSupport(cfg, 'no'))
     return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
   }
 
@@ -317,6 +323,7 @@ async function main(): Promise<void> {
   const instances = new InstanceManager({
     engine,
     promptCache,
+    engineOptions,
     launcher: remote.launcher,
     cloud,
     onUse: (instance, by, what) => (instance.host ? remote.rentals.use(instance.host.rentalId, what, by) : () => undefined),
@@ -652,6 +659,8 @@ async function main(): Promise<void> {
   for (const channel of Object.keys(discoverTable) as (keyof typeof discoverTable)[]) handle(channel, discoverTable[channel] as never)
 
   handle('engine:info', async (refresh) => { const info = await engine.getInfo(refresh); calibrationBuild = info.version; return info })
+  // The load form asks when it opens and when the engine changes: which options the llama.cpp build in use has.
+  handle('engine:options', async () => toOptionSupport(await engine.resolveExe().then((exe) => engineOptions.support(exe)).catch(() => null)))
   handle('engineUpdate:status', () => updater.freshStatus())
   handle('engineUpdate:check', () => updater.checkNow())
   // The updater checks the shapes of these requests itself (start, switch, cleanup).
@@ -769,6 +778,11 @@ async function main(): Promise<void> {
       return instances.unload(id)
     })
   )
+  // Free VRAM / Take back: the GPU cache of a loaded model. Through the same gate as an unload.
+  handleFrom('instances:moeCache', (sender, id, action, gateToken) => {
+    if (action !== 'release' && action !== 'restore') return Promise.reject(new Error('The action must be release or restore.'))
+    return gateIpc.guardUnload(sender, gateToken, false, () => instances.setMoeCache(id, action))
+  })
   handleFrom('instances:unloadAll', (sender, gateToken) =>
     gateIpc.guardUnload(sender, gateToken, false, () => {
       for (const i of instances.list()) apiServer.forget(i.instanceId)

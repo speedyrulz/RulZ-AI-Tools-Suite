@@ -253,6 +253,9 @@ def check_finetune_config(cfg: "RunConfig", *, race: bool = False) -> FinetuneCo
     if model.get("dora"):
         raise ValueError("a full fine-tune has no DoRA (it trains the weights themselves): turn DoRA off or turn the "
                          "full fine-tune off")
+    if float((cfg.train or {}).get("ema_decay") or 0) > 0:
+        raise ValueError("a full fine-tune has no weight average (EMA): set ema_decay to 0 or turn the full fine-tune "
+                         "off")
     return ft
 
 
@@ -281,6 +284,10 @@ def build_family(cfg: RunConfig):
 FAMILY_LOOP_DEFAULTS: dict[str, dict[str, Any]] = {
     "acestep15": {"timestep_mode": "reference"},
     "stableaudio3": {"timestep_mode": "reference", "caption_dropout": 0.1, "max_grad_norm": 0.0},
+    # YuE2: ai-toolkit's flow-matching default (sigmoid of a standard normal) and no caption dropout
+    "yue2": {"timestep_mode": "logit_normal", "caption_dropout": 0.0},
+    # HeartMuLa: next-token loss (no timesteps); 10% of steps without the prompt keep classifier-free guidance working
+    "heartmula": {"caption_dropout": 0.1},
 }
 
 
@@ -292,6 +299,12 @@ def check_loop_for_family(family_name: str, loop: LoopConfig) -> None:
                          "would leak into each other); raise grad_accum instead")
     if family_name == "stableaudio3" and loop.batch_size != 1:
         raise ValueError("stableaudio3 trains with batch_size 1; raise grad_accum instead")
+    if family_name == "yue2" and loop.batch_size != 1:
+        raise ValueError("yue2 trains with batch_size 1; raise grad_accum instead")
+    if family_name == "heartmula" and loop.batch_size != 1:
+        raise ValueError("heartmula trains with batch_size 1; raise grad_accum instead")
+    if family_name == "yue2" and loop.timestep_mode == "reference":
+        raise ValueError("yue2 has no reference timestep distribution: use timestep_mode uniform or logit_normal")
 
 
 def _cache_name(audio: Path, dataset: Path) -> str:
@@ -422,6 +435,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     settings_of = getattr(stage, "cache_settings", None)
     settings = settings_of() if callable(settings_of) else {}
     items = []
+    timed = 0
     if progress is not None:
         progress(0, len(files))
     for i, audio in enumerate(files, 1):
@@ -437,6 +451,13 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
             source_audio = Path(stem_path(dataset, audio, "instrumental"))
             sidecars["audio_path"] = str(source_audio)
             sidecars["lyrics"] = "[Instrumental]"
+        elif settings.get("section_crops"):
+            from .prep.timing import read_timing
+
+            lines = read_timing(dataset, audio, sidecars["lyrics"])
+            if lines:
+                sidecars["timing"] = lines
+                timed += 1
         key = _item_key(source_audio, sidecars, settings)
         if target.is_file():
             try:
@@ -459,6 +480,9 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     release = getattr(stage, "release_encoders", None)
     if callable(release):
         release()
+    if settings.get("section_crops"):
+        log.info("section crops: %d of %d song(s) have lyric timings (the others pair every crop with their whole "
+                 "lyrics; run Prepare with Time lyric lines)", timed, len(files))
     return items
 
 
@@ -1179,6 +1203,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             folder = out / f"{cfg.name}_peft"
             stage.export(fmt="peft_folder", path=folder, **meta)
             paths["peft_folder"] = folder
+    paths.update(comfy_workflows(cfg, paths))
     written.update({key: str(path) for key, path in paths.items()})
     exports = {key: rel_path(job_root, path) for key, path in paths.items()}
     written["final_loss"] = result.losses[-1] if result.losses else None
@@ -1192,6 +1217,32 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         status.update(force=True, exports=exports)
         status.finish("stopped" if stopped else "done")
     return written
+
+
+def comfy_workflows(cfg: RunConfig, paths: dict[str, Any]) -> dict[str, Path]:
+    """A ComfyUI workflow next to each ComfyUI LoRA file of an export (rulzmusic.comfy_workflow): the run's "lora", and
+    for a full fine-tune each extracted `<name>-ft-r<rank>.safetensors`. Keys: "workflow" for the run's LoRA,
+    "<file stem>.workflow" for the others. A workflow that cannot be written is logged and left out: the LoRA is
+    what matters."""
+    from .comfy_workflow import write_workflow
+
+    targets: list[tuple[str, Path]] = []
+    if paths.get("lora"):
+        targets.append(("workflow", Path(paths["lora"])))
+    for key, value in paths.items():
+        p = Path(value)
+        if key != "lora" and re.fullmatch(r".+-ft-r\d+\.safetensors", p.name):
+            targets.append((p.stem + ".workflow", p))
+    out: dict[str, Path] = {}
+    for key, lora_file in targets:
+        try:
+            written = write_workflow(cfg, lora_file)
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not write the ComfyUI workflow for %s: %s", lora_file.name, e)
+            continue
+        if written is not None:
+            out[key] = written
+    return out
 
 
 def check_run_config(path: str | Path) -> dict[str, Any]:
@@ -1213,6 +1264,9 @@ def check_run_config(path: str | Path) -> dict[str, Any]:
         if cfg.family == "stableaudio3" and (cfg.model or {}).get("license_accepted") is not True:
             raise ValueError("Stable Audio 3 needs the Stability AI Community License and the Gemma Terms of Use "
                              "accepted in the WebUI first (model.license_accepted is not true)")
+        if cfg.family == "yue2" and (cfg.model or {}).get("license_accepted") is not True:
+            raise ValueError("YuE2's weights are non-commercial (CC BY-NC 4.0): accept that in the WebUI first "
+                             "(model.license_accepted is not true)")
         parts = PurePosixPath(str(cfg.output_dir).replace("\\", "/")).parts
         if len(parts) != 2 or parts[0] != "output" or parts[1] in ("", ".", ".."):
             raise ValueError(f"output_dir must be output/<job name> for a run on this machine, not {cfg.output_dir!r}")

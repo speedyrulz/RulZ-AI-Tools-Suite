@@ -5,6 +5,7 @@ from pathlib import Path
 
 from nicegui import run, ui
 
+from ..prep import health
 from ..train import read_sidecars, scan_dataset
 from . import dataset, settings, state
 from .frame import frame, notify_error
@@ -51,7 +52,22 @@ def count_songs(path: str) -> dict:
         seconds += float(duration_seconds(audio) or 0.0)
         with_lyrics += 1 if str(side.get("lyrics", "")).strip() else 0
         with_captions += 1 if side.get("caption") else 0
-    return {"songs": len(songs), "minutes": seconds / 60.0, "with_lyrics": with_lyrics, "with_captions": with_captions}
+    return {"songs": len(songs), "minutes": seconds / 60.0, "with_lyrics": with_lyrics, "with_captions": with_captions,
+            "health": health_note(path)}
+
+
+def health_note(path: str) -> str:
+    """One line about the Dataset page's health check: what its last, still current report found, or a reminder."""
+    try:
+        counts = health.last_report_counts(path)
+    except Exception:  # noqa: BLE001
+        counts = None
+    if counts is None:
+        return "Not health-checked yet: Check songs on the Dataset page finds clipped, silent or broken songs."
+    if counts["error"] or counts["warn"]:
+        return (f"Health check: {counts['error']} problem{'s' if counts['error'] != 1 else ''} and {counts['warn']} "
+                "to check. See the Dataset page.")
+    return "Health check: no problems found."
 
 
 def build() -> None:
@@ -77,7 +93,10 @@ def build() -> None:
             initial_family = str(st.form.get("family") or "acestep15")
             if initial_family == "stableaudio3" and not bool(st.settings.sa3_license_accepted):
                 initial_family = "acestep15"
-            family_toggle = ui.toggle(dict(FAMILY_LABELS), value=initial_family) \
+            wizard_families = {k: v for k, v in FAMILY_LABELS.items() if k in ("acestep15", "stableaudio3")}
+            if initial_family not in wizard_families:  # YuE2 is set up on the Train page, not by the wizard
+                initial_family = "acestep15"
+            family_toggle = ui.toggle(wizard_families, value=initial_family) \
                 .props("no-caps unelevated").mark("wizard-family")
             with ui.row().classes("items-center gap-3") as ace_head:
                 ui.label("ACE-Step 1.5").classes("rz-title")
@@ -226,7 +245,7 @@ def build() -> None:
                 summary.set_text("No audio files found (wav, flac, mp3, ogg, m4a, aac, opus). Hidden files and folders are skipped.")
             else:
                 summary.set_text(f"{s['songs']} songs, {s['minutes']:.1f} minutes, {s['with_lyrics']} with lyrics, "
-                                 f"{s['with_captions']} with captions.")
+                                 f"{s['with_captions']} with captions. {s['health']}")
                 create.enable()
             update_preview()
 

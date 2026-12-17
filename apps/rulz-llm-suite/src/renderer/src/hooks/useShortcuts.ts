@@ -2,22 +2,25 @@ import { useEffect } from 'react'
 import { useApp, type Page } from '../stores/app'
 import { useChat } from '../stores/chat'
 import { useModels } from '../stores/models'
+import { isRunning } from '../lib/adventure'
+import { useAdventure } from '../stores/adventure'
 import { useNovel } from '../stores/novel'
 
 export const SHORTCUTS: [string, string][] = [
   ['Ctrl+L', 'Open the model picker'],
   ['Ctrl+N', 'New chat'],
-  ['Ctrl+1 … 9', 'Chat / My Models / MCP Tools / Developer / Settings / Reverse Engineering / Writing / Adventure / vast.ai'],
+  ['Ctrl+1 … 9', 'Chat / My Models / MCP Tools / Developer / Settings / Reverse Engineering / Writing / Adventure / vast.ai (each page button shows its key)'],
   ['Ctrl+0', 'OpenRouter'],
   ['Ctrl+E', 'Eject all models'],
   ['Ctrl+B', 'Toggle the chat settings panel, or the side panel on the Writing page'],
   ['Ctrl+F', 'Search in the Writing editor'],
   ['Enter / Shift+Enter', 'Send / new line'],
-  ['Esc', 'Stop generating'],
+  ['Esc', 'Stop generating (a chat reply, a Writing action or an adventure passage)'],
+  ['1 … 4', 'Pick a choice in an adventure; Shift writes a visited one again'],
   ['F12', 'Developer tools']
 ]
 
-const PAGE_KEYS: Record<string, Page> = { '1': 'chat', '2': 'models', '3': 'mcp', '4': 'developer', '5': 'settings', '6': 're', '7': 'writing', '8': 'adventure', '9': 'vast', '0': 'openrouter' }
+export const PAGE_KEYS: Record<string, Page> = { '1': 'chat', '2': 'models', '3': 'mcp', '4': 'developer', '5': 'settings', '6': 're', '7': 'writing', '8': 'adventure', '9': 'vast', '0': 'openrouter' }
 
 /**
  * Esc stops the reply only when nothing else used the key: closing a dialog or menu, or
@@ -42,7 +45,15 @@ export function useShortcuts(): void {
         const chat = useChat.getState()
         // Only the reply of the chat on screen, where its Stop button is; one in the background stays.
         const shown = chat.generation && chat.generation.conversationId === chat.current?.id
-        if (shown && !app.pickerOpen && escapeStopsReply(e)) chat.stop()
+        if (app.pickerOpen) return
+        // The Writing editor is read-only while it writes, so Esc there stops the writing too (CodeMirror's own
+        // panels, such as search, take Esc first and mark it handled).
+        if (app.page === 'writing' && useNovel.getState().gen) {
+          const inEditor = !e.defaultPrevented && !!(e.target instanceof Element && e.target.closest('.cm-editor'))
+          if (inEditor || escapeStopsReply(e)) useNovel.getState().stop()
+        } else if (app.page === 'adventure' && isRunning(useAdventure.getState().job)) {
+          if (escapeStopsReply(e)) useAdventure.getState().abort()
+        } else if (shown && escapeStopsReply(e)) chat.stop()
         return
       }
       if (!e.ctrlKey || e.altKey) return

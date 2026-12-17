@@ -209,7 +209,7 @@ export function ProjectPanel() {
           <NumberInput value={sp.seed} placeholder="Random" disabled={off('seed')} onChange={(v) => setS('seed', v === null ? null : Math.round(v))} />
         </Field>
         <Collapsible.Root open={varietyOpen} onOpenChange={setVarietyOpen}>
-          <Collapsible.Trigger className="flex w-full items-center gap-1 text-[11px] font-semibold tracking-wide text-faint uppercase hover:text-text">
+          <Collapsible.Trigger className="flex w-full items-center gap-1 text-xs font-semibold text-faint hover:text-text">
             <ChevronRight size={14} className={varietyOpen ? 'rotate-90 transition-transform' : 'transition-transform'} />
             Repetition and variety
             {varietyOn > 0 && <span className="font-normal normal-case"> · {varietyOn} on</span>}

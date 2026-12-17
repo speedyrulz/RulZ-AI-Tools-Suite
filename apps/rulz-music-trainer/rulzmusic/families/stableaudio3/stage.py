@@ -648,6 +648,12 @@ class StableAudio3Stage(Stage):
         its file is written (closing the generator runs the clean-up). See `_render`."""
         return self._render(nets, prompts, seconds, seed, steps, guidance, out_dir, step)
 
+    def set_strength(self, value: float) -> None:
+        """The adapter's strength for renders (the official parametrizations' lora_strength: W + s x delta, and for
+        DoRA the same blend inside the norm; 0 is the base model). 1.0 is how it trains."""
+        for _, layer in self.lora_layers:
+            layer.lora_strength.fill_(float(value))
+
     def render_all(self, *args, **kwargs) -> list[dict]:
         return list(self._render(*args, **kwargs))
 

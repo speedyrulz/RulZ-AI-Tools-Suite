@@ -136,11 +136,25 @@ function scratchBytes(nHead: number, ctx: number, vocab: number, ubatch: number,
 /** Each GPU in use pays this much for its CUDA context and compute buffers. */
 const PER_GPU_BYTES = 600 * MiB
 
+/** Whether the llama.cpp build has the automatic GPU cache; 'unknown' = not asked yet or no answer. */
+export type MoeCacheSupport = 'yes' | 'no' | 'unknown'
+
 /**
  * Rough memory estimate for loading `model` with `cfg`. Errs on the high side. `adapterBytes` is the
  * size of the LoRA adapter files the load would add; they follow the model's weights onto the GPU.
+ * `moeCache`: whether the build has the automatic GPU cache; the caller decides what 'unknown' means.
  */
-export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adapterBytes = 0): MemoryEstimate {
+export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adapterBytes = 0, moeCache: MoeCacheSupport = 'yes'): MemoryEstimate {
+  if (cfg.moeCache) {
+    // The cache replaces cpuMoe. A load that leaves it out (dense model, a build without it, no GPU layers) is a normal one.
+    const plain = { ...cfg, moeCache: false }
+    const usable = moeCache !== 'no' && (model.info?.expertCount ?? 0) > 0 && cfg.gpuLayers !== 0
+    if (!usable) return estimateMemory(model, plain, free, adapterBytes)
+    // A model that fits whole gets no cache; otherwise its experts stay in RAM and the free VRAM becomes the cache.
+    const whole = estimateMemory(model, { ...plain, cpuMoe: 'off' }, free, adapterBytes)
+    if (whole.verdict !== 'partial' && whole.verdict !== 'tight') return whole
+    return { ...estimateMemory(model, { ...plain, cpuMoe: 'all' }, free, adapterBytes), moeCache: true }
+  }
   const mmprojBytes = cfg.useMmproj && model.mmproj ? model.mmproj.sizeBytes : 0
   // A projector kept on the CPU (--no-mmproj-offload) costs RAM, not VRAM.
   const mmprojGpuBytes = cfg.mmprojOnCpu ? 0 : mmprojBytes
@@ -297,6 +311,32 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     adapterBytes,
     ...(scratch ? { scratch } : {}),
     ...(plan ? { loopSplit: { passed: plan.split, percents: plan.percents } } : {})
+  }
+}
+
+/**
+ * The estimate with the automatic GPU cache of a loaded model added to its GPUs, so what unloading the model frees
+ * (auto-unload reads perGpu and gpuBytes) includes the cache. `splitMiB` is the per-device list of the server's log
+ * (llama.cpp device order = the GPU index); without it the whole cache sits on a single GPU, else it follows the
+ * estimate's shares.
+ */
+export function addMoeCache(est: MemoryEstimate, cacheBytes: number, splitMiB: readonly number[] | null): MemoryEstimate {
+  if (!(cacheBytes > 0)) return est
+  const per = est.perGpu
+  if (!per.length) return { ...est, gpuBytes: est.gpuBytes + cacheBytes, totalBytes: est.totalBytes + cacheBytes }
+  let add: number[]
+  if (splitMiB && per.some((g) => (splitMiB[g.index] ?? 0) > 0)) add = per.map((g) => (splitMiB[g.index] ?? 0) * MiB)
+  else if (per.length === 1) add = [cacheBytes]
+  else {
+    const shares = per.reduce((sum, g) => sum + g.share, 0)
+    add = per.map((g) => cacheBytes * (shares > 0 ? g.share / shares : 1 / per.length))
+  }
+  const added = add.reduce((sum, b) => sum + b, 0)
+  return {
+    ...est,
+    perGpu: per.map((g, i) => ({ ...g, bytes: g.bytes + add[i] })),
+    gpuBytes: est.gpuBytes + added,
+    totalBytes: est.totalBytes + added
   }
 }
 

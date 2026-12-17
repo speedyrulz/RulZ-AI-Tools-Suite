@@ -708,7 +708,7 @@ describe('the watchdog through ops', () => {
   it('reads the probe into the rental manager shape', async () => {
     const o = opsHarness()
     o.setReply(() => ({
-      stdout: ['@rz ROOT=/workspace/rulz-llm', '@rz GPU=0|NVIDIA GeForce RTX 4090|24564|312|7', '@rz NVSMI=1', '@rz DISK_FREE=5000', '@rz ENGINE=b12407', '@rz MODEL=m', '@rz WATCHDOG_RUNNING=1', '@rz WATCHDOG_STATE=ok', '@rz FOREIGN=1'].join('\n')
+      stdout: ['@rz ROOT=/workspace/rulz-llm', '@rz GPU=0|NVIDIA GeForce RTX 4090|24564|312|7', '@rz NVSMI=1', '@rz DISK_FREE=5000', '@rz ENGINE=b12407', '@rz MODEL=m', '@rz WATCHDOG_RUNNING=1', '@rz WATCHDOG_STATE=ok', '@rz FOREIGN=1', '@rz BOOT=0b1c2d3e-0000-4000-8000-123456789abc:4711|90'].join('\n')
     }))
     const p = await o.ops.probe(7)
     expect(p).toEqual({
@@ -717,7 +717,8 @@ describe('the watchdog through ops', () => {
       foreignProcesses: true,
       engines: ['b12407'],
       watchdog: { armed: true },
-      models: ['vast/m']
+      models: ['vast/m'],
+      boot: { id: '0b1c2d3e-0000-4000-8000-123456789abc:4711', ageSeconds: 90 }
     })
     o.setReply(() => ({ stdout: '@rz NVSMI=0\n@rz FOREIGN=1\n@rz WATCHDOG_RUNNING=1\n@rz WATCHDOG_STATE=error: no key\n' }))
     const q = await o.ops.probe(7)
