@@ -40,6 +40,7 @@ import { broadcast, handle, handleFrom } from './ipc'
 import { estimateMemory, freeForFit, type FreeMemory, type MoeCacheSupport } from './models/estimate'
 import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
 import { AdapterConverter } from './models/convert'
+import { QuantizeService } from './models/quantize'
 import { createModelCatalog } from './models/catalog'
 import { ModelLibrary } from './models/library'
 import { ApiServer } from './server/apiServer'
@@ -370,6 +371,17 @@ async function main(): Promise<void> {
     onConverted: () => void library.scan(),
     fetch: (...a) => fetch(...a),
     hfToken: () => remote.hfToken()
+  })
+  // Quantize your own models (0.79.0): llama-quantize and llama-imatrix from the engine's folder.
+  const quantizer = new QuantizeService({
+    checkoutLock,
+    resolveExe: () => engine.resolveExe(),
+    findPython,
+    models: () => library.list(),
+    modelsDir: () => settings.get().modelsDir,
+    onProgress: (p) => broadcast('quantize:progress', p),
+    onLog: (line) => broadcast('quantize:log', line),
+    onWritten: () => void library.scan().catch(() => undefined)
   })
 
   // Discover: Hugging Face search, fit verdicts and downloads into the models folder (feature-plan-2026-12.md, feature 1).
@@ -782,6 +794,10 @@ async function main(): Promise<void> {
   handle('adapters:converterStatus', () => converter.status())
   handle('adapters:convert', (req) => converter.convert(req))
   handle('adapters:cancelConvert', () => converter.cancel())
+  handle('quantize:status', () => quantizer.status())
+  handle('quantize:start', (job) => quantizer.start(job))
+  handle('quantize:stop', () => quantizer.stop())
+  handle('quantize:active', () => quantizer.active())
   handle('models:getDefaults', (modelId) => settings.getModelDefaults(modelId))
   handle('models:setDefaults', (modelId, config) => settings.setModelDefaults(modelId, config))
   handle('models:modeDefaults', () => settings.allModeDefaults())
@@ -1721,6 +1737,7 @@ async function main(): Promise<void> {
     instances.killAllSync()
     // A running LoRA conversion or set generation would otherwise outlive the app and leave its partial output behind.
     converter.disposeSync()
+    quantizer.disposeSync()
     // A running llama.cpp build (cmake and MSBuild) would otherwise outlive the app.
     updater.disposeSync()
     setGenerator.disposeSync()

@@ -35,6 +35,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.79.0** | **Quantize your own models.** **Quantize** on My Models makes smaller GGUF files (Q8_0 down to IQ1_M) from a full-precision model or a Hugging Face folder with llama.cpp's `llama-quantize`, optionally with an importance matrix ([Model Library](LLM-Suite-Model-Library#quantize-0790)). |
 | **0.78.0** | **Python tool.** A built-in `run_python` tool runs the model's Python in a sandbox (Pyodide, standard library only): no files of your PC, no programs, no network, and a time limit. Off until you switch it on in **Settings ▸ Python tool** ([MCP Tools](LLM-Suite-MCP-Tools#python-0780)). |
 | **0.77.0** | **Web search and fetch tools.** Two built-in tools, `web_search` (DuckDuckGo, Brave Search with your key, or your own SearXNG) and `fetch_url` (a page as text), off until you switch them on in **Settings ▸ Web tools**. They refuse addresses on your PC or network unless you allow them ([MCP Tools](LLM-Suite-MCP-Tools#web-search-and-fetch-0770)). |
 | **0.76.0** | **Judge model.** **Judge…** in a compare or a writing benchmark run lets a model you choose say which of two answers is better, with a reason, asking in both orders. Its verdicts sit beside your votes, and the scoreboards switch between **Your votes** and **Judge's verdicts** ([Chat](LLM-Suite-Chat#judge-model-0760)). |

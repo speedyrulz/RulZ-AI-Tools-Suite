@@ -1,0 +1,425 @@
+// Quantize your own models (0.79.0). One job at a time, in steps: convert a Hugging Face folder to a GGUF
+// (convert_hf_to_gguf.py, CPU), make an importance matrix (llama-imatrix, runs the model), then one llama-quantize run per
+// type (CPU). Everything is written into a hidden folder beside the outputs (the library skips folders starting with ".")
+// and moved into place at the end of each type, so a stopped or failed run never leaves half a model in the library.
+import { spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync, promises as fs, rmSync, statSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { isLocalModel } from '@shared/cloud'
+import type { ModelEntry } from '@shared/types'
+import {
+  checkQuantizeJob,
+  cleanBaseName,
+  convertLineProgress,
+  estimateQuantBytes,
+  imatrixLineProgress,
+  isLowBitSource,
+  isSplitGguf,
+  quantBaseName,
+  quantFileName,
+  quantizeLineProgress,
+  sourceBpw,
+  type QuantizeJob,
+  type QuantizeProgress,
+  type QuantizeStep,
+  type QuantizeToolsStatus
+} from '@shared/quantize'
+import type { CheckoutLock } from '../engine/checkoutLock'
+import { engineEnv, killTree } from '../engine/process'
+import type { PythonCommand } from '../re/python'
+
+const EXE = process.platform === 'win32' ? '.exe' : ''
+const CONVERTER = 'convert_hf_to_gguf.py'
+const MAX_LEVELS = 6
+
+/** A tool next to llama-server (llama-quantize, llama-imatrix), or null. */
+export function findSiblingTool(serverExe: string, name: string, exists: (p: string) => boolean = existsSync): string | null {
+  const p = join(dirname(serverExe), `${name}${EXE}`)
+  return exists(p) ? p : null
+}
+
+/** convert_hf_to_gguf.py in the llama.cpp checkout llama-server was built in (searched upwards), or null. */
+export function findHfConverter(serverExe: string, exists: (p: string) => boolean = existsSync): string | null {
+  let dir = dirname(serverExe)
+  for (let level = 0; level <= MAX_LEVELS; level++) {
+    const candidate = join(dir, CONVERTER)
+    if (exists(candidate)) return candidate
+    const up = dirname(dir)
+    if (up === dir) break
+    dir = up
+  }
+  return null
+}
+
+/** llama-quantize's arguments for one type. */
+export function buildQuantizeArgs(o: {
+  input: string
+  output: string
+  type: string
+  imatrix: string | null
+  outputTensorType: string
+  embeddingType: string
+  allowRequantize: boolean
+  keepSplit: boolean
+  threads: number | null
+}): string[] {
+  const a: string[] = []
+  if (o.imatrix) a.push('--imatrix', o.imatrix)
+  if (o.allowRequantize) a.push('--allow-requantize')
+  if (o.outputTensorType) a.push('--output-tensor-type', o.outputTensorType)
+  if (o.embeddingType) a.push('--token-embedding-type', o.embeddingType)
+  if (o.keepSplit) a.push('--keep-split')
+  a.push(o.input, o.output, o.type)
+  if (o.threads) a.push(String(o.threads))
+  return a
+}
+
+/** llama-imatrix's arguments. */
+export function buildImatrixArgs(o: { model: string; calibration: string; output: string; gpuLayers: number | null; chunks: number | null; threads: number | null }): string[] {
+  const a = ['-m', o.model, '-f', o.calibration, '-o', o.output]
+  if (o.gpuLayers !== null) a.push('-ngl', String(o.gpuLayers))
+  if (o.chunks) a.push('--chunks', String(o.chunks))
+  if (o.threads) a.push('-t', String(o.threads))
+  return a
+}
+
+export interface QuantizeDeps {
+  /** The llama-server the engine uses; throws when there is none. */
+  resolveExe: () => Promise<string>
+  findPython: () => Promise<PythonCommand | null>
+  models: () => ModelEntry[]
+  modelsDir: () => string
+  onProgress: (p: QuantizeProgress) => void
+  onLog: (line: string) => void
+  /** After each file is in place, so the library picks it up. */
+  onWritten: () => void
+  checkoutLock?: CheckoutLock
+  /** Free bytes on the drive of a folder (null = unknown); injectable for tests. */
+  freeBytes?: (dir: string) => Promise<number | null>
+  spawnProcess?: (command: string, args: string[], cwd: string) => ChildProcess
+  /** Finds the tools; injectable for tests. */
+  findTool?: (serverExe: string, name: string) => string | null
+  findConverter?: (serverExe: string) => string | null
+}
+
+async function statfsFree(dir: string): Promise<number | null> {
+  try {
+    const s = await fs.statfs(dir)
+    return s.bavail * s.bsize
+  } catch {
+    return null
+  }
+}
+
+/** Splits output into lines; progress bars end lines with \r. */
+function lineSplitter(push: (line: string) => void): { feed: (c: Buffer | string) => void; flush: () => void } {
+  let pending = ''
+  return {
+    feed: (c) => {
+      pending += String(c)
+      const parts = pending.split(/\r\n|\n|\r/)
+      pending = parts.pop() ?? ''
+      for (const l of parts) if (l.trim()) push(l)
+    },
+    flush: () => {
+      if (pending.trim()) push(pending)
+      pending = ''
+    }
+  }
+}
+
+class Stopped extends Error {}
+
+interface Plan {
+  steps: { step: QuantizeStep; type?: string }[]
+  input: string
+  /** The folder the files go to. */
+  outDir: string
+  base: string
+  keepSplit: boolean
+  allowRequantize: boolean
+}
+
+export class QuantizeService {
+  private progress: QuantizeProgress | null = null
+  private proc: ChildProcess | null = null
+  private stopped = false
+  private work: string | null = null
+
+  constructor(private readonly deps: QuantizeDeps) {}
+
+  active(): QuantizeProgress | null {
+    return this.progress?.state === 'running' ? { ...this.progress } : null
+  }
+
+  async status(): Promise<QuantizeToolsStatus> {
+    let exe: string
+    try {
+      exe = await this.deps.resolveExe()
+    } catch {
+      return { quantize: null, imatrix: null, converter: null, python: null, error: 'llama-server was not found, so the llama.cpp tools next to it cannot be located. Set the engine path in Settings.' }
+    }
+    const find = this.deps.findTool ?? findSiblingTool
+    const quantize = find(exe, 'llama-quantize')
+    const imatrix = find(exe, 'llama-imatrix')
+    const converter = (this.deps.findConverter ?? findHfConverter)(exe)
+    const py = await this.deps.findPython()
+    const python = py ? [py.command, ...py.args].join(' ') : null
+    const missing: string[] = []
+    if (!quantize) missing.push(`llama-quantize${EXE} is not next to llama-server${EXE} (build the llama-quantize target too).`)
+    return { quantize, imatrix, converter, python, ...(missing.length ? { error: missing.join(' ') } : {}) }
+  }
+
+  stop(): void {
+    if (this.progress?.state !== 'running') return
+    this.stopped = true
+    killTree(this.proc?.pid)
+  }
+
+  /** For app quit. */
+  disposeSync(): void {
+    this.stopped = true
+    killTree(this.proc?.pid, true)
+    this.removeWork()
+  }
+
+  private removeWork(): void {
+    if (!this.work) return
+    try {
+      rmSync(this.work, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+    } catch {
+      // best effort; the folder is hidden from the library
+    }
+    this.work = null
+  }
+
+  async start(job: QuantizeJob): Promise<{ ok: true; jobId: string } | { ok: false; error: string }> {
+    if (this.progress?.state === 'running') return { ok: false, error: 'A quantization is already running.' }
+    const bad = checkQuantizeJob(job)
+    if (bad) return { ok: false, error: bad }
+    const tools = await this.status()
+    if (!tools.quantize) return { ok: false, error: tools.error ?? 'llama-quantize was not found.' }
+    if (job.imatrix.kind === 'make' && !tools.imatrix) return { ok: false, error: `llama-imatrix${EXE} is not next to llama-server${EXE}; choose an importance matrix file instead.` }
+    if (job.imatrix.kind === 'file' && !existsSync(job.imatrix.path)) return { ok: false, error: 'The importance matrix file does not exist.' }
+    if (job.imatrix.kind === 'make' && !existsSync(job.imatrix.calibration)) return { ok: false, error: 'The calibration text file does not exist.' }
+    let py: PythonCommand | null = null
+    if (job.source.kind === 'hf') {
+      if (!tools.converter) return { ok: false, error: `${CONVERTER} was not found in the llama.cpp folder next to the llama-server the app uses.` }
+      py = await this.deps.findPython()
+      if (!py) return { ok: false, error: 'Python 3.8 or newer was not found (needed to convert a Hugging Face folder).' }
+      if (!existsSync(join(job.source.folder, 'config.json'))) return { ok: false, error: 'The Hugging Face folder has no config.json.' }
+    }
+    const planned = await this.plan(job)
+    if ('error' in planned) return { ok: false, error: planned.error }
+    const jobId = `q-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
+    this.stopped = false
+    this.progress = { jobId, state: 'running', step: planned.steps[0].step, type: planned.steps[0].type, index: 0, total: planned.steps.length, fraction: null, outputs: [] }
+    this.emit()
+    void this.run(job, planned, tools, py).catch(() => undefined)
+    return { ok: true, jobId }
+  }
+
+  /** Checks names and space, and lists the steps. */
+  private async plan(job: QuantizeJob): Promise<Plan | { error: string }> {
+    let input = ''
+    let outDir: string
+    let base: string
+    let sourceBytes = 0
+    let bits: number | null = null
+    let allowRequantize = false
+    let keepSplit = false
+    if (job.source.kind === 'gguf') {
+      const id = job.source.modelId
+      const m = this.deps.models().find((x) => x.id === id && isLocalModel(x))
+      if (!m) return { error: 'That model is not in the library.' }
+      input = m.path
+      sourceBytes = m.sizeBytes
+      bits = sourceBpw(m.info?.quantization)
+      allowRequantize = !!bits && bits < 16
+      keepSplit = isSplitGguf(m.path)
+      outDir = job.outFolder.trim() || dirname(m.path)
+      base = cleanBaseName(job.baseName) || quantBaseName(m.path)
+      if (isLowBitSource(m.info?.quantization)) this.deps.onLog(`Note: ${m.name} is already ${m.info?.quantization}; quantizing it again loses more than starting from F16 or BF16.`)
+    } else {
+      outDir = job.outFolder.trim() || this.deps.modelsDir()
+      base = cleanBaseName(job.baseName) || cleanBaseName(basename(job.source.folder))
+      sourceBytes = await folderBytes(job.source.folder, /\.(safetensors|bin)$/i)
+      bits = 16
+    }
+    if (!base) return { error: 'Give the files a name.' }
+    if (!outDir || !existsSync(outDir) || !statSync(outDir).isDirectory()) return { error: 'The output folder does not exist.' }
+    const taken = job.types.map((t) => quantFileName(base, t)).filter((n) => existsSync(join(outDir, n)) || (keepSplit && existsSync(join(outDir, n.replace(/\.gguf$/i, '-00001-of-')))))
+    if (taken.length) return { error: `${taken.join(', ')} already exist${taken.length === 1 ? 's' : ''} in ${outDir}; choose another name.` }
+    if (job.source.kind === 'hf' && job.source.keepConverted) {
+      const conv = quantFileName(base, job.source.convertType.toUpperCase())
+      if (existsSync(join(outDir, conv))) return { error: `${conv} already exists in ${outDir}; choose another name.` }
+    }
+    // Space: the largest output at a time (each is moved out of the work folder), plus the converted model.
+    const largest = Math.max(0, ...job.types.map((t) => estimateQuantBytes(sourceBytes, bits, t) ?? 0))
+    const need = largest + (job.source.kind === 'hf' ? sourceBytes : 0) + 512 * 1024 * 1024
+    const free = await (this.deps.freeBytes ?? statfsFree)(outDir)
+    if (free !== null && free < need) return { error: `Not enough free space in ${outDir}: about ${gb(need)} needed, ${gb(free)} free.` }
+    const steps: Plan['steps'] = []
+    if (job.source.kind === 'hf') steps.push({ step: 'convert' })
+    if (job.imatrix.kind === 'make') steps.push({ step: 'imatrix' })
+    for (const t of job.types) steps.push({ step: 'quantize', type: t })
+    return { steps, input, outDir, base, keepSplit, allowRequantize }
+  }
+
+  private emit(patch: Partial<QuantizeProgress> = {}): void {
+    if (!this.progress) return
+    this.progress = { ...this.progress, ...patch }
+    this.deps.onProgress({ ...this.progress, outputs: [...this.progress.outputs] })
+  }
+
+  private async run(job: QuantizeJob, plan: Plan, tools: QuantizeToolsStatus, py: PythonCommand | null): Promise<void> {
+    let unlock: (() => void) | null = null
+    try {
+      this.work = join(plan.outDir, `.rulz-quantize-${randomBytes(4).toString('hex')}`)
+      await fs.mkdir(this.work, { recursive: true })
+      let input = plan.input
+      let imatrix = job.imatrix.kind === 'file' ? job.imatrix.path : null
+      let index = 0
+      for (const s of plan.steps) {
+        if (this.stopped) throw new Stopped()
+        this.emit({ step: s.step, type: s.type, index, fraction: 0 })
+        if (s.step === 'convert' && job.source.kind === 'hf') {
+          const got = this.deps.checkoutLock?.take('quantize') ?? null
+          if (typeof got === 'string') throw new Error(got)
+          unlock = got
+          const out = join(this.work, quantFileName(plan.base, job.source.convertType.toUpperCase()))
+          const args = [...py!.args, tools.converter!, job.source.folder, '--outfile', out, '--outtype', job.source.convertType]
+          await this.exec(py!.command, args, dirname(tools.converter!), convertLineProgress, { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' })
+          unlock?.()
+          unlock = null
+          if (!existsSync(out)) throw new Error('The converter ended without writing the GGUF.')
+          input = out
+        } else if (s.step === 'imatrix' && job.imatrix.kind === 'make') {
+          const out = join(this.work, `${plan.base}.imatrix.gguf`)
+          let total: number | null = null
+          const args = buildImatrixArgs({ model: input, calibration: job.imatrix.calibration, output: out, gpuLayers: job.imatrix.gpuLayers, chunks: job.imatrix.chunks, threads: job.threads })
+          await this.exec(tools.imatrix!, args, dirname(tools.imatrix!), (line) => {
+            const r = imatrixLineProgress(line, total)
+            total = r.total
+            return r.fraction
+          })
+          const written = existsSync(out) ? out : existsSync(out.replace(/\.gguf$/, '')) ? out.replace(/\.gguf$/, '') : null
+          if (!written) throw new Error('llama-imatrix ended without writing the importance matrix.')
+          imatrix = written
+        } else if (s.step === 'quantize' && s.type) {
+          const name = quantFileName(plan.base, s.type)
+          const out = join(this.work, name)
+          const args = buildQuantizeArgs({
+            input,
+            output: out,
+            type: s.type,
+            imatrix,
+            outputTensorType: job.outputTensorType,
+            embeddingType: job.embeddingType,
+            allowRequantize: plan.allowRequantize,
+            keepSplit: plan.keepSplit,
+            threads: job.threads
+          })
+          await this.exec(tools.quantize!, args, dirname(tools.quantize!), quantizeLineProgress)
+          const moved = await this.moveOut(this.work, plan.outDir, name)
+          if (!moved.length) throw new Error(`llama-quantize ended without writing ${name}.`)
+          this.progress!.outputs.push(...moved)
+          this.deps.onWritten()
+        }
+        index++
+        this.emit({ index, fraction: 1 })
+      }
+      // Kept on request: the converted full-precision GGUF, and a made importance matrix next to it.
+      if (job.source.kind === 'hf' && job.source.keepConverted && input !== plan.input) {
+        const moved = await this.moveOut(this.work, plan.outDir, basename(input))
+        this.progress!.outputs.push(...moved)
+        this.deps.onWritten()
+      }
+      if (job.imatrix.kind === 'make' && imatrix) {
+        const name = basename(imatrix)
+        if (!existsSync(join(plan.outDir, name))) {
+          await fs.rename(imatrix, join(plan.outDir, name)).catch(() => undefined)
+          if (existsSync(join(plan.outDir, name))) this.progress!.outputs.push(join(plan.outDir, name))
+        }
+      }
+      this.emit({ state: 'done', index: plan.steps.length, fraction: null })
+    } catch (e) {
+      const stopped = e instanceof Stopped || this.stopped
+      this.emit({ state: stopped ? 'cancelled' : 'failed', ...(stopped ? {} : { error: (e as Error).message }) })
+    } finally {
+      unlock?.()
+      this.proc = null
+      this.removeWork()
+    }
+  }
+
+  /** Moves `name` (or its shards) from the work folder into place; refuses to replace a file. Returns the new paths. */
+  private async moveOut(from: string, to: string, name: string): Promise<string[]> {
+    const stem = name.replace(/\.gguf$/i, '')
+    const files = (await fs.readdir(from)).filter((f) => f === name || (f.startsWith(`${stem}-`) && /-\d{5}-of-\d{5}\.gguf$/i.test(f)))
+    const out: string[] = []
+    for (const f of files.sort()) {
+      const dest = join(to, f)
+      if (existsSync(dest)) throw new Error(`${f} appeared in ${to} while quantizing; it was not replaced.`)
+      await fs.rename(join(from, f), dest)
+      out.push(dest)
+    }
+    return out
+  }
+
+  private exec(cmd: string, args: string[], cwd: string, progressOf: (line: string) => number | null, extraEnv: NodeJS.ProcessEnv = {}): Promise<void> {
+    this.deps.onLog(`$ ${cmd} ${args.join(' ')}`)
+    return new Promise((resolve, reject) => {
+      let proc: ChildProcess
+      try {
+        proc = this.deps.spawnProcess
+          ? this.deps.spawnProcess(cmd, args, cwd)
+          : spawn(cmd, args, { cwd, env: { ...engineEnv(), ...extraEnv }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      } catch (e) {
+        return reject(new Error(`Could not start ${basename(cmd)}: ${(e as Error).message}`))
+      }
+      this.proc = proc
+      const tail: string[] = []
+      let lastEmit = 0
+      const push = (line: string): void => {
+        tail.push(line)
+        if (tail.length > 8) tail.shift()
+        this.deps.onLog(line)
+        const f = progressOf(line)
+        const now = Date.now()
+        if (f !== null && (now - lastEmit > 250 || f >= 1)) {
+          lastEmit = now
+          this.emit({ fraction: f })
+        }
+      }
+      const out = lineSplitter(push)
+      const err = lineSplitter(push)
+      proc.stdout?.on('data', out.feed)
+      proc.stderr?.on('data', err.feed)
+      proc.once('error', (e) => reject(new Error(`Could not start ${basename(cmd)}: ${e.message}`)))
+      proc.once('close', (code) => {
+        out.flush()
+        err.flush()
+        if (this.stopped) return reject(new Stopped())
+        if (code === 0) return resolve()
+        const last = tail.filter((l) => /error|failed|exception|not supported|unknown/i.test(l)).pop() ?? tail[tail.length - 1] ?? ''
+        reject(new Error(`${basename(cmd)} failed (exit code ${code})${last ? `: ${last.trim().slice(0, 300)}` : '.'}`))
+      })
+    })
+  }
+}
+
+function gb(n: number): string {
+  return `${(n / 1024 ** 3).toFixed(1)} GB`
+}
+
+async function folderBytes(dir: string, match: RegExp): Promise<number> {
+  try {
+    let total = 0
+    for (const f of await fs.readdir(dir)) if (match.test(f)) total += (await fs.stat(join(dir, f))).size
+    return total
+  } catch {
+    return 0
+  }
+}

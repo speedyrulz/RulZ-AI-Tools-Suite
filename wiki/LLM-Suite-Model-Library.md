@@ -123,6 +123,17 @@ The model's details show the repository, what changed (old and new size) and **D
 
 </details>
 
+## Quantize (0.79.0)
+
+**Quantize** at the top of My Models (or **Quantize…** in a model's **⋯** menu) makes smaller GGUF files with llama.cpp's `llama-quantize`, which must be next to the `llama-server.exe` the app uses (build the `llama-quantize` target too).
+
+1. **Start from** a model of your library (F16, BF16, F32 or Q8_0 is best; quantizing an already small quant again loses more) or a **Hugging Face model folder** with `config.json` and `.safetensors` files. A folder is first converted to BF16, F16 or F32 with `convert_hf_to_gguf.py` from your llama.cpp checkout; Python with llama.cpp's requirements is needed. You can keep the converted file.
+2. Tick the **types** to make, Q8_0 down to IQ1_M, each with a rough size. One file each.
+3. An **importance matrix** makes 4-bit and smaller types noticeably better: use a file you have, or make one with `llama-imatrix` from a text file of the kind of writing you will use the model for. Making one runs the model, on the GPUs unless you set GPU layers to 0. The smallest IQ types need one.
+4. **More options**: file name, folder, output and token-embedding tensor types, CPU threads.
+
+Files are named `<name>-<TYPE>.gguf` and go next to the source (or the models folder, or a folder you pick). Each is built in a hidden folder and moved into place when done, so a stopped or failed run leaves nothing half-written in the library, and an existing file is never replaced. It runs on the CPU and keeps going if you close the window.
+
 ## Other actions
 
 - **Load** opens the load panel with that model selected.
