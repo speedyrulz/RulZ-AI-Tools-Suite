@@ -82,6 +82,7 @@ class AceStepSettings:
     dora: bool = False  # DoRA's magnitude on top of the LoRA or LoKr
     lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in up to this
     base_precision: str = "bf16"  # bf16, or int8: the decoder's frozen Linear weights stored as int8 (about half)
+    section_crops: bool = False  # with lyric timings: crops start at sections and see only the lines sung in them
 
     def __post_init__(self) -> None:
         if self.variant not in VARIANTS:
@@ -93,6 +94,7 @@ class AceStepSettings:
         if self.base_precision not in BASE_PRECISIONS:
             raise ValueError(f"base_precision must be bf16 or int8, not {self.base_precision!r}")
         self.dora = bool(self.dora)
+        self.section_crops = bool(self.section_crops)
         if self.rank < 1 or self.max_seconds <= 0:
             raise ValueError("rank must be >= 1 and max_seconds > 0")
         if self.audio_source not in AUDIO_SOURCES:
@@ -361,9 +363,12 @@ class AceStepAcousticStage(Stage):
     def cache_settings(self) -> dict[str, Any]:
         """Stage settings that change what an encoded item holds; the CLI folds them into each entry's item key."""
         s = self.settings
-        return {"tag_position": s.tag_position, "cache_max_seconds": s.cache_max_seconds,
-                "model_dtype": s.model_dtype, "vae_dtype": s.vae_dtype,
-                "loudness_lufs": s.loudness_lufs, "audio_source": s.audio_source}
+        out = {"tag_position": s.tag_position, "cache_max_seconds": s.cache_max_seconds,
+               "model_dtype": s.model_dtype, "vae_dtype": s.vae_dtype,
+               "loudness_lufs": s.loudness_lufs, "audio_source": s.audio_source}
+        if s.section_crops:  # only when on, so the caches of runs without it stay valid
+            out.update(section_crops=True, max_seconds=s.max_seconds)
+        return out
 
     def cache_fields(self) -> list[CacheField]:
         fp = self.fingerprints()
@@ -388,7 +393,9 @@ class AceStepAcousticStage(Stage):
 
     def build_cache(self, item: dict) -> dict[str, Any]:
         """Encode one item: {"audio_path" or "waveform" [C, S] at 48 kHz, "caption", "lyrics", "bpm", "keyscale",
-        "timesignature", "duration", "custom_tag"}. Returns the cached tensors and "song_length" in frames."""
+        "timesignature", "duration", "custom_tag", optional "timing"}. Returns the cached tensors and "song_length" in
+        frames. With section crops and the item's lyric "timing", also one condition per section window
+        ("segment_starts" in frames, "segment_states", "segment_masks", "segment_lyrics"; see make_example)."""
         s = self.settings
         device = resolve_device(s.device)
         dtype = torch_dtype(s.model_dtype)
@@ -415,23 +422,51 @@ class AceStepAcousticStage(Stage):
             tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
             text_hidden, text_mask = self._encode_text(tokenizer, text_encoder, self.text_prompt(item, duration),
                                                        device, dtype)
-            lyric_hidden, lyric_mask = self._encode_lyrics(tokenizer, text_encoder,
-                                                           item.get("lyrics") or "[Instrumental]", device, dtype)
             cond = self._condition(device, dtype)
-            refer = torch.zeros(1, 1, LATENT_CHANNELS, device=device, dtype=dtype)
-            enc_states, enc_mask = cond.encoder(
-                text_hidden_states=text_hidden, text_attention_mask=text_mask,
-                lyric_hidden_states=lyric_hidden, lyric_attention_mask=lyric_mask,
-                refer_audio_acoustic_hidden_states_packed=refer,
-                refer_audio_order_mask=torch.zeros(1, device=device, dtype=torch.long))
+
+            def encode(lyrics: str) -> tuple[torch.Tensor, torch.Tensor]:
+                lyric_hidden, lyric_mask = self._encode_lyrics(tokenizer, text_encoder, lyrics, device, dtype)
+                refer = torch.zeros(1, 1, LATENT_CHANNELS, device=device, dtype=dtype)
+                return cond.encoder(
+                    text_hidden_states=text_hidden, text_attention_mask=text_mask,
+                    lyric_hidden_states=lyric_hidden, lyric_attention_mask=lyric_mask,
+                    refer_audio_acoustic_hidden_states_packed=refer,
+                    refer_audio_order_mask=torch.zeros(1, device=device, dtype=torch.long))
+
+            enc_states, enc_mask = encode(item.get("lyrics") or "[Instrumental]")
+            sections = self.section_windows(item, length)
+            segment_states = [encode(text) for _, text in sections]
             context = build_context_latents(self.silence_latent(), length, dtype)
-        return {
+        out = {
             "target_latents": latents.squeeze(0).float().cpu(),
             "context_latents": context.cpu(),
             "encoder_hidden_states": enc_states.squeeze(0).cpu(),
             "encoder_attention_mask": enc_mask.squeeze(0).cpu(),
             "song_length": int(length),
         }
+        if sections:
+            out.update(segment_starts=torch.tensor([start for start, _ in sections], dtype=torch.long),
+                       segment_states=torch.stack([st.squeeze(0) for st, _ in segment_states]).cpu(),
+                       segment_masks=torch.stack([m.squeeze(0) for _, m in segment_states]).cpu(),
+                       segment_lyrics=[text for _, text in sections])
+        return out
+
+    def section_windows(self, item: dict, length: int) -> list[tuple[int, str]]:
+        """With section crops on and lyric timings in the item: [(start frame, lyrics sung in that window)], else []
+        (a song no longer than one crop, or an instrumental, also gets [])."""
+        s = self.settings
+        if not s.section_crops or not item.get("timing"):
+            return []
+        from ...prep.timing import segments
+
+        windows = segments(item.get("lyrics") or "", item["timing"], length / self.frame_rate, s.max_seconds)
+        latest = max(0, length - self.max_frames)
+        out: list[tuple[int, str]] = []
+        for start, text in windows:
+            frame = min(latest, int(round(start * self.frame_rate)))
+            if not out or out[-1][0] != frame:
+                out.append((frame, text))
+        return out
 
     def get_codec(self):
         if self.codec is None:
@@ -613,19 +648,29 @@ class AceStepAcousticStage(Stage):
     # ---- examples
     def make_example(self, cached: dict, window: Window, rng: np.random.Generator, drop_cond: bool) -> dict:
         """Crop latents, context and frame mask to the window; the encoder states stay whole. With `drop_cond` the
-        encoder states become the model's null condition embedding (same shape, same encoder mask)."""
+        encoder states become the model's null condition embedding (same shape, same encoder mask).
+
+        A song cached with section crops moves the window to the section start nearest the loop's random start and
+        uses that section's condition (its own lyrics) instead of the whole song's; no extra random draw is made."""
+        enc, enc_mask = cached["encoder_hidden_states"], cached["encoder_attention_mask"]
+        starts = cached.get("segment_starts")
+        if starts is not None and len(starts) and window.length < window.song_length:
+            fits = [k for k, st in enumerate(starts.tolist()) if st + window.length <= window.song_length]
+            if fits:
+                k = min(fits, key=lambda k: (abs(int(starts[k]) - window.start), k))
+                window = Window(int(starts[k]), window.length, window.song_length)
+                enc, enc_mask = cached["segment_states"][k], cached["segment_masks"][k]
         sl = slice(window.start, window.end)
         latents = cached["target_latents"][sl]
         context = cached["context_latents"][sl]
         frames = cached.get("attention_mask")
         frames = torch.ones(latents.shape[0], dtype=torch.bool) if frames is None else frames[sl].bool()
-        enc = cached["encoder_hidden_states"]
         if drop_cond:
             if self.null_condition is None:
                 raise RuntimeError("null condition unknown: call load_trainable (or build_cache) first")
             enc = self.null_condition.to(enc.dtype).expand(1, enc.shape[0], -1).squeeze(0).clone()
         return {"latents": latents, "context_latents": context, "frame_valid": frames,
-                "encoder_hidden_states": enc, "encoder_attention_mask": cached["encoder_attention_mask"]}
+                "encoder_hidden_states": enc, "encoder_attention_mask": enc_mask}
 
     def collate(self, examples: list[dict]) -> dict[str, torch.Tensor]:
         """Stack examples of equal length. `frame_mask` marks real frames that count in the loss; `attention_mask` is
@@ -722,6 +767,13 @@ class AceStepAcousticStage(Stage):
         file is written, so a caller can stop between prompts (closing the generator runs the clean-up below). Use
         `render_all` for the whole list. See `_render` for the rest."""
         return self._render(nets, prompts, seconds, seed, steps, guidance, out_dir, step)
+
+    def set_strength(self, value: float) -> None:
+        """The adapter's strength for renders (ComfyUI's LoRA strength: W + s x delta; 0 is the base model). Every
+        injected module's multiplier; 1.0 is how it trains."""
+        from ...common.lora import set_multiplier
+
+        set_multiplier(self.injected, float(value))
 
     def render_all(self, *args, **kwargs) -> list[dict]:
         """Every prompt of `render`, as a list."""

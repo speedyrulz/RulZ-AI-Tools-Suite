@@ -253,6 +253,9 @@ def check_finetune_config(cfg: "RunConfig", *, race: bool = False) -> FinetuneCo
     if model.get("dora"):
         raise ValueError("a full fine-tune has no DoRA (it trains the weights themselves): turn DoRA off or turn the "
                          "full fine-tune off")
+    if float((cfg.train or {}).get("ema_decay") or 0) > 0:
+        raise ValueError("a full fine-tune has no weight average (EMA): set ema_decay to 0 or turn the full fine-tune "
+                         "off")
     return ft
 
 
@@ -422,6 +425,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     settings_of = getattr(stage, "cache_settings", None)
     settings = settings_of() if callable(settings_of) else {}
     items = []
+    timed = 0
     if progress is not None:
         progress(0, len(files))
     for i, audio in enumerate(files, 1):
@@ -437,6 +441,13 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
             source_audio = Path(stem_path(dataset, audio, "instrumental"))
             sidecars["audio_path"] = str(source_audio)
             sidecars["lyrics"] = "[Instrumental]"
+        elif settings.get("section_crops"):
+            from .prep.timing import read_timing
+
+            lines = read_timing(dataset, audio, sidecars["lyrics"])
+            if lines:
+                sidecars["timing"] = lines
+                timed += 1
         key = _item_key(source_audio, sidecars, settings)
         if target.is_file():
             try:
@@ -459,6 +470,9 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     release = getattr(stage, "release_encoders", None)
     if callable(release):
         release()
+    if settings.get("section_crops"):
+        log.info("section crops: %d of %d song(s) have lyric timings (the others pair every crop with their whole "
+                 "lyrics; run Prepare with Time lyric lines)", timed, len(files))
     return items
 
 

@@ -27,6 +27,7 @@ class LoopConfig:
     seed: int = 0
     save_every: int = 0  # 0: only the final checkpoint (when output_dir is set)
     output_dir: str | None = None
+    ema_decay: float = 0.0  # weight average of the adapter (core.ema): 0 off, else the per-example decay (e.g. 0.98)
 
     def __post_init__(self) -> None:
         if self.lr_scheduler not in SCHEDULERS:
@@ -35,6 +36,8 @@ class LoopConfig:
             raise ValueError("steps must be >= 0; batch_size and grad_accum must be >= 1")
         if not 0.0 <= self.caption_dropout <= 1.0:
             raise ValueError("caption_dropout must be within [0, 1]")
+        if not 0.0 <= self.ema_decay < 1.0:
+            raise ValueError("ema_decay must be from 0 (off) to below 1, e.g. 0.98")
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "LoopConfig":

@@ -91,8 +91,11 @@ def build() -> None:
                 chk_stems = ui.checkbox(prep.STEMS_LABEL, value=bool(form["stems"]))
                 chk_lyrics_vocals = ui.checkbox(prep.LYRICS_VOCALS_LABEL, value=bool(form["lyrics_vocals"]))
                 chk_duplicates = ui.checkbox(prep.DUPLICATES_LABEL, value=bool(form["duplicates"]))
+                chk_timing = ui.checkbox(prep.TIMING_LABEL, value=bool(form.get("timing"))).mark("prep-timing")
             ui.label("Stems are written into the hidden .rulz_stems folder of the dataset; the songs themselves are "
-                     "never changed. Duplicates are only listed below, nothing is deleted.").classes("rz-hint")
+                     "never changed. Duplicates are only listed below, nothing is deleted. Lyric timings (Whisper) let "
+                     "ACE-Step's Section crops pair each training crop with the lines sung in it; the lyrics are "
+                     "not changed.").classes("rz-hint")
             lrclib_sw = ui.switch(prep.LRCLIB_LABEL, value=False)
             ui.label("Saved in the dataset folder (.rulz_dataset.json) when you start. Off by default.").classes("rz-hint")
             ui.label(prep.downloads_note()).classes("rz-hint")
@@ -628,7 +631,8 @@ def build() -> None:
 
         def missing_key() -> tuple:
             return (data.get("path"), data["rev"], data["prep_epoch"],
-                    tuple(bool(form.get(k)) for k in ("lyrics", "captions", "analysis", "stems", "lyrics_vocals", "duplicates")))
+                    tuple(bool(form.get(k)) for k in ("lyrics", "captions", "analysis", "stems", "lyrics_vocals", "duplicates",
+                                                         "timing")))
 
         def paint_prep_info() -> None:
             rows = data["rows"]
@@ -754,7 +758,7 @@ def build() -> None:
         # ---- Prepare ---------------------------------------------------------------------------------------
         for key, el in (("lyrics", chk_lyrics), ("captions", chk_captions), ("analysis", chk_analysis),
                         ("lyrics_source", source_sel), ("stems", chk_stems), ("lyrics_vocals", chk_lyrics_vocals),
-                        ("duplicates", chk_duplicates)):
+                        ("duplicates", chk_duplicates), ("timing", chk_timing)):
             el.on_value_change(lambda e, k=key: (form.__setitem__(k, e.value), update_summary()))
         chk_lyrics.on_value_change(lambda e: (source_sel.set_enabled(bool(e.value)),
                                               chk_lyrics_vocals.set_enabled(bool(e.value))))

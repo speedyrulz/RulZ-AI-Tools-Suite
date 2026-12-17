@@ -1,0 +1,283 @@
+"""Publish a run's LoRA to a Hugging Face model repository, with a model card.
+
+    python -m rulzmusic.publish <run folder> <lora file name> <user/repo> [--public] [--samples] [--dry-run]
+
+What goes up: the LoRA, the files that belong to it (its ComfyUI workflow, Stable Audio 3's NOTICE and LICENSE, the
+Stability-format copy), a README.md model card (base model, adapter and training settings, the rights you recorded,
+how to load it) and, only when asked, the sample renders of that step. Never the dataset, its captions or lyrics,
+local paths or the run's logs. The repository is created private unless asked otherwise; an existing repository keeps
+its visibility. A run whose rights are unknown is refused: record them on the Dataset page first.
+
+The token is huggingface_hub's own: HF_TOKEN, or the one saved by `hf auth login`.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("rulzmusic")
+
+REPO_ID = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}$")
+COMPANIONS = (".workflow.json", ".NOTICE.txt", ".LICENSE.md")
+MAX_SAMPLES = 4
+PUBLISHABLE_RIGHTS = ("own", "licensed", "public-domain", "other")
+BASE_MODELS = {
+    "acestep15": {"base": "ACE-Step/acestep-v15-base", "sft": "ACE-Step/acestep-v15-sft",
+                  "xl-base": "ACE-Step/acestep-v15-xl-base", "xl-sft": "ACE-Step/acestep-v15-xl-sft"},
+    "stableaudio3": {v: f"stabilityai/stable-audio-3-{v}" for v in ("small-music-base", "small-sfx-base", "medium-base")},
+}
+FAMILY_NAMES = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3"}
+RIGHTS_TEXT = {"own": "the songs are the trainer's own work", "licensed": "the songs were used under a licence",
+               "public-domain": "the songs are in the public domain", "other": "see the note below"}
+
+
+class PublishError(ValueError):
+    """A sentence for the user: why this cannot be published as asked."""
+
+
+# ---- what a run has
+def run_config(run: str | Path) -> dict:
+    path = Path(run) / "run_config.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise PublishError(f"{path.name} is missing or unreadable in this run: {e}") from None
+    if not isinstance(data, dict):
+        raise PublishError(f"{path.name} does not hold a run configuration")
+    return data
+
+
+def lora_files(run: str | Path) -> list[str]:
+    """The LoRA files at the top of a run folder that can be published (the run's own, kept checkpoints, LoRAs
+    extracted from a fine-tune), newest first. Stable Audio 3's `_sa3` copy goes along with its LoRA instead."""
+    run = Path(run)
+    files = [p for p in run.glob("*.safetensors") if p.is_file() and not p.stem.endswith("_sa3")]
+    return [p.name for p in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)]
+
+
+def companions(lora: Path) -> list[Path]:
+    out = [lora.with_name(lora.stem + suffix) for suffix in COMPANIONS]
+    out.append(lora.with_name(lora.stem + "_sa3.safetensors"))
+    return [p for p in out if p.is_file()]
+
+
+def lora_metadata(lora: Path) -> dict[str, str]:
+    try:
+        from safetensors import safe_open
+
+        with safe_open(str(lora), framework="pt") as f:
+            return dict(f.metadata() or {})
+    except Exception as e:  # noqa: BLE001
+        raise PublishError(f"{lora.name} is not a readable .safetensors file: {e}") from None
+
+
+def lora_step(meta: dict[str, str]) -> int | None:
+    for key in ("steps", "step"):
+        try:
+            return int(meta[key])
+        except (KeyError, ValueError, TypeError):
+            continue
+    return None
+
+
+def sample_files(run: str | Path, step: int | None, limit: int = MAX_SAMPLES) -> list[Path]:
+    """Up to `limit` sample renders of the run at `step` (else its last step with samples), from status.json."""
+    run = Path(run)
+    try:
+        samples = json.loads((run / "status.json").read_text(encoding="utf-8")).get("samples") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    rows = [s for s in samples if isinstance(s, dict) and s.get("path") and isinstance(s.get("step"), int)]
+    if not rows:
+        return []
+    steps = sorted({s["step"] for s in rows})
+    chosen = step if step in steps else max(steps)
+    out = []
+    for s in rows:
+        path = (run / s["path"]).resolve()
+        if s["step"] == chosen and path.is_file() and run.resolve() in path.parents and path not in out:
+            out.append(path)
+    return out[:limit]
+
+
+def custom_tag(cfg: dict) -> str:
+    """The first custom tag of the run's songs (the word to put in a caption), when the dataset is reachable."""
+    dataset = Path(str(cfg.get("dataset") or ""))
+    if not str(cfg.get("dataset") or "") or not dataset.is_dir():
+        return ""
+    try:
+        from .train import read_sidecars, scan_dataset
+
+        for audio in scan_dataset(dataset)[:50]:
+            tag = str(read_sidecars(audio).get("custom_tag") or "").strip()
+            if tag:
+                return tag
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def check_rights(meta: dict[str, str], cfg: dict) -> dict[str, str]:
+    source = meta.get("rights_source") or ((cfg.get("rights") or {}).get("source") if isinstance(cfg.get("rights"), dict) else None)
+    source = str(source or "unknown")
+    if source not in PUBLISHABLE_RIGHTS:
+        raise PublishError("The rights of this run's songs are unknown. Record them on the Dataset page (Rights) and "
+                           "train or keep the LoRA again, so the published card can say what the songs are.")
+    return {"source": source, "note": str(meta.get("rights_note") or "")}
+
+
+# ---- the card
+def _yaml_str(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def model_card(cfg: dict, lora: Path, meta: dict[str, str], rights: dict[str, str], repo_id: str,
+               samples: list[str], tag: str = "", rights_note: bool = False) -> str:
+    family = str(cfg.get("family") or "acestep15")
+    model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+    train = cfg.get("train") if isinstance(cfg.get("train"), dict) else {}
+    variant = str(model.get("variant") or ("base" if family == "acestep15" else "small-music-base"))
+    base = BASE_MODELS.get(family, {}).get(variant, "")
+    adapter = str(model.get("adapter") or "lora")
+    kind = adapter.upper() if adapter != "lokr" else "LoKr"
+    if model.get("dora"):
+        kind += " with DoRA"
+    name = repo_id.split("/", 1)[1]
+    sa3 = family == "stableaudio3"
+    front = ["---", f"base_model: {base}" if base else None, "library_name: comfyui",
+             "tags:", "- lora", f"- {family}", "- text-to-audio", "- music", "- rulz-music-trainer",
+             "license: other" if sa3 else None,
+             "license_name: stability-ai-community" if sa3 else None,
+             "---"]
+    lines = [l for l in front if l is not None]
+    lines += ["", f"# {name}", "",
+              f"A {kind} for {FAMILY_NAMES.get(family, family)} ({variant}), trained with "
+              "[RulZ Music Trainer](https://github.com/speedyrulz/RulZ-AI-Tools-Suite).", ""]
+    if tag:
+        lines += [f"Put **{tag}** in your caption: the songs it was trained on were captioned with it.", ""]
+    lines += ["## Use it", "",
+              f"- **ComfyUI:** put `{lora.name}` in `models/loras` and load it with *LoraLoaderModelOnly* on the "
+              f"{FAMILY_NAMES.get(family, family)} model. "
+              + (f"`{lora.stem}.workflow.json` is a ready workflow: drag it into ComfyUI. " if
+                 lora.with_name(lora.stem + ".workflow.json").is_file() else "")
+              + "Start at strength 1 and try 0.5 to 1.25."]
+    if sa3 and lora.with_name(lora.stem + "_sa3.safetensors").is_file():
+        lines.append(f"- **Stability's own code:** `{lora.stem}_sa3.safetensors`.")
+    lines += ["", "## Training", "", "| Setting | Value |", "| --- | --- |",
+              f"| Base model | {base or variant} |", f"| Adapter | {kind} |"]
+    if adapter == "lokr":
+        lines.append(f"| LoKr factor | {model.get('lokr_factor', 8)} |")
+    else:
+        lines.append(f"| Rank / alpha | {model.get('rank', '')} / {model.get('alpha', '')} |")
+    step = lora_step(meta)
+    rows = [("Steps", step if step is not None else train.get("steps")), ("Learning rate", train.get("lr")),
+            ("Gradient accumulation", train.get("grad_accum")), ("Crop length (s)", model.get("max_seconds")),
+            ("Weight average (EMA decay)", train.get("ema_decay")),
+            ("Section crops", "on" if model.get("section_crops") else None),
+            ("Train on", "instrumental stems" if model.get("audio_source") == "instrumental" else None),
+            ("Loudness target (LUFS)", model.get("loudness_lufs"))]
+    lines += [f"| {k} | {v:g} |" if isinstance(v, float) else f"| {k} | {v} |" for k, v in rows if v not in (None, "", 0)]
+    lines += ["", "## Training data", "",
+              f"Rights recorded by the trainer: **{rights['source']}** ({RIGHTS_TEXT.get(rights['source'], '')}). "
+              "The songs themselves are not published."]
+    if rights_note and rights.get("note"):
+        lines += ["", f"> {rights['note']}"]
+    if samples:
+        lines += ["", "## Samples", "", "Rendered during training, at the step of this LoRA:", ""]
+        lines += [f"- [{Path(s).name}](samples/{Path(s).name})" for s in samples]
+    if sa3:
+        lines += ["", "## Licence", "",
+                  "Stable Audio 3 is under the Stability AI Community License: this LoRA comes with the base model's "
+                  "licence and notice files, which must stay with it. Powered by Stability AI."]
+    else:
+        lines += ["", "## Licence", "", "The base model's licence applies to the base model; see its model page."]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+# ---- staging and upload
+def stage(run: str | Path, lora_name: str, repo_id: str, folder: str | Path, include_samples: bool = False,
+          rights_note: bool = False) -> list[str]:
+    """Put everything that will be uploaded into `folder`; returns the file names (README.md first)."""
+    run = Path(run)
+    if not REPO_ID.match(repo_id or ""):
+        raise PublishError("Give the repository as user/name (letters, digits, '-', '_' and '.').")
+    if Path(lora_name).name != lora_name or lora_name not in lora_files(run):
+        raise PublishError(f"{lora_name} is not a LoRA of this run.")
+    lora = run / lora_name
+    cfg = run_config(run)
+    meta = lora_metadata(lora)
+    rights = check_rights(meta, cfg)
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    names = []
+    for path in [lora, *companions(lora)]:
+        shutil.copy2(path, folder / path.name)
+        names.append(path.name)
+    sa3_license = next((n for n in names if n.endswith(".LICENSE.md")), None)
+    if sa3_license:  # also under the name the card's metadata links to
+        shutil.copy2(folder / sa3_license, folder / "LICENSE.md")
+        names.append("LICENSE.md")
+    samples = sample_files(run, lora_step(meta)) if include_samples else []
+    if samples:
+        (folder / "samples").mkdir(exist_ok=True)
+        for s in samples:
+            shutil.copy2(s, folder / "samples" / s.name)
+            names.append(f"samples/{s.name}")
+    card = model_card(cfg, lora, meta, rights, repo_id, [s.name for s in samples], custom_tag(cfg), rights_note)
+    if sa3_license:
+        card = card.replace("license_name: stability-ai-community\n",
+                            "license_name: stability-ai-community\nlicense_link: LICENSE.md\n", 1)
+    (folder / "README.md").write_text(card, encoding="utf-8")
+    return ["README.md", *names]
+
+
+def publish(run: str | Path, lora_name: str, repo_id: str, private: bool = True, include_samples: bool = False,
+            rights_note: bool = False, api: Any = None, token: str | None = None) -> dict[str, Any]:
+    """Create the repository (private unless `private` is False; an existing one keeps its visibility) and upload.
+    Returns {"url", "files"}."""
+    if api is None:
+        from huggingface_hub import HfApi
+
+        api = HfApi(token=token)
+    with tempfile.TemporaryDirectory(prefix="rulz-publish-") as tmp:
+        files = stage(run, lora_name, repo_id, tmp, include_samples, rights_note)
+        url = api.create_repo(repo_id, private=private, exist_ok=True, repo_type="model")
+        api.upload_folder(repo_id=repo_id, folder_path=tmp, repo_type="model",
+                          commit_message=f"{lora_name} from RulZ Music Trainer")
+    return {"url": str(url), "files": files}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m rulzmusic.publish", description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("run", help="run folder")
+    parser.add_argument("lora", help="LoRA file name in the run folder")
+    parser.add_argument("repo", help="Hugging Face repository, user/name")
+    parser.add_argument("--public", action="store_true", help="create the repository public (default: private)")
+    parser.add_argument("--samples", action="store_true", help="also upload the step's sample renders")
+    parser.add_argument("--rights-note", action="store_true", help="also put your rights note in the card")
+    parser.add_argument("--dry-run", metavar="DIR", help="only write what would be uploaded into DIR")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    try:
+        if args.dry_run:
+            files = stage(args.run, args.lora, args.repo, args.dry_run, args.samples, args.rights_note)
+            log.info("would upload to %s (%s):\n  %s", args.repo, "public" if args.public else "private",
+                     "\n  ".join(files))
+            return 0
+        result = publish(args.run, args.lora, args.repo, not args.public, args.samples, args.rights_note)
+    except PublishError as e:
+        log.error("%s", e)
+        return 1
+    log.info("published to %s: %s", result["url"], ", ".join(result["files"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

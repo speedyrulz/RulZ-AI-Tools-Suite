@@ -15,6 +15,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file
 
+from ...core.ema import checkpoint_weights_file
 from . import export
 from .stage import SA3Settings, torch_dtype
 
@@ -107,7 +108,7 @@ def export_from_checkpoint(run: str | Path, step: int, name: str | None, cfg: An
     if not (checkpoint / "state.json").is_file():
         raise FileNotFoundError(f"checkpoint is incomplete or missing state.json: {checkpoint}")
     settings = settings_of(cfg)
-    tensors = official_tensors(load_file(str(checkpoint / "trainable.safetensors"), device="cpu"))
+    tensors = official_tensors(load_file(str(checkpoint_weights_file(checkpoint)), device="cpu"))
     name = name or f"{cfg.name}-chosen"
     from ...export_checkpoint import check_export_name
 

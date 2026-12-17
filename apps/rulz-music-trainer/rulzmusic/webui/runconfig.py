@@ -134,9 +134,9 @@ def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
         "name": "my-style", "dataset": dataset, "output_root": output_root,
         "variant": "base", "adapter": "lora", "dora": False, "lokr_factor": 8, "base_precision": "bf16",
         "rank": 8, "alpha": 16.0, "max_seconds": 30.0, "gradient_checkpointing": True,
-        "audio_source": "mix", "loudness_lufs": None,
+        "audio_source": "mix", "loudness_lufs": None, "section_crops": False,
         "steps": 300, "lr": 1e-4, "lr_scheduler": "cosine", "warmup_steps": 15, "grad_accum": 4,
-        "caption_dropout": 0.1, "seed": 0, "save_every": 75, "timestep_mode": "reference",
+        "caption_dropout": 0.1, "seed": 0, "save_every": 75, "timestep_mode": "reference", "ema_decay": 0.0,
         "samples_every": 75, "samples_at_start": True, "samples_seconds": 30.0, "samples_steps": 50,
         "samples_guidance": 7.0, "samples_seed": 42,
         "prompts": [],
@@ -158,6 +158,7 @@ def apply_finetune_switch(form: dict, enabled: bool) -> None:
         form["lr"] = FINETUNE_DEFAULT_LR
         form["adapter"] = "lora"
         form["dora"] = False
+        form["ema_decay"] = 0.0  # a fine-tune has no weight average
         form.setdefault("ft_optimizer", "adafactor")
     elif form.get("lr") == FINETUNE_DEFAULT_LR:
         form["lr"] = 1e-4
@@ -386,6 +387,8 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
             "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
             "audio_source": audio_source, "loudness_lufs": _optional_float(form, "loudness_lufs"),
         }
+        if form.get("section_crops"):  # left out when off, so a config stays readable by an older instance
+            model["section_crops"] = True
     if hf_cache_dir.strip():
         model["hf_cache_dir"] = hf_cache_dir.strip()
     train = {
@@ -395,6 +398,9 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
         "caption_dropout": _float(form, "caption_dropout"), "save_every": _int(form, "save_every"),
         "seed": _int(form, "seed"),
     }
+    ema = _optional_float(form, "ema_decay")
+    if ema:  # left out when off, so a config stays readable by an instance with an older version
+        train["ema_decay"] = ema
     samples = {
         "every": _int(form, "samples_every"), "at_start": bool(form.get("samples_at_start")),
         "seconds": _float(form, "samples_seconds"), "steps": _int(form, "samples_steps"),
