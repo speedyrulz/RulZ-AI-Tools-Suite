@@ -1209,6 +1209,9 @@ def _race_clarity(variants) -> dict | None:
         return None
 
 
+RETRY_FIX = "stop the run and start it again: the download is tried again at the start"  # (likeness_notice)
+
+
 class Trainer(RaceParallelMixin):
     # maps_async / sweep_async: the probe process (probeworker.ProbeProcess) while it also reads this run's region sweeps and
     # training maps; the same object as probe_worker when probes use it too (class default: stand-ins built without
@@ -1533,6 +1536,49 @@ class Trainer(RaceParallelMixin):
             frac = None
         self.status.update(stage=text, stage_frac=frac)
 
+    def _likeness_notice(self, text: str) -> None:
+        """Add a sentence to the Monitor's likeness notice (status likeness_notice): which scoring is off in this run,
+        why and what to do. Keeps what is there, never the same sentence twice; no status, nothing to show."""
+        status = getattr(self, "status", None)
+        if status is None:
+            return
+        data = getattr(status, "data", None)
+        mine = self.__dict__.get("_likeness_notes", [])  # what a status without data (a test's) cannot give back
+        old = str(data.get("likeness_notice") or "") if isinstance(data, dict) else " ".join(mine)
+        if text in old:
+            return
+        self._likeness_notes = [*mine, text]
+        status.update(likeness_notice=" ".join(filter(None, [old, text])))
+
+    @staticmethod
+    def _notice_why(err) -> tuple[str, bool]:
+        """(a short plain reason, whether a download is the cause) for a scorer that did not load. A download that
+        failed says so in its own error (rulztrainer.downloads), or is a network error of the libraries' own."""
+        import http.client
+        import urllib.error
+
+        text = " ".join(str(err).split()) or type(err).__name__
+        text = text if len(text) <= 200 else text[:197] + "..."
+        chain = [err, getattr(err, "__cause__", None), getattr(err, "__context__", None)]
+        net = any(isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
+                  or type(e).__module__.split(".")[0] in ("httpx", "requests")  # what huggingface_hub raises
+                  or type(e).__name__ == "LocalEntryNotFoundError" for e in chain if e is not None)
+        return text, net or "could not be downloaded" in str(err)
+
+    def _scoring_off(self, what: str, why: str, download: bool = False, libs: bool = False) -> None:
+        """The likeness notice for scoring that could not start (`what`: "face" or "body"); training goes on."""
+        fix = ("install them and start the run again" if libs else
+               RETRY_FIX if download else
+               "fix this and start the run again")
+        self._likeness_notice(f"No {what} scores in this run: {why}. Training goes on. To get likeness scores, {fix}.")
+
+    def _detector_off(self, why: str, fix: str) -> None:
+        """The likeness notice for a face detector that did not load. Faces found in earlier runs (faces.json) still
+        count, and what does not need a face goes on (region sweeps, say), so nothing is called off here."""
+        self._likeness_notice(f"The face detector could not be loaded ({why}). Training goes on, but in photos it has "
+                              f"not looked at in an earlier run the faces stay unknown to region weights, face crops, "
+                              f"the curriculum and identity alignment. To fix that, {fix}.")
+
     def _ensure_face_detector(self):
         """A buffalo_l FaceScorer used as a detector (no references needed); the likeness scorer too, unless face_model
         picks another pack."""
@@ -1543,12 +1589,16 @@ class Trainer(RaceParallelMixin):
         ok, msg = facesim.available()
         if not ok:
             log.warning("%s; face-based features (regions/crops/curriculum) disabled", msg)
+            self._detector_off(self._notice_why(msg)[0], "install the face libraries and start the run again")
             return None
         try:
             self.face_detector = facesim.FaceScorer(self.cfg.face_provider, self.cfg.face_det_size,
                                                     progress=self._stage_progress)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise the face detector (%s); face-based features disabled", e)
+            why, download = self._notice_why(e)
+            self._detector_off(why, RETRY_FIX if download else "fix this and start the run again")
+            self._detector_download_failed = download
         return self.face_detector
 
     def _buffalo_detector(self):
@@ -10208,6 +10258,7 @@ class Trainer(RaceParallelMixin):
         ok, msg = facesim.available()
         if not ok:
             log.warning("%s; face scoring disabled", msg)
+            self._scoring_off("face", f"the face libraries are not available ({self._notice_why(msg)[0]})", libs=True)
             return None
         try:
             if cfg.face_model == "buffalo_l":  # shared with the dataset's face analysis
@@ -10220,9 +10271,17 @@ class Trainer(RaceParallelMixin):
             scorer.set_references(cfg.face_refs)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise face scoring (%s); disabled", e)
+            why, download = self._notice_why(e)
+            if download and getattr(self, "_detector_download_failed", False):  # the same download, told above
+                self._likeness_notice("There are no face scores in this run either, for the same reason.")
+            else:
+                self._scoring_off("face", f"the face model could not be loaded ({why})", download)
             return None
         if not scorer.refs:
             log.warning("No faces found in any face reference image; face scoring disabled")
+            self._likeness_notice("No face scores in this run: no face was found in the face reference pictures. "
+                                  "Training goes on. To get likeness scores, pick other reference pictures (a clear, "
+                                  "front-facing face) and start the run again.")
             return None
         self.status.update(face_ref_similarity=scorer.ref_self_similarity, face_refs=len(scorer.refs))
         self._setup_gold(scorer)
@@ -10323,6 +10382,7 @@ class Trainer(RaceParallelMixin):
         ok, msg = bodysim.available()
         if not ok:
             log.warning("%s; body scoring disabled", msg)
+            self._scoring_off("body", f"the body libraries are not available ({self._notice_why(msg)[0]})", libs=True)
             return None
         try:
             if cfg.body_score == "appearance":
@@ -10361,11 +10421,16 @@ class Trainer(RaceParallelMixin):
                 scorer.set_references(cfg.body_refs)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise body scoring (%s); disabled", e)
+            why, download = self._notice_why(e)
+            self._scoring_off("body", f"the body model could not be loaded ({why})", download)
             return None
         if not scorer.ready:
-            log.warning("No usable %s in any body reference image; body scoring disabled",
-                        {"appearance": "person", "anchored": "person", "smplx": "body down to the knees",
-                         "smplx_ratio": "body down to the knees"}.get(cfg.body_score, "pose"))
+            found = {"appearance": "person", "anchored": "person", "smplx": "body down to the knees",
+                     "smplx_ratio": "body down to the knees"}.get(cfg.body_score, "pose")
+            log.warning("No usable %s in any body reference image; body scoring disabled", found)
+            self._likeness_notice(f"No body scores in this run: no usable {found} was found in the body reference "
+                                  f"pictures. Training goes on. To get likeness scores, pick other reference pictures "
+                                  f"(the whole body in view) and start the run again.")
             return None
         if getattr(scorer, "needs_strangers", False) and (cfg.probe_every <= 0 or not cfg.probe_body_prompt):
             log.warning("The anchored body score takes its zero from the step-0 body probe (the base model's renders "

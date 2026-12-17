@@ -312,6 +312,8 @@ export function banners(i: BannerInput): Banner[] {
   if (err) out.push({ id: 'error', tone: 'error', text: `Error: ${err}` })
   const resume = String(i.status?.resume_notice ?? '').trim()
   if (resume) out.push({ id: 'resume', tone: 'warn', text: resume })
+  const likeness = String(i.status?.likeness_notice ?? '').trim()
+  if (likeness) out.push({ id: 'likeness', tone: 'warn', text: likeness })
   const slow = i.status?.slowdown?.message
   if (slow) out.push({ id: 'slowdown', tone: 'warn', text: String(slow) })
   const stage = timestepStageText(i.status?.timestep_stage)
