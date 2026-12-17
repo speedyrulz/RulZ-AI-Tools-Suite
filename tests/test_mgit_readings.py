@@ -23,7 +23,7 @@ from rulztrainer import regionsweep as RS  # noqa: E402
 from rulztrainer import trainmaps as TM  # noqa: E402
 from rulztrainer.mgit import codes as C  # noqa: E402
 from rulztrainer.mgit import loading as M  # noqa: E402
-from rulztrainer.mgit.readings import CodeReader  # noqa: E402
+from rulztrainer.mgit.readings import CodeReader, region_perplexities  # noqa: E402
 from rulztrainer.regionwatch import CHANNELS, COLUMNS  # noqa: E402
 from test_mgit_step import MGIT, checkpoint, one_thread, tiny  # noqa: E402,F401  (fixtures)
 from test_trainmaps import FakeItem  # noqa: E402
@@ -89,7 +89,24 @@ def hide(codes, share, seed=9):
     return order, C.corrupt(codes, order, share)
 
 
+@pytest.fixture(autouse=True)
+def every_region(request, monkeypatch):
+    """The tiny pictures have 72 codes: their regions are read however few are hidden (but in the floor's own test)."""
+    if "floor" not in request.node.name:
+        monkeypatch.setattr("rulztrainer.mgit.readings.MIN_HIDDEN", 0.0)
+
+
 # ---------------------------------------------------------------- the sweep's number
+
+
+def test_the_floor_a_region_with_few_hidden_codes_gets_no_reading():
+    total, count = torch.full((1, 2, 4), 8.0), torch.full((1, 2, 4), 4.0)  # 4 hidden codes a position, mean 2.0
+    parts = torch.zeros(7, 2, 4, dtype=torch.uint8)
+    parts[0, 0, :4] = 255  # background: 4 positions, 16 hidden codes
+    parts[3, 1, :3] = 255  # a face of 3 positions: 12
+    (got,), (cells,) = region_perplexities(total, count, [parts], K)
+    assert got[COLUMNS.index("background")] == pytest.approx(math.exp(2.0) / K)
+    assert got[COLUMNS.index("face")] == 0.0 and cells[COLUMNS.index("face")] == pytest.approx(3.0)
 
 
 @pytest.mark.parametrize("share", [0.25, 0.5, 0.75])
@@ -348,6 +365,10 @@ def test_the_levels_are_named_for_hidden_codes_in_probes_json_and_only_for_this_
     assert TM.sigma_label("0.25") == "Low noise (detail)"
     assert TM.sigma_options(meta["sigma_labels"])["0.75"] == "75% of the codes hidden (layout)"
     assert TM.level_noun(meta["sigma_labels"]) == "Hidden" and TM.level_noun(None) == "Noise"
+    own = meta["sigma_labels"]
+    assert TM.shared_labels([own, own]) == own and TM.shared_labels([None, None]) is None and TM.shared_labels([]) is None
+    mixed = TM.shared_labels([own, None])
+    assert TM.level_noun(mixed) == "Level" and TM.sigma_options(mixed)["0.25"] == "Low (detail)"
     maps.capture(0, 0.0, M.load_transformer_file(str(checkpoint), "cpu", "none", dtype=torch.float32).eval(), {}, "cpu")
     assert TM.read(tmp_path / "a")["sigma_labels"] == meta["sigma_labels"]
     plain = TM.TrainingMaps(tmp_path / "b", map_probe(codes, embeds, mask), 1)  # another family: nothing new

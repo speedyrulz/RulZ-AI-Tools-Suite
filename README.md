@@ -5442,6 +5442,8 @@ file, train again, and keep the file's name or date with the LoRA.
   positions): "Not learned yet" is the same number, "Where the LoRA acts" is how far the LoRA moves the model's guess (0:
   the same guess, 1: an entirely different one), and the trigger word's attention is read from the model's own blocks. Only
   hidden codes count; a code the model was told does not. The numbers compare between MGIT runs only, not with another model.
+  A region with fewer than 16 hidden codes at a level gets no reading there. With a second GPU of another size, set
+  `transformer_quant` yourself: `auto` picks the precision for each card, and the two would read slightly differently.
   Not yet run on the real model; what a reading is worth is not measured.
 - **Switched off, with the reason shown** (see [Settings a model cannot use](#settings-a-model-cannot-use)): LoRA
   Isolation's trigger-free pass (`dop_weight`), the region prior, the identity and body losses, reward steps, the

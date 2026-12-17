@@ -31,6 +31,8 @@ from ..regionwatch import CHANNELS, COLUMNS
 from .codes import check_codes, corrupt, draw_order, hidden_mask
 from .losses import LOGITS_CHUNK
 
+MIN_HIDDEN = 16.0  # hidden codes a region's reading needs: over two or three guesses exp(their mean) jumps by a
+#                    factor, and one such picture would carry the mean over all of them
 EFFECT_CHUNK = LOGITS_CHUNK // 8  # two guesses' logits and their softmaxes exist at once for an effect
 
 
@@ -69,7 +71,8 @@ def hidden_distance(model, states: torch.Tensor, other: torch.Tensor, model_inpu
 def region_perplexities(total: torch.Tensor, count: torch.Tensor, parts: list, codebook: int):
     """([reading per COLUMNS region] per picture, [cells] per picture), None for a picture without a parts map of this
     grid. total / count: [B, h, w], the cross-entropy summed over each position's hidden codes and how many there are.
-    A region without a hidden code (its part of the hidden positions is nothing) reads 0.0."""
+    A region with fewer than MIN_HIDDEN hidden codes reads 0.0: no reading at this level (RegionSweep._record skips it, in
+    every sweep alike, since the hidden codes of a picture are fixed)."""
     out_r, out_c = [None] * len(parts), [None] * len(parts)
     idx = [i for i, p in enumerate(parts) if p is not None and tuple(p.shape[-2:]) == tuple(total.shape[-2:])]
     if not idx:
@@ -80,7 +83,7 @@ def region_perplexities(total: torch.Tensor, count: torch.Tensor, parts: list, c
     num = (total[idx][:, None].double() * groups.double()).sum(dim=(2, 3))
     den = (count[idx][:, None].double() * groups.double()).sum(dim=(2, 3))
     mean = num / den.clamp_min(1e-6)
-    reading = torch.where(den > 1e-6, mean.exp() / codebook, torch.zeros_like(mean))
+    reading = torch.where(den >= max(MIN_HIDDEN, 1e-6), mean.exp() / codebook, torch.zeros_like(mean))
     reading, area = reading.cpu().tolist(), area.cpu().tolist()
     for j, i in enumerate(idx):
         out_r[i], out_c[i] = reading[j], area[j]

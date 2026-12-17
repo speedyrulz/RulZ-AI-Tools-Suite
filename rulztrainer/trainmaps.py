@@ -658,6 +658,18 @@ def sigma_options(labels: dict | None = None, sigmas=SIGMAS) -> dict:
     return {"all": "All levels", **{f"{s:g}": sigma_label(f"{s:g}", labels) for s in sigmas}}
 
 
+MIXED_LABELS = {"0.25": "Low (detail)", "0.5": "Middle", "0.75": "High (layout)"}
+
+
+def shared_labels(runs: list) -> dict | None:
+    """The level names for several runs side by side, from each run's own sigma_labels: theirs when all agree, and names
+    that claim neither noise nor hidden codes when they differ."""
+    if not runs or all(x == runs[0] for x in runs):
+        return runs[0] if runs else None
+    return dict(MIXED_LABELS)
+
+
 def level_noun(labels: dict | None = None) -> str:
-    """What the level selector is called: "Noise", or "Hidden" for a run whose levels are shares of hidden codes."""
-    return "Hidden" if labels else "Noise"
+    """What the level selector is called: "Noise", "Hidden" for a run whose levels are shares of hidden codes, "Level" for
+    runs of both kinds."""
+    return "Noise" if not labels else "Level" if labels == MIXED_LABELS else "Hidden"
