@@ -1179,6 +1179,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             folder = out / f"{cfg.name}_peft"
             stage.export(fmt="peft_folder", path=folder, **meta)
             paths["peft_folder"] = folder
+    paths.update(comfy_workflows(cfg, paths))
     written.update({key: str(path) for key, path in paths.items()})
     exports = {key: rel_path(job_root, path) for key, path in paths.items()}
     written["final_loss"] = result.losses[-1] if result.losses else None
@@ -1192,6 +1193,32 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         status.update(force=True, exports=exports)
         status.finish("stopped" if stopped else "done")
     return written
+
+
+def comfy_workflows(cfg: RunConfig, paths: dict[str, Any]) -> dict[str, Path]:
+    """A ComfyUI workflow next to each ComfyUI LoRA file of an export (rulzmusic.comfy_workflow): the run's "lora", and
+    for a full fine-tune each extracted `<name>-ft-r<rank>.safetensors`. Keys: "workflow" for the run's LoRA,
+    "<file stem>.workflow" for the others. A workflow that cannot be written is logged and left out: the LoRA is
+    what matters."""
+    from .comfy_workflow import write_workflow
+
+    targets: list[tuple[str, Path]] = []
+    if paths.get("lora"):
+        targets.append(("workflow", Path(paths["lora"])))
+    for key, value in paths.items():
+        p = Path(value)
+        if key != "lora" and re.fullmatch(r".+-ft-r\d+\.safetensors", p.name):
+            targets.append((p.stem + ".workflow", p))
+    out: dict[str, Path] = {}
+    for key, lora_file in targets:
+        try:
+            written = write_workflow(cfg, lora_file)
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not write the ComfyUI workflow for %s: %s", lora_file.name, e)
+            continue
+        if written is not None:
+            out[key] = written
+    return out
 
 
 def check_run_config(path: str | Path) -> dict[str, Any]:
