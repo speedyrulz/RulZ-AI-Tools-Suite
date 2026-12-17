@@ -984,8 +984,28 @@ export interface ChatMessage {
   originalContent?: string
   /** Replies to the same prompt that the user regenerated away before this one (oldest first, at most REPLACED_REPLIES_MAX). */
   replacedReplies?: ReplacedReply[]
+  /** How likely each token of the reply's answer was, when the chat asked for token probabilities (Conversation.tokenProbs). */
+  tokenProbs?: TokenProb[]
   createdAt: number
 }
+
+/** One other token the model could have picked, and its probability (0 to 1). */
+export interface TokenAlt {
+  t: string
+  p: number
+}
+
+/** One token of a reply: its text, its probability (0 to 1) and the likeliest other picks (most likely first). */
+export interface TokenProb {
+  t: string
+  p: number
+  alts?: TokenAlt[]
+}
+
+/** The most tokens one reply keeps probabilities for; a longer reply keeps the first ones. */
+export const TOKEN_PROBS_MAX = 8000
+/** How many other picks a token keeps. */
+export const TOKEN_ALTS = 5
 
 /** A reply the user regenerated away: what chat export needs to use it as the rejected side of a pair. */
 export interface ReplacedReply {
@@ -1021,7 +1041,9 @@ export function replacedRepliesOf(removed: ChatMessage | undefined): ReplacedRep
 /** The message after the user edited its text: an assistant reply keeps the model's own text the first time it changes. */
 export function editedReply(m: ChatMessage, content: string): ChatMessage {
   const keep = m.role === 'assistant' && !m.toolCalls?.length && m.originalContent === undefined && m.content !== content
-  return { ...m, content, ...(keep ? { originalContent: m.content } : {}) }
+  // The token probabilities were of the model's text; they no longer match an edited one.
+  const { tokenProbs: _probs, ...rest } = m
+  return { ...(m.content !== content ? rest : m), content, ...(keep ? { originalContent: m.content } : {}) }
 }
 
 /** Where a chat export reads its chats from. */
@@ -1068,6 +1090,8 @@ export interface Conversation {
   messages: ChatMessage[]
   /** Set once the user has answered (or acted on) the "context nearly full" handoff prompt. */
   handoffPrompted?: boolean
+  /** Keep each reply token's probability and its likeliest other picks (the chat's Token probabilities switch). */
+  tokenProbs?: boolean
   /** Tools the model has loaded in on-demand mode, least recently used first. */
   activeTools?: string[]
   /** Reverse-engineering session details; absent for ordinary chats. */
@@ -1162,12 +1186,17 @@ export interface ChatRequest {
    * current holder's token. Main strips it before the request runs.
    */
   gateToken?: string
+  /**
+   * Ask for each answer token's probability and this many likeliest picks (1 to 20). Only a llama-server sends them
+   * (not OpenRouter), and never with tools, which llama-server does not stream probabilities for.
+   */
+  tokenProbs?: number
 }
 
 export type StreamEvent =
   | { type: 'progress'; requestId: string; processed: number; total: number }
   | { type: 'delta'; requestId: string; content?: string; reasoning?: string }
-  | { type: 'done'; requestId: string; stats: GenerationStats; reasoningMs?: number; toolCalls?: WireToolCall[] }
+  | { type: 'done'; requestId: string; stats: GenerationStats; reasoningMs?: number; toolCalls?: WireToolCall[]; tokenProbs?: TokenProb[] }
   /** `transport`: the server could not be reached or the connection broke; says nothing about the model. */
   /** `fatal`: the same request would fail again (spending limit, key, credits), so a batch run stops. */
   | { type: 'error'; requestId: string; error: string; stats?: GenerationStats; transport?: boolean; fatal?: boolean }

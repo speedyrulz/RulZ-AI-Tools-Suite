@@ -13,17 +13,19 @@ import type {
   ReSession,
   SamplingParams,
   StreamEvent,
+  TokenAlt,
   ToolCall,
   ToolResult,
   WireMessage
 } from '@shared/types'
-import { editedReply, replacedRepliesOf } from '@shared/types'
+import { editedReply, replacedRepliesOf, TOKEN_ALTS } from '@shared/types'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { type AllModeDefaults, modePromptExtra, modeSampling, withPromptExtra } from '@shared/modes'
 import { errorMessage, invoke, on } from '../lib/api'
 import { uid } from '../lib/format'
 import { type QueuedNote, takeQueued } from '../lib/interject'
 import { editMessages, idsToDelete, removeMessages, restoreMessages } from '../lib/messages'
+import { mergeTokenProbs, messageWithPick } from '../lib/tokenProbs'
 import { chatDefaultsFor, followChatDefaults, isFollowable, modesFor } from '../lib/modes'
 import { once } from '../lib/once'
 import { COMPARE_BUSY, compareRunning } from '../lib/compareFlag'
@@ -163,6 +165,8 @@ interface ChatState {
   editMessage: (messageId: string, content: string, resend: boolean) => Promise<void>
   deleteMessage: (messageId: string) => void
   branchFrom: (messageId: string) => Promise<void>
+  /** Opens a branch of the chat in which the reply picked `alt` at token `index`, and lets the model write on from there. */
+  continueFromPick: (messageId: string, index: number, alt: TokenAlt) => Promise<void>
   /** Thumbs up or down on an assistant reply; the same rating again takes it back. */
   rateMessage: (messageId: string, rating: 'up' | 'down') => void
   /** Exports a chat, a folder of chats or all chats as Markdown or JSON files into a folder the user picks. */
@@ -584,7 +588,8 @@ export const useChat = create<ChatState>((set, get) => {
           ...m,
           stats: e.stats,
           reasoningMs: e.type === 'done' ? (e.reasoningMs ?? m.reasoningMs) : m.reasoningMs,
-          error: e.type === 'error' ? e.error : undefined
+          error: e.type === 'error' ? e.error : undefined,
+          tokenProbs: mergeTokenProbs(m.content, m.tokenProbs, e.type === 'done' ? e.tokenProbs : undefined)
         }))
         const conv = get().genConversation
         set({ generation: null, genConversation: null })
@@ -869,7 +874,9 @@ export const useChat = create<ChatState>((set, get) => {
         overflow: settings?.contextOverflow ?? 'truncateMiddle',
         tools: toolRequestFor(conv.activeTools, toolOpts(conv)),
         record: conv.re?.collect ? { conversationId: conv.id } : undefined,
-        gateToken: turnHold?.token
+        gateToken: turnHold?.token,
+        // One more than the alternatives kept: the token the model picked is usually among them.
+        ...(conv.tokenProbs ? { tokenProbs: TOKEN_ALTS + 1 } : {})
       })
     } catch (e) {
       // A refused request (the gate) ends the turn like any failed one.
@@ -1288,6 +1295,33 @@ export const useChat = create<ChatState>((set, get) => {
       set({ current: branch, tokenCount: null })
       get().refreshTokenCount()
       toast.success('Branched into a new chat')
+    },
+
+    continueFromPick: async (messageId, index, alt) => {
+      const cur = get().current
+      if (!cur || isChatBusy(get()) || poolBlocked(cur.id)) return
+      const refusal = chatBenchRefusal(useModels.getState().activeModelId ?? cur.modelId)
+      if (refusal) return void toast(refusal)
+      const idx = cur.messages.findIndex((m) => m.id === messageId)
+      const picked = idx >= 0 ? messageWithPick(cur.messages[idx], index, alt) : null
+      if (!picked) return void toast('This reply was changed after it was written, so it cannot go on from that token.')
+      chatOpenSeq++
+      const now = Date.now()
+      const { pendingReplaced: _p, ...rest } = cur
+      const branch: Conversation = {
+        ...rest,
+        id: uid(),
+        title: `${cur.title} (branch)`,
+        pinned: false,
+        re: reCopy(cur.re),
+        createdAt: now,
+        updatedAt: now,
+        messages: [...cur.messages.slice(0, idx).map((m) => ({ ...m, id: uid() })), { ...picked, id: uid(), createdAt: now }]
+      }
+      await persistNow(branch)
+      set({ current: branch, tokenCount: null })
+      toast.success('Branched into a new chat with the other token')
+      await startGeneration(branch, 'continue')
     },
 
     rateMessage: (messageId, rating) => {

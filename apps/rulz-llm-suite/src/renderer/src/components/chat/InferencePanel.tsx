@@ -295,6 +295,25 @@ export function VarietyFields({
 
 const NO_TOOLS: string[] = []
 
+function TokenProbsSection() {
+  const on = useChat((s) => !!s.current?.tokenProbs)
+  const hasChat = useChat((s) => !!s.current)
+  const mutate = useChat((s) => s.mutateCurrent)
+  const toolsOn = useApp((s) => !!s.settings?.toolsEnabled)
+  return (
+    <Section title="Token probabilities">
+      <Field
+        inline
+        label="Keep each token's probability"
+        hint="Click the % button under a reply to see how sure the model was of each token, its other picks, and go on from one of them. Models on this PC and rentals only; not while tools are on."
+      >
+        <Switch disabled={!hasChat} checked={on} onCheckedChange={(v) => mutate((c) => ({ ...c, tokenProbs: v || undefined }))} />
+      </Field>
+      {on && toolsOn && <div className="text-[11px] text-warn-text">Tools are on: a reply that offers the model tools keeps no probabilities (llama-server sends none with tools).</div>}
+    </Section>
+  )
+}
+
 function ToolsSection() {
   const settings = useApp((s) => s.settings)
   const updateSettings = useApp((s) => s.updateSettings)
@@ -488,6 +507,8 @@ export function InferencePanel() {
           <Textarea rows={8} className="font-mono text-xs" value={s.jsonSchema} onChange={(e) => setS('jsonSchema', e.target.value)} />
         )}
       </Section>
+
+      <TokenProbsSection />
 
       <Section title="Context">
         <Field label="When the chat outgrows the context">

@@ -90,6 +90,16 @@ A prompt can have fields, written `{{name}}` or `{{name|default}}`. Picking such
 
 The **book** button next to the paperclip opens the library: **New prompt**, edit the title (the `/` command) and text, **Delete**, and **Import** or **Export** the whole list as JSON. **Save as prompt** on any message you wrote opens it with that text. The library is kept in `prompts.json` in the app's data folder.
 
+## Token probabilities (0.75.0)
+
+Switch on **Token probabilities** in a chat's settings panel (right side). Each reply then keeps how likely every token was, with the model's five likeliest other picks.
+
+- The **%** button under a reply shows the reply token by token, shaded by how unsure the model was.
+- Click a token to see the other picks and their odds.
+- The fast-forward button next to another pick opens a branch of the chat where the model took that token instead, and lets it write on from there.
+
+This works with models on this PC and on vast.ai rentals (llama-server). OpenRouter does not send token probabilities, and llama-server sends none in a reply that offers the model tools.
+
 ## Compare two models side by side
 
 The **Compare** tab at the top of the Chat page (0.67.0) sends one prompt to two candidates and shows both replies next to each other, each with its speed in tokens per second.

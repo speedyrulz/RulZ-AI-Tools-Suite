@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto'
 import { requestLora } from '@shared/adapters'
 import { isFatalCloudError, isLocalInstance } from '@shared/cloud'
-import type {
-  ChatRequest,
-  GenerationStats,
-  LoadedInstance,
-  SamplingParams,
-  StreamEvent,
-  ToolRequest,
-  WireMessage,
-  WireToolCall
+import {
+  TOKEN_PROBS_MAX,
+  type ChatRequest,
+  type GenerationStats,
+  type LoadedInstance,
+  type SamplingParams,
+  type StreamEvent,
+  type TokenProb,
+  type ToolRequest,
+  type WireMessage,
+  type WireToolCall
 } from '@shared/types'
 import type { InstanceManager } from '../engine/instances'
 import { ownerOf } from '../engine/promptCache'
@@ -244,6 +246,17 @@ export function buildRequestBody(
     body.response_format = { type: 'json_schema', json_schema: { name: 'output', schema: JSON.parse(s.jsonSchema) } }
   }
   return body
+}
+
+/**
+ * Asks llama-server for each token's probability and its `top` likeliest picks (clamped to 1..20). Nothing for an
+ * OpenRouter model or a request with tools: llama-server does not stream probabilities alongside tool calls.
+ */
+export function addTokenProbs(body: Record<string, unknown>, top: number | undefined, cloud: boolean): boolean {
+  if (!top || cloud || body.tools) return false
+  body.logprobs = true
+  body.top_logprobs = Math.max(1, Math.min(20, Math.round(top)))
+  return true
 }
 
 export interface ToolSet {
@@ -498,6 +511,8 @@ export class ChatService {
     // The whole reply, for recording.
     let fullContent = ''
     let fullReasoning = ''
+    // Each answer token's probability, when the request asked for them (at most TOKEN_PROBS_MAX).
+    let probs: TokenProb[] | undefined
     const deltas = new DeltaBatcher((content, reasoning) =>
       this.send({ type: 'delta', requestId, content: content || undefined, reasoning: reasoning || undefined })
     )
@@ -564,6 +579,7 @@ export class ChatService {
 
       const body = buildRequestBody(inst.modelName, messages, req.sampling, req.disableThinking, requestLora(inst.adapters ?? [], parseChatAdapters(req.adapters)))
       if (tools.length) body.tools = tools
+      if (addTokenProbs(body, req.tokenProbs, !!inst.cloud)) probs = []
       // Who the text belongs to is on disk before the server gets it, so it can always be deleted with the chat.
       promptEnded = await this.instances.trackPrompt?.(inst.instanceId, ownerOf(req.resumeKey))
       const res = await this.instances.fetch(inst, '/v1/chat/completions', {
@@ -614,6 +630,7 @@ export class ChatService {
             if (c.reasoning) fullReasoning += c.reasoning
             deltas.push(c.content, c.reasoning)
           }
+          if (probs && c.probs && probs.length < TOKEN_PROBS_MAX) probs.push(...c.probs.slice(0, TOKEN_PROBS_MAX - probs.length))
           if (c.toolCalls) {
             firstTokenAt ??= performance.now()
             toolCalls.push(c.toolCalls)
@@ -664,12 +681,13 @@ export class ChatService {
         requestId,
         stats: this.finalStats(stats, t0, firstTokenAt, predicted, finishReason),
         reasoningMs: reasoningMs(),
-        toolCalls: calls.length ? calls : undefined
+        toolCalls: calls.length ? calls : undefined,
+        ...(probs?.length ? { tokenProbs: probs } : {})
       })
     } catch (err) {
       deltas.flush()
       const final = this.finalStats(stats, t0, firstTokenAt, predicted, ctrl.signal.aborted ? 'stopped' : 'error')
-      if (ctrl.signal.aborted) this.send({ type: 'done', requestId, stats: final, reasoningMs: reasoningMs() })
+      if (ctrl.signal.aborted) this.send({ type: 'done', requestId, stats: final, reasoningMs: reasoningMs(), ...(probs?.length ? { tokenProbs: probs } : {}) })
       else {
         // Only for rentals (and a pinned instance that vanished): this PC's server dying is reported as it always was.
         const now = inst ? this.instances.get(inst.instanceId) : undefined

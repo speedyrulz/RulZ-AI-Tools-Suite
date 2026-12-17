@@ -1,4 +1,4 @@
-import { BookMarked, Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert } from 'lucide-react'
+import { BookMarked, Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, Percent, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type { ChatMessage, GenerationStats } from '@shared/types'
 import { costText } from '../../lib/cloud'
@@ -11,6 +11,7 @@ import { usePrompts } from '../../stores/prompts'
 import { Button, IconButton, ProgressBar, Textarea, Tooltip } from '../ui'
 import { Markdown } from './Markdown'
 import { splitThink, ThinkingBlock } from './ThinkingBlock'
+import { TokenProbsView } from './TokenProbs'
 import { ToolCallBlock } from './ToolCalls'
 
 const STOP_REASONS: Record<string, string> = {
@@ -57,6 +58,7 @@ export const MessageItem = memo(function MessageItem({
 }) {
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [showProbs, setShowProbs] = useState(false)
   const expandThinking = useApp((s) => s.settings?.expandThinking ?? false)
   const keepThinkingOpen = useApp((s) => s.settings?.keepThinkingOpen ?? false)
   // Also while a model auto-loads for a send: a second reply would start alongside it.
@@ -108,6 +110,11 @@ export const MessageItem = memo(function MessageItem({
       {!isUser && isLast && (
         <IconButton size="sm" label="Continue" onClick={() => void continueMessage(message.id)} disabled={busy || poolOwned}>
           <FastForward size={13} />
+        </IconButton>
+      )}
+      {!isUser && !!message.tokenProbs?.length && (
+        <IconButton size="sm" label={showProbs ? 'Hide token probabilities' : 'Token probabilities'} active={showProbs} onClick={() => setShowProbs(!showProbs)}>
+          <Percent size={13} />
         </IconButton>
       )}
       <IconButton size="sm" label="Branch into a new chat" onClick={() => void branchFrom(message.id)} disabled={streaming}>
@@ -185,7 +192,7 @@ export const MessageItem = memo(function MessageItem({
             ))}
           </div>
         ))}
-      {content && <Markdown text={content} live={streaming} />}
+      {showProbs && !streaming && message.tokenProbs?.length ? <TokenProbsView message={message} /> : content && <Markdown text={content} live={streaming} />}
       {message.toolCalls?.map((c) => <ToolCallBlock key={c.id} call={c} />)}
       {message.interrupted && (
         <div className="mt-1 flex items-center gap-1.5 text-xs text-faint">

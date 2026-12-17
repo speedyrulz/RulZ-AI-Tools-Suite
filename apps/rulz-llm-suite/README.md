@@ -110,6 +110,11 @@ Document folders (RAG) and the other features still to come are planned (see [do
   can still change it before sending. `{{date}}`, `{{time}}` and `{{clipboard}}` fill themselves. The library (the book
   button by the chat box, or **Save as prompt** on any message you wrote) adds, edits and deletes prompts, and imports or
   exports them as JSON. The most used prompts come first. Kept in `%APPDATA%\RulZ LLM Suite\prompts.json`.
+- **Token probabilities** (0.75.0) — turn on **Token probabilities** in a chat's settings panel and each reply keeps how
+  likely every token was, with the model's five likeliest other picks. The **%** button under a reply shows it token by
+  token, shaded by how unsure the model was; click a token to see the other picks and their odds, and the fast-forward
+  button by one of them opens a branch of the chat where the model took that token instead and writes on from there.
+  Models on this PC and rentals (llama-server); not OpenRouter, and not in a reply that offers the model tools.
 - **Chat export and training data** (0.63.0) — **Export** in the chat header, a chat's menu or a folder's menu saves
   chats as Markdown (thinking in a collapsed block, attachments named, tool calls summarised) or JSON into a folder you
   pick, never over an existing file. Thumbs up or down rate a reply. **Export training data…** writes `train.jsonl` (SFT:
