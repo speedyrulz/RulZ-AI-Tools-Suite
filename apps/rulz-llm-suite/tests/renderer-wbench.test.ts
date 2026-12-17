@@ -467,6 +467,35 @@ describe('stores', () => {
     }
   })
 
+  it('every request says which run it belongs to, so that deleting the run deletes what was saved of it', async () => {
+    const { useWbench } = await import('../src/renderer/src/stores/wbench')
+    const { useModels } = await import('../src/renderer/src/stores/models')
+    const lock = gateFake(1, (s) => apiListeners.get('gate:changed')?.(s))
+    const keys: unknown[] = []
+    invokeMock.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      const g = lock.handle(channel, args)
+      if (g) return g.value
+      if (channel !== 'chat:start') return undefined
+      const req = args[0] as { requestId: string; resumeKey?: string }
+      keys.push(req.resumeKey)
+      setTimeout(() => apiListeners.get('chat:event')?.({ type: 'done', requestId: req.requestId, stats: { stopReason: 'stop' } }), 0)
+      return undefined
+    })
+    try {
+      const instances = ['c1', 'c2'].map((m) => ({ instanceId: m, modelId: `${m}.gguf`, status: 'ready', config: DEFAULT_LOAD_CONFIG, adapters: [] }))
+      useModels.setState({ models: [{ id: 'c1.gguf' }, { id: 'c2.gguf' }] as never, instances: instances as never })
+      useWbench.setState({ entries: [], running: false, activeId: null, starting: false, loaded: true })
+      await useWbench.getState().create({ label: 'x', prompts: BUILTIN_PROMPTS.slice(0, 1), candidates: [cand('c1'), cand('c2')], seeds: [1], maxTokens: 50 })
+      await vi.waitFor(() => expect(useWbench.getState().running).toBe(false))
+      const id = useWbench.getState().entries.map((e) => (e.ok ? e.run.id : ''))[0]
+      expect(keys).toEqual([`wbench:${id}`, `wbench:${id}`])
+    } finally {
+      invokeMock.mockImplementation(async () => undefined)
+      useModels.setState({ instances: [] })
+      useWbench.setState({ entries: [], running: false, activeId: null, starting: false })
+    }
+  })
+
   it('refuses to start a run while anything else is busy, and lists damaged runs after the good ones', async () => {
     const { useWbench, sortEntries } = await import('../src/renderer/src/stores/wbench')
     const { useChat } = await import('../src/renderer/src/stores/chat')

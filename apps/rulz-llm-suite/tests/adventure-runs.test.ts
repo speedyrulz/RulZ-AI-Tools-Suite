@@ -159,6 +159,8 @@ describe('the opening', () => {
     // Two requests: a prose one and a structured one, as the design says.
     expect(t.requests).toHaveLength(2)
     const [passage, choosingReq] = t.requests
+    expect(passage.resumeKey).toMatch(/^adventure:./)
+    expect(choosingReq.resumeKey).toBe(passage.resumeKey)
     expect(passage).toMatchObject({ prefitted: true, overflow: 'stop', disableThinking: true, adapters: null })
     expect(passage.sampling).toMatchObject({ jsonSchema: '', thinking: 'off', maxTokens: 256, seed: 7, temperature: DEFAULT_SAMPLING.temperature })
     expect(passage.messages.map((m) => m.role)).toEqual(['system', 'user'])

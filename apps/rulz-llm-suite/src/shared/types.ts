@@ -212,12 +212,30 @@ export interface AppSettings {
   /** How many of the most recent tool results are always sent in full. */
   keepFullToolResults: number
   apiServer: ApiServerSettings
+  /** Fast resume: llama-server keeps the processed long prompts of models on this PC on disk between loads. */
+  promptCache: PromptCacheSettings
   /** Reverse engineering mode. */
   re: ReSettings
   /** Builds the llama.cpp updater made (src/main/engine/updater.ts); main only, never set by the window. */
   engineBuilds: EngineBuildRecord[]
   /** The llama-server folder Switch back returns to ('' = none); main only. */
   previousEngineDir: string
+}
+
+export interface PromptCacheSettings {
+  enabled: boolean
+  /** Size limit of the saved files; the least recently used go first. */
+  maxGB: number
+}
+
+/** Fast resume, for the Settings page. */
+export interface PromptCacheStatus {
+  /** Where the files are. */
+  folder: string
+  bytes: number
+  files: number
+  /** Whether the llama.cpp build in use has a disk prompt cache; 'unknown' when there is none or it did not answer. */
+  engine: 'yes' | 'no' | 'unknown'
 }
 
 // ---------- Reverse engineering mode ----------
@@ -1087,6 +1105,11 @@ export interface ChatRequest {
   adapters?: LoadAdapter[] | null
   /** The caller already fitted the messages to the context (Writing mode): do not trim; fail if too large. */
   prefitted?: boolean
+  /**
+   * Fast resume: what this request's text belongs to ('chat:<conversation id>', 'writing:<project id>', 'compare:<id>',
+   * 'adventure:<id>', 'wbench:<run id>'), so that deleting it also deletes the saved files that may hold the text.
+   */
+  resumeKey?: string
   /**
    * The window's model-gate token (gate:take). A window request to a model on this PC or a rental is refused without the
    * current holder's token. Main strips it before the request runs.

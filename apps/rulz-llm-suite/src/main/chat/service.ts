@@ -12,6 +12,7 @@ import type {
   WireToolCall
 } from '@shared/types'
 import type { InstanceManager } from '../engine/instances'
+import { ownerOf } from '../engine/promptCache'
 import { parseChatAdapters } from '../settings/schema'
 import { fitToContext, IMAGE_TOKENS, imageCount, textOf, type ContextApi } from './context'
 import { errorCodeFromBody, errorFromBody, interpretChunk, SseParser, statsFromTimings, statsFromUsage, ToolCallAccumulator, type ChunkUsage } from './sse'
@@ -502,6 +503,8 @@ export class ChatService {
     )
     let release: (() => void) | undefined
     let inst: LoadedInstance | undefined
+    // Fast resume: tells the instance how long the prompt and reply were, once the request has ended.
+    let promptEnded: ((tokens?: number) => void) | undefined
     // The instance this chat was pinned to is gone: the connection to it is what failed, not the model.
     let pinnedGone = false
 
@@ -561,6 +564,8 @@ export class ChatService {
 
       const body = buildRequestBody(inst.modelName, messages, req.sampling, req.disableThinking, requestLora(inst.adapters ?? [], parseChatAdapters(req.adapters)))
       if (tools.length) body.tools = tools
+      // Who the text belongs to is on disk before the server gets it, so it can always be deleted with the chat.
+      promptEnded = await this.instances.trackPrompt?.(inst.instanceId, ownerOf(req.resumeKey))
       const res = await this.instances.fetch(inst, '/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -675,6 +680,9 @@ export class ChatService {
         this.send({ type: 'error', requestId, error, stats: final, ...(transport ? { transport: true } : {}), ...(fatal ? { fatal: true } : {}) })
       }
     } finally {
+      // A stopped or failed request left an unknown part of itself in the server's cache.
+      const whole = finishReason !== undefined && stats.promptTokens !== undefined && stats.predictedTokens !== undefined
+      promptEnded?.(whole ? stats.promptTokens! + stats.predictedTokens! : undefined)
       release?.()
       this.active.delete(requestId)
     }

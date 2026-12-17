@@ -84,6 +84,9 @@ export const DEFAULT_SAMPLING: SamplingParams = {
   thinkingBudgetMessage: ''
 }
 
+/** What an instance's stage says while its server writes its long chats to disk (fast resume). */
+export const SAVING_CHATS_STAGE = 'Saving long chats'
+
 export const DEFAULT_SETTINGS: AppSettings = {
   modelsDir: 'C:\\LLM',
   enginePath: '',
@@ -123,6 +126,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     unknownModelFallback: true,
     autoUnloadIdle: false
   },
+  promptCache: { enabled: true, maxGB: 50 },
   re: DEFAULT_RE_SETTINGS,
   engineBuilds: [],
   previousEngineDir: ''

@@ -158,6 +158,12 @@ export const settingsSchema = z.object({
       autoUnloadIdle: z.boolean().optional().catch(false)
     })
     .catch(D.apiServer),
+  promptCache: z
+    .object({
+      enabled: z.boolean().catch(D.promptCache.enabled),
+      maxGB: z.number().min(1).max(10000).catch(D.promptCache.maxGB)
+    })
+    .catch(D.promptCache),
   re: z
     .object({
       modelId: z.string().catch(D.re.modelId),

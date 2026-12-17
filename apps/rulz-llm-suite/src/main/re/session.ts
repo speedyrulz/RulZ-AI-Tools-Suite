@@ -320,6 +320,7 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
       requestId,
       modelId: spec.modelId ?? '',
       instanceId: spec.instanceId,
+      resumeKey: `chat:${conv.id}`,
       messages: buildWire(history, conv.systemPrompt, hasVision, s.compactToolResults ? s.keepFullToolResults : null, true),
       sampling: conv.sampling,
       adapters: conv.adapters ?? null,

@@ -97,7 +97,7 @@ function ensureSubscribed(): void {
 }
 
 /** Starts one benchmark reply: prefitted messages, thinking off, the candidate's sampling with the output's seed. */
-function startBenchReply(input: BenchReplyInput): BenchReply {
+function startBenchReply(input: BenchReplyInput, runId: string): BenchReply {
   ensureSubscribed()
   const requestId = uid()
   let finish: (r: BenchReplyResult) => void = () => undefined
@@ -137,6 +137,7 @@ function startBenchReply(input: BenchReplyInput): BenchReply {
     messages: input.messages,
     sampling: { ...input.sampling, seed: input.seed, maxTokens: input.maxTokens, jsonSchema: '', thinking: 'off' },
     adapters: input.adapters,
+    resumeKey: `wbench:${runId}`,
     overflow: 'stop',
     disableThinking: true,
     prefitted: true,
@@ -280,7 +281,7 @@ export const useWbench = create<WbenchState>((set, get) => {
       patchRun: (fn) => patchRun(id, fn),
       save,
       prepare,
-      startReply: startBenchReply,
+      startReply: (input) => startBenchReply(input, id),
       onText: (key, text) => set({ live: key ? { key, text } : null })
     })
     set({ ...flags(null, false), stopping: null, live: null })

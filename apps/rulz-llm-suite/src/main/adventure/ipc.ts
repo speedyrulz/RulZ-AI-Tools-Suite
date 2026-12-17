@@ -119,6 +119,8 @@ export interface AdventureDesktopDeps extends AdventureHandlerDeps {
   /** Shows the save dialog; null when cancelled. */
   chooseSavePath: (defaultName: string) => Promise<string | null>
   writeText: (path: string, text: string) => Promise<void>
+  /** An adventure is about to be deleted: what is kept of it elsewhere (fast resume) goes first. Returns what to call if the delete fails. */
+  onDeleting?: (id: string) => Promise<() => void>
 }
 
 /** The channels only the window may call. */
@@ -128,8 +130,19 @@ export function adventureDesktopHandlers(d: AdventureDesktopDeps): Record<keyof 
   return {
     'adventure:delete': async (_o, id) => {
       const key = checkAdventureId(id)
-      if (runs.hasRunning(key)) throw new Error('This adventure is being written. Stop it first.')
-      await store.delete(key)
+      const refuse = (): void => {
+        if (runs.hasRunning(key)) throw new Error('This adventure is being written. Stop it first.')
+      }
+      refuse()
+      const undo = await d.onDeleting?.(key)
+      try {
+        // A job may have started meanwhile.
+        refuse()
+        await store.delete(key)
+      } catch (err) {
+        undo?.()
+        throw err
+      }
     },
     'adventure:deleteBranch': async (_o, id, nodeId, rev) => {
       const key = checkAdventureId(id)

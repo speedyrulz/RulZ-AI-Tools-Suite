@@ -157,6 +157,7 @@ describe('a fill job', () => {
     expect(t.gate.heldBy()).toBeNull()
     expect(t.novel.ownersOf(t.folder)).toEqual([])
     const req = t.requests[0]
+    expect(req.resumeKey).toMatch(/^writing:./)
     expect(req.disableThinking).toBe(true)
     expect(req.sampling.thinking).toBe('off')
     expect(req.sampling.maxTokens).toBe(1024)

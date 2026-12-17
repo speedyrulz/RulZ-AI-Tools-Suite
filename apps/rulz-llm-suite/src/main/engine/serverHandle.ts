@@ -6,6 +6,14 @@ export interface ServerExit {
   code: number | null
   /** A sentence that explains the exit better than the code ("The connection to the instance was lost."). */
   reason?: string
+  /** It never confirmed its exit and is only treated as gone: the process may still be running. */
+  assumed?: boolean
+}
+
+/** Asks stop() to let a server on this PC shut down normally, so it writes its prompt cache to disk. */
+export interface NormalClose {
+  /** Any text that changes while the server writes (the sizes of its files); its output counts as progress too. */
+  progress: () => Promise<string>
 }
 
 export interface ServerHandle {
@@ -21,8 +29,11 @@ export interface ServerHandle {
   onExit(fn: (exit: ServerExit) => void): void
   /** True while requests may fail because the connection is being re-made; the server itself still runs. */
   reconnecting(): boolean
-  /** Ends the server and resolves once it is really gone, or rejects saying why it may still run. */
-  stop(): Promise<void>
+  /**
+   * Ends the server and resolves once it is really gone, or rejects saying why it may still run. `normal` is for a server
+   * on this PC only: it may take up to a minute, and a server that does not close in time is killed after all.
+   */
+  stop(normal?: NormalClose): Promise<void>
   /** App shutdown, synchronous: a local server is killed, a remote one is left running and only disconnected. */
   detachSync(): void
 }

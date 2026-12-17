@@ -1,4 +1,5 @@
 import { ArrowUpFromLine, ChevronDown, Cpu, FileText, LoaderCircle, Moon, Sun } from 'lucide-react'
+import { SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { LoadedInstance } from '@shared/types'
 import { cn, formatBytes } from '../../lib/format'
 import { isDarkTheme, useApp } from '../../stores/app'
@@ -85,7 +86,7 @@ function InstanceChip({ inst, active }: { inst: LoadedInstance; active: boolean 
           </span>
         ) : (
           <span className="text-[10px] text-muted">
-            {inst.status === 'stopping' ? (inst.cloud ? 'Disconnecting…' : 'Unloading…') : `${inst.cloud ? 'OpenRouter · ' : ''}${inst.contextLength ? `${inst.contextLength.toLocaleString()} ctx` : 'Ready'}${inst.hasVision ? ' · vision' : ''}`}
+            {inst.status === 'stopping' ? (inst.cloud ? 'Disconnecting…' : inst.stage === SAVING_CHATS_STAGE ? `${SAVING_CHATS_STAGE}…` : 'Unloading…') : `${inst.cloud ? 'OpenRouter · ' : ''}${inst.contextLength ? `${inst.contextLength.toLocaleString()} ctx` : 'Ready'}${inst.hasVision ? ' · vision' : ''}`}
           </span>
         )}
       </button>

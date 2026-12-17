@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { adapterPathUsable } from '@shared/adapters'
 import { isLocalInstance } from '@shared/cloud'
-import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
+import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { AppMode } from '@shared/modes'
 import type { RemoteHost } from '@shared/remote'
 import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, SidecarFile, UnloadPlanItem } from '@shared/types'
@@ -11,8 +11,9 @@ import { fitsPerGpu, pickUnloadSet } from '../models/estimate'
 import { buildServerArgs } from './args'
 import type { EngineService } from './engine'
 import { killOrphanProcesses, savePidFile, startLocalServer } from './localServer'
-import { describeExitCode, describeLoadLog, freePort } from './process'
+import { describeExitCode, describeLoadLog, engineEnv, freePort } from './process'
 import { LogLineSplitter, nextProgress, progressFromDots } from './progress'
+import { PROMPT_CACHE_MIN_TOKENS, type PromptCache } from './promptCache'
 import type { RemoteLaunch, RemoteLauncher, ServerHandle } from './serverHandle'
 
 const MAX_LOG_LINES = 3000
@@ -22,6 +23,10 @@ const REMOTE_LOAD_TIMEOUT_MS = 60 * 60 * 1000
 /** A health check through the tunnel can take a while; a short timeout would read a slow answer as "not up". */
 const REMOTE_HEALTH_TIMEOUT_MS = 10_000
 const RECONNECT_POLL_MS = 2000
+/** How long quitting waits for the models on this PC to save their long chats. */
+const QUIT_CLOSE_MS = 20_000
+/** And then, once the servers that took too long are killed, for what they saved to be recorded. */
+const QUIT_SETTLE_MS = 3000
 
 type UseBy = 'window' | 'api' | 'phone'
 
@@ -45,8 +50,19 @@ interface Running {
   /** Unloaded (or the app quit) before its remote server was up; a handle that arrives later is stopped. */
   cancelled: boolean
   cancel: { promise: Promise<never>; reject: (err: Error) => void }
-  /** An unload of a remote instance in progress, so a second call joins it. */
+  /** An unload in progress, so a second call joins it. */
   unloading?: Promise<void>
+  /** Fast resume: set when its server keeps long prompts on disk (only then is a normal close worth its time). */
+  diskCache?: {
+    /** A request with `PROMPT_CACHE_MIN_TOKENS` or more, or of unknown size, has run: there may be something to save. */
+    long: boolean
+    /** Requests under way; their size is not known yet. */
+    open: number
+    /** It is closing normally now, which can take a minute. */
+    saving: boolean
+    /** It was asked to close normally; that is done only once. */
+    asked?: boolean
+  }
 }
 
 /** Where an instance runs, as a map key: loads, queues and "unload the previous model" are per host. */
@@ -76,6 +92,8 @@ export interface LoadOptions {
    * Absent: the load goes as it always did.
    */
   refuseReloadInUse?: boolean
+  /** Do not keep this load's prompts on disk (a benchmark's only fill the drive). */
+  noDiskCache?: boolean
 }
 
 /** A load that would not fit unless idle models are unloaded first; nothing was unloaded or started. */
@@ -143,6 +161,14 @@ export interface InstanceManagerDeps {
   vramSettleMs?: number
   /** How long auto-unload waits for other loads on this PC to finish starting before it reads free memory, in ms. */
   loadSettleMs?: number
+  /** Fast resume; without it no load uses llama-server's disk prompt cache and every unload is a kill. */
+  promptCache?: PromptCache
+  /** Asks a server to shut down normally; injectable for tests. */
+  sendBreak?: (proc: ChildProcess) => Promise<boolean>
+  /** Overrides the normal close limits [without progress, in total] in ms; for tests. */
+  closeWaitMs?: [number, number]
+  /** Overrides how long quitting waits for normal closes, in ms; for tests. */
+  quitCloseMs?: number
 }
 
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
@@ -185,6 +211,8 @@ export class InstanceManager {
   private pending: { modelId: string; host?: RemoteHost }[] = []
   /** Set when the app is quitting; no server may be started after that. */
   private disposed = false
+  /** Set while the models are closed normally before the app quits: no server may be started any more. */
+  private closing: Promise<void> | null = null
   private reconnectTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(private readonly deps: InstanceManagerDeps) {}
@@ -194,11 +222,11 @@ export class InstanceManager {
   }
 
   /**
-   * Names of the models on this PC that are loaded, loading or queued to load (the llama.cpp updater switches builds
-   * only when there are none). Rentals and OpenRouter models do not count.
+   * Names of the models on this PC that are loaded, loading, queued to load or still saving their chats (the llama.cpp
+   * updater switches builds only when there are none). Rentals and OpenRouter models do not count.
    */
   localActivity(): string[] {
-    const names = [...this.running.values()].filter((r) => isLocalInstance(r.info) && r.info.status !== 'stopping').map((r) => r.info.modelName)
+    const names = [...this.running.values()].filter((r) => isLocalInstance(r.info) && (r.info.status !== 'stopping' || r.diskCache?.saving)).map((r) => r.info.modelName)
     for (const p of this.pending) {
       const model = this.deps.getModel(p.modelId)
       if (!p.host && !model?.cloud) names.push(model?.name ?? p.modelId)
@@ -405,6 +433,27 @@ export class InstanceManager {
     }
   }
 
+  /**
+   * Fast resume: called before a request that may leave its prompt in a server's cache. Its owner (see promptCache.ts) is on
+   * disk once this resolves. The returned function is called with the request's prompt plus reply tokens when it ended, or
+   * with nothing when they are unknown. Does nothing for an instance without a disk cache. Never rejects.
+   */
+  async trackPrompt(instanceId: string, owner: string): Promise<(tokens?: number) => void> {
+    const run = this.running.get(instanceId)
+    const use = run?.diskCache
+    if (!use) return () => undefined
+    // Counted before anything is awaited: an unload from here on knows about it.
+    use.open++
+    await this.deps.promptCache!.noteOwner(instanceId, owner)
+    let ended = false
+    return (tokens) => {
+      if (ended) return
+      ended = true
+      use.open--
+      if (tokens === undefined || tokens >= PROMPT_CACHE_MIN_TOKENS) use.long = true
+    }
+  }
+
   /** How many requests or chats use an instance right now (acquire without release); 0 when it is gone. */
   usersOf(instanceId: string): number {
     return this.running.get(instanceId)?.users ?? 0
@@ -418,7 +467,7 @@ export class InstanceManager {
   }
 
   private checkDisposed(): void {
-    if (this.disposed) throw new Error('The app is closing.')
+    if (this.disposed || this.closing) throw new Error('The app is closing.')
   }
 
   /**
@@ -681,24 +730,42 @@ export class InstanceManager {
     // Only the previous models of the same host go: a rental's model never makes room on this PC, nor the reverse.
     if (!guarded && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     this.checkDisposed()
+    // A model that is saving its long chats holds its memory until it is gone, which can take a minute.
+    const saving = found.remote ? [] : [...this.running.values()].filter((r) => r.diskCache?.saving && r.unloading)
+    if (saving.length) await Promise.allSettled(saving.map((r) => r.unloading))
+    this.checkDisposed()
     if (madeRoom) await this.checkRoomAfterUnload(model, cfg, madeRoom)
     this.checkDisposed()
     if (found.remote) return this.startRemote(model, cfg, host!)
     const exe = await this.deps.engine.resolveExe()
     this.checkDisposed()
-    const port = await freePort()
-    this.checkDisposed()
     const instanceId = randomUUID()
     const { loaded: adapters, notes: adapterNotes } = resolveAdapters(cfg.adapters ?? [], this.deps.getAdapter ?? (() => undefined))
-    const args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept) })
-    const handle = startLocalServer({
-      exe,
-      args,
-      port,
-      spawnServer: this.deps.spawnServer,
-      killProcess: this.deps.killProcess,
-      unloadWaitMs: this.deps.unloadWaitMs
-    })
+    const cache = opts?.noDiskCache ? undefined : this.deps.promptCache
+    const cacheDisk = cache ? await cache.begin(instanceId, { exe, extraArgs: cfg.extraArgs, env: engineEnv() }) : null
+    let port: number
+    let args: string[]
+    let handle: ServerHandle
+    try {
+      this.checkDisposed()
+      port = await freePort()
+      this.checkDisposed()
+      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk })
+      handle = startLocalServer({
+        exe,
+        args,
+        port,
+        spawnServer: this.deps.spawnServer,
+        killProcess: this.deps.killProcess,
+        unloadWaitMs: this.deps.unloadWaitMs,
+        sendBreak: this.deps.sendBreak,
+        closeWaitMs: this.deps.closeWaitMs
+      })
+    } catch (err) {
+      // No server, so no exit that would end the record.
+      if (cacheDisk) void cache!.end(instanceId)
+      throw err
+    }
 
     const info: LoadedInstance = {
       instanceId,
@@ -717,6 +784,7 @@ export class InstanceManager {
       estimate: this.deps.estimate(model, cfg, kept)
     }
     const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...adapterNotes])
+    if (cacheDisk) run.diskCache = { long: false, open: 0, saving: false }
     this.running.set(instanceId, run)
     this.attachHandle(run, handle)
     run.ready = this.waitReady(run)
@@ -882,13 +950,14 @@ export class InstanceManager {
     handle.onExit((exit) => {
       run.log.push(...splitter.flush())
       if (exit.reason) run.log.push(`[${exit.reason}]`)
-      this.onExit(run, exit.code, exit.reason)
+      this.onExit(run, exit.code, exit.reason, exit.assumed)
     })
   }
 
-  private onExit(run: Running, code: number | null, reason?: string): void {
+  private onExit(run: Running, code: number | null, reason?: string, assumed?: boolean): void {
     if (run.exited) return
     run.exited = true
+    if (run.diskCache) void this.deps.promptCache!.end(run.info.instanceId, assumed)
     run.exitCode = code
     run.exitReason = reason
     const wasReady = run.info.status === 'ready'
@@ -999,11 +1068,89 @@ export class InstanceManager {
       return
     }
     if (run.host) return this.unloadRemote(run)
-    run.info.status = 'stopping'
-    run.info.stage = 'Unloading'
-    this.emit()
-    await run.handle!.stop()
-    if (!run.exited) this.onExit(run, null)
+    return this.unloadLocal(run)
+  }
+
+  /** Whether an instance is asked to shut down normally, so that it saves its long chats, instead of being killed. */
+  private closesNormally(run: Running): boolean {
+    const use = run.diskCache
+    const cache = this.deps.promptCache
+    if (!use || use.asked || !cache || run.info.status !== 'ready') return false
+    return (use.long || use.open > 0) && cache.enabled() && cache.keeps(run.info.instanceId)
+  }
+
+  private unloadLocal(run: Running): Promise<void> {
+    if (run.unloading) return run.unloading
+    const before = { status: run.info.status, stage: run.info.stage }
+    const normal = this.closesNormally(run)
+    if (normal) run.diskCache!.saving = run.diskCache!.asked = true
+    const p = (async () => {
+      run.info.status = 'stopping'
+      run.info.stage = normal ? SAVING_CHATS_STAGE : 'Unloading'
+      this.emit()
+      const id = run.info.instanceId
+      try {
+        await run.handle!.stop(normal ? { progress: () => this.deps.promptCache!.progress(id) } : undefined)
+      } catch (err) {
+        if (!run.exited) {
+          // It may still run: listed as before, so that it can be unloaded again (then by a kill).
+          run.unloading = undefined
+          if (run.diskCache) run.diskCache.saving = false
+          run.info.status = before.status
+          run.info.stage = before.stage
+          run.log.push(`[could not stop it: ${(err as Error).message}]`)
+          this.emit()
+          throw err
+        }
+      }
+      if (!run.exited) this.onExit(run, null)
+    })()
+    // Every caller gets the same promise; nobody may be waiting for it when the app quits.
+    p.catch(() => undefined)
+    run.unloading = p
+    return p
+  }
+
+  /**
+   * The step before the app quits: the models on this PC that have long chats to save are closed normally, all at once, and
+   * unloads already under way are waited for, for 20 s in total. No load starts from here on. killAllSync ends what is left.
+   *
+   * Every model with a disk cache ends here, one with nothing to save by a kill: saved files are recorded when a model ends,
+   * and a model still on record at the next start counts as cut off by a crash, which would take the files another model
+   * saved in the same folder since.
+   */
+  closeForQuit(): Promise<void> {
+    if (this.closing) return this.closing
+    let begin!: () => void
+    const started = new Promise<void>((r) => (begin = r))
+    // Set before anything is stopped, so nothing can be started in between.
+    this.closing = started.then(() => undefined)
+    const runs = [...this.running.values()].filter((r) => !r.cloud && !r.host && (r.unloading || r.diskCache))
+    if (this.deps.promptCache || runs.length) {
+      // Also without a model: one that was just unloaded may still have its files recorded.
+      const done = Promise.allSettled(runs.map((r) => this.unloadLocal(r)))
+        .then(() => this.deps.promptCache?.idle())
+        .then(() => true, () => true)
+      const within = (ms: number): Promise<boolean> => {
+        let timer: ReturnType<typeof setTimeout>
+        const limit = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), ms)))
+        return Promise.race([done, limit]).finally(() => clearTimeout(timer))
+      }
+      const all = async (): Promise<void> => {
+        if (await within(this.deps.quitCloseMs ?? QUIT_CLOSE_MS)) return
+        for (const run of runs) {
+          if (run.exited) continue
+          try {
+            run.handle?.detachSync()
+          } catch {
+            // the others must still be handled
+          }
+        }
+        await within(QUIT_SETTLE_MS)
+      }
+      void all().finally(begin)
+    } else begin()
+    return this.closing
   }
 
   private unloadRemote(run: Running): Promise<void> {

@@ -23,6 +23,7 @@ import { EngineUpdater } from './engine/updater'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
 import { InstanceManager, LoadNeedsUnloadError, resolveAdapters, type LoadOptions } from './engine/instances'
+import { PromptCache } from './engine/promptCache'
 import { broadcast, handle, handleFrom } from './ipc'
 import { estimateMemory, freeForFit, type FreeMemory } from './models/estimate'
 import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
@@ -91,7 +92,8 @@ let phone!: PhoneService
 let quitting = false
 
 function showMainWindow(): void {
-  if (!mainWindow) return
+  // Destroyed: closed already, while the app still finishes its last steps.
+  if (!mainWindow || mainWindow.isDestroyed()) return
   mainWindow.show()
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.focus()
@@ -310,8 +312,11 @@ async function main(): Promise<void> {
   })
   const catalog = createModelCatalog(library, remote.models, cloud.models)
 
+  // Fast resume (docs/feature-plan-2026-12.md, feature 5): the folder llama-server keeps long processed prompts in.
+  const promptCache = new PromptCache({ root: join(userData, 'prompt-cache'), settings: () => settings.get().promptCache })
   const instances = new InstanceManager({
     engine,
+    promptCache,
     launcher: remote.launcher,
     cloud,
     onUse: (instance, by, what) => (instance.host ? remote.rentals.use(instance.host.rentalId, what, by) : () => undefined),
@@ -334,6 +339,8 @@ async function main(): Promise<void> {
     onGone: (id) => chat.forget(id)
   })
   await instances.cleanupOrphans()
+  // After the orphans are gone, so nothing writes there any more; every load waits for it.
+  void promptCache.init()
 
   // The llama.cpp checkout: a LoRA conversion and the updater's git steps never run at the same time.
   const checkoutLock = new CheckoutLock()
@@ -606,6 +613,7 @@ async function main(): Promise<void> {
     if (next.modelsDir !== before.modelsDir) void library.scan()
     if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }).finally(() => void updater.engineChanged()) }
     if (next.theme !== before.theme) mainWindow?.setBackgroundColor(windowBackground(next.theme))
+    if (next.promptCache.maxGB !== before.promptCache.maxGB) void promptCache.enforceLimit()
     if (!next.minimizeToTray && !next.closeToTray && tray) showMainWindow()
     // The key, CORS and model settings are read per request; the address needs a new listener, or
     // switching from the network to this computer only would leave it reachable from the network.
@@ -619,6 +627,11 @@ async function main(): Promise<void> {
     }
     return next
   })
+  handle('promptCache:status', async () => {
+    const support = await engine.resolveExe().then((exe) => promptCache.supports(exe)).catch(() => 'failed' as const)
+    return { folder: promptCache.folder, ...(await promptCache.usage()), engine: support === 'failed' ? 'unknown' : support }
+  })
+  handle('promptCache:clear', () => promptCache.clear())
   handle('dialog:pickFolder', async ({ title, defaultPath }) => {
     const r = await dialog.showOpenDialog(mainWindow!, { title, defaultPath, properties: ['openDirectory'] })
     return r.canceled ? null : (r.filePaths[0] ?? null)
@@ -780,8 +793,19 @@ async function main(): Promise<void> {
   handle('conversations:list', () => conversations.list())
   handle('conversations:get', (id) => conversations.get(id))
   handle('conversations:save', (c) => conversations.save(c))
+  // Fast resume: the saved text goes before the chat itself, so the app stopping in between cannot leave text of a chat that is
+  // gone. When the delete itself then fails, the chat only has to be processed again.
+  const deleteWithSavedText = async (owner: string, remove: () => Promise<void>): Promise<void> => {
+    const undo = await promptCache.deleteOwner(owner)
+    try {
+      await remove()
+    } catch (err) {
+      undo()
+      throw err
+    }
+  }
   handle('conversations:delete', async (id) => {
-    await conversations.delete(id)
+    await deleteWithSavedText(`chat:${id}`, () => conversations.delete(id))
     // Its recorded RE data goes too (to the Recycle Bin, like the chat), after any round still being
     // written; a round that finishes later (a stopped reply's last event) is not recorded.
     await traces.delete(id, (dir) => shell.trashItem(dir), { forever: true }).catch(() => undefined)
@@ -1087,12 +1111,12 @@ async function main(): Promise<void> {
   handle('bench:list', () => benchStore.list())
   handle('wbench:list', () => writingBenchStore.list())
   handle('wbench:save', (run) => writingBenchStore.save(run))
-  handle('wbench:delete', (id) => writingBenchStore.delete(id))
+  handle('wbench:delete', (id) => deleteWithSavedText(`wbench:${id}`, () => writingBenchStore.delete(id)))
   handle('wbench:prompts', () => writingBenchStore.prompts())
   handle('wbench:savePrompts', (prompts) => writingBenchStore.savePrompts(prompts))
   handle('compare:list', () => compareStore.list())
   handle('compare:save', (session) => compareStore.save(session))
-  handle('compare:delete', (id) => compareStore.delete(id))
+  handle('compare:delete', (id) => deleteWithSavedText(`compare:${id}`, () => compareStore.delete(id)))
   handle('bench:start', (req) => {
     if (pool.busy) throw new Error('A batch run is in progress. Wait for it or stop it first.')
     // The benchmark unloads every model on this PC; one that is answering something would be killed mid-reply.
@@ -1162,7 +1186,12 @@ async function main(): Promise<void> {
     })
     return flushing
   }
-  registerNovelIpc(novel, () => flushDone?.())
+  registerNovelIpc(
+    novel,
+    () => flushDone?.(),
+    // Without its id the project cannot be told from the others: the saved files of every project go, which costs speed only.
+    (projectId) => (projectId ? promptCache.deleteOwner(`writing:${projectId}`) : promptCache.deleteOwnersOfKind('writing:').then(() => () => undefined))
+  )
 
   // ---- Phone access (RulZ Writer for Android) ----
   // `phone` is read by the novel store's emit above, which only runs after startup.
@@ -1270,7 +1299,8 @@ async function main(): Promise<void> {
       })
       return r.canceled || !r.filePath ? null : r.filePath
     },
-    writeText: (path, text) => writeTextAtomic(path, text)
+    writeText: (path, text) => writeTextAtomic(path, text),
+    onDeleting: (id) => promptCache.deleteOwner(`adventure:${id}`)
   })
   for (const channel of Object.keys({ ...adventureTable, ...adventureDesktopTable }) as (keyof typeof adventureTable | keyof typeof adventureDesktopTable)[]) {
     const fn = channel in adventureTable ? adventureTable[channel as keyof typeof adventureTable] : adventureDesktopTable[channel as keyof typeof adventureDesktopTable]
@@ -1417,6 +1447,7 @@ async function main(): Promise<void> {
   let sessionEnding = false
   let poolDisposed = false
   let discoverDisposed = false
+  let modelsClosed = false
   mainWindow = createWindow(settings.get().theme)
   mainWindow.on('minimize', () => {
     if (!settings.get().minimizeToTray) return
@@ -1504,6 +1535,19 @@ async function main(): Promise<void> {
         .catch(() => undefined)
         .finally(() => {
           discoverDisposed = true
+          app.quit()
+        })
+      return
+    }
+    // Fast resume: models on this PC with long chats are closed normally, so llama-server saves them (bounded). Not at a
+    // Windows logoff, which gives too little time.
+    if (!modelsClosed && !sessionEnding) {
+      e.preventDefault()
+      void instances
+        .closeForQuit()
+        .catch(() => undefined)
+        .finally(() => {
+          modelsClosed = true
           app.quit()
         })
       return

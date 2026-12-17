@@ -114,7 +114,7 @@ function ensureSubscribed(): void {
 }
 
 /** Starts one compare reply as a chat request: the candidate's own sampling and adapter strengths, pinned to its instance. */
-function startCompareReply(input: CompareReplyInput): CompareReplyHandle {
+function startCompareReply(input: CompareReplyInput, sessionId: string): CompareReplyHandle {
   ensureSubscribed()
   const requestId = uid()
   let finish: (r: CompareReplyResult) => void = () => undefined
@@ -154,6 +154,7 @@ function startCompareReply(input: CompareReplyInput): CompareReplyHandle {
     requestId,
     modelId: input.modelId,
     instanceId: input.instanceId,
+    resumeKey: `compare:${sessionId}`,
     messages: input.messages,
     sampling: input.sampling,
     adapters: input.adapters,
@@ -427,7 +428,7 @@ export const useCompare = create<CompareState>((set, get) => {
         return inst && adaptersLoaded(inst.adapters, adaptersToLoad(current, c)) ? inst.instanceId : undefined
       },
       prepare: prepare(current),
-      startReply: startCompareReply,
+      startReply: (input) => startCompareReply(input, sessionId),
       patch,
       note: (slot, text) => blind || set((s) => ({ notes: text === null ? Object.fromEntries(Object.entries(s.notes).filter(([k]) => k !== slot)) : { ...s.notes, [slot]: text } })),
       now: () => Date.now()

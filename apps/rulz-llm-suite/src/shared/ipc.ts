@@ -42,6 +42,7 @@ import type {
   MemoryEstimate,
   ModelEntry,
   Preset,
+  PromptCacheStatus,
   ReExportOptions,
   ReOutcome,
   FileToolScope,
@@ -106,6 +107,10 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
+  /** Fast resume: what the saved chats take on disk, and whether the llama.cpp build can save any. */
+  'promptCache:status': () => PromptCacheStatus
+  /** Fast resume: deletes every saved chat file. */
+  'promptCache:clear': () => void
   'dialog:pickFolder': (opts: { title?: string; defaultPath?: string }) => string | null
   'dialog:pickFile': (opts: { title?: string; filters?: FileFilter[] }) => string | null
   'shell:showItem': (path: string) => void

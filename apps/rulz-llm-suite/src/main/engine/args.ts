@@ -2,6 +2,7 @@ import { effectiveKvTypes } from '@shared/kv'
 import { planLoopSplit } from '@shared/loopSplit'
 import type { LoadConfig, ModelEntry } from '@shared/types'
 import { splitArgs } from './process'
+import { PROMPT_CACHE_MIN_TOKENS, type CacheGrant } from './promptCache'
 
 /** "pattern=buffer" rules from the settings text: one per line or comma (llama.cpp splits on commas too), blanks dropped. */
 export function overrideTensorRules(text: string): string[] {
@@ -20,10 +21,12 @@ export interface ServerArgsInput {
   adapters?: { path: string }[]
   /** The GPUs in llama.cpp's device order with their free memory, when known. Inkling loop models with an automatic split use it. */
   gpus?: { index: number; freeBytes: number }[]
+  /** Fast resume: where llama-server keeps long processed prompts on disk, when this load takes part. */
+  cacheDisk?: CacheGrant | null
 }
 
 /** Turns a LoadConfig into llama-server arguments. Unset values are left to llama.cpp (incl. --fit). */
-export function buildServerArgs({ model, config: c, port, alias, adapters = [], gpus }: ServerArgsInput): string[] {
+export function buildServerArgs({ model, config: c, port, alias, adapters = [], gpus, cacheDisk }: ServerArgsInput): string[] {
   const args = [
     '--model', model.path,
     '--host', '127.0.0.1',
@@ -110,6 +113,9 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
   }
   if (s.xtcProbability !== null) args.push('--xtc-probability', String(s.xtcProbability))
   if (s.xtcThreshold !== null) args.push('--xtc-threshold', String(s.xtcThreshold))
+  if (cacheDisk) {
+    args.push('--cache-disk', cacheDisk.dir, '--cache-disk-min-tokens', String(PROMPT_CACHE_MIN_TOKENS), '--cache-disk-max-size', String(cacheDisk.maxMiB))
+  }
   if (c.extraArgs.trim()) args.push(...splitArgs(c.extraArgs))
   return args
 }

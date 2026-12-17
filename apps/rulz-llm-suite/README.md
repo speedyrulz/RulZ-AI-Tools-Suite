@@ -97,6 +97,23 @@ Document folders (RAG) and the other features still to come are planned (see [do
   rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still
   exported). Cut-off, stopped, errored and empty replies are never training targets; prompts with images and email
   addresses are left out. Regenerated and edited replies are only recorded from this version on.
+- **Fast resume** (0.68.0) — when a model on this PC is unloaded or the app closes, llama.cpp writes the long prompts it has
+  processed (8,000 tokens or more) to disk. After the next load with the same model and settings, a long chat or Writing
+  project continues without being read all over again. It is on by default, with a limit of 50 GB (the files used longest ago go
+  first, and 10 GB of the drive stay free): **Settings ▸ Fast resume** has the switch, the limit, the space used and
+  **Clear saved chats**. Good to know:
+  - It needs llama.cpp build b13375 or newer; with an older build models load as before and the settings say so.
+  - The files are in `%APPDATA%\RulZ LLM Suite\prompt-cache` and hold the text of the chats, unencrypted. Prompts that other
+    programs send through the API server are saved too.
+  - Deleting a chat, compare, adventure, Writing project or writing benchmark also deletes every saved file that may hold its
+    text. Other chats that used the model in the same session can lose their files with it; they are only processed again.
+  - Each loaded model can add at most 16 GB, which is set aside for it inside the limit. When too little is left for another
+    model, that one saves nothing.
+  - Unloading can take longer (the model shows **Saving long chats**), at most about a minute; closing the app waits about 20
+    seconds at most. Nothing is saved at a Windows logoff, after a crash of the app or when a model is ended by force.
+  - Chats with LoRA adapters are saved only when every adapter runs at strength 1.
+  - It is off for a load whose extra arguments or `LLAMA_ARG_*` variables set `--cache-ram` or `--cache-disk` options, for
+    embedding and reranking loads, benchmarks, rentals and OpenRouter models.
 - **Compare** (0.67.0) — **Chat ▸ Compare** sends one prompt to two candidates and shows the replies side by side, each
   with its tokens per second. A candidate is a local model with its own sampling (temperature, top-p, reply length), system
   prompt and adapter strengths, so it can be two models, or one model against itself with a different temperature, prompt

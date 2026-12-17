@@ -5,6 +5,7 @@ import { ThinkingFields, VarietyFields } from '../components/chat/InferencePanel
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
 import { IgnoredMachinesSection } from '../components/remote/IgnoredMachines'
 import { EngineUpdateSection } from '../components/settings/EngineUpdateSection'
+import { FastResumeSection } from '../components/settings/FastResumeSection'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { Button, Field, Input, Kbd, Select, Switch, Textarea } from '../components/ui'
 import { SHORTCUTS } from '../hooks/useShortcuts'
@@ -122,6 +123,13 @@ export function SettingsPage() {
           <Field inline label="Unload the previous model when loading another" hint="Turn off to keep several models loaded at once">
             <Switch checked={settings.unloadPreviousOnLoad} onCheckedChange={(v) => void update({ unloadPreviousOnLoad: v })} />
           </Field>
+        </Card>
+
+        <Card
+          title="Fast resume"
+          description="When a model on this PC is unloaded or the app closes, llama.cpp saves the chats it has processed to disk. After the next load with the same settings they continue without being read all over again."
+        >
+          <FastResumeSection />
         </Card>
 
         <Card title="Writing" description="Folder that holds your novel projects, one folder per project. They are plain Markdown files you can also edit in other apps.">

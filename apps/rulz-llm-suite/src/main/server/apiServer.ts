@@ -61,6 +61,8 @@ const PROXY_POST = new Set([
   '/rerank'
 ])
 const PROXY_GET = new Set(['/props', '/slots', '/metrics', '/lora-adapters'])
+/** Proxied POSTs that only count or format text: nothing of them stays in the model server's prompt cache. */
+const NO_PROMPT_POST = new Set(['/tokenize', '/detokenize', '/apply-template', '/v1/messages/count_tokens', '/v1/chat/completions/input_tokens', '/v1/responses/input_tokens'])
 /** GET or POST /v1/models/{id}/load-config reads or changes a model's saved load settings. */
 const LOAD_CONFIG_SUFFIX = '/load-config'
 /** POST /v1/models/{id}/unload stops every running instance of a model. */
@@ -752,7 +754,18 @@ export class ApiServer {
       this.emit()
       try {
         if (inst.cloud) await this.proxyCloud(res, inst, method, path, body, entry, finish, (abort) => (onClientGone = abort), capture, entry.model ?? inst.modelName)
-        else await this.proxy(req, res, inst, path + url.search, body, entry, finish, (abort) => (onClientGone = abort), capture, entry.model ?? inst.modelName)
+        else {
+          // Fast resume: the server may save this text, so that it came from another app is on disk before it is sent.
+          const ended = method === 'POST' && !NO_PROMPT_POST.has(path) ? await this.deps.instances.trackPrompt?.(inst.instanceId, 'api') : undefined
+          try {
+            // A client that left meanwhile: nothing is sent to the model.
+            if (!clientGone) await this.proxy(req, res, inst, path + url.search, body, entry, finish, (abort) => (onClientGone = abort), capture, entry.model ?? inst.modelName)
+          } finally {
+            // The Messages API counts only the tokens that were not cached, so the size of the prompt is not known there.
+            const known = path !== '/v1/messages' && entry.promptTokens !== undefined
+            ended?.(known ? entry.promptTokens! + (entry.completionTokens ?? 0) : undefined)
+          }
+        }
       } finally {
         release()
         if (requestMode && !inst.cloud) this.lease(inst.modelId)

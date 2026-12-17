@@ -424,7 +424,7 @@ export class AdventureRuns {
       })
       this.checkStop(rec)
       this.noteFit(rec, fit)
-      const res = await this.generate(rec, { modelId: model.modelId, messages: fit.messages, sampling, adapters: null, action: 'continue', prose: true, seed: this.seed(), maxTokens: replyTokens }, true)
+      const res = await this.generate(rec, { modelId: model.modelId, messages: fit.messages, sampling, adapters: null, resumeKey: `adventure:${adv.id}`, action: 'continue', prose: true, seed: this.seed(), maxTokens: replyTokens }, true)
       if (res.error) throw new Error(res.error)
       // Stopped (or cut short by Stop) before the passage finished: nothing is saved.
       if (res.stopped) return this.finish(rec, 'stopped')
@@ -464,7 +464,7 @@ export class AdventureRuns {
     // small budget and send back no JSON at all; the schema already makes the reply the structured part.
     const res = await this.generate(
       rec,
-      { modelId: model.modelId, messages: fit.messages, sampling: choosingSampling, adapters: null, action: 'checkScene', prose: true, seed: this.seed(), maxTokens: chooseTokens, schema: choosingSchema(setup.choiceCount) },
+      { modelId: model.modelId, messages: fit.messages, sampling: choosingSampling, adapters: null, resumeKey: `adventure:${adv.id}`, action: 'checkScene', prose: true, seed: this.seed(), maxTokens: chooseTokens, schema: choosingSchema(setup.choiceCount) },
       false
     )
     if (res.stopped) return this.finish(rec, 'stopped')

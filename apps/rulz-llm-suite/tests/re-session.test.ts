@@ -225,6 +225,7 @@ describe('a practice session', () => {
     expect(c.re).toMatchObject({ target: h.spec.target, goal: h.spec.goal, collect: true, practice: { taskId: 'xor-1', family: 'xor', tier: 'easy', kitDir: 'C:\\kit' } })
     // First request: system prompt and the first message, the model pinned to its instance, recorded.
     const first = h.requests[0]
+    expect(first.resumeKey).toBe('chat:chat-1')
     expect(first.messages).toEqual([
       { role: 'system', content: RE_SYSTEM_PROMPT },
       { role: 'user', content: reFirstMessage(h.spec.goal, h.spec.target) }
