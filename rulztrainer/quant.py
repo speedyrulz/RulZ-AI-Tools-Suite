@@ -26,6 +26,22 @@ The nvfp4 fp4 backward requantizes W^T straight from the stored codes in one ker
 dequantize -> transpose -> quantize); RULZ_NVFP4_WT_TRITON=0 turns off just that kernel.
 The int8 backward kernel compiles without triton's prefetch pass on triton 3.8+ (install_prefetch_skip: the pass spills
 8-bit GEMMs on RTX 30 / 40); RULZ_TRITON_PREFETCH=1 keeps it.
+
+nvfp4 stabilizer (nvfp4_stabilizer_rank, after FourTune / SVDQuant): a bf16 / fp32 weight quantized to nvfp4 on load
+can keep its top-r SVD part in bf16 beside the 4-bit codes, W = L_up @ L_down + R with only the residual R quantized
+(QuantWeight.lr_up [out, r], lr_down [r, in]): the outliers the 4-bit blocks round worst sit mostly in that part. Every
+reader of the weight adds it back: dequantize / dequantize_rows (low_rank=False gives R alone), requantize and
+split_rows keep it beside the requantized residual, and the forward and backward add x @ L_down^T @ L_up^T and
+g @ L_up @ L_down as bf16 matmuls. An nvfp4 file has no bf16 weight left to split: it loads without one.
+
+nvfp4 fused LoRA (nvfp4_fused_lora): a plain LoRA over a native-FP4 nvfp4 layer runs as one autograd function
+(_NVFP4LoRAFn): the LoRA's and the stabilizer's down projections are one matmul over [L_down; down], taken in the same
+triton pass that quantizes the activations to NVFP4 (x read once for both; RULZ_NVFP4_PROJ_TRITON=0 turns off just
+that kernel), and their up projections one matmul over [L_up | scale * up] added in the FP4 GEMM's epilogue together
+with the bias: a triton GEMM on tl.dot_scaled (e2m1 operands, e4m3 16-blocks) that writes the [M, N] output once, the
+backward's grad_x the same way on the requantized W^T (RULZ_NVFP4_GEMM_TRITON=0 turns off just that kernel: the
+torch._scaled_mm GEMM then runs with the up projections as one addmm onto it). The first call of each direction checks
+the triton GEMM against torch._scaled_mm and turns it off with a warning if they disagree.
 """
 from __future__ import annotations
 
@@ -50,6 +66,13 @@ DEFAULT_INT8_BACKWARD = "bf16"
 DEFAULT_NVFP4_MATMUL = True  # nvfp4 layers multiply on FP4 tensor cores where the GPU has them (set_nvfp4_default)
 NVFP4_BACKWARDS = ("bf16", "fp4")
 DEFAULT_NVFP4_BACKWARD = "bf16"  # native nvfp4 layers: exact bf16 backward, or "fp4" (FP4 tensor cores, approximate)
+# nvfp4_stabilizer_rank: the rank of the bf16 part kept beside the 4-bit residual of a weight quantized to nvfp4 from a
+# float weight (quantize_weight; set_nvfp4_stabilizer), 0 = none
+DEFAULT_NVFP4_STABILIZER_RANK = 0
+STABILIZER_OVERSAMPLE = 16  # extra sketch columns of the randomized SVD (Halko et al.: 5-20 suffice)
+STABILIZER_POWER_ITERS = 2  # power iterations: the sketch's error against the exact top-r SVD (see _low_rank_rows)
+STABILIZER_SEED = 1405  # fixed: the same weight gets the same factors on every load (a resumed run's base is the same)
+_NVFP4_FILE_NOTED = False  # the "an nvfp4 file keeps no stabilizer" note, once per set_nvfp4_stabilizer
 _W8A8_WARNED = False
 F4_E2M1_MAX = 6.0
 F8_E4M3_MAX = 448.0
@@ -268,6 +291,67 @@ def _dequantize_nvfp4_eager(packed: torch.Tensor, block_scales: torch.Tensor, pe
     return w[: orig_shape[0], : orig_shape[1]].to(dtype)
 
 
+# ---------------------------------------------------------------- nvfp4 stabilizer (top-r SVD part kept in bf16)
+
+
+def _low_rank_rows(read, rows: int, cols: int, rank: int, device) -> tuple[torch.Tensor, torch.Tensor]:
+    """The top-`rank` part of the [rows, cols] weight that read(start, stop) gives row ranges of (never written to),
+    as bf16 factors up [rows, rank] and down [rank, cols] with up @ down close to the weight's best rank-`rank`
+    approximation: a randomized SVD (Halko, Martinsson & Tropp 2011: a Gaussian sketch of rank + STABILIZER_OVERSAMPLE
+    columns, STABILIZER_POWER_ITERS power iterations, re-orthonormalized after each product), in fp32 on `device`. Every
+    product with the weight is taken a row chunk at a time (_row_chunks, as the quantization), so beside one fp32 chunk
+    only [rows or cols, rank + oversample] fp32 matrices exist; the weight is read 2 * iterations + 2 times. Both
+    factors carry the square root of the singular values, so neither is far larger than the other in bf16."""
+    chunks = _row_chunks(rows, cols, QUANT_CHUNK_ELEMENTS)
+    rank = min(rank, rows, cols)
+    width = min(rank + STABILIZER_OVERSAMPLE, rows, cols)
+    gen = torch.Generator(device=device).manual_seed(STABILIZER_SEED)
+    sketch = torch.randn(cols, width, generator=gen, device=device, dtype=torch.float32)
+
+    def times(m: torch.Tensor) -> torch.Tensor:  # W @ m, [rows, width]
+        out = torch.empty((rows, m.shape[1]), dtype=torch.float32, device=device)
+        for i, j in chunks:
+            torch.mm(read(i, j).float(), m, out=out[i:j])
+        return out
+
+    def t_times(m: torch.Tensor) -> torch.Tensor:  # W^T @ m, [cols, width]
+        out = torch.zeros((cols, m.shape[1]), dtype=torch.float32, device=device)
+        for i, j in chunks:
+            out.addmm_(read(i, j).float().t(), m[i:j])
+        return out
+
+    q = torch.linalg.qr(times(sketch)).Q
+    del sketch
+    for _ in range(STABILIZER_POWER_ITERS):
+        q = torch.linalg.qr(times(torch.linalg.qr(t_times(q)).Q)).Q
+    u_b, sv, vh = torch.linalg.svd(t_times(q).t(), full_matrices=False)  # Q^T W = U_b S V^T, so W ~ (Q U_b) S V^T
+    root = sv[:rank].sqrt()
+    up = ((q @ u_b[:, :rank]) * root).to(torch.bfloat16)
+    down = (root[:, None] * vh[:rank]).to(torch.bfloat16)
+    return up.contiguous(), down.contiguous()
+
+
+def set_nvfp4_stabilizer(rank: int) -> None:
+    """nvfp4_stabilizer_rank for weights quantized to nvfp4 from here on (quantize_weight, and requantize of an int8
+    weight to nvfp4): 0 off, else the rank of the bf16 part kept beside the 4-bit residual."""
+    global DEFAULT_NVFP4_STABILIZER_RANK, _NVFP4_FILE_NOTED
+    rank = int(rank)
+    if rank < 0:
+        raise ValueError("nvfp4_stabilizer_rank must be 0 (off) or more")
+    DEFAULT_NVFP4_STABILIZER_RANK = rank
+    _NVFP4_FILE_NOTED = False
+
+
+def _note_nvfp4_file() -> None:
+    """One log line when an nvfp4 file is read while a stabilizer is asked for: its bf16 weights are gone."""
+    global _NVFP4_FILE_NOTED
+    if DEFAULT_NVFP4_STABILIZER_RANK and not _NVFP4_FILE_NOTED:
+        _NVFP4_FILE_NOTED = True
+        log.info("nvfp4_stabilizer_rank %d: the file's nvfp4 weights are 4-bit already (no bf16 weight to split), so "
+                 "they load without a stabilizer; it applies to weights quantized to nvfp4 on load",
+                 DEFAULT_NVFP4_STABILIZER_RANK)
+
+
 # ---------------------------------------------------------------- container + module
 
 
@@ -279,17 +363,44 @@ class QuantWeight:
     scale2: torch.Tensor | None  # nvfp4 per-tensor fp32 scale
     orig_shape: tuple[int, int]
     group: int = 256
+    # nvfp4 stabilizer: the weight is lr_up [out, r] @ lr_down [r, in] (bf16) + the residual the codes hold
+    lr_up: torch.Tensor | None = None
+    lr_down: torch.Tensor | None = None
 
-    def dequantize(self, dtype=torch.bfloat16) -> torch.Tensor:
+    def __post_init__(self):
+        if (self.lr_up is None) != (self.lr_down is None):
+            raise ValueError("a stabilizer needs both lr_up and lr_down")
+        if self.lr_up is not None and self.fmt != "nvfp4":
+            raise ValueError(f"only nvfp4 weights keep a stabilizer, not {self.fmt}")
+
+    @property
+    def stabilized(self) -> bool:
+        return self.lr_up is not None
+
+    def to(self, device) -> "QuantWeight":
+        """This weight with every tensor on `device` (the stabilizer's factors included)."""
+        mv = (lambda t: None if t is None else t.to(device))
+        return QuantWeight(self.fmt, self.qdata.to(device), self.scale.to(device), mv(self.scale2), self.orig_shape,
+                           self.group, mv(self.lr_up), mv(self.lr_down))
+
+    def dequantize(self, dtype=torch.bfloat16, low_rank: bool = True) -> torch.Tensor:
+        """The weight in `dtype`; with a stabilizer, the residual plus lr_up @ lr_down summed in fp32 and rounded once
+        (low_rank=False: the residual the codes hold, alone)."""
         if self.fmt in ("int8", "int8_convrot"):
             return dequantize_int8(self.qdata, self.scale, self.fmt == "int8_convrot", self.group, dtype)
-        return dequantize_nvfp4(self.qdata, self.scale, self.scale2, self.orig_shape, dtype)
+        if self.lr_up is None or not low_rank:
+            return dequantize_nvfp4(self.qdata, self.scale, self.scale2, self.orig_shape, dtype)
+        w = dequantize_nvfp4(self.qdata, self.scale, self.scale2, self.orig_shape, torch.float32)
+        return w.addmm_(self.lr_up.float(), self.lr_down.float()).to(dtype)
 
-    def dequantize_rows(self, start: int, stop: int, dtype=torch.float32) -> torch.Tensor:
-        """Rows start..stop of dequantize(dtype), the same values, without dequantizing the other rows."""
+    def dequantize_rows(self, start: int, stop: int, dtype=torch.float32, low_rank: bool = True) -> torch.Tensor:
+        """Rows start..stop of dequantize(dtype, low_rank), the same values, without dequantizing the other rows."""
         if self.fmt in ("int8", "int8_convrot"):
             return dequantize_int8(self.qdata[start:stop], self.scale[start:stop], self.fmt == "int8_convrot",
                                    self.group, dtype)
+        if self.lr_up is not None and low_rank:
+            w = self.dequantize_rows(start, stop, torch.float32, low_rank=False)
+            return w.addmm_(self.lr_up[start:stop].float(), self.lr_down.float()).to(dtype)
         # the eager lookup's maths (fp8 block scale x per-tensor scale, then x the e2m1 value: what the kernel computes)
         # on just these rows; the swizzled block scales are unswizzled whole (1/16 byte a weight)
         pr, half = self.qdata.shape
@@ -313,36 +424,66 @@ class QuantWeight:
                 for q, s in zip(self.qdata.chunk(n, 0), self.scale.chunk(n, 0))]
 
     def nbytes(self) -> int:
-        return self.qdata.numel() * self.qdata.element_size() + self.scale.numel() * self.scale.element_size()
+        n = self.qdata.numel() * self.qdata.element_size() + self.scale.numel() * self.scale.element_size()
+        if self.lr_up is not None:
+            n += self.lr_up.numel() * self.lr_up.element_size() + self.lr_down.numel() * self.lr_down.element_size()
+        return n
 
 
-def quantize_rows(read, rows: int, cols: int, fmt: str, group: int = 256, device=None) -> QuantWeight:
+def stabilizer_bytes(rows: int, cols: int, rank: int) -> int:
+    """Bytes the stabilizer adds to one [rows, cols] nvfp4 weight: its two bf16 factors."""
+    return 2 * min(rank, rows, cols) * (rows + cols) if rank > 0 else 0
+
+
+def quantize_rows(read, rows: int, cols: int, fmt: str, group: int = 256, device=None,
+                  stabilizer_rank: int = 0) -> QuantWeight:
     """quantize_weight of the [rows, cols] weight that read(start, stop) returns a row range of, a row chunk at a time
-    (see QUANT_CHUNK_ELEMENTS), so the whole weight never has to exist in fp32. read's result is only read."""
+    (see QUANT_CHUNK_ELEMENTS), so the whole weight never has to exist in fp32. read's result is only read.
+    stabilizer_rank (nvfp4): keep the top-r SVD part in bf16 (_low_rank_rows) and quantize only the residual."""
     if fmt == "int8" or fmt == "int8_convrot":
         convrot = fmt == "int8_convrot" and cols % group == 0
         q, s = _quantize_int8_rows(read, rows, cols, convrot, group, device)
         return QuantWeight("int8_convrot" if convrot else "int8", q, s, None, (rows, cols), group)
     if fmt == "nvfp4":
+        up = down = None
+        if stabilizer_rank > 0 and rows > 0 and cols > 0:
+            dev = device if device is not None else read(0, 1).device
+            up, down = _low_rank_rows(read, rows, cols, stabilizer_rank, dev)
+            src, down_f = read, down.float()
+            # the residual against the bf16 factors as stored (their rounding goes into it); out of place: an fp32
+            # weight's .float() is the caller's own tensor
+            read = (lambda i, j: torch.addmm(src(i, j).float(), up[i:j].float(), down_f, alpha=-1.0))
         packed, bs, s2 = _quantize_nvfp4_rows(read, rows, cols, device)
-        return QuantWeight("nvfp4", packed, bs, s2, (rows, cols))
+        return QuantWeight("nvfp4", packed, bs, s2, (rows, cols), lr_up=up, lr_down=down)
     raise ValueError(f"Unknown quant format {fmt}")
 
 
-def quantize_weight(w: torch.Tensor, fmt: str, group: int = 256) -> QuantWeight:
+def quantize_weight(w: torch.Tensor, fmt: str, group: int = 256, stabilizer_rank: int | None = None) -> QuantWeight:
+    """A float weight [out, in] quantized to `fmt`. stabilizer_rank (nvfp4 only): None takes set_nvfp4_stabilizer's."""
     w = w.detach()
-    return quantize_rows(lambda i, j: w[i:j], w.shape[0], w.shape[1], fmt, group, w.device)
+    if stabilizer_rank is None:
+        stabilizer_rank = DEFAULT_NVFP4_STABILIZER_RANK if fmt == "nvfp4" else 0
+    return quantize_rows(lambda i, j: w[i:j], w.shape[0], w.shape[1], fmt, group, w.device, stabilizer_rank)
 
 
 def requantize(qw: QuantWeight, fmt: str, group: int = 256, rows: tuple[int, int] | None = None,
                cols: int | None = None) -> QuantWeight:
     """quantize_weight(qw.dequantize(torch.float32)[r0:r1, :cols], fmt, group), the same bytes, with each row chunk
     dequantized only as it is quantized: a format change on load (int8 file -> nvfp4, say) or a cut of a quantized
-    weight never holds the whole weight in fp32. rows: (r0, r1), default all; cols: the first `cols` columns."""
+    weight never holds the whole weight in fp32. rows: (r0, r1), default all; cols: the first `cols` columns.
+    A stabilized nvfp4 weight kept nvfp4 keeps its factors (cut the same way) and requantizes its residual alone; to
+    another format its whole weight is quantized. An int8 weight made nvfp4 gets set_nvfp4_stabilizer's stabilizer
+    (its int8 values are within half a step of the float weight); an nvfp4 weight never gets a new one."""
     r0, r1 = rows if rows is not None else (0, qw.orig_shape[0])
     c = qw.orig_shape[1] if cols is None else cols
+    if qw.stabilized and fmt == "nvfp4":
+        out = quantize_rows(lambda i, j: qw.dequantize_rows(r0 + i, r0 + j, low_rank=False)[:, :c], r1 - r0, c,
+                            fmt, group, qw.qdata.device)
+        out.lr_up, out.lr_down = qw.lr_up[r0:r1].contiguous(), qw.lr_down[:, :c].contiguous()
+        return out
+    rank = DEFAULT_NVFP4_STABILIZER_RANK if fmt == "nvfp4" and qw.fmt != "nvfp4" else 0
     return quantize_rows(lambda i, j: qw.dequantize_rows(r0 + i, r0 + j)[:, :c], r1 - r0, c, fmt, group,
-                         qw.qdata.device)
+                         qw.qdata.device, rank)
 
 
 def can_quantize(w: torch.Tensor, fmt: str, min_dim: int = 1024) -> bool:
@@ -1093,10 +1234,199 @@ if HAS_TRITON:
                                    num_warps=num_warps)
         return q, scales, g
 
+    # ---- nvfp4_fused_lora: the activations' NVFP4 and the low-rank down projection in one pass; the FP4 GEMM with
+    # the low-rank up projection and the bias in its epilogue
+
+    @triton.jit
+    def _nvfp4_block_codes(x, g, rows, cols, K, seed, BLOCK_M: tl.constexpr, GROUPS: tl.constexpr,
+                           STOCHASTIC: tl.constexpr):
+        """The NVFP4 of an fp32 tile x [BLOCK_M, GROUPS * 16] (absolute rows / cols, row length K) with per-tensor
+        scale g, line for line as _nvfp4_quant_act_kernel rounds it: (packed codes [BLOCK_M, GROUPS * 8] uint8, first
+        value in the high nibble; e4m3 block scales [BLOCK_M, GROUPS])."""
+        x3 = tl.reshape(x, (BLOCK_M, GROUPS, 16))
+        amax = tl.max(tl.abs(x3), axis=2)
+        scaled = tl.minimum(_libdevice.div_rn(_libdevice.div_rn(amax, 6.0), g), 448.0)
+        s8 = _round_e4m3(scaled).to(tl.float8e4nv)
+        if STOCHASTIC:
+            sf = s8.to(tl.float32)
+            step = tl.maximum(_libdevice.exp2(tl.floor(_libdevice.log2(sf)) - 3.0), 0.001953125)
+            s8 = tl.where(sf < scaled, sf + step, sf).to(tl.float8e4nv)
+        total = g * s8.to(tl.float32)
+        safe = tl.where(total == 0.0, 1.0, total)
+        v = _libdevice.div_rn(x3, safe[:, :, None])
+        v = tl.minimum(tl.maximum(v, -6.0), 6.0)
+        v = tl.where((total == 0.0)[:, :, None], 0.0, v)
+        a = tl.abs(v)
+        if STOCHASTIC:
+            lo_code = ((a >= 0.5).to(tl.int32) + (a >= 1.0).to(tl.int32) + (a >= 1.5).to(tl.int32)
+                       + (a >= 2.0).to(tl.int32) + (a >= 3.0).to(tl.int32) + (a >= 4.0).to(tl.int32)
+                       + (a >= 6.0).to(tl.int32))
+            hi_code = tl.minimum(lo_code + 1, 7)
+            lo = _e2m1_value(lo_code)
+            span = _e2m1_value(hi_code) - lo
+            p = tl.where(span > 0.0, (a - lo) / tl.where(span > 0.0, span, 1.0), 0.0)
+            offs = rows[:, None] * K + cols[None, :]
+            r = tl.reshape(tl.rand(seed, offs.to(tl.int32)), (BLOCK_M, GROUPS, 16))
+            code = tl.where(r < p, hi_code, lo_code)
+        else:
+            code = ((a > 0.25).to(tl.int32) + (a > 0.75).to(tl.int32) + (a > 1.25).to(tl.int32)
+                    + (a > 1.75).to(tl.int32) + (a > 2.5).to(tl.int32) + (a > 3.5).to(tl.int32)
+                    + (a > 5.0).to(tl.int32))
+            tie = (a == 0.25) | (a == 0.75) | (a == 1.25) | (a == 1.75) | (a == 2.5) | (a == 3.5) | (a == 5.0)
+            code = tl.where(tie & ((code % 2) == 1), code + 1, code)
+        code = tl.minimum(code, 7) | tl.where(v < 0.0, 8, 0)
+        hi, lo = tl.split(tl.reshape(code, (BLOCK_M, GROUPS * 8, 2)))
+        return ((hi << 4) | lo).to(tl.uint8), s8
+
+    @triton.jit(do_not_specialize=["seed"])
+    def _nvfp4_quant_proj_kernel(x_ptr, p_ptr, q_ptr, s_ptr, g_ptr, h_ptr, M, K, R, n_col_blocks, stride_x, stride_q,
+                                 spk, spr, stride_h, seed, BLOCK_M: tl.constexpr, GROUPS: tl.constexpr,
+                                 BLOCK_R: tl.constexpr, STOCHASTIC: tl.constexpr):
+        """_nvfp4_quant_act_kernel's NVFP4 of x [M, K] and h = x @ p [M, R] in the same pass (p read through (spk, spr)
+        as [K, R]: a low-rank down projection, x's dtype on the tensor cores, fp32 accumulate, one rounding to h's
+        dtype). One program per BLOCK_M rows walks all of K, so every x tile is read once for both."""
+        rows = (tl.program_id(0) * BLOCK_M + tl.arange(0, BLOCK_M)).to(tl.int64)
+        rr = tl.arange(0, BLOCK_R)
+        g = tl.load(g_ptr)
+        acc = tl.zeros((BLOCK_M, BLOCK_R), dtype=tl.float32)
+        for k0 in range(0, K, GROUPS * 16):
+            cols = k0 + tl.arange(0, GROUPS * 16)
+            mask = (rows[:, None] < M) & (cols[None, :] < K)
+            xr = tl.load(x_ptr + rows[:, None] * stride_x + cols[None, :], mask=mask, other=0.0)
+            p = tl.load(p_ptr + cols[:, None] * spk + rr[None, :] * spr, mask=(cols[:, None] < K) & (rr[None, :] < R),
+                        other=0.0)
+            acc = tl.dot(xr, p, acc)
+            packed, s8 = _nvfp4_block_codes(xr.to(tl.float32), g, rows, cols, K, seed, BLOCK_M, GROUPS, STOCHASTIC)
+            byts = k0 // 2 + tl.arange(0, GROUPS * 8)
+            tl.store(q_ptr + rows[:, None] * stride_q + byts[None, :], packed,
+                     mask=(rows[:, None] < M) & (byts[None, :] < K // 2))
+            gcols = k0 // 16 + tl.arange(0, GROUPS)
+            tl.store(s_ptr + _swizzled_offset(rows[:, None], gcols[None, :], n_col_blocks), s8,
+                     mask=(rows[:, None] < M) & (gcols[None, :] < K // 16))
+        tl.store(h_ptr + rows[:, None] * stride_h + rr[None, :], acc.to(h_ptr.dtype.element_ty),
+                 mask=(rows[:, None] < M) & (rr[None, :] < R))
+
+    @torch.compiler.disable
+    def _quantize_act_nvfp4_proj_triton(x: torch.Tensor, p_rk: torch.Tensor, stochastic: bool = False, seed: int = 0):
+        """(_quantize_act_nvfp4_triton(x, stochastic, seed), x @ p_rk^T) from one kernel; p_rk [R, K] (any strides) in
+        x's dtype; the projection [M, R] in x's dtype."""
+        if x.stride(1) != 1:
+            x = x.contiguous()
+        m, k = x.shape
+        r = p_rk.shape[0]
+        if p_rk.shape[1] != k or p_rk.dtype != x.dtype or k % 16:
+            raise ValueError(f"projection {tuple(p_rk.shape)} {p_rk.dtype} for activations {tuple(x.shape)} {x.dtype}")
+        block_r = max(16, triton.next_power_of_2(r))
+        if block_r > _PROJ_MAX_R:
+            raise ValueError(f"rank {r} is above the fused projection's {_PROJ_MAX_R}")
+        g = (x.abs().amax().float().clamp(min=1e-12) / (F8_E4M3_MAX * F4_E2M1_MAX)).reshape(1)
+        q = torch.empty((m, k // 2), dtype=torch.uint8, device=x.device)
+        n_col_blocks = _ceil_div(k // 16, 4)
+        scales = torch.zeros((_roundup(max(m, 1), 128), n_col_blocks * 4), dtype=torch.float8_e4m3fn,
+                             device=x.device)
+        h = torch.empty((m, r), dtype=x.dtype, device=x.device)
+        if m == 0:
+            return q, scales, g, h
+        bm, groups = 16, 8
+        with _on_device(x.device):
+            _nvfp4_quant_proj_kernel[(_ceil_div(m, bm),)](
+                x, p_rk, q, scales, g, h, m, k, r, n_col_blocks, x.stride(0), q.stride(0), p_rk.stride(1),
+                p_rk.stride(0), h.stride(0), seed, BLOCK_M=bm, GROUPS=groups, BLOCK_R=block_r, STOCHASTIC=stochastic,
+                num_warps=4)
+        return q, scales, g, h
+
+    @triton.jit
+    def _nvfp4_gemm_kernel(a_ptr, as_ptr, ag_ptr, b_ptr, bs_ptr, bg_ptr, bias_ptr, h_ptr, l_ptr, out_ptr,
+                           M, N, K, R, a_ncb, b_ncb, sam, sbn, sh, slr, sln, som,
+                           HAS_BIAS: tl.constexpr, HAS_LR: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr,
+                           BK: tl.constexpr, BLOCK_R: tl.constexpr, R_TILES: tl.constexpr, GROUP_M: tl.constexpr):
+        """out [M, N] = (a x b^T) * ag * bg (+ bias[n]) (+ h @ l^T): a [M, K/2] and b [N, K/2] packed e2m1 (both with
+        the same nibble order: the dot sums over K, and a pair of values shares its 16-block, so which nibble comes
+        first does not change it) with swizzled e4m3 16-block scales (NVFP4) multiplied by tl.dot_scaled in fp32;
+        h [M, R] and l read through (slr, sln) as [R, N] are a low-rank term (_lora_acc) added before the one
+        rounding to out's dtype."""
+        pid = tl.program_id(0)
+        num_m = tl.cdiv(M, BM)
+        num_n = tl.cdiv(N, BN)
+        per_group = GROUP_M * num_n
+        first_m = (pid // per_group) * GROUP_M
+        size_m = tl.minimum(num_m - first_m, GROUP_M)
+        pid_m = first_m + (pid % per_group) % size_m
+        pid_n = (pid % per_group) // size_m
+        rm = (pid_m * BM + tl.arange(0, BM)).to(tl.int64)
+        rn = (pid_n * BN + tl.arange(0, BN)).to(tl.int64)
+        kb = tl.arange(0, BK // 2)
+        kg = tl.arange(0, BK // 16)
+        acc = tl.zeros((BM, BN), dtype=tl.float32)
+        for k0 in range(0, K, BK):
+            byts = k0 // 2 + kb
+            grp = k0 // 16 + kg
+            a = tl.load(a_ptr + rm[:, None] * sam + byts[None, :], mask=(rm[:, None] < M) & (byts[None, :] < K // 2),
+                        other=0)
+            b = tl.load(b_ptr + rn[:, None] * sbn + byts[None, :], mask=(rn[:, None] < N) & (byts[None, :] < K // 2),
+                        other=0)
+            sa = tl.load(as_ptr + _swizzled_offset(rm[:, None], grp[None, :], a_ncb),
+                         mask=(rm[:, None] < M) & (grp[None, :] < K // 16), other=0.0)
+            sb = tl.load(bs_ptr + _swizzled_offset(rn[:, None], grp[None, :], b_ncb),
+                         mask=(rn[:, None] < N) & (grp[None, :] < K // 16), other=0.0)
+            acc = tl.dot_scaled(a, sa, "e2m1", tl.trans(b), sb, "e2m1", acc)
+        v = acc * (tl.load(ag_ptr) * tl.load(bg_ptr))
+        if HAS_BIAS:
+            v = v + tl.load(bias_ptr + rn, mask=rn < N, other=0.0).to(tl.float32)[None, :]
+        if HAS_LR:
+            v = v + _lora_acc(tl.zeros((BM, BN), dtype=tl.float32), h_ptr, l_ptr, rm, rn, M, N, R, sh, slr, sln,
+                              BLOCK_R, R_TILES)
+        tl.store(out_ptr + rm[:, None] * som + rn[None, :], v.to(out_ptr.dtype.element_ty),
+                 mask=(rm[:, None] < M) & (rn[None, :] < N))
+
+    @torch.compiler.disable
+    def _nvfp4_gemm_triton(a, a_scales, a_g, b, b_scales, b_g, n: int, dtype, bias=None, lr=None) -> torch.Tensor:
+        """nvfp4_gemm on the triton kernel: lr = (h [M, R], l [n, R]) in `dtype` or None."""
+        m, kh = a.shape
+        k = kh * 2
+        if b.shape[1] != kh or b.shape[0] < n or a.stride(1) != 1 or b.stride(1) != 1 or k % 32:
+            raise ValueError(f"nvfp4 GEMM operands {tuple(a.shape)} x {tuple(b.shape)} for {n} outputs")
+        if not (a_scales.is_contiguous() and b_scales.is_contiguous()):
+            raise ValueError("the block scales must be contiguous (swizzled layout)")
+        out = torch.empty((m, n), dtype=dtype, device=a.device)
+        if m == 0 or n == 0:
+            return out
+        if lr is not None:
+            h, lw = lr
+            if h.shape[0] != m or lw.shape[0] != n or h.shape[1] != lw.shape[1] or h.stride(1) != 1:
+                raise ValueError(f"low-rank term {tuple(h.shape)} x {tuple(lw.shape)} for a [{m}, {n}] GEMM")
+            r = h.shape[1]
+            block_r, r_tiles = _lora_tiles(r)
+        else:
+            h = lw = out
+            r, block_r, r_tiles = 0, 16, 1
+        bm, bn, bk = _NVFP4_GEMM_TILE
+        ag = a_g.reshape(1).to(device=a.device, dtype=torch.float32)
+        bg = b_g.reshape(1).to(device=a.device, dtype=torch.float32)
+        grid = (_ceil_div(m, bm) * _ceil_div(n, bn),)
+        with _on_device(a.device):
+            _nvfp4_gemm_kernel[grid](
+                a, a_scales, ag, b, b_scales, bg, bias if bias is not None else out, h, lw, out, m, n, k, r,
+                _ceil_div(k // 16, 4), _ceil_div(k // 16, 4), a.stride(0), b.stride(0), h.stride(0),
+                lw.stride(1), lw.stride(0), out.stride(0), HAS_BIAS=bias is not None, HAS_LR=lr is not None,
+                BM=bm, BN=bn, BK=bk, BLOCK_R=block_r, R_TILES=r_tiles, GROUP_M=8, num_warps=_NVFP4_GEMM_WARPS,
+                num_stages=_NVFP4_GEMM_STAGES)
+        return out
+
 _E2M1_LUT_ON: dict = {}  # the e2m1 value table per CUDA device, for the dequantize kernel
 # The fused W^T requantization of the fp4 backward has its own switch: a failure there falls back to the unfused path
 # (dequantize, transpose, quantize) and leaves the other kernels on.
 USE_TRITON_NVFP4_WT = HAS_TRITON and os.environ.get("RULZ_NVFP4_WT_TRITON", "1") != "0"
+# nvfp4_fused_lora's two kernels have their own switches: the activations' NVFP4 with the low-rank down projection in
+# the same pass, and the FP4 GEMM with the up projection and the bias in its epilogue
+USE_TRITON_NVFP4_PROJ = HAS_TRITON and os.environ.get("RULZ_NVFP4_PROJ_TRITON", "1") != "0"
+USE_TRITON_NVFP4_GEMM = HAS_TRITON and os.environ.get("RULZ_NVFP4_GEMM_TRITON", "1") != "0"
+_PROJ_MAX_R = 256  # the fused projection keeps an [16, rank] fp32 accumulator per program: above this, two passes
+_NVFP4_GEMM_TILE = (128, 128, 128)  # (BM, BN, BK) of the triton FP4 GEMM (BK: 128 values = 8 scale blocks)
+_NVFP4_GEMM_WARPS = 8
+_NVFP4_GEMM_STAGES = 3
+_NVFP4_GEMM_CHECKED: set = set()  # directions ("forward", "backward") whose first triton GEMM matched torch._scaled_mm
+NVFP4_GEMM_CHECK_TOL = 2.0 ** -6  # |triton - torch._scaled_mm| / max|torch._scaled_mm| allowed at that check
 
 
 def _disable_triton(stage: str, exc: Exception) -> None:
@@ -1477,16 +1807,41 @@ def _save_qw(ctx, qw: "QuantWeight", *extra: torch.Tensor) -> None:
     checkpointing then drops it with the rest of a checkpointed block's saved tensors and the recomputation saves it
     again (block swap relies on it: a ctx attribute would hold every streamed block's GPU copy until the backward).
     `extra` tensors are saved after it the same way (the last len(extra) of ctx.saved_tensors)."""
-    ctx.qw_meta = (qw.fmt, tuple(qw.orig_shape), qw.group, qw.scale2 is not None)
-    ctx.save_for_backward(qw.qdata, qw.scale, *([qw.scale2] if qw.scale2 is not None else []), *extra)
+    ctx.qw_meta = (qw.fmt, tuple(qw.orig_shape), qw.group, qw.scale2 is not None, qw.lr_up is not None)
+    ctx.save_for_backward(qw.qdata, qw.scale, *([qw.scale2] if qw.scale2 is not None else []),
+                          *([qw.lr_up, qw.lr_down] if qw.lr_up is not None else []), *extra)
 
 
 def _load_qw(ctx, saved: tuple | None = None) -> "QuantWeight":
-    """The weight _save_qw kept. Pass `saved` (ctx.saved_tensors) when the backward needs the extras too: a
-    checkpointed block's saved tensors can be unpacked only once."""
-    fmt, shape, group, has2 = ctx.qw_meta
+    """The weight _save_qw kept (with its stabilizer's factors). Pass `saved` (ctx.saved_tensors) when the backward
+    needs the extras too: a checkpointed block's saved tensors can be unpacked only once."""
+    fmt, shape, group, has2, has_lr = ctx.qw_meta
     saved = ctx.saved_tensors if saved is None else saved
-    return QuantWeight(fmt, saved[0], saved[1], saved[2] if has2 else None, shape, group)
+    i = 3 if has2 else 2
+    lr = (saved[i], saved[i + 1]) if has_lr else (None, None)
+    return QuantWeight(fmt, saved[0], saved[1], saved[2] if has2 else None, shape, group, *lr)
+
+
+def _low_rank_out(x2d: torch.Tensor, qw: "QuantWeight") -> torch.Tensor:
+    """The stabilizer's part of x2d @ W^T: (x2d @ L_down^T) @ L_up^T in x2d's dtype, [M, N]."""
+    return (x2d @ qw.lr_down.to(x2d.dtype).t()) @ qw.lr_up.to(x2d.dtype).t()
+
+
+def _dense_forward(x: torch.Tensor, qw: "QuantWeight", bias: torch.Tensor | None) -> torch.Tensor:
+    """linear(x, W, bias) from the dequantized weight: with a stabilizer, the residual dequantized and its low-rank
+    part as two thin matmuls (no dense fp32 copy of L_up @ L_down per call)."""
+    y = nn.functional.linear(x, qw.dequantize(x.dtype, low_rank=False), bias)
+    if qw.lr_up is not None:
+        y = y + nn.functional.linear(nn.functional.linear(x, qw.lr_down.to(x.dtype)), qw.lr_up.to(x.dtype))
+    return y
+
+
+def _dense_grad_x(g: torch.Tensor, qw: "QuantWeight") -> torch.Tensor:
+    """g @ W (grad_x of linear) in g's dtype from the dequantized weight, the stabilizer's part as two thin matmuls."""
+    gx = g @ qw.dequantize(g.dtype, low_rank=False)
+    if qw.lr_up is not None:
+        gx = gx + (g @ qw.lr_up.to(g.dtype)) @ qw.lr_down.to(g.dtype)
+    return gx
 
 
 class _W8A8LinearFn(torch.autograd.Function):
@@ -1621,13 +1976,42 @@ def nvfp4_native_supported(x: torch.Tensor, qw: "QuantWeight") -> bool:
 _NVFP4_WARNED = False
 
 
+def _nvfp4_scaled_mm(a, a_scales, a_g, b, b_scales, b_g, n: int, dtype) -> torch.Tensor:
+    """(a x b^T)[:, :n] * a_g * b_g in `dtype` on the FP4 tensor cores (torch._scaled_mm, block scales): a [M, K/2]
+    and b [>= n, K/2] packed e2m1 with swizzled e4m3 16-block scales, a_g and b_g their fp32 per-tensor scales."""
+    y = torch._scaled_mm(a.view(torch.float4_e2m1fn_x2), b.view(torch.float4_e2m1fn_x2).t(),
+                         scale_a=a_scales.view(-1), scale_b=b_scales.view(-1), out_dtype=dtype)
+    return y[:, :n] * (a_g * b_g).to(y.dtype)
+
+
+def _nvfp4_unpack(packed: torch.Tensor, scales: torch.Tensor, rows: int) -> torch.Tensor:
+    """The fp32 values [rows, K] of packed e2m1 codes [>= rows, K/2] with swizzled e4m3 16-block scales (no per-tensor
+    scale): e2m1 * block scale, exact in fp32."""
+    p = packed[:rows]
+    p = p if p.dtype == torch.uint8 else p.view(torch.uint8)
+    k = p.shape[1] * 2
+    codes = torch.stack([p >> 4, p & 0x0F], dim=-1).reshape(rows, k).long()
+    vals = _E2M1_LUT.to(p.device, torch.float32)[codes]
+    bs = from_blocked(scales, _roundup(max(scales.shape[0], 1), 128), _ceil_div(k // 16, 4) * 4)
+    return (vals.reshape(rows, k // 16, 16) * bs[:rows, : k // 16].float().unsqueeze(-1)).reshape(rows, k)
+
+
+def _nvfp4_mm_eager(a, a_scales, a_g, b, b_scales, b_g, n: int, dtype) -> torch.Tensor:
+    """_nvfp4_scaled_mm's maths in PyTorch on any device (the CPU tests' stand-in for the FP4 tensor cores, and the
+    triton GEMM's reference): both operands decoded exactly (e2m1 * e4m3 block scale), multiplied in fp32, times
+    a_g * b_g, rounded once to `dtype`."""
+    y = _nvfp4_unpack(a, a_scales, a.shape[0]) @ _nvfp4_unpack(b, b_scales, n).t()
+    return (y * (a_g.float() * b_g.float())).to(dtype)
+
+
 def nvfp4_forward(x2d: torch.Tensor, qw: "QuantWeight", bias: torch.Tensor | None) -> torch.Tensor:
     """x2d [M, K] -> [M, N] in x2d.dtype: activations quantized to NVFP4, multiplied with the stored NVFP4 weight on
-    the FP4 tensor cores (torch._scaled_mm, block scales), then scaled by both per-tensor scales."""
+    the FP4 tensor cores (torch._scaled_mm, block scales), then scaled by both per-tensor scales; a stabilizer's
+    low-rank part added in x2d's dtype."""
     a, a_scales, a_g = quantize_act_nvfp4(x2d)
-    y = torch._scaled_mm(a.view(torch.float4_e2m1fn_x2), qw.qdata.view(torch.float4_e2m1fn_x2).t(),
-                         scale_a=a_scales.view(-1), scale_b=qw.scale.view(-1), out_dtype=x2d.dtype)
-    y = y[:, : qw.orig_shape[0]] * (a_g * qw.scale2).to(y.dtype)
+    y = _nvfp4_scaled_mm(a, a_scales, a_g, qw.qdata, qw.scale, qw.scale2, qw.orig_shape[0], x2d.dtype)
+    if qw.lr_up is not None:
+        y = y + _low_rank_out(x2d, qw)
     if bias is not None:
         y = y + bias.to(y.dtype)
     return y
@@ -1667,7 +2051,7 @@ def _disable_nvfp4_wt_triton(exc: Exception) -> None:
 def _nvfp4_weight_t_unfused(qw: "QuantWeight", dtype):
     """The definition: dequantize (dtype), transpose, quantize to nearest (fused activation kernel where triton runs,
     else the eager quantizer)."""
-    wt = qw.dequantize(dtype).t().contiguous()
+    wt = qw.dequantize(dtype, low_rank=False).t().contiguous()  # (a stabilizer's part is added beside the GEMM)
     if USE_TRITON and wt.is_cuda:
         return _quantize_act_nvfp4_triton(wt)
     return quantize_act_nvfp4(wt)
@@ -1849,14 +2233,19 @@ def nvfp4_backward_fp4(g2d: torch.Tensor, qw: "QuantWeight", keep_wt: bool = Fal
     """grad_x [M, K] = grad_out [M, N] @ W [N, K] on the FP4 tensor cores. Both operands need their 16-blocks along N:
     grad_out is quantized per row with stochastic rounding (unbiased), and W is requantized transposed (W^T [K, N]
     quantized per row, round to nearest; nvfp4_weight_t) on the fly, or kept per layer with keep_wt
-    (nvfp4_backward_cache: another half byte per weight)."""
+    (nvfp4_backward_cache: another half byte per weight). A stabilizer's part (g @ L_up) @ L_down is added in bf16."""
     k = qw.orig_shape[1]
     wt_q, wt_s, wt_g = nvfp4_weight_t(qw, g2d.dtype, keep=keep_wt)
-    seed = (next(_SR_CALLS) * 2654435761) % 2147483647
-    g_q, g_s, g_g = _quantize_act_nvfp4_triton(g2d, stochastic=True, seed=seed)
-    gx = torch._scaled_mm(g_q.view(torch.float4_e2m1fn_x2), wt_q.view(torch.float4_e2m1fn_x2).t(),
-                          scale_a=g_s.view(-1), scale_b=wt_s.view(-1), out_dtype=g2d.dtype)
-    return gx[:, :k] * (g_g * wt_g).to(gx.dtype)
+    g_q, g_s, g_g = _quantize_act_nvfp4_triton(g2d, stochastic=True, seed=_sr_seed())
+    gx = _nvfp4_scaled_mm(g_q, g_s, g_g, wt_q, wt_s, wt_g, k, g2d.dtype)
+    if qw.lr_up is not None:
+        gx = gx + (g2d @ qw.lr_up.to(g2d.dtype)) @ qw.lr_down.to(g2d.dtype)
+    return gx
+
+
+def _sr_seed() -> int:
+    """A fresh seed for the stochastic rounding of one gradient."""
+    return (next(_SR_CALLS) * 2654435761) % 2147483647
 
 
 def nvfp4_backward_fp4_supported(g2d: torch.Tensor, qw: "QuantWeight") -> bool:
@@ -1884,7 +2273,7 @@ class _NVFP4LinearFn(torch.autograd.Function):
                 _NVFP4_WARNED = True
                 log.warning("native nvfp4 matmul failed (%s: %s); dequantizing instead for this call",
                             type(e).__name__, e)
-            y = nn.functional.linear(x2d, qw.dequantize(x.dtype), bias)
+            y = _dense_forward(x2d, qw, bias)
         return y.reshape(*x.shape[:-1], y.shape[-1])
 
     @staticmethod
@@ -1904,21 +2293,195 @@ class _NVFP4LinearFn(torch.autograd.Function):
                         _NVFP4_WARNED = True
                         log.warning("fp4 backward failed (%s: %s); exact bf16 backward instead for this call",
                                     type(e).__name__, e)
-        return grad_out @ qw.dequantize(grad_out.dtype), None, None, None, None
+        return _dense_grad_x(grad_out, qw), None, None, None, None
+
+
+# ---- nvfp4_fused_lora: a plain LoRA (and the stabilizer) folded into a native nvfp4 layer's FP4 path
+
+
+def _disable_nvfp4_proj_triton(exc: Exception) -> None:
+    global USE_TRITON_NVFP4_PROJ
+    if USE_TRITON_NVFP4_PROJ:
+        USE_TRITON_NVFP4_PROJ = False
+        log.warning("triton nvfp4 quantize + down projection kernel failed (%s: %s); nvfp4_fused_lora quantizes the "
+                    "activations and takes the down projection as two passes", type(exc).__name__, exc)
+
+
+def _disable_nvfp4_gemm_triton(why: str) -> None:
+    global USE_TRITON_NVFP4_GEMM
+    if USE_TRITON_NVFP4_GEMM:
+        USE_TRITON_NVFP4_GEMM = False
+        log.warning("triton FP4 GEMM %s; nvfp4_fused_lora uses torch._scaled_mm and adds the up projection with one "
+                    "matmul for the rest of the run", why)
+
+
+def quantize_act_nvfp4_proj(x2d: torch.Tensor, p_rk: torch.Tensor, stochastic: bool = False, seed: int = 0):
+    """(NVFP4 of x2d as quantize_act_nvfp4 / _quantize_act_nvfp4_triton(stochastic) makes it, x2d @ p_rk^T in x2d's
+    dtype): one triton pass over x2d where it runs (bf16 / fp16, rank <= _PROJ_MAX_R), else the quantization and one
+    matmul. p_rk [R, K] in x2d's dtype (a transposed view is fine). Stochastic rounding needs triton (the caller
+    checks: nvfp4_backward_fp4_supported)."""
+    if (USE_TRITON and USE_TRITON_NVFP4_PROJ and _lora_kernel_device(x2d) and x2d.dtype in (torch.bfloat16,
+            torch.float16) and p_rk.dtype == x2d.dtype and x2d.shape[1] % 16 == 0 and p_rk.shape[1] == x2d.shape[1]
+            and max(16, 1 << max(p_rk.shape[0] - 1, 0).bit_length()) <= _PROJ_MAX_R):  # (else not a kernel failure)
+        try:
+            return _quantize_act_nvfp4_proj_triton(x2d, p_rk, stochastic, seed)
+        except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+            raise
+        except Exception as e:  # noqa: BLE001
+            _disable_nvfp4_proj_triton(e)
+    q = _quantize_act_nvfp4_triton(x2d, stochastic=True, seed=seed) if stochastic else quantize_act_nvfp4(x2d)
+    return (*q, x2d @ p_rk.t())
+
+
+def _nvfp4_gemm_unfused(a, a_scales, a_g, b, b_scales, b_g, n: int, dtype, bias=None, lr=None) -> torch.Tensor:
+    """nvfp4_gemm as torch._scaled_mm (_nvfp4_scaled_mm), the bias and one addmm for the low-rank term."""
+    y = _nvfp4_scaled_mm(a, a_scales, a_g, b, b_scales, b_g, n, dtype)
+    if bias is not None:
+        y = y + bias.to(dtype)
+    if lr is not None:
+        y = y.addmm_(lr[0], lr[1].t())
+    return y
+
+
+@torch.compiler.disable  # (its first-call check reads a value back and keeps per-process state: run eagerly)
+def nvfp4_gemm(a, a_scales, a_g, b, b_scales, b_g, n: int, dtype, bias=None, lr=None,
+               check: str | None = None) -> torch.Tensor:
+    """(a x b^T)[:, :n] * a_g * b_g (+ bias) (+ h @ l^T) in `dtype`, lr = (h [M, R], l [n, R]) in `dtype`: a and b
+    packed NVFP4 as quantize_act_nvfp4 / the stored weight / nvfp4_weight_t hold them. The triton GEMM (one store of
+    the [M, n] output, the low-rank term and the bias in its epilogue) where it runs, else torch._scaled_mm + addmm.
+    check: the direction ("forward" / "backward"); its first triton call is compared with the torch._scaled_mm result
+    and the kernel is turned off if they disagree by more than NVFP4_GEMM_CHECK_TOL (relative to the largest value)."""
+    if USE_TRITON and USE_TRITON_NVFP4_GEMM and _lora_kernel_device(a):
+        try:
+            out = _nvfp4_gemm_triton(a, a_scales, a_g, b, b_scales, b_g, n, dtype, bias, lr)
+        except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+            raise
+        except Exception as e:  # noqa: BLE001
+            _disable_nvfp4_gemm_triton(f"failed ({type(e).__name__}: {e})")
+        else:
+            if check is None or check in _NVFP4_GEMM_CHECKED:
+                return out
+            ref = _nvfp4_gemm_unfused(a, a_scales, a_g, b, b_scales, b_g, n, dtype, bias, lr)
+            err = ((out.float() - ref.float()).abs().max() / ref.float().abs().max().clamp_min(1e-30)).item() \
+                if ref.numel() else 0.0
+            if err <= NVFP4_GEMM_CHECK_TOL:  # (NaN fails it too)
+                _NVFP4_GEMM_CHECKED.add(check)
+                log.info("triton FP4 GEMM (%s) matches torch._scaled_mm (relative error %.2e)", check, err)
+                return out
+            _disable_nvfp4_gemm_triton(f"disagrees with torch._scaled_mm on its first {check} call (relative error "
+                                       f"{err:.3g} > {NVFP4_GEMM_CHECK_TOL:.3g})")
+            return ref
+    return _nvfp4_gemm_unfused(a, a_scales, a_g, b, b_scales, b_g, n, dtype, bias, lr)
+
+
+def _lr_cat(qw: "QuantWeight", down: torch.Tensor, up: torch.Tensor, scale: float, dt):
+    """The low-rank factors one fused LoRA call multiplies, in dt: down_c [r + R, K] = [L_down; down] and up_c
+    [N, r + R] = [L_up | scale * up] (the stabilizer's rank r first; without one, the LoRA's alone)."""
+    up_l = (up * scale).to(dt)
+    if qw.lr_up is None:
+        return down.to(dt), up_l
+    return torch.cat([qw.lr_down.to(dt), down.to(dt)]), torch.cat([qw.lr_up.to(dt), up_l], 1)
+
+
+def nvfp4_lora_forward(x2d: torch.Tensor, qw: "QuantWeight", bias: torch.Tensor | None, down_c: torch.Tensor,
+                       up_c: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """(y, hd): y = nvfp4_forward(x2d, residual weight, bias) + hd @ up_c^T with hd = x2d @ down_c^T [M, r + R]: the
+    activations' NVFP4 and hd from one pass, the FP4 GEMM with the up projection and the bias in its epilogue."""
+    a, a_s, a_g, hd = quantize_act_nvfp4_proj(x2d, down_c)
+    y = nvfp4_gemm(a, a_s, a_g, qw.qdata, qw.scale, qw.scale2, qw.orig_shape[0], x2d.dtype, bias, (hd, up_c),
+                   check="forward")
+    return y, hd
+
+
+def nvfp4_lora_backward_fp4(g2d: torch.Tensor, qw: "QuantWeight", down_c: torch.Tensor, up_c: torch.Tensor,
+                            keep_wt: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
+    """(grad_x, gu) of the fp4 backward with the low-rank terms fused: gu = g2d @ up_c [M, r + R] taken in the pass that
+    quantizes grad_out (stochastic rounding, as nvfp4_backward_fp4), and grad_x = g2d @ R (FP4 GEMM on the requantized
+    W^T of the residual) + gu @ down_c in that GEMM's epilogue."""
+    k = qw.orig_shape[1]
+    wt_q, wt_s, wt_g = nvfp4_weight_t(qw, g2d.dtype, keep=keep_wt)
+    g_q, g_s, g_g, gu = quantize_act_nvfp4_proj(g2d, up_c.t(), stochastic=True, seed=_sr_seed())
+    gx = nvfp4_gemm(g_q, g_s, g_g, wt_q, wt_s, wt_g, k, g2d.dtype, None, (gu, down_c.t()), check="backward")
+    return gx, gu
+
+
+_NVFP4_LORA_WARNED = False
+
+
+def _warn_nvfp4_lora_fallback(stage: str, exc: Exception) -> None:
+    global _NVFP4_LORA_WARNED
+    if not _NVFP4_LORA_WARNED:
+        _NVFP4_LORA_WARNED = True
+        log.warning("nvfp4 fused LoRA %s failed (%s: %s); dequantized matmul instead for this call", stage,
+                    type(exc).__name__, exc)
+
+
+class _NVFP4LoRAFn(torch.autograd.Function):
+    """A native-FP4 nvfp4 QuantLinear plus a plain LoRA in one function (nvfp4_fused_lora):
+    y = x R^T + (x [L_down; down]^T) [L_up | scale up]^T + bias, R the 4-bit residual and L_up L_down the stabilizer
+    (absent: the LoRA's factors alone). The two down projections are one matmul taken in the pass that quantizes x to
+    NVFP4, the two up projections one matmul added in the FP4 GEMM's epilogue with the bias (nvfp4_lora_forward); the
+    backward's grad_x the same way on W^T ("fp4") or exactly against the dequantized residual ("bf16"). As _W8A8LoRAFn:
+    the weight goes through _save_qw (checkpointing and block swap), down [R, K] and up [N, R] are the adapter's
+    parameters (used in x's dtype, gradients in their own), bias is the frozen layer's (no gradient), and a failed
+    call falls back to the dequantized weight with one warning. No dropout: the caller runs the plain path then."""
+
+    @staticmethod
+    def forward(ctx, x, down, up, bias, qw: QuantWeight, backward_mode: str, scale: float, keep_wt: bool = False):
+        x2d = x.reshape(-1, x.shape[-1])
+        dt = x.dtype
+        down_c, up_c = _lr_cat(qw, down, up, scale, dt)
+        try:
+            y, hd = nvfp4_lora_forward(x2d, qw, bias, down_c, up_c)
+        except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+            raise
+        except Exception as e:  # noqa: BLE001  (kernel rejected the shape/layout, ...)
+            _warn_nvfp4_lora_fallback("forward", e)
+            hd = x2d @ down_c.t()
+            y = nn.functional.linear(x2d, qw.dequantize(dt, low_rank=False), bias).addmm_(hd, up_c.t())
+        _save_qw(ctx, qw, x2d, hd, down, up)
+        ctx.backward_mode, ctx.scale, ctx.keep_wt = backward_mode, scale, keep_wt
+        return y.reshape(*x.shape[:-1], y.shape[-1])
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        saved = ctx.saved_tensors  # (once: see _load_qw)
+        qw = _load_qw(ctx, saved)
+        src, hd, down, up = saved[-4:]
+        need_x, need_down, need_up = ctx.needs_input_grad[:3]
+        g2d = grad_out.reshape(-1, grad_out.shape[-1])
+        dt, s = g2d.dtype, ctx.scale
+        r = 0 if qw.lr_up is None else qw.lr_up.shape[1]
+        down_c, up_c = _lr_cat(qw, down, up, s, dt)
+        gx = gu = None
+        if need_x and ctx.backward_mode == "fp4" and nvfp4_backward_fp4_supported(g2d, qw):
+            try:
+                gx, gu = nvfp4_lora_backward_fp4(g2d, qw, down_c, up_c, ctx.keep_wt)
+            except torch.OutOfMemoryError:  # never a kernel problem: the caller frees memory and retries
+                raise
+            except Exception as e:  # noqa: BLE001
+                _warn_nvfp4_lora_fallback("fp4 backward", e)
+                gx = gu = None
+        if gu is None and (need_x or need_down):
+            gu = g2d @ up_c  # [g L_up | scale g up]: the second part is the grad wrt h = x down^T
+        if need_x and gx is None:  # exact: the residual dequantized to the grad dtype, the low-rank terms as one addmm
+            gx = (g2d @ qw.dequantize(dt, low_rank=False)).addmm_(gu, down_c)
+        grad_up = (g2d.t() @ hd[:, r:]).to(up.dtype).mul_(s) if need_up else None
+        grad_down = (gu[:, r:].t() @ src).to(down.dtype) if need_down else None
+        if gx is not None:
+            gx = gx.reshape(*grad_out.shape[:-1], gx.shape[-1])
+        return gx, grad_down, grad_up, None, None, None, None, None
 
 
 class _QuantLinearFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, bias, qw: QuantWeight):
-        w = qw.dequantize(x.dtype)
         _save_qw(ctx, qw)
-        return nn.functional.linear(x, w, bias)
+        return _dense_forward(x, qw, bias)
 
     @staticmethod
     def backward(ctx, grad_out):
-        w = _load_qw(ctx).dequantize(grad_out.dtype)
-        grad_x = grad_out @ w
-        return grad_x, None, None
+        return _dense_grad_x(grad_out, _load_qw(ctx)), None, None
 
 
 class QuantLinear(nn.Module):
@@ -1947,6 +2510,10 @@ class QuantLinear(nn.Module):
         self.register_buffer("qdata", qw.qdata)
         self.register_buffer("scale", qw.scale)
         self.register_buffer("scale2", qw.scale2 if qw.scale2 is not None else torch.zeros(0))
+        # the nvfp4 stabilizer's bf16 factors (None without one: no buffer then). Buffers, so .to(), block swap,
+        # model splits and replicas move them with the codes
+        self.register_buffer("lr_up", qw.lr_up)
+        self.register_buffer("lr_down", qw.lr_down)
         if bias is not None:
             self.register_buffer("bias", bias.to(compute_dtype))
         else:
@@ -1955,7 +2522,15 @@ class QuantLinear(nn.Module):
     @property
     def qw(self) -> QuantWeight:
         return QuantWeight(self.fmt, self.qdata, self.scale, self.scale2 if self.scale2.numel() else None,
-                           self.orig_shape, self.group)
+                           self.orig_shape, self.group, self.lr_up, self.lr_down)
+
+    def set_weight(self, qw: QuantWeight) -> None:
+        """Replace the stored weight (same format and shape) with `qw`: codes, scales and stabilizer together."""
+        if qw.fmt != self.fmt or tuple(qw.orig_shape) != self.orig_shape:
+            raise ValueError(f"set_weight: {qw.fmt} {tuple(qw.orig_shape)} for a {self.fmt} {self.orig_shape} layer")
+        self.qdata, self.scale = qw.qdata, qw.scale
+        self.scale2 = qw.scale2 if qw.scale2 is not None else torch.zeros(0, device=qw.scale.device)
+        self.lr_up, self.lr_down = qw.lr_up, qw.lr_down
 
     @property
     def weight(self):  # for code that only inspects .weight.dtype / .device
@@ -1976,6 +2551,12 @@ class QuantLinear(nn.Module):
         uses_w8a8(x)."""
         return _W8A8LoRAFn.apply(x, h, down, up, self.bias, self.qw, self.int8_backward, float(scale))
 
+    def forward_lora_nvfp4(self, x, down, up, scale: float):
+        """forward(x) + scale * (x down^T) up^T with the LoRA (and the stabilizer) folded into this layer's native FP4
+        path (nvfp4_fused_lora, _NVFP4LoRAFn). The caller checks uses_native_fp4(x)."""
+        return _NVFP4LoRAFn.apply(x, down, up, self.bias, self.qw, self.nvfp4_backward, float(scale),
+                                  bool(self.nvfp4_backward_cache))
+
     def forward(self, x):
         qw = self.qw
         if self.int8_matmul and w8a8_supported(x, qw):
@@ -1987,6 +2568,8 @@ class QuantLinear(nn.Module):
     def extra_repr(self):
         if self.fmt == "nvfp4":
             mm = ", native fp4 where supported" if self.nvfp4_matmul else ""
+            if self.lr_up is not None:
+                mm += f", stabilizer rank {self.lr_up.shape[1]}"
         else:
             mm = f", w8a8(backward={self.int8_backward})" if self.int8_matmul else ""
         return f"in={self.in_features}, out={self.out_features}, fmt={self.fmt}, bias={self.bias is not None}{mm}"
@@ -2034,6 +2617,7 @@ def quant_weight_from_comfy(meta: dict, weight: torch.Tensor, scale: torch.Tenso
         return QuantWeight("int8_convrot" if convrot else "int8", weight, scale.float(), None,
                            tuple(weight.shape), int(meta.get("convrot_groupsize", 256)))
     if fmt == "nvfp4":
+        _note_nvfp4_file()
         shape = meta.get("orig_shape")
         if shape is None:
             shape = (weight.shape[0], weight.shape[1] * 2)

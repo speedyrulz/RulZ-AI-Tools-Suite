@@ -422,6 +422,7 @@ class Renderer:
         cfg = TrainConfig.from_dict({**cfg_dict, "device": device})  # the VAE and the base load onto this GPU
         Q.set_int8_defaults(cfg.int8_matmul, cfg.int8_backward)
         Q.set_nvfp4_default(cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        Q.set_nvfp4_stabilizer(cfg.nvfp4_stabilizer_rank)  # the same base as training
         mdir = Path(model_dir) if model_dir else None
         tr = Trainer.__new__(Trainer)  # a shell for its sampling helpers; nothing trains here
         tr.cfg, tr.race_union_names, tr.compiled, tr.sample_graphs, tr.status = cfg, None, False, set(), _Quiet()
