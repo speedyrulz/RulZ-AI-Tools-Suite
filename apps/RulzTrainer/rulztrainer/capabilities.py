@@ -336,14 +336,16 @@ _ANIMA = [
 # regularisation dataset, caption dropout, flips, batches and accumulation, every timestep-sampling mode, the weight
 # average, weight noise, races one after another, probes, samples and resuming, and the readings that only observe: the
 # training maps, the region sweeps and the held-out photos (their reader counts hidden codes, mgit/readings.py). What
-# ACTS on a reading (the held-out best checkpoint and stop, Keel's lookahead on it) waits until its range is measured.
+# ACTS on a reading (the held-out best checkpoint and stop, Keel's lookahead on it) stays off: in both measured runs the
+# held-out score was still creeping up after likeness had stopped rising (README, Measured readings).
 _MGIT_NOISE = "Ostris MGIT has no noise or velocity: it hides image codes and guesses them"
 _MGIT_TAPS = ("it adds a loss from the attention taps' attention or hidden states, which is not built for Ostris MGIT "
               "in this version (the training maps read its attention, for display only)")
 _MGIT_DECODE = "it needs a predicted clean picture from a noise prediction, which Ostris MGIT does not make"
 _MGIT_REGION = ("it changes or reads the training step's loss region by region, which is not built for Ostris MGIT in "
                 "this version (the region sweeps and the held-out photos are)")
-_MGIT_UNMEASURED = "a reading whose range is not yet measured on Ostris MGIT, so nothing acts on it yet"
+_MGIT_WATCH_ONLY = ("a reading that kept rising after likeness had stopped in the test runs on Ostris MGIT, so nothing acts "
+                    "on it")
 _MGIT_OFF = "is not built for Ostris MGIT in this version"
 _MGIT = [
     # LoRA Isolation's trigger-free pass adds the noise by hand; its pairs and fused triggers need none of that, so only
@@ -377,10 +379,10 @@ _MGIT = [
     _only("region_steer", _MGIT_REGION, False),
     _only("region_class_weights", _MGIT_REGION, ""),
     _only("element_boost", _MGIT_REGION, False),
-    # (the sweeps and the held-out photos only read: what a reading is worth, and what acts on one, is not measured yet)
-    _only("holdout_track_best", "it saves a checkpoint at the best held-out score, " + _MGIT_UNMEASURED, False),
-    _only("holdout_patience", "it stops the run on the held-out score, " + _MGIT_UNMEASURED, 0),
-    _only("keel_lookahead_holdout", "Keel's lookahead would follow the held-out score, " + _MGIT_UNMEASURED, False,
+    # (the sweeps and the held-out photos only read; what would act on one stays off, see _MGIT_WATCH_ONLY)
+    _only("holdout_track_best", "it saves a checkpoint at the best held-out score, " + _MGIT_WATCH_ONLY, False),
+    _only("holdout_patience", "it stops the run on the held-out score, " + _MGIT_WATCH_ONLY, 0),
+    _only("keel_lookahead_holdout", "Keel's lookahead would follow the held-out score, " + _MGIT_WATCH_ONLY, False,
           when=("keel_lookahead", (True,))),
     _only("lora_init", "the EVA start runs the model on noised pictures to pick each LoRA's starting directions, which "
                        "Ostris MGIT does not have; use default", "default"),

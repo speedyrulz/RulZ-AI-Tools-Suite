@@ -1545,7 +1545,7 @@ and a run cannot disagree. There are two kinds:
   GPUs, races, the async helpers, seed soups and probe noise checks); and clip frames above 1 on a model that is
   not a video model (the video models are PAN 2, MiniMax H3, Wan 2.2 TI2V-5B, Wan 2.2 A14B text-to-video and
   image-to-video, LTX-2.3 and LTX-2.5); and Ostris MGIT's (see [Ostris MGIT](#ostris-mgit-experimental-preview): it
-  has no noise, so the settings that read it are refused).
+  has no noise, so the settings that act on a noise reading or on the step's regions are refused).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
@@ -5431,14 +5431,30 @@ file, train again, and keep the file's name or date with the LoRA.
   AdamW8bit at 1e-4 are the Wizard's picks (ai-toolkit's values; 4e-4 scored the same in one run). Precision: bf16 linears;
   quantization (int8 ConvRot, nvfp4) is for the blocks' linears only. `auto` picks bf16 from 22 GB of GPU memory, int8
   from 14 GB, else nvfp4.
+- **Readings (4.123.0).** The training maps, the region sweeps and the held-out photos work,
+  also on the second GPU (`maps_async`, `sweep_async`) and in a race one after another (sweeps only; maps stay off in a
+  race, as for every model). They only read: nothing about training changes. There is no noise here, so a reading hides a
+  share of the picture's codes and counts how well the model guesses them. The three levels are named for what they
+  hide: 25%, 50% and 75% of the codes hidden (the viewers say "Hidden" where they say "Noise" for other models), and the
+  log says "hidden shares". A region's number is the part of the code list the model still hesitates between: 1 means no
+  idea, a small number means it knows. "Learned" is how much shorter that list got since the first reading, so the cross-entropy
+  itself is not shown (it moves only 1 to 2% in a whole run). The maps show one value per image token (2 by 2 code
+  positions): "Not learned yet" is the same number, "Where the LoRA acts" is how far the LoRA moves the model's guess (0:
+  the same guess, 1: an entirely different one), and the trigger word's attention is read from the model's own blocks. Only
+  hidden codes count; a code the model was told does not. The numbers compare between MGIT runs only, not with another model.
+  A region with fewer than 16 hidden codes at a level gets no reading there. With a second GPU of another size, set
+  `transformer_quant` yourself: `auto` picks the precision for each card, and the two would read slightly differently.
+  What they showed on the real model is under [Measured readings](#measured-readings-ostris-mgit) below.
 - **Switched off, with the reason shown** (see [Settings a model cannot use](#settings-a-model-cannot-use)): LoRA
   Isolation's trigger-free pass (`dop_weight`), the region prior, the identity and body losses, reward steps, the
-  attention and alignment boosters, training maps, `keel_fb` / `keel3_fb` / `hull` and Keel's face gain, Band loss and the
+  attention and alignment boosters, `keel_fb` / `keel3_fb` / `hull` and Keel's face gain, Band loss and the
   min-SNR and sigma-sqrt weightings, turbo, sampling and training adapters, a full fine-tune, edit pairs, video frames,
-  parallel races, region watch and steering, region class weights, element boost, region sweeps, held-out photos, EVA
-  start and a trained text projection. Resolution shift and text-encoder quantization are ignored. Left on: region weights
-  (face and person), the loss watch, per-photo learning rates, a regularisation dataset, caption dropout, flips, batch and
-  accumulation, the timestep modes, the weight average, weight noise, races one after another, probes, samples and resume.
+  parallel races, region watch and steering, region class weights and element boost (they change or read the step's loss
+  region by region, not built for this model), the held-out best checkpoint, the held-out stop and Keel's lookahead on the
+  held-out score (likeness stopped rising before that score did, see below), EVA start and a trained text projection. Resolution shift and text-encoder
+  quantization are ignored. Left on: region weights (face and person), the loss watch, per-photo learning rates, a
+  regularisation dataset, caption dropout, flips, batch and accumulation, the timestep modes, the weight average, weight
+  noise, races one after another, probes, samples, resume, and the readings above.
 - **ComfyUI.** The LoRA needs Ostris' custom nodes, [ComfyUI-Ostris-MGIT](https://github.com/ostris/ComfyUI-Ostris-MGIT)
   (*MGIT Checkpoint Loader* and *MGIT Sampler*) and goes in with ComfyUI's normal LoRA loader (model only). Tested with
   LoRAs trained in bf16 and in int8: all 252 layers load, and the pictures show the trained face.
@@ -5460,6 +5476,37 @@ On a small set of portraits of one person, face likeness (the probes' raw score)
 200 to 600 steps and 45% at step 2000 in bf16; a photo's best match among the
 other photos is typically 84%. int8 reached 45% at step 600. nvfp4 scored lower: 28% at step 200, against 37% in bf16 and
 42% in int8. These are single runs on one set. Not run yet: a card smaller than 32 GB, two GPUs, self-training, styles and objects, LoRA types other than plain LoRA.
+
+### Measured readings (Ostris MGIT)
+
+Two runs of 1200 steps that differ only in the seed (2026-12-16, RTX 5090, int8, rank 16, 1 MP, 25 training photos and 4 held-out
+photos of one person, a sweep every 100 steps). "Learned" since the first sweep, first run / second run, and the likeness probes' face
+score on the averaged weights (the untrained model scored 21.5%):
+
+| Step | Face, training photos | Face, held-out photos | Subject, training photos | Subject, held-out photos | Likeness |
+| --- | --- | --- | --- | --- | --- |
+| 200 | 5.7 / 5.7% | 5.6 / 6.0% | 3.0 / 2.7% | 3.1 / 2.6% | 30.5 / 28.7% |
+| 400 | 8.2 / 8.5% | 6.7 / 7.3% | 4.1 / 4.0% | 3.6 / 3.5% | 34.9 / 35.1% |
+| 600 | 11.4 / 11.4% | 8.1 / 8.4% | 5.8 / 5.3% | 4.6 / 4.2% | 34.8 / 38.7% |
+| 800 | 14.3 / 14.1% | 8.9 / 8.7% | 7.1 / 6.9% | 5.2 / 4.7% | 36.3 / 40.9% |
+| 1000 | 16.9 / 16.7% | 9.2 / 9.2% | 8.2 / 8.3% | 5.4 / 5.4% | 39.4 / 39.0% |
+| 1200 | 19.2 / 18.9% | 9.3 / 9.6% | 9.5 / 9.5% | 5.9 / 6.0% | 39.1 / 38.6% |
+
+- **The order is as expected:** the face learns most, then hair and skin, then clothes; the background stays within about 1% of zero.
+- **The gap is the useful part.** From about step 700 the face on the held-out photos hardly moves while the training photos
+  keep climbing at the same pace: from there the LoRA mostly learns those photos.
+- **How far to trust a number:** the two seeds were never more than 0.7 points apart on the face and 0.5 on the subject (clothes 1.6,
+  background 1.1). Two starts with the same seed, one of them without face scoring, were up to 1.1 points apart on the
+  face. Read a difference under about 1 point as noise.
+- **It does not pick the best checkpoint.** The held-out subject score was still creeping up at step 1200, after
+  likeness had stopped rising (step 1000 in one run, 800 in the other). That is why nothing acts on it.
+- **Maps:** "Where the LoRA acts" was strongest on the eyes, nose and mouth, and the trigger word pointed at the person and
+  their clothes. "Learned" was clear on the face and speckled elsewhere, where single codes go up and down by chance. Without the trigger
+  word the LoRA acted as strongly as with it, in both runs.
+- **Cost:** 7.6 seconds a sweep of 29 photos, 5.5 seconds for the maps of 4 photos with the trigger-free pass, 19.4 GB peak for the
+  whole run with every block kept in memory.
+
+Not run: the readings on a second GPU, in bf16 or nvfp4, and with block swap.
 
 ## FLUX 3 Klein
 
