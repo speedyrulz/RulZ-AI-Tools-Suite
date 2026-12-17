@@ -92,6 +92,20 @@ Start the run again: the download picks up where it stopped. Since 2.44.1 a mode
 file its index lists is there. Before, a download that stopped after its first files could be loaded with parts missing and
 fail with missing weights. An InsightFace pack that stopped unpacking is unpacked again the same way.
 
+## The Monitor says "No face scores in this run" (4.123.1)
+
+The face model could not be loaded, so the run trains without likeness scores: no likeness chart, no best checkpoint by
+likeness and no early stop on it. The notice gives the reason; click it to read all of it. Before 4.123.1 only the log
+said so.
+
+- **The download failed**: stop the run and start it again; it tries the download again at the start. The Trainer already
+  tried up to four times, switching between Python's own downloader and `curl` where the machine has it. If it keeps
+  failing on a rented machine, that machine probably has trouble reaching GitHub: use another one.
+- **No face was found in the reference pictures**: pick other ones, with a clear face looking at the camera.
+- A similar notice about body scores means the same for the body references.
+
+If body references are set and work, the body scores still count.
+
 ## The run refuses a setting at start
 
 Since 2.44.1 the trainer checks these before it loads the model, and the message names the setting: the learning-rate
