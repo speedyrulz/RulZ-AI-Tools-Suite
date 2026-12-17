@@ -207,7 +207,7 @@
  "race_probes_off": [
   {
    "step": "race summary (probes_off)",
-   "text": "Set 'Probe every N steps' above: the race runs on the probes."
+   "text": "Set 'Probe every N' above: the race runs on the probes."
   }
  ],
  "race_drop_lowest": [

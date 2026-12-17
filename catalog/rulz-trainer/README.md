@@ -1656,7 +1656,9 @@ over, and the log says so. The image order, the per-image loss watch and the ide
 
 ## Checkpoints to keep (`keep_checkpoints`)
 
-`save_every` writes a LoRA or LoKr file every N steps (`<job>_000250.safetensors`, and `_r<rank>` files beside it for a
+`save_every` writes a LoRA or LoKr file every N steps, or every N epochs with `every_unit: epochs` (which `save_state_every`,
+`sample_every` and `probe_every` follow too; the log says how many steps the epochs come to; a race counts in steps)
+(`<job>_000250.safetensors`, and `_r<rank>` files beside it for a
 fine-tune's extra ranks). `keep_checkpoints: N` keeps only the newest N of those and deletes the oldest each time a new
 one is saved; 0 (the default) keeps them all. The final file (`<job>.safetensors`), the best-likeness file
 (`<job>_best`), a race's dropped and winner files and the training states are never deleted: states have their own
