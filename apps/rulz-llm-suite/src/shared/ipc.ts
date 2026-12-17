@@ -17,6 +17,7 @@ import type { CompareIpcInvoke } from './compare'
 import type { PromptsIpcInvoke } from './prompts'
 import type { DatasetIpcEvents, DatasetIpcInvoke } from './dataset'
 import type { JudgeIpcEvents, JudgeIpcInvoke } from './judge'
+import type { WebIpcInvoke } from './web'
 import type {
   AdapterConvertRequest,
   AdapterConvertResult,
@@ -109,7 +110,7 @@ export interface AppInfo {
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke, WebIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings

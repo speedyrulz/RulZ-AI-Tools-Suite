@@ -125,6 +125,14 @@ export const settingsSchema = z.object({
   themeChosen: z.boolean().catch(D.themeChosen),
   unloadPreviousOnLoad: z.boolean().catch(D.unloadPreviousOnLoad),
   checkModelUpdates: z.boolean().catch(D.checkModelUpdates),
+  web: z
+    .object({
+      enabled: z.boolean().catch(D.web.enabled),
+      provider: z.enum(['duckduckgo', 'brave', 'searxng']).catch(D.web.provider),
+      searxngUrl: z.string().max(500).catch(D.web.searxngUrl),
+      allowLocal: z.boolean().catch(D.web.allowLocal)
+    })
+    .catch(D.web),
   defaultLoadConfig: loadConfigSchema.catch(D.defaultLoadConfig),
   defaultSampling: samplingSchema.catch(D.defaultSampling),
   defaultSystemPrompt: z.string().catch(D.defaultSystemPrompt),
