@@ -46,6 +46,10 @@ describe('external addresses', () => {
     expect(isAllowedExternal('http://github.com/speedyrulz/x', servers)).toBe(false)
     expect(isAllowedExternal('https://github.com@evil.example/speedyrulz/', servers)).toBe(false)
     expect(isAllowedExternal('file:///C:/x.exe', servers)).toBe(false)
+    expect(isAllowedExternal('https://cloud.vast.ai/instances/', servers)).toBe(true)
+    expect(isAllowedExternal('https://huggingface.co/some/model', servers)).toBe(true)
+    expect(isAllowedExternal('http://cloud.vast.ai/', servers)).toBe(false)
+    expect(isAllowedExternal('https://huggingface.co.evil.example/', servers)).toBe(false)
   })
 })
 

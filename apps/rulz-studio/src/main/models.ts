@@ -1,6 +1,8 @@
 // Model lists and recipe checks across the servers: what the Create page offers and checks.
 import type { LoraInfo, RecipeCheck } from '@shared/types'
 import type { ComfyClient, LoraCatalog, RecipeService, ServerHandle } from './contracts'
+import type { LocalLoras } from './localLoras'
+import { isRentalServerId, type RentalService } from './rental/contract'
 
 export interface ModelService {
   list(folder: string, serverId?: string): Promise<string[]>
@@ -16,6 +18,10 @@ export interface ModelServiceDeps {
   loras: LoraCatalog
   /** Ids of the servers that answered the last poll. */
   isOnline: (serverId: string) => boolean
+  /** The rented card: which model files it can still get. */
+  rental?: Pick<RentalService, 'canHave'>
+  /** The LoRA files of this PC, which a rented card is sent when a job needs them. */
+  localLoras?: LocalLoras
   now?: () => number
   ttlMs?: number
 }
@@ -41,9 +47,11 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
     return deps.handles().filter((h) => deps.isOnline(h.config.id))
   }
 
+  /** Without a server named, one of the user's own: a rented card is only used when it is asked for. */
+  const own = (): ServerHandle[] => online().filter((h) => h.config.source !== 'rental')
+
   function pick(serverId?: string): ServerHandle {
-    const hs = online()
-    const h = serverId ? hs.find((x) => x.config.id === serverId) : hs[0]
+    const h = serverId ? online().find((x) => x.config.id === serverId) : own()[0]
     if (!h) throw new Error(serverId ? 'That server is not online.' : 'No ComfyUI server is online.')
     return h
   }
@@ -52,6 +60,43 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
   const keyOf = (h: ServerHandle): string => `${h.config.id}@${h.config.url}`
   const listModels = (c: ComfyClient, key: string, folder: string): Promise<string[]> =>
     cached(`models|${key}|${folder}`, () => c.listModels(folder))
+
+  const lorasOf = (h: ServerHandle): Promise<LoraInfo[]> => cached(`loras|${keyOf(h)}`, () => deps.loras.list(h))
+
+  /** The LoRAs a rented card can be given: those of the servers here that run, then those of their folders that can be
+   *  read while the server is off. Only files this PC really has (a server added by hand may be another computer). */
+  async function lorasForRental(): Promise<LoraInfo[]> {
+    const { localLoras } = deps
+    const out = new Map<string, LoraInfo>()
+    const seen = new Set<string>()
+    const take = async (h: ServerHandle, list: () => Promise<LoraInfo[]>): Promise<void> => {
+      const { wslDistro, wslComfyRoot } = h.config
+      const root = wslDistro && wslComfyRoot ? `${wslDistro}|${wslComfyRoot.replace(/\/+$/, '')}` : undefined
+      if (root && seen.has(root)) return // two servers of one ComfyUI list the same files
+      let infos: LoraInfo[]
+      try {
+        infos = await list()
+      } catch {
+        return // it went away meanwhile: its folder is read below
+      }
+      if (root) seen.add(root)
+      for (const l of infos) {
+        if (out.has(l.file)) continue
+        // a size is only known when the file was found here
+        if (l.sizeBytes !== undefined || !localLoras || (await localLoras.path(l.file).catch(() => '')) !== null) out.set(l.file, l)
+      }
+    }
+    for (const h of own()) await take(h, () => lorasOf(h))
+    for (const h of (await localLoras?.folders()) ?? []) await take(h, () => deps.loras.list(h))
+    return [...out.values()]
+  }
+  const rentalLoras = (): Promise<LoraInfo[]> => cached('loras|rental', lorasForRental)
+
+  /** A check on the rented card: a model file it can still get is not missing. */
+  function withManifest(c: RecipeCheck): RecipeCheck {
+    const missingModels = c.missingModels.filter((m) => !deps.rental?.canHave(m))
+    return { ...c, missingModels, ok: c.missingNodes.length === 0 && missingModels.length === 0 && c.badValues.length === 0 }
+  }
 
   async function checkOne(h: ServerHandle, recipeId: string, variantId: string, models: Record<string, string>): Promise<RecipeCheck | null> {
     const recipe = deps.recipes.get(recipeId)
@@ -73,7 +118,8 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
         const reason = e instanceof Error ? e.message : String(e)
         return { serverId, ok: false, missingNodes: [], missingModels: [], badValues: [{ node: '', input: '', value: null, reason }] }
       }
-      return deps.recipes.check(graph, objectInfo, modelLists, serverId)
+      const result = deps.recipes.check(graph, objectInfo, modelLists, serverId)
+      return h.config.source === 'rental' ? withManifest(result) : result
     } catch {
       return null // the server went away while asking: left out like an offline one
     }
@@ -84,14 +130,15 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
       for (const k of [...cache.keys()]) if (k.startsWith('loras|')) cache.delete(k)
     },
     list: async (folder, serverId) => {
-      if (!serverId && online().length === 0) return [] // nothing to list yet; not an error
+      if (folder === 'loras' && isRentalServerId(serverId)) return (await rentalLoras()).map((l) => l.file)
+      if (!serverId && own().length === 0) return [] // nothing to list yet; not an error
       const h = pick(serverId)
       return listModels(h.client, keyOf(h), folder)
     },
     loras: async (serverId) => {
-      if (!serverId && online().length === 0) return []
-      const h = pick(serverId)
-      return cached(`loras|${keyOf(h)}`, () => deps.loras.list(h))
+      if (isRentalServerId(serverId)) return rentalLoras()
+      if (!serverId && own().length === 0) return []
+      return lorasOf(pick(serverId))
     },
     async check(recipeId, variantId, models) {
       const results = await Promise.all(online().map((h) => checkOne(h, recipeId, variantId, models)))

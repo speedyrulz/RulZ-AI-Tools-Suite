@@ -18,6 +18,9 @@ export interface WorkflowRunner {
 /** Settings with the workflow id, or with a workflow in them: only a workflow form makes such a job. */
 export const isWorkflowJob = (s: JobSettings): boolean => s.recipeId === WORKFLOW_RECIPE_ID || s.workflow !== undefined
 
+/** A rented card has only the model files of Studio's own recipes, and none of the nodes a workflow may ask for. */
+export const WORKFLOW_NOT_RENTED = 'A workflow cannot run on a rented card. Run it on your own card.'
+
 /** How long a need that could not be fully known is believed: a file that was being copied gets its size later. */
 const UNSURE_MS = 30_000
 

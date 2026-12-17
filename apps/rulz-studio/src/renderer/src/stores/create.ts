@@ -21,7 +21,6 @@ import {
   canGenerate,
   clampCount,
   clampStrength,
-  effectiveGpu,
   entryFromPick,
   findVariant,
   newLoraEntry,
@@ -48,6 +47,7 @@ import { isVideoTask } from '@shared/video'
 import { useEdit } from './edit'
 import { usePresets } from './presets'
 import { useVideo } from './video'
+import { currentCardView, lostRental, rentalLost } from './cards'
 import { selectOnlineIds, useServers } from './servers'
 import { useWorkflows } from './workflows'
 
@@ -463,8 +463,9 @@ export const useCreate = create<CreateState>()((set, get) => {
           return false
         }
         const checks = result ?? get().checks
-        const online = selectOnlineIds(useServers.getState())
-        const gpu = effectiveGpu(get().gpu, online)
+        const view = currentCardView(get().gpu)
+        if (lostRental(get().gpu, view)) return rentalLost(get().setGpu)
+        const gpu = view.effective
         if (!canGenerate(checks, gpu)) {
           notifyError(new Error('No server can run this model right now. See the list under the button.'))
           return false
@@ -531,8 +532,9 @@ export const useCreate = create<CreateState>()((set, get) => {
           return false
         }
         const checks = result ?? get().checks
-        const online = selectOnlineIds(useServers.getState())
-        const gpu = effectiveGpu(get().gpu, online)
+        const view = currentCardView(get().gpu)
+        if (lostRental(get().gpu, view)) return rentalLost(get().setGpu)
+        const gpu = view.effective
         if (!canGenerate(checks, gpu)) {
           notifyError(new Error('No server can run this model right now. See the list under the button.'))
           return false

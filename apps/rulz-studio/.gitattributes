@@ -1,1 +1,2 @@
 recipes/*.json text eol=lf
+rentals/* text eol=lf

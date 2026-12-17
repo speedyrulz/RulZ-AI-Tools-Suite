@@ -12,6 +12,7 @@ import {
 } from '@shared/workflows'
 import { isWorkflowPath } from '../comfy/parse'
 import type { InputStore, ServerHandle } from '../contracts'
+import { isRentalServerId } from '../rental/contract'
 import { parseGpu } from '../validate'
 import { parseDefinitions, type NodeDefinitions } from './convert'
 import { choicesOf } from './fields'
@@ -19,6 +20,7 @@ import { cleanLayout, formKey, mergeLayout, workflowsFolderOf, type FormStore, t
 import { findKeys } from './keys'
 import { missingNodes } from './needs'
 import { openWorkflow } from './open'
+import { WORKFLOW_NOT_RENTED } from './runner'
 import { compareKey, type Snapshot, type SnapshotStore } from './store'
 import { checkCount, checkSeedModes, checkValues, expandRun, requestParts, valueProblem } from './values'
 
@@ -48,8 +50,12 @@ export function createWorkflowService(d: WorkflowServiceDeps): WorkflowsApi {
     return defs
   }
 
+  /** The servers a workflow can be opened on and run on: never a rented card. */
+  const own = (): ServerHandle[] => d.servers().filter((h) => h.config.source !== 'rental')
+
   function server(id: unknown): ServerHandle {
-    const h = typeof id === 'string' ? d.servers().find((s) => s.config.id === id) : undefined
+    if (isRentalServerId(id)) throw new Error(WORKFLOW_NOT_RENTED)
+    const h = typeof id === 'string' ? own().find((s) => s.config.id === id) : undefined
     if (!h) throw new Error('That server is not in the list, or it is switched off.')
     return h
   }
@@ -60,7 +66,7 @@ export function createWorkflowService(d: WorkflowServiceDeps): WorkflowsApi {
     return h.client.objectInfo()
   }
 
-  const online = (): ServerHandle[] => d.servers().filter((h) => d.isOnline(h.config.id))
+  const online = (): ServerHandle[] => own().filter((h) => d.isOnline(h.config.id))
 
   function choices(s: Snapshot, defs: NodeDefinitions): WorkflowForm['choices'] {
     const out = new Map<string, (string | number)[]>()
