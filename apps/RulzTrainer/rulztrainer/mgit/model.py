@@ -149,6 +149,9 @@ class Block(nn.Module):
         keys, values = (k, v) if ctx_k is None else (torch.cat((ctx_k, k), 2), torch.cat((ctx_v, v), 2))
         keys = keys.repeat_interleave(attn.kv_groups, 1)
         values = values.repeat_interleave(attn.kv_groups, 1)
+        tap = getattr(self, "_rz_tap", None)  # rulztrainer.alignment: the trigger's attention (the training maps')
+        if tap is not None and ctx_k is None:  # (the whole sequence, text then image: the sampler's pass has no layout)
+            tap(q, keys)
         out = sdpa(q, keys, values, attn_mask=mask)
         x = x + attn.o_proj(out.transpose(1, 2).flatten(2)).float()
         y = self.post_attention_layernorm(x, dtype)
@@ -327,6 +330,9 @@ class MGITTransformer(nn.Module):
         x = torch.cat((text, x), 1)
         cos, sin = mrope(torch.cat((text_pos, self._image_positions(batch, height, width, device)), 2), self.head_dim)
         total = length + tokens
+        taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (the training maps' attention taps)
+        if taps is not None and taps.armed:
+            taps.set_layout(0, (length, tokens), (0, length), valid)
         # text rows: causal over the text (padding included, so no row is empty); image rows: the valid text + the image
         mask = torch.zeros(batch, 1, total, total, dtype=torch.bool, device=device)
         mask[:, :, :length, :length] = torch.ones(length, length, dtype=torch.bool, device=device).tril()

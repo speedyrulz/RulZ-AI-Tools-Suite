@@ -438,6 +438,7 @@ class Renderer:
         self.sweep_pictures: dict[str, dict] = {}
         self.sweep_sigmas: tuple | None = None  # the noise levels the trainer's sweep reads at (None: the three)
         self.maps = None
+        self.reader = None  # how the family's model is read (readings.py; set with the analysis model)
         t0 = time.time()
         if probes:
             # (merge_loras is merged into a separate sampling model too, as into the trainer's: a file that fits none
@@ -490,11 +491,10 @@ class Renderer:
         from . import lora_merge
         from . import quant as Q
         from . import trainmaps
-
-        from .archs import refuse_without_velocity
+        from .readings import reader_of
 
         tr, cfg = self.tr, self.tr.cfg
-        refuse_without_velocity(tr.arch, "Reading region sweeps or training maps on the second GPU")
+        self.reader = reader_of(tr.arch)
         if self.shared:
             m, inj = self.slot.model, self.injected
         else:
@@ -525,7 +525,8 @@ class Renderer:
         self.sweep_sigmas = tuple(float(x) for x in analysis["sweep_sigmas"]) if analysis.get("sweep_sigmas") else None
         mp = analysis.get("maps")
         if mp:
-            self.maps = trainmaps.TrainingMaps(".", mp["probes"], 1, sigmas=mp["sigmas"], seed=mp["seed"])
+            self.maps = trainmaps.TrainingMaps(".", mp["probes"], 1, sigmas=mp["sigmas"], seed=mp["seed"],
+                                               reader=self.reader)
         self.model, self.train_injected = m, inj
 
     def _set_extras(self, on: bool) -> None:
@@ -582,7 +583,8 @@ class Renderer:
             self.model.eval()  # mirror_lora may have handed it a new dropout module
             if kind == "sweep":
                 result = regionsweep.forward_readings(self.model, self.device, [self.sweep_pictures[k] for k in arg],
-                                                      sigmas=getattr(self, "sweep_sigmas", None) or regionsweep.SIGMAS)
+                                                      sigmas=getattr(self, "sweep_sigmas", None) or regionsweep.SIGMAS,
+                                                      reader=getattr(self, "reader", None))
             else:
                 result = self.maps._run(self.model, self.train_injected, self.device, None, bool(arg))
         except torch.cuda.OutOfMemoryError:
@@ -632,7 +634,8 @@ def _sweep_picture(r, picture) -> dict:
     from . import regionsweep
 
     return regionsweep.forward_readings(r.model, r.device, [picture],
-                                        sigmas=getattr(r, "sweep_sigmas", None) or regionsweep.SIGMAS)
+                                        sigmas=getattr(r, "sweep_sigmas", None) or regionsweep.SIGMAS,
+                                        reader=getattr(r, "reader", None))
 
 
 def _serve(conn, r) -> None:

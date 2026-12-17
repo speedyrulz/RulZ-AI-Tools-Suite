@@ -11495,6 +11495,11 @@ def build_maps_tab(f: Form):
         kind.set_options(opts)
         if kind.value not in opts:
             kind.value = "learned"
+        labels = data.get("sigma_labels")  # (a model whose levels are not noise names them; the select is built first)
+        level_opts = TM.sigma_options(labels)
+        if level.options != level_opts:
+            level.set_options(level_opts)
+            level.props(f'label="{TM.level_noun(labels)}"')
         n = len(data["captures"])
         at.props["max"] = max(0, n - 1)  # (an observable dict: the browser gets the new end)
         if was_last or force or state["view"] is None:
@@ -14938,7 +14943,8 @@ def read_maps_dir(d: Path) -> dict | None:
     return {"probes": meta.get("probes") or [], "sigmas": meta.get("sigmas") or list(TM.SIGMAS),
             "words": meta.get("words") or [], "dir": str(d),
             "captures": [{"step": s, "epoch": by[s].get("epoch"), "maps": by[s].get("maps") or {},
-                          "bleed": by[s].get("bleed")} for s in sorted(by)]}
+                          "bleed": by[s].get("bleed")} for s in sorted(by)],
+            **({"sigma_labels": meta["sigma_labels"]} if meta.get("sigma_labels") else {})}
 
 
 def maps_steps(entries: list[tuple[str, dict]]) -> list[int]:
@@ -18100,6 +18106,13 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         if maps_step.options != opts:
             maps_step.set_options(opts, value=maps_step.value if maps_step.value in opts else
                                   (steps[-1] if steps else None))
+        # the level names: a model whose levels are not noise names them; mixed runs keep the common names
+        shared = [dt.get("sigma_labels") for _, dt in entries]
+        labels = shared[0] if shared and all(x == shared[0] for x in shared) else None
+        level_opts = TM.sigma_options(labels)
+        if maps_level.options != level_opts:
+            maps_level.set_options(level_opts)
+            maps_level.props(f'label="{TM.level_noun(labels)}"')
         kind, step = maps_kind.value or "learned", maps_step.value
         sig = (tuple(r["id"] for r in picked), tuple((id(dt), len(dt["captures"])) for _, dt in entries),
                maps_pick.value, kind, maps_level.value, maps_how.value, step)
