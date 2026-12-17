@@ -723,6 +723,13 @@ class AceStepAcousticStage(Stage):
         `render_all` for the whole list. See `_render` for the rest."""
         return self._render(nets, prompts, seconds, seed, steps, guidance, out_dir, step)
 
+    def set_strength(self, value: float) -> None:
+        """The adapter's strength for renders (ComfyUI's LoRA strength: W + s x delta; 0 is the base model). Every
+        injected module's multiplier; 1.0 is how it trains."""
+        from ...common.lora import set_multiplier
+
+        set_multiplier(self.injected, float(value))
+
     def render_all(self, *args, **kwargs) -> list[dict]:
         """Every prompt of `render`, as a list."""
         return list(self._render(*args, **kwargs))

@@ -19,7 +19,7 @@ from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button
 
 PAGES = (("Wizard", "auto_fix_high", "/wizard", "wizard"), ("Dataset", "library_music", "/dataset", "dataset"),
          ("Train", "tune", "/train", "train"), ("Monitor", "insights", "/monitor", "monitor"),
-         ("Compare", "compare", "/compare", "compare"), ("Rent GPUs", "cloud_queue", "/rent", "rent"),
+         ("Compare", "compare", "/compare", "compare"), ("Try it", "music_note", "/tryit", "tryit"), ("Rent GPUs", "cloud_queue", "/rent", "rent"),
          ("Fleet", "dns", "/fleet", "fleet"), ("Settings", "settings", "/settings", "settings"))
 
 # state -> (word, icon, tone). Status is always a word plus an icon, never colour alone.
