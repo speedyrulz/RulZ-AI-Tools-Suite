@@ -67,6 +67,7 @@ export function SceneEditor({ sceneId }: { sceneId: string }) {
           prose
           register
           cursorAtEnd
+          dictation
           pending={pv}
           findings={specs}
           placeholder={scene.beats.trim() ? 'Write here, or choose Draft scene to write it from the beats.' : 'Write here. Add beats in the Scene tab to plan the scene.'}

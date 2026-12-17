@@ -214,6 +214,7 @@
   "clean_share": ["clean_share"],
   "loss_weighting": ["loss_weighting"],
   "loss_type": ["loss_type"],
+  "every_unit": ["every_unit"],
   "save_every": ["save_every"],
   "keep_checkpoints": ["keep_checkpoints"],
   "sample_every": ["sample_every"],

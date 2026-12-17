@@ -10,6 +10,7 @@ import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { WebToolsSection } from '../components/settings/WebToolsSection'
 import { PythonToolSection } from '../components/settings/PythonToolSection'
 import { RagSection } from '../components/settings/RagSection'
+import { VoiceSection } from '../components/settings/VoiceSection'
 import { Button, Field, Input, Kbd, Select, Switch, Textarea } from '../components/ui'
 import { SHORTCUTS } from '../hooks/useShortcuts'
 import { invoke } from '../lib/api'
@@ -24,6 +25,7 @@ const SECTIONS = [
   ['web', 'Web tools'],
   ['python', 'Python tool'],
   ['documents', 'Document folders'],
+  ['voice', 'Voice'],
   ['writing', 'Writing'],
   ['resume', 'Fast resume'],
   ['phone', 'Phone access'],
@@ -236,6 +238,10 @@ export function SettingsPage() {
 
         <Card id="documents" title="Document folders" description="Folders of notes, PDFs and code that chats can draw on: tick them in a chat's side panel, and each message gets their most relevant parts.">
           <RagSection />
+        </Card>
+
+        <Card id="voice" title="Voice" description="Dictate into the chat box and have replies read aloud, on this PC.">
+          <VoiceSection />
         </Card>
 
         <Card id="writing" title="Writing" description="Folder that holds your novel projects, one folder per project. They are plain Markdown files you can also edit in other apps.">

@@ -1028,6 +1028,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     r["lora_ema"] = (0.98, "measured by Fizgig: 5 likeness points above no average late in a run, with half the swing "
                            "between checkpoints; longer averages (0.995) lag behind")
     r["sample_every"] = (every, "a sample set at every checkpoint shows which one to keep")
+    if cfg.every_unit == "epochs":  # these are step counts: the user counts in epochs, so no suggestion is made
+        r.pop("save_every", None)
+        r.pop("sample_every", None)
     fam = cfg.arch_name()
     if krea_turbo:
         r["sample_steps"] = (8, "Krea 2 Turbo is an 8-step distill")
@@ -1142,7 +1145,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                       "layer 22 in the negative branch while sampling strips that likeness (community "
                                       "report). Only acts with guidance above 1, i.e. without the turbo LoRA")
     if character:
-        r["probe_every"] = (25, "frequent quick checks give the best-checkpoint and early-stop decisions enough points")
+        if cfg.every_unit != "epochs":  # (25 is a step count)
+            r["probe_every"] = (25, "frequent quick checks give the best-checkpoint and early-stop decisions enough points")
         if turbo_lora_applies(cfg) or cfg.samples_on_distilled_model() or anima_turbo:
             r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if (cfg.samples_on_distilled_model() or anima_turbo)
                                 else "fast probes with the turbo LoRA")

@@ -157,6 +157,7 @@
    "eva_rho": 2.0,
    "eva_tau": 0.99,
    "eva_whiten": false,
+   "every_unit": "steps",
    "experiment": "",
    "experiment_arm": "",
    "expert_switch_every": 10,
@@ -646,7 +647,7 @@
     }
    },
    {
-    "apply_bars": [["resolutions", "enable_buckets", "flip_augment", "crop_augment", "face_refs", "body_refs", "look_warmup"], ["steps", "learning_rate", "lora_rank", "lora_alpha", "adapter_mode", "target_text_fusion", "target_attn_gate", "multi_gpu", "dp_balance", "transformer_quant", "text_encoder_quant", "gradient_checkpointing", "checkpoint_keep_blocks", "block_swap", "compile_model"], ["sample_every", "save_every", "probe_every", "sample_model_path", "keep_checkpoints", "turbo_mode", "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt", "sample_mp", "sample_downscale", "probe_size"]],
+    "apply_bars": [["resolutions", "enable_buckets", "flip_augment", "crop_augment", "face_refs", "body_refs", "look_warmup"], ["steps", "learning_rate", "lora_rank", "lora_alpha", "adapter_mode", "target_text_fusion", "target_attn_gate", "multi_gpu", "dp_balance", "transformer_quant", "text_encoder_quant", "gradient_checkpointing", "checkpoint_keep_blocks", "block_swap", "compile_model"], ["sample_every", "save_every", "every_unit", "probe_every", "sample_model_path", "keep_checkpoints", "turbo_mode", "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt", "sample_mp", "sample_downscale", "probe_size"]],
     "notices": [["info", "Set up for a character / person LoRA with the recommended settings"]],
     "recs": {
      "body_refs": "<gone>",

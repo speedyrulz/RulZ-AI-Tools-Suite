@@ -20,6 +20,7 @@ import type { JudgeIpcEvents, JudgeIpcInvoke } from './judge'
 import type { WebIpcInvoke } from './web'
 import type { QuantizeIpcEvents, QuantizeIpcInvoke } from './quantize'
 import type { RagIpcEvents, RagIpcInvoke } from './rag'
+import type { VoiceIpcEvents, VoiceIpcInvoke } from './voice'
 import type {
   AdapterConvertRequest,
   AdapterConvertResult,
@@ -112,7 +113,7 @@ export interface AppInfo {
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke, WebIpcInvoke, QuantizeIpcInvoke, RagIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke, WebIpcInvoke, QuantizeIpcInvoke, RagIpcInvoke, VoiceIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
@@ -283,7 +284,7 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
-export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents, DatasetIpcEvents, JudgeIpcEvents, QuantizeIpcEvents, RagIpcEvents {
+export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents, DatasetIpcEvents, JudgeIpcEvents, QuantizeIpcEvents, RagIpcEvents, VoiceIpcEvents {
   'models:changed': ModelEntry[]
   'models:modeDefaults': AllModeDefaults
   'models:labels': AllModelLabels

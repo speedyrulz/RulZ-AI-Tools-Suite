@@ -5,6 +5,7 @@ import type { RemoteHost } from './remote'
 import type { WebToolSettings } from './web'
 import type { PythonToolSettings } from './python'
 import type { RagSettings, RagSource } from './rag'
+import type { VoiceSettings } from './voice'
 
 export type Theme = 'dark' | 'light' | 'system'
 
@@ -190,6 +191,8 @@ export interface AppSettings {
   python: PythonToolSettings
   /** Document folders (0.80.0): the embedding model and how many chunks a message gets. */
   rag: RagSettings
+  /** Voice in and out (0.81.0). */
+  voice: VoiceSettings
   defaultLoadConfig: LoadConfig
   defaultSampling: SamplingParams
   defaultSystemPrompt: string

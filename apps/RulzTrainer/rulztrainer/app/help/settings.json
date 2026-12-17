@@ -540,6 +540,12 @@
    "adapters"
   ]
  },
+ "every_unit": {
+  "long": "What **Save every N (steps or epochs)**, **Sample every N (steps or epochs; 0 = off)**, **Probe every N (steps or epochs; 0 = off)** and **State every N (steps or epochs; 0 = with each LoRA save)** count. Default steps. Epochs: one epoch is a pass over the dataset, so with 2 epochs the checkpoints, samples or probes come every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step. It does not change the training maps, the region sweeps or the reward stage's own probe interval, and a race counts in steps.",
+  "topics": [
+   "getting-started"
+  ]
+ },
  "experiment": {
   "long": "A name that groups runs so **Compare** can set them side by side (the classic UI lists them under Previous Runs > Experiments). It only tags the run: training does not change. The limit is 80 characters. Default: empty.\n\nAn experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. Give every run of the experiment the same **Experiment** name, one **Arm** name per configuration, and a different **Seed** for each run. The other way to make one is to tick finished runs and use Queue again with Seeds such as `1-4` and an experiment name (since 4.16.0).\n\nThe experiment view then gives each arm's mean, spread and 95% interval, and a verdict against the baseline arm.",
   "topics": [
@@ -1761,7 +1767,7 @@
   ]
  },
  "probe_every": {
-  "long": "Renders the likeness probes every N steps. Default: 0, which is off. It needs face references and/or body references ([Face reference images](setting:face_refs), [Body reference images](setting:body_refs)). An ordinary run is also probed once at the last step, so the final LoRA has its own score (not in a race). The probes feed the best checkpoint, early stop, the controller options and race decisions.",
+  "long": "Renders the likeness probes every N steps (or epochs, see **Count saves, samples and probes in**). Default: 0, which is off. It needs face references and/or body references ([Face reference images](setting:face_refs), [Body reference images](setting:body_refs)). An ordinary run is also probed once at the last step, so the final LoRA has its own score (not in a race). The probes feed the best checkpoint, early stop, the controller options and race decisions.",
   "topics": [
    "likeness-probes",
    "identity-training"
@@ -2193,7 +2199,7 @@
   ]
  },
  "reward_probe_every": {
-  "long": "Gives the reward stage its own probe cadence. 0 (the default) means [Probe every N steps](setting:probe_every). Otherwise the likeness probes run after every this many reward steps (1 means each step, even when Probe every is 0) and only watch: they never end the stage. Each one reports the likeness and how much the pictures changed since the stage began. A baseline probe at the stage's start is run, or the last probe is reused when it scored the same weights. Needs face or body references. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "long": "Gives the reward stage its own probe cadence. 0 (the default) means [Probe every N (steps or epochs)](setting:probe_every). Otherwise the likeness probes run after every this many reward steps (1 means each step, even when Probe every is 0) and only watch: they never end the stage. Each one reports the likeness and how much the pictures changed since the stage began. A baseline probe at the stage's start is run, or the last probe is reused when it scored the same weights. Needs face or body references. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
   "topics": [
    "reward-fine-tuning",
    "likeness-probes"
@@ -2275,7 +2281,7 @@
   ]
  },
  "sample_every": {
-  "long": "Renders the sample prompts every this many steps. Default 250. 0 renders none during the run; with sample prompts set, the final samples are still made at the end.",
+  "long": "Renders the sample prompts every this many steps, or epochs when **Count saves, samples and probes in** is Epochs. Default 250 steps. 0 renders none during the run; with sample prompts set, the final samples are still made at the end.",
   "topics": [
    "getting-started"
   ]
@@ -2344,7 +2350,7 @@
   ]
  },
  "sample_prompts": {
-  "long": "The prompts rendered as previews, one per line. Empty (default) means no samples. They are rendered every **Sample every N steps** and at the end. A line may end in `--seed N` to give that prompt its own seed; other flags are dropped.",
+  "long": "The prompts rendered as previews, one per line. Empty (default) means no samples. They are rendered every **Sample every N (steps or epochs)** and at the end. A line may end in `--seed N` to give that prompt its own seed; other flags are dropped.",
   "topics": [
    "getting-started"
   ]
@@ -2411,7 +2417,7 @@
   ]
  },
  "save_every": {
-  "long": "Saves a checkpoint every this many steps. Default 250. 0 saves the final file only. Use **Checkpoints to keep** to limit how many step checkpoints stay on disk.",
+  "long": "Saves a checkpoint every this many steps, or epochs when **Count saves, samples and probes in** is Epochs. Default 250 steps. 0 saves the final file only. Use **Checkpoints to keep** to limit how many step checkpoints stay on disk.",
   "topics": [
    "getting-started"
   ]
@@ -2423,7 +2429,7 @@
   ]
  },
  "save_state_every": {
-  "long": "Steps between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N steps**). Set a value to save states less often than LoRAs.",
+  "long": "Steps (or epochs, see **Count saves, samples and probes in**) between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N (steps or epochs)**). Set a value to save states less often than LoRAs.",
   "topics": [
    "training-states"
   ]

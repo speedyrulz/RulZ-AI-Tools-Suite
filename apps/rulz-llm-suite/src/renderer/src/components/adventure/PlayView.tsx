@@ -10,6 +10,7 @@ import { Markdown } from '../chat/Markdown'
 import { Button, DropdownMenu, IconButton, Kbd, ProgressBar, Textarea } from '../ui'
 import { ConfirmDialog } from '../writing/common'
 import { EditDialog } from './EditDialog'
+import { MicButton } from '../voice/MicButton'
 import { PassageBlock, type PassageActions } from './PassageBlock'
 import { FOCUS } from './parts'
 import { AdventureSidePanel } from './SidePanel'
@@ -234,6 +235,7 @@ export function PlayView() {
                         }
                       }}
                     />
+                    <MicButton disabled={running} onText={(w) => setTyped((t) => (t && !/\s$/.test(t) ? `${t} ${w}` : `${t}${w}`))} />
                     <Button variant="primary" disabled={running || !typed.trim()} onClick={submitTyped}>
                       Do it
                     </Button>

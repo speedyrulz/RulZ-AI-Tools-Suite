@@ -322,7 +322,7 @@ function DocumentsSection() {
   const hasChat = useChat((s) => !!s.current)
   const mutate = useChat((s) => s.mutateCurrent)
   const setPage = useApp((s) => s.setPage)
-  const model = useApp((s) => s.settings?.rag.embeddingModelId)
+  const model = useApp((s) => s.settings?.rag?.embeddingModelId)
   const toggle = (id: string, on: boolean): void =>
     mutate((c) => {
       const next = (c.ragFolders ?? []).filter((x) => x !== id && folders.some((f) => f.id === x))

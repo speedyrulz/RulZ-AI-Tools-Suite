@@ -35,6 +35,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.81.0** | **Voice.** Dictate with the microphone button (or **Ctrl+Shift+Space**) in the chat box, the scene editor, Adventure and the character interview, transcribed on your PC by whisper.cpp. The speaker button under a reply reads it aloud with llama.cpp's `llama-tts` and OuteTTS. **Settings ▸ Voice** downloads what is needed ([Chat](LLM-Suite-Chat#voice-0810)). |
 | **0.80.0** | **Document folders.** Add folders of notes, PDFs or code in **Settings ▸ Document folders** and tick them in a chat: each message gets the most related parts of those files, and the reply lists where they came from. Indexed with a small embedding model on the CPU; your files are only read ([Chat](LLM-Suite-Chat#document-folders-0800)). |
 | **0.79.0** | **Quantize your own models.** **Quantize** on My Models makes smaller GGUF files (Q8_0 down to IQ1_M) from a full-precision model or a Hugging Face folder with llama.cpp's `llama-quantize`, optionally with an importance matrix ([Model Library](LLM-Suite-Model-Library#quantize-0790)). |
 | **0.78.0** | **Python tool.** A built-in `run_python` tool runs the model's Python in a sandbox (Pyodide, standard library only): no files of your PC, no programs, no network, and a time limit. Off until you switch it on in **Settings ▸ Python tool** ([MCP Tools](LLM-Suite-MCP-Tools#python-0780)). |

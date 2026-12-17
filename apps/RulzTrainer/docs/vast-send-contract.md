@@ -458,3 +458,108 @@ single files, and not Wan 2.2 A14B (two experts). A race row cannot set it (race
 - **Fleet without Send**: the link stays in the config; the instance's trainer runs the start's pre-pass itself
   (`modellink.materialize_links` in `Trainer._run`, no tokens there): a public file works, a private one fails with a
   message saying to use Send to vast.ai.
+
+## 13. Saved dataset caches
+
+A Hugging Face zip dataset (section 11) can keep its cache (face and body analysis, region maps, latents, text
+features: everything in `<dataset>/.rulz_cache`) for later runs on other instances: "Save cache for reuse", a setting
+per source. After a vast.ai run the instance packs that cache into a zip with the dataset zip's own password, this PC
+uploads it to the same repository next to the dataset zip, and every later Send of the dataset puts it back before the
+run, so nothing is computed again. Training code is not changed: the cache's file names are hashes of each picture's
+path, size and modification time, so the pack records every picture's relative path, size, mtime_ns and sha256, and
+putting it back gives each matching picture its recorded time again (the instance folder is always
+`/workspace/RulzTrainer/datasets/<name>`; a different folder path at pack time is rewritten in faces.json /
+bodies.json).
+
+- **Source record** (`rulztrainer/hfzip.py`, `datasets/.rulz_hf_zips.json`): `"save_cache": bool` (default false) and
+  `"cache": {"path", "sha256", "size", "commit", "saved"}` (absent until a pack was uploaded). `set_save_cache(name,
+  on, root=None)` (off keeps a saved pack: it is still put back), `set_cache(name, info | None, root=None)` (checked:
+  path ending `.rulzcache.zip`, 64-hex sha256, positive size, 40-hex commit; `saved` = now unless given),
+  `cache_path_for(source)` = the zip's path with its `.zip` / `.7z` ending replaced by `.rulzcache.zip`,
+  `CACHE_REVISION = "main"` (the branch a pack is uploaded to and looked for). `list_sources` / `_view` add
+  `save_cache` and `cache` (the record, or None). `refresh_source` also HEADs the pack on `main` when there is one: a
+  404 (`hfzip.NotFound`, a ValueError) drops the record, another sha256 or size there (another PC saved a newer one)
+  replaces it, any other answer leaves it.
+- **API** (`rulztrainer/app/datasets.py`, `datasetroutes.py`): `GET /api/v1/datasets/hf` sources add `"save_cache":
+  bool` and `"cache": {"size" (bytes), "commit", "saved" (unix time or null)} | null`. `PUT
+  /api/v1/datasets/hf/{name}/save_cache` `{"on": true | false}` -> `{"name", "save_cache", "cache"}`; 400
+  `bad_request`, 404 `hf`; `remote_note` off the local viewer, as the other hf routes.
+- **Plan** (`rulz_plan.plan_send`): an hf_zip entry's `source` carries `"cache": {path, sha256, size, commit}` when a
+  pack was saved, and the entry `"save_cache": true` and `"protected"` (the zip has a password here) when the source
+  saves one; these keys are left out otherwise.
+- **Pack format** (`<zip stem>.rulzcache.zip`): AES-256 with the dataset zip's password (a plain zip when the dataset
+  has none); `rulzcache.json` ({"version": 1, "dataset", "root", "made", "pictures": {rel: [size, mtime_ns,
+  sha256]}}) and `cache/<path inside .rulz_cache>`; nothing else at the top, so the unzip's single-top-folder rule
+  never fires.
+- **Agent** (`rulz_agent.py`): `cache-pack --name <folder>` (password in the sent config only; a detached child writes
+  `output/_cachepack/<name>.rulzcache.zip` via `.part`), `cache-pack-state --name` ({"state": none | starting |
+  running | done | failed | interrupted, "done", "size", "kind" (empty | disk | pyzipper | error), "error", and when
+  done "path", "bytes", "sha256"}), `cache-place --name <folder> --pack <unpacked pack folder>` (hashes the pictures
+  in the call: no short timeout; answers {"mark", "placed", "matched", "changed", "root_same", "kept", "missing",
+  "unrestored", "pictures", "at", "listing", "note"?} and writes `.rulz_cache/rulzcache_placed.json`; removes the pack
+  folder; idempotent). A picture counts as matched only when a fresh stat after `os.utime` shows the recorded
+  `mtime_ns`; one the file system did not keep counts under `unrestored`, and `note` says so. `listing` = a digest of
+  what a pack would take from `.rulz_cache` right after placing (each file's relative path and size, sorted; the
+  placed record and `*.tmp` / `*.part` left out). `cache-state --name` ({"name", "mark", "listing" (now),
+  "placed_listing" (the record's)}).
+- **Transfers** (`scripts/vast/rulz_files.py`): `pack_on_instance(remote, name, password, *, progress, cancel, sleep,
+  poll, restarts=2)` (cache-pack, then cache-pack-state polled; an interrupted pack starts again; the done answer is
+  checked: `path` must be `output/_cachepack/<file>.rulzcache.zip`, `bytes` > 0, a 64-hex `sha256`; every good poll
+  answer gives the dropped-connection budget back; FilesError kinds `empty`, `remote`, `ssh`, `cancelled`). `pull_pack(remote, rel, dest_dir, *, size, sha256, progress, cancel)`: one
+  `cat -- <rel>` over ssh into `<file>.part` (its own ssh process, so a cancel kills a hung copy at once; more bytes
+  than `size` stop it), then size and sha256 checked and renamed (kinds `ssh`, `checksum`, `remote`, `cancelled`).
+  `upload_pack(source, local_zip, *, api=None, progress=None, name=None, check=None, sleep)`: `HfApi(token=<this PC's
+  token>).upload_file` into the source's repo_id / repo_type at `cache_path_for(source)`, revision `main`, message
+  "RulZ AI Trainer: saved cache for <name>"; then `hfzip.check_remote` at the commit made (read up to `CHECK_TRIES` = 3
+  times, `CHECK_PAUSE` = 5 s apart): the sha256 and size must be the file sent; returns {"path", "sha256", "size",
+  "commit"} (kind `hf`, scrubbed: no token, no address). `place_cache(remote, name, pack, *, timeout=1800, tries=2)`
+  (asked at most twice: it can be repeated), `cache_state(remote, name)` -> {"mark", "listing", "placed_listing"},
+  `cache_mark(remote, name)`. cache-pack, cache-pack-state and cache-state are short commands
+  (`rulz_remote.SHORT_COMMANDS`); cache-place is not.
+- **Putting it back** (`SendManager._hf_zip`, in the datasets step, right after the dataset is on the instance, also
+  when it was already there): only when the plan entry's source has `cache`. `cache-state` of the instance folder
+  equal to `hfzip:<pack sha256>`: nothing. Else (text `<name>: putting back the saved cache`) `fetch_from_repo` of the
+  pack (pinned to its commit) into `models/sent/<pack sha256[:12]>/<file>`, `unzip_on_instance` into
+  `datasets/<folder>.rulzcache` with mark `hfzip:<pack sha256>` and the DATASET's password (read at that moment),
+  then `cache-place` (its timeout = what is left of the budget, at least a minute). All of it within `RESTORE_LIMIT`
+  (20 minutes): past it the restore stops (the unpacking there is stopped too) with a warning. Any failure is a
+  warning on the send ("The saved cache of <name> could not be put back (...): the run computes it again."), never a
+  failed send; a cancel of the send goes through. `root_same: false` (the pack was made in another folder, e.g. a
+  renamed `<name>_<sha8>`) adds the warning "<name>: the saved cache was made in another folder, so only face and
+  body analysis and text features are reused." (latents and region maps are keyed by the full path).
+- **Saving it: the `cache` step** ("Save dataset caches", between `download` and `after`). A send has it only when, at
+  `create`, one of its hf_zip datasets' sources had `save_cache` on (the send keeps `caches: [{"name", "source":
+  {repo_type, repo_id, path}, "protected"}]`); every other send, and every send saved before this step existed, has the old steps
+  (`OPTIONAL_STEPS`; the views list only the steps a send has). Turning save cache on during a run does not add the
+  step to that send; turning it off is honoured (the source is read again when the step runs, and so is whether it
+  still points at the same zip).
+  - Skipped (step text says why) when the run did not reach training (not `done`, and no training step past its
+    caching stage), or when the run config or a race row sets a relative `cache_dir` (also a warning: the cache is
+    not in the dataset folder there).
+  - Per dataset, not saved (step text, no pack): the dataset sits in a renamed folder on the instance (`renames`:
+    `<name>_<sha8>`), whose cache would not match later; nothing new was computed (`cache-state`: mark =
+    `hfzip:<the source's saved pack sha256>` and `listing` = `placed_listing`, text "cache unchanged: nothing to
+    save"); a password-protected zip (`protected` at create, or `has_password` now) whose password `password_for` no
+    longer gives (also a warning: such a cache is never uploaded unencrypted). A zip without a password packs plain.
+  - Otherwise a worker (lane mark `("cache", send id)`), per dataset in turn: `pack_on_instance` with the zip's
+    password read at that moment, `pull_pack` into `<state folder>/cache_uploads/<send id>-<n>` (sha256 checked).
+    `empty` -> "nothing to save" (no warning). A dropped connection (`ssh`, or ssh/OS errors) is tried `CACHE_TRIES`
+    (2) times in all; anything else, and the last try, is a warning "The dataset cache of <name> was not saved: ..."
+    and the next dataset. Each dataset's result is kept in the send (`cache_saved`), so a restart does not do a
+    finished one again.
+  - **The upload does not keep the instance**: once every pack is here the step ends (text "<name>: uploading to
+    Hugging Face") and "after" goes on. Each upload (`upload_pack`, then `hfzip.set_cache`, then its folder deleted)
+    runs in a thread of this PC's process (`SendManager.uploader`); its end rewrites the cache step's text ("<name>:
+    saved (N MB)" / "not saved") and a failure adds the warning, also on a send that has ended. A process that exits
+    mid-upload records nothing (the next run saves again); the next holder of `send.lock` deletes the leftover folders
+    below `cache_uploads`.
+  - **Bound** (money rule 6 unchanged: nothing here rents, starts, stops or destroys): the after-run action acts only
+    on sends at `after`, and a send at `cache` counts as not over for every other send of the instance, so the stop /
+    destroy waits for this step (pack and copy only). It never waits longer than `CACHE_LIMIT` (60 minutes) from the
+    step's start, counted
+    across restarts: then the step ends with a warning and its worker stops at its next look (a hung copy is killed).
+    The instance stopping or leaving vast.ai during the step ends it (`_late_guard`: "not saved: ..."), and the
+    30-minute unreachable rule of the download step applies. The watchdog (section 6) is a backstop that may stop the
+    instance during the step when its idle minutes run out first; the step then ends unsaved.
+- **Secrets**: the password only in the sent configs of cache-pack and dataset-unzip, never in a command line, the
+  send record, an event, a warning or the pack's name; the Hugging Face token only in `HfApi` and the HEAD on this PC.

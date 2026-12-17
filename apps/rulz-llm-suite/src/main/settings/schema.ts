@@ -150,6 +150,18 @@ export const settingsSchema = z.object({
       allowCloud: z.boolean().catch(D.rag.allowCloud)
     })
     .catch(D.rag),
+  voice: z
+    .object({
+      whisperServer: z.string().max(2000).catch(D.voice.whisperServer),
+      whisperModel: z.string().max(2000).catch(D.voice.whisperModel),
+      language: z.string().regex(/^(auto|[a-z]{2,3})$/).catch(D.voice.language),
+      whisperGpu: z.boolean().catch(D.voice.whisperGpu),
+      ttsModel: z.string().max(2000).catch(D.voice.ttsModel),
+      ttsVocoder: z.string().max(2000).catch(D.voice.ttsVocoder),
+      ttsGpuLayers: z.number().int().min(0).max(999).catch(D.voice.ttsGpuLayers),
+      autoRead: z.boolean().catch(D.voice.autoRead)
+    })
+    .catch(D.voice),
   defaultLoadConfig: loadConfigSchema.catch(D.defaultLoadConfig),
   defaultSampling: samplingSchema.catch(D.defaultSampling),
   defaultSystemPrompt: z.string().catch(D.defaultSystemPrompt),

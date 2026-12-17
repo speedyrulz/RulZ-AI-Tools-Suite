@@ -1,6 +1,7 @@
 import { DEFAULT_WEB_SETTINGS } from './web'
 import { DEFAULT_PYTHON_SETTINGS } from './python'
 import { DEFAULT_RAG_SETTINGS } from './rag'
+import { DEFAULT_VOICE_SETTINGS } from './voice'
 import { DEFAULT_RE_SETTINGS } from './re'
 import type { AppSettings, LoadConfig, SamplingParams } from './types'
 
@@ -103,6 +104,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   web: DEFAULT_WEB_SETTINGS,
   python: DEFAULT_PYTHON_SETTINGS,
   rag: DEFAULT_RAG_SETTINGS,
+  voice: DEFAULT_VOICE_SETTINGS,
   defaultLoadConfig: DEFAULT_LOAD_CONFIG,
   defaultSampling: DEFAULT_SAMPLING,
   defaultSystemPrompt: '',

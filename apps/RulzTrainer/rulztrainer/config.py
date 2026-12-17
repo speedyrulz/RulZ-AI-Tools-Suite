@@ -1233,6 +1233,7 @@ LR_SCHEDULERS = ("constant", "cosine", "linear", "rex", "cosine_restarts")
 TIMESTEP_SAMPLINGS = ("logit_normal", "sigmoid", "uniform", "identity", "content", "style", "logsnr", "reference",
                       "shift")
 LOSS_WEIGHTINGS = ("none", "min_snr", "sigma_sqrt")
+EVERY_UNITS = ("steps", "epochs")  # what save_every, sample_every, probe_every and save_state_every count
 # what the classic page's Timestep sampling offers, and so what keel_lookahead_switch1 / 2 offer ("shift" is the legacy
 # alias of uniform, which timestep_sampling still accepts in a file)
 KEEL_SWITCH_SAMPLINGS = ("logit_normal", "sigmoid", "uniform", "identity", "content", "style", "logsnr", "reference")
@@ -1659,6 +1660,7 @@ class TrainConfig:
     loss_type: str = "mse"  # mse | band (experimental, AI-Toolkit: frequency bands the noise has buried drop out)
 
     # --- saving / sampling ---
+    every_unit: str = "steps"  # steps | epochs: what save_every, save_state_every, sample_every and probe_every count
     save_every: int = 250
     keep_checkpoints: int = 0  # rolling number of the step checkpoints (LoRA / LoKr files) to keep; 0 = keep all
     sample_every: int = 250
@@ -2669,6 +2671,10 @@ class TrainConfig:
                              f"{'; '.join(foreign)}. Clear them (or set auto) after switching models")
         if self.loss_type not in ("mse", "band"):
             raise ValueError(f"loss_type must be mse or band, got {self.loss_type!r}")
+        if self.every_unit not in EVERY_UNITS:
+            raise ValueError(f"every_unit must be steps or epochs, got {self.every_unit!r}")
+        if self.every_unit == "epochs" and self.race:
+            raise ValueError("a race counts its probe rounds in steps: set every_unit to steps")
         for key, allowed in (("lr_scheduler", LR_SCHEDULERS), ("timestep_sampling", TIMESTEP_SAMPLINGS),
                              ("loss_weighting", LOSS_WEIGHTINGS)):
             if getattr(self, key) not in allowed:
@@ -3539,6 +3545,14 @@ class TrainConfig:
             if self.finetune:
                 raise ValueError("keel_lookahead_switch1 / 2 are not supported with a full fine-tune: its resume does "
                                  "not keep the stage")
+
+    def every_in_steps(self, n: int, steps_per_epoch: int) -> int:
+        """A save_every / sample_every / probe_every / save_state_every value in steps: n as it is when every_unit is
+        steps, n epochs of steps_per_epoch steps (at least one) when it is epochs; 0 (off) stays 0."""
+        n = int(n or 0)
+        if n <= 0 or self.every_unit != "epochs":
+            return n
+        return max(1, n * max(1, int(steps_per_epoch)))
 
     def sweep_every_epochs(self) -> int:
         return max(1, int(self.region_sweep_every))
