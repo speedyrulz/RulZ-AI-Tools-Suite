@@ -76,7 +76,7 @@ export function OutlineTree() {
   return (
     <div className="min-h-0">
       <div className="flex items-center justify-between px-3 pt-3 pb-1">
-        <h2 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Outline</h2>
+        <h2 className="text-xs font-semibold text-faint">Outline</h2>
         <IconButton size="sm" label="Add chapter" disabled={blocked} onClick={() => setAdding({ chapterId: null })}>
           <Plus size={14} />
         </IconButton>
@@ -215,7 +215,7 @@ export function OutlineTree() {
         })}
         {orphans.length > 0 && (
           <div className="mt-3 border-t border-border pt-2">
-            <div className="px-1.5 pb-1 text-[11px] font-semibold tracking-wide text-faint uppercase">Not in outline</div>
+            <div className="px-1.5 pb-1 text-xs font-semibold text-faint">Not in outline</div>
             {orphans.map((file) => (
               <div key={file} className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px]">
                 <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted" title={file}>

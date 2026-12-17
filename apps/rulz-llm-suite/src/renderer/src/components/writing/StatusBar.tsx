@@ -28,13 +28,15 @@ export function StatusBar() {
   }
   return (
     <div className="flex h-8 shrink-0 items-center gap-4 border-t border-border bg-panel px-4 text-xs text-muted tabular-nums" role="status">
-      {found && <span>Scene {formatNumber(scene)} words</span>}
-      {found && <span>Chapter {formatNumber(chapter)}</span>}
-      <span>Book {formatNumber(book)}</span>
+      {found && <span>{formatNumber(scene)} words in this scene</span>}
+      {found && <span>{formatNumber(chapter)} in the chapter</span>}
+      <span>
+        {formatNumber(book)} {found ? 'in the book' : 'words in the book'}
+      </span>
       <div className="flex-1" />
       {last && (
-        <span title="Tokens of the last request, of the model's context">
-          Request {formatNumber(last.actual ?? last.built.result.totalTokens)} / {formatNumber(last.contextLength)} tokens
+        <span title="How much of the model's context the last request used">
+          Last request: {formatNumber(last.actual ?? last.built.result.totalTokens)} of {formatNumber(last.contextLength)} tokens
           {last.built.estimated && ' (estimated)'}
         </span>
       )}

@@ -520,7 +520,7 @@ export function sameFolder(a: string | null | undefined, b: string | null | unde
 
 /** The two ways to start in New project; Guided story comes first and is the recommended one. */
 export const NEW_PROJECT_CHOICES: { id: 'guided' | 'blank'; title: string; text: string; recommended?: boolean }[] = [
-  { id: 'guided', title: 'Guided story', text: 'Short forms for the overview, style, characters and places, with AI help. Recommended if you are starting a story.', recommended: true },
+  { id: 'guided', title: 'Guided story', text: 'Short forms for the overview, style, characters and places, with AI help, then a chapter plan and scenes written with you.', recommended: true },
   { id: 'blank', title: 'Blank project', text: 'An empty project. You write and organise everything yourself in the Editor.' }
 ]
 

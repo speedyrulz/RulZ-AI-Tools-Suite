@@ -1,5 +1,6 @@
 import type { AdventureState } from '@shared/adventure'
 import { cn } from '../../lib/format'
+import { rovingKeys } from '../ui'
 import { stateIsEmpty, statText } from '../../lib/adventure'
 
 /** A row of buttons where one is chosen (passage length, number of choices, tabs). */
@@ -17,16 +18,22 @@ export function Segmented<T extends string | number>({
   disabled?: boolean
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg border border-border bg-panel p-0.5">
+    <div
+      role="radiogroup"
+      aria-label={label}
+      onKeyDown={(e) => !disabled && rovingKeys(e, options.map((o) => o.value), value, onChange)}
+      className="inline-flex rounded-lg border border-border bg-panel p-0.5"
+    >
       {options.map((o) => (
         <button
           key={String(o.value)}
           role="radio"
           aria-checked={o.value === value}
+          tabIndex={o.value === value ? 0 : -1}
           disabled={disabled}
           onClick={() => onChange(o.value)}
           className={cn(
-            'h-7 rounded-md px-3 text-[13px] transition-colors focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none disabled:opacity-45',
+            'h-7 rounded-md px-3 text-[13px] transition-colors disabled:opacity-45',
             o.value === value ? 'bg-hover font-medium text-text' : 'text-muted hover:text-text'
           )}
         >
@@ -45,7 +52,7 @@ export function StateView({ state }: { state: AdventureState }) {
     <div className="space-y-4 text-[13px]">
       {state.inventory.length > 0 && (
         <div>
-          <div className="mb-1 text-[11px] font-semibold tracking-wide text-faint uppercase">Inventory</div>
+          <div className="mb-1 text-xs font-semibold text-faint">Inventory</div>
           <ul className="space-y-0.5 text-body">
             {state.inventory.map((i) => (
               <li key={i}>{i}</li>
@@ -55,7 +62,7 @@ export function StateView({ state }: { state: AdventureState }) {
       )}
       {stats.length > 0 && (
         <div>
-          <div className="mb-1 text-[11px] font-semibold tracking-wide text-faint uppercase">Stats</div>
+          <div className="mb-1 text-xs font-semibold text-faint">Stats</div>
           <dl className="space-y-0.5">
             {stats.map(([k, v]) => (
               <div key={k} className="flex justify-between gap-3">
@@ -68,7 +75,7 @@ export function StateView({ state }: { state: AdventureState }) {
       )}
       {state.flags.length > 0 && (
         <div>
-          <div className="mb-1 text-[11px] font-semibold tracking-wide text-faint uppercase">Flags</div>
+          <div className="mb-1 text-xs font-semibold text-faint">Flags</div>
           <ul className="space-y-0.5 text-body">
             {state.flags.map((f) => (
               <li key={f}>{f}</li>
@@ -80,4 +87,8 @@ export function StateView({ state }: { state: AdventureState }) {
   )
 }
 
-export const FOCUS = 'focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none'
+/**
+ * Keyboard focus as the design guide draws it: the app-wide 2px accent outline, offset 2px (styles.css). Kept as a
+ * name so the controls that use it say so.
+ */
+export const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'

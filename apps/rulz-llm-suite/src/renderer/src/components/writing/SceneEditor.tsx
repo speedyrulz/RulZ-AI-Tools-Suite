@@ -90,39 +90,47 @@ function Toolbar({ sceneId, empty, hasSelection, disabled, onHistory }: { sceneI
     }
     void useNovel.getState().runAction({ action, variant, note, alternatives: alts })
   }
-  const selTip = hasSelection ? undefined : 'Select some text first'
+  const selTip = hasSelection ? undefined : 'Select some text in the scene first'
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-border bg-panel px-3 py-2" role="toolbar" aria-label="Writing actions">
-      <Button size="sm" variant={empty ? 'primary' : 'secondary'} disabled={disabled || !empty} title={empty ? 'Write the whole scene from its beats' : 'Draft scene works on an empty scene'} onClick={() => run('draftScene')}>
-        <Feather size={14} /> Draft scene
-      </Button>
-      <Button size="sm" disabled={disabled} title="Write on from the cursor" onClick={() => run('continue')}>
-        <Play size={14} /> Continue
-      </Button>
-      <DropdownMenu
-        align="start"
-        trigger={
-          <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Rewrite the selected text'}>
-            <PenLine size={14} /> Rewrite <ChevronDown size={12} />
-          </Button>
-        }
-        items={REWRITE_VARIANTS.map((v) => ({ label: VARIANT_LABELS[v], onSelect: () => run('rewrite', v) }))}
-      />
-      <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Make the selected text longer'} onClick={() => run('expand')}>
-        <Maximize2 size={14} /> Expand
-      </Button>
-      <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Make the selected text shorter'} onClick={() => run('condense')}>
-        <Minimize2 size={14} /> Condense
-      </Button>
-      <Button size="sm" disabled={disabled} title="Write dialogue for the current beat" onClick={() => run('dialogue')}>
-        <MessageSquareQuote size={14} /> Dialogue
-      </Button>
-      <Button size="sm" disabled={disabled || empty} title={empty ? 'The scene has no text to check' : 'Check the scene against the bible and what is known so far'} onClick={() => void useNovel.getState().checkScene(sceneId)}>
-        <ScanSearch size={14} /> Check
-      </Button>
-      <Button size="sm" disabled={disabled || empty} title={empty ? 'The scene has no text to read' : 'Find changes to the tracked state in this scene'} onClick={() => void useNovel.getState().updateState(sceneId)}>
-        <Database size={14} /> Update state
-      </Button>
+      <div role="group" aria-label="Write" className="flex flex-wrap items-center gap-1.5">
+        <Button size="sm" variant={empty ? 'primary' : 'secondary'} disabled={disabled || !empty} title={empty ? 'Write the whole scene from its beats' : 'Draft scene works on an empty scene'} onClick={() => run('draftScene')}>
+          <Feather size={14} /> Draft scene
+        </Button>
+        <Button size="sm" disabled={disabled} title="Write on from the cursor" onClick={() => run('continue')}>
+          <Play size={14} /> Continue
+        </Button>
+        <Button size="sm" disabled={disabled} title="Write dialogue for the current beat" onClick={() => run('dialogue')}>
+          <MessageSquareQuote size={14} /> Dialogue
+        </Button>
+      </div>
+      <div aria-hidden className="h-5 w-px bg-border" />
+      <div role="group" aria-label="Change the selected text" className="flex flex-wrap items-center gap-1.5">
+        <DropdownMenu
+          align="start"
+          trigger={
+            <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Rewrite the selected text'}>
+              <PenLine size={14} /> Rewrite <ChevronDown size={12} />
+            </Button>
+          }
+          items={REWRITE_VARIANTS.map((v) => ({ label: VARIANT_LABELS[v], onSelect: () => run('rewrite', v) }))}
+        />
+        <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Make the selected text longer'} onClick={() => run('expand')}>
+          <Maximize2 size={14} /> Expand
+        </Button>
+        <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Make the selected text shorter'} onClick={() => run('condense')}>
+          <Minimize2 size={14} /> Condense
+        </Button>
+      </div>
+      <div aria-hidden className="h-5 w-px bg-border" />
+      <div role="group" aria-label="Review" className="flex flex-wrap items-center gap-1.5">
+        <Button size="sm" disabled={disabled || empty} title={empty ? 'The scene has no text to check' : 'Check the scene against the bible and what is known so far'} onClick={() => void useNovel.getState().checkScene(sceneId)}>
+          <ScanSearch size={14} /> Check
+        </Button>
+        <Button size="sm" disabled={disabled || empty} title={empty ? 'The scene has no text to read' : 'Find changes to the tracked state in this scene'} onClick={() => void useNovel.getState().updateState(sceneId)}>
+          <Database size={14} /> Update state
+        </Button>
+      </div>
       <div className="mx-1 hidden h-5 w-px bg-border lg:block" />
       <Input
         ref={noteRef}
@@ -132,10 +140,10 @@ function Toolbar({ sceneId, empty, hasSelection, disabled, onHistory }: { sceneI
         value={note}
         onChange={(e) => setNote(e.target.value)}
       />
-      <Select className="h-8 w-36" aria-label="Alternatives" value={alts} onChange={(e) => setAlts(Number(e.target.value))}>
+      <Select className="h-8 w-32" aria-label="Versions to write" title="How many versions to write, to pick from" value={alts} onChange={(e) => setAlts(Number(e.target.value))}>
         {[1, 2, 3, 4].map((n) => (
           <option key={n} value={n}>
-            {n === 1 ? '1 version' : `${n} alternatives`}
+            {n === 1 ? '1 version' : `${n} versions`}
           </option>
         ))}
       </Select>
@@ -167,7 +175,7 @@ function GenStrip() {
         </div>
         {gen.text && <div className="mt-1 line-clamp-2 text-xs text-faint italic">{gen.text.slice(-260)}</div>}
       </div>
-      <Button size="sm" onClick={() => useNovel.getState().stop()}>
+      <Button size="sm" title="Stop (Esc)" onClick={() => useNovel.getState().stop()}>
         <Square size={13} /> Stop
       </Button>
     </div>

@@ -402,7 +402,7 @@ export function LoadSettingsForm({
               label="Reasoning effort"
               hint="The model's chat template must accept the level, or every request fails (Qwen4, for example, takes low, high and xhigh)."
             >
-              <Select className="w-32" value={config.reasoningEffort} onChange={(e) => set('reasoningEffort', e.target.value as ReasoningEffort)}>
+              <Select className="w-40" value={config.reasoningEffort} onChange={(e) => set('reasoningEffort', e.target.value as ReasoningEffort)}>
                 {REASONING_EFFORTS.map((r) => (
                   <option key={r} value={r}>
                     {EFFORT_LABELS[r]}
@@ -410,10 +410,10 @@ export function LoadSettingsForm({
                 ))}
               </Select>
             </Field>
-            <Field inline label="Thinking budget" hint="Tokens of thinking before the answer is forced; empty = unlimited">
+            <Field inline label="Thinking budget" hint="Tokens of thinking before the answer is forced; empty = no limit">
               <NumberInput
                 value={config.thinkingBudget}
-                placeholder="∞"
+                placeholder="None"
                 min={0}
                 max={1_000_000}
                 step={256}
@@ -629,10 +629,12 @@ function KvSelect({ value, onChange }: { value: KvCacheType; onChange: (v: KvCac
 function PresetChip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={
         active
-          ? 'rounded border border-accent/50 bg-accent-soft px-1.5 py-px text-[11px] text-accent'
+          ? 'rounded border border-accent/50 bg-accent-soft px-1.5 py-px text-[11px] text-accent-text'
           : 'rounded border border-border px-1.5 py-px text-[11px] text-muted hover:bg-hover hover:text-text'
       }
     >
