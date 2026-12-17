@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { CATALOG, CATEGORIES, findApp, launchEnv } from '@shared/catalog'
@@ -41,6 +41,15 @@ describe('catalog', () => {
   it.each(CATALOG.map((a) => [a.id, a] as const))('%s ships its README, icons and a screenshot folder', (id) => {
     for (const f of ['README.md', 'icon.png', 'icon.ico']) expect(existsSync(join(CATALOG_DIR, id, f)), f).toBe(true)
     expect(existsSync(join(CATALOG_DIR, id, 'screenshots'))).toBe(true)
+  })
+
+  // The launcher shows catalog/<id>/README.md as the app's guide (bundled, or fetched from main), so a README change
+  // in apps/ needs `npm run sync-catalog <id>` too. Four guides had fallen behind their apps when this was added.
+  it.each(CATALOG.map((a) => [a.id, a] as const))('%s has the same README as its app', (id, app) => {
+    // Line endings aside: a Windows checkout gives some apps' READMEs LF (their own .gitattributes) and these CRLF.
+    const read = (p: string): string => readFileSync(p, 'utf8').replace(/\r\n/g, '\n')
+    const own = read(join(CATALOG_DIR, '..', app.path, 'README.md'))
+    expect(read(join(CATALOG_DIR, id, 'README.md')) === own, `run: npm run sync-catalog ${id}`).toBe(true)
   })
 
   it.each(CATALOG.map((a) => [a.id, a] as const))('%s has valid install patterns', (_id, app) => {

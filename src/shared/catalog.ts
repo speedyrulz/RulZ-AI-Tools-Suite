@@ -102,8 +102,8 @@ export const CATALOG: CatalogApp[] = [
     description:
       'Train LoRAs (or full fine-tunes) for ACE-Step 1.5 (2B and XL, MIT weights) from songs with lyrics and captions, ' +
       'and for Stable Audio 3 (instrumental music and sound effects). Render samples with WebUI players, compare ' +
-      'checkpoints by ear and export LoRAs for ComfyUI. Trains on this PC or on rented vast.ai GPUs. MiniMax-Music3, ' +
-      'HeartMuLa and YuE2 are planned.',
+      'checkpoints by ear and export LoRAs for ComfyUI. Trains on this PC or on rented vast.ai GPUs. YuE2 and HeartMuLa ' +
+      '(songs with vocals) train too, so far checked on tiny test models only. MiniMax-Music3 is planned.',
     category: 'Training',
     repo: SUITE_REPO,
     path: 'apps/rulz-music-trainer',
@@ -293,7 +293,7 @@ export const CATALOG: CatalogApp[] = [
       ]
     },
     requirements: [
-      { id: 'python', note: 'Python 3.10 or newer' },
+      { id: 'python', note: 'Python 3.11 or newer' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Model Library',
