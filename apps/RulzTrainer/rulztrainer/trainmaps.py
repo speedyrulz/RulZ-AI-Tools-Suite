@@ -17,6 +17,9 @@ only the LoRA changes), one value per latent cell:
                ("attn_by") when the caption has several trigger words.
 "Learned since the start" is computed by the viewer: the first capture's loss minus the current one.
 
+How the model is read (what the levels are, what a map's value is) is the family's reader's (readings.py): for Ostris
+MGIT the levels are shares of hidden codes and a map holds one value per image token (mgit/readings.py).
+
 Nothing here changes training: no gradients, the model in eval mode for the capture and put back after, the global
 RNG restored, the weight average (lora_ema) used as samples and probes use it. A failure is never fatal: one log
 line, and the maps stop for the rest of the run.
@@ -267,7 +270,10 @@ class TrainingMaps:
     "trigger": {word: token positions}, "off": {"embeds", "mask"} of the caption without its trigger word, when the
     trigger-off pass is on}] built by the trainer (see Trainer._setup_maps)."""
 
-    def __init__(self, job_dir, probes: list[dict], every: int, sigmas=SIGMAS, seed: int = SEED):
+    def __init__(self, job_dir, probes: list[dict], every: int, sigmas=SIGMAS, seed: int = SEED, reader=None):
+        from .readings import DEFAULT
+
+        self.reader = reader or DEFAULT  # how the family's model is read (readings.py)
         self.dir = maps_dir(job_dir)
         self.probes = probes
         self.every = max(1, int(every))
@@ -301,13 +307,14 @@ class TrainingMaps:
                          "size": [int(it.width), int(it.height)]})
         from .atomic import writing
 
+        labels = self.reader.sigma_labels  # (a family whose levels are not noise names them; the others: the viewers')
         with writing(self.dir / "probes.json") as tmp, open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"probes": meta, "sigmas": list(self.sigmas), "every": self.every, "words": words or []}, f,
-                      indent=1)
+            json.dump({"probes": meta, "sigmas": list(self.sigmas), "every": self.every, "words": words or [],
+                       **({"sigma_labels": labels} if labels else {})}, f, indent=1)
         self.next_step = step
         n_attn = sum(1 for pr in self.probes if pr.get("trigger"))
-        log.info("Training maps on: %d picture(s) x %d noise level(s), every %d steps%s (the Training maps tab)",
-                 len(self.probes), len(self.sigmas), self.every,
+        log.info("Training maps on: %d picture(s) x %d %s(s), every %d steps%s (the Training maps tab)",
+                 len(self.probes), len(self.sigmas), self.reader.level_noun, self.every,
                  f"; the trigger word's attention on {n_attn} of them" if n_attn else "")
 
     def due(self, step: int, last: bool = False) -> bool:
@@ -367,7 +374,7 @@ class TrainingMaps:
         import torch
 
         g = torch.Generator("cpu").manual_seed(self.seed * 1000003 + j * 1009 + i)
-        return torch.randn(shape, generator=g)
+        return self.reader.draw(shape, g)
 
     def _run(self, model, injected: dict, device, averaged, effect: bool) -> dict:
         import torch
@@ -375,6 +382,7 @@ class TrainingMaps:
         from . import lora as lora_mod
         from .h3.model import placeholder_seed, same_placeholder_noise
 
+        reader = self.reader
         cpu_rng = torch.get_rng_state()
         cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
         was_training = model.training
@@ -388,8 +396,7 @@ class TrainingMaps:
                     per = {}
                     for i, s in enumerate(self.sigmas):
                         noise = self.noise(j, i, latents.shape).to(device)
-                        noisy = ((1 - s) * latents + s * noise).to(torch.bfloat16)
-                        target = noise - latents
+                        noisy, target = reader.corrupt(latents, noise, s)
                         sigma = torch.full((latents.shape[0],), s * 1000.0, device=device)
                         maps = {}
                         trig = pr.get("trigger") or {}
@@ -397,7 +404,7 @@ class TrainingMaps:
                         if trig:
                             taps = MapTaps(trig)
                             with attention_taps(model, taps):
-                                pred = model(noisy, sigma, embeds, mask).float()
+                                pred = reader.read_out(model(noisy, sigma, embeds, mask))
                             attn = taps.result()
                             if attn is not None and "" in attn:
                                 maps["attn"] = grid(to_map(attn[""], latents))
@@ -405,29 +412,29 @@ class TrainingMaps:
                                 if len(words) > 1:
                                     maps["attn_by"] = {w: grid(to_map(attn[w], latents)) for w in words}
                         else:
-                            pred = model(noisy, sigma, embeds, mask).float()
-                        maps["loss"] = grid(to_map((pred - target).pow(2), latents))
+                            pred = reader.read_out(model(noisy, sigma, embeds, mask))
+                        maps["loss"] = grid(reader.loss_map(model, pred, noisy, target, latents))
                         if effect and injected:
                             lora_mod.set_multiplier(injected, 0.0)
                             try:
                                 with same_placeholder_noise(model, seed):
-                                    base = model(noisy, sigma, embeds, mask).float()
+                                    base = reader.read_out(model(noisy, sigma, embeds, mask))
                             finally:
                                 lora_mod.set_multiplier(injected, 1.0)
-                            maps["effect"] = grid(to_map((pred - base).abs(), latents))
+                            maps["effect"] = grid(reader.effect_map(model, pred, base, noisy, latents))
                             del base
                             off = pr.get("off")
                             if off is not None:  # the trigger-off pass: the same picture, noise and LoRA, asked without
                                 e_off, m_off = off["embeds"].to(device), off["mask"].to(device)  # its trigger word
                                 with same_placeholder_noise(model, seed):
-                                    asked = model(noisy, sigma, e_off, m_off).float()
+                                    asked = reader.read_out(model(noisy, sigma, e_off, m_off))
                                 lora_mod.set_multiplier(injected, 0.0)
                                 try:
                                     with same_placeholder_noise(model, seed):
-                                        plain = model(noisy, sigma, e_off, m_off).float()
+                                        plain = reader.read_out(model(noisy, sigma, e_off, m_off))
                                 finally:
                                     lora_mod.set_multiplier(injected, 1.0)
-                                maps["effect_off"] = grid(to_map((asked - plain).abs(), latents))
+                                maps["effect_off"] = grid(reader.effect_map(model, asked, plain, noisy, latents))
                                 del asked, plain, e_off, m_off
                         per[f"{s:g}"] = maps
                         del noise, noisy, target, pred
@@ -466,7 +473,8 @@ def read(job_dir) -> dict | None:
     return {"probes": meta.get("probes") or [], "sigmas": meta.get("sigmas") or list(SIGMAS),
             "words": meta.get("words") or [], "dir": str(d),
             "captures": [{"step": s, "epoch": by[s].get("epoch"), "maps": by[s].get("maps") or {},
-                          "bleed": by[s].get("bleed")} for s in sorted(by)]}
+                          "bleed": by[s].get("bleed")} for s in sorted(by)],
+            **({"sigma_labels": meta["sigma_labels"]} if meta.get("sigma_labels") else {})}
 
 
 MAP_KINDS = {
@@ -633,9 +641,35 @@ def capture_label(capture: dict) -> str:
     return f"step {step:,}" + (f" (epoch {ep:g})" if isinstance(ep, (int, float)) else "")
 
 
-def sigma_label(s: str) -> str:
+def sigma_label(s: str, labels: dict | None = None) -> str:
+    """A level's name for the viewers. labels: the run's own names (probes.json's sigma_labels, for a model whose levels
+    are not noise), used where they have the level."""
+    if labels and str(s) in labels:
+        return str(labels[str(s)])
     try:
         v = float(s)
     except ValueError:
         return "All levels"
     return {0.25: "Low noise (detail)", 0.5: "Mid noise", 0.75: "High noise (layout)"}.get(v, f"sigma {v:g}")
+
+
+def sigma_options(labels: dict | None = None, sigmas=SIGMAS) -> dict:
+    """The viewers' level choices: "all" and each level under its name (labels as in sigma_label)."""
+    return {"all": "All levels", **{f"{s:g}": sigma_label(f"{s:g}", labels) for s in sigmas}}
+
+
+MIXED_LABELS = {"0.25": "Low (detail)", "0.5": "Middle", "0.75": "High (layout)"}
+
+
+def shared_labels(runs: list) -> dict | None:
+    """The level names for several runs side by side, from each run's own sigma_labels: theirs when all agree, and names
+    that claim neither noise nor hidden codes when they differ."""
+    if not runs or all(x == runs[0] for x in runs):
+        return runs[0] if runs else None
+    return dict(MIXED_LABELS)
+
+
+def level_noun(labels: dict | None = None) -> str:
+    """What the level selector is called: "Noise", "Hidden" for a run whose levels are shares of hidden codes, "Level" for
+    runs of both kinds."""
+    return "Noise" if not labels else "Level" if labels == MIXED_LABELS else "Hidden"

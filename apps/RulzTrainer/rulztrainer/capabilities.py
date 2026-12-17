@@ -330,16 +330,22 @@ _ANIMA = [
 # no noise and no velocity: a step hides a share of the codes ("sigma" is that share) and the model guesses them, so every
 # feature that mixes noise into a picture by hand, or reads a predicted noise or velocity, or decodes a predicted clean
 # picture, has nothing to read. It also has no turbo, sampling or training LoRA, trains a LoRA only (the full fine-tune's
-# windowed path was not built for it), and its attention layout is not the one the likeness boosters tap. Every refusal
-# names what to do instead; a fresh MGIT config trips none of them. What stays on, tested with a tiny model: region
-# weighting (face / person), the loss watch, per-image learning rates, a regularisation dataset, caption dropout, flips,
-# batches and accumulation, every timestep-sampling mode, the weight average, weight noise, races one after another,
-# probes, samples and resuming.
+# windowed path was not built for it), and the likeness boosters that read its attention and hidden states or change its
+# loss by region are not built for it. Every refusal names what to do instead; a fresh MGIT config trips none of them.
+# What stays on, tested with a tiny model: region weighting (face / person), the loss watch, per-image learning rates, a
+# regularisation dataset, caption dropout, flips, batches and accumulation, every timestep-sampling mode, the weight
+# average, weight noise, races one after another, probes, samples and resuming, and the readings that only observe: the
+# training maps, the region sweeps and the held-out photos (their reader counts hidden codes, mgit/readings.py). What
+# ACTS on a reading (the held-out best checkpoint and stop, Keel's lookahead on it) stays off: in both measured runs the
+# held-out score was still creeping up after likeness had stopped rising (README, Measured readings).
 _MGIT_NOISE = "Ostris MGIT has no noise or velocity: it hides image codes and guesses them"
-_MGIT_TAPS = "it reads the attention taps' token layout, which Ostris MGIT's model does not set"
+_MGIT_TAPS = ("it adds a loss from the attention taps' attention or hidden states, which is not built for Ostris MGIT "
+              "in this version (the training maps read its attention, for display only)")
 _MGIT_DECODE = "it needs a predicted clean picture from a noise prediction, which Ostris MGIT does not make"
-_MGIT_REGION = ("it works from the region maps the likeness features read inside the training step, which Ostris MGIT "
-                "does not build in this version")
+_MGIT_REGION = ("it changes or reads the training step's loss region by region, which is not built for Ostris MGIT in "
+                "this version (the region sweeps and the held-out photos are)")
+_MGIT_WATCH_ONLY = ("a reading that kept rising after likeness had stopped in the test runs on Ostris MGIT, so nothing acts "
+                    "on it")
 _MGIT_OFF = "is not built for Ostris MGIT in this version"
 _MGIT = [
     # LoRA Isolation's trigger-free pass adds the noise by hand; its pairs and fused triggers need none of that, so only
@@ -354,12 +360,11 @@ _MGIT = [
     _only("attn_localize", _MGIT_TAPS, False),
     _only("id_align", _MGIT_TAPS, False),
     _only("body_align", _MGIT_TAPS, False),
-    _only("training_maps", _MGIT_TAPS, False),
     _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which Ostris MGIT does not "
                          "have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
             "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
-    _only("keel_face_gain", "the face-token gain needs the taps' token layout, which Ostris MGIT does not set", 0.0,
-          when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+    _only("keel_face_gain", "the face-token gain needs the taps' hidden states, which Ostris MGIT's model does not "
+                            "record", 0.0, when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
     _only("loss_type", "the band loss splits the noise and the picture into frequency bands, and Ostris MGIT's loss is the "
                        "cross-entropy on the hidden codes; use mse", "mse"),
     _only("loss_weighting", "min_snr and sigma_sqrt weight a step by its noise level, which means nothing for a loss on "
@@ -374,10 +379,11 @@ _MGIT = [
     _only("region_steer", _MGIT_REGION, False),
     _only("region_class_weights", _MGIT_REGION, ""),
     _only("element_boost", _MGIT_REGION, False),
-    _only("region_sweep_every", f"the region sweeps mix noise into pictures by hand: {_MGIT_REGION}", 0),
-    _only("holdout_images", "held-out pictures are read by the region sweeps, which " + _MGIT_OFF, 0),
-    _only("keel_lookahead_holdout", "the lookahead's held-out score is read by the region sweeps, which " + _MGIT_OFF,
-          False, when=("keel_lookahead", (True,))),
+    # (the sweeps and the held-out photos only read; what would act on one stays off, see _MGIT_WATCH_ONLY)
+    _only("holdout_track_best", "it saves a checkpoint at the best held-out score, " + _MGIT_WATCH_ONLY, False),
+    _only("holdout_patience", "it stops the run on the held-out score, " + _MGIT_WATCH_ONLY, 0),
+    _only("keel_lookahead_holdout", "Keel's lookahead would follow the held-out score, " + _MGIT_WATCH_ONLY, False,
+          when=("keel_lookahead", (True,))),
     _only("lora_init", "the EVA start runs the model on noised pictures to pick each LoRA's starting directions, which "
                        "Ostris MGIT does not have; use default", "default"),
     _only("resolution_shift", "Ostris MGIT's hidden share is not an image-size noise level, which no shift moves", False,

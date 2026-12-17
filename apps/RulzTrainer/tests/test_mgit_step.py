@@ -747,8 +747,6 @@ REFUSING = {
     "dop": lambda tr, cfg: tr._dop_job(dataclasses.replace(cfg, isolation=True, dop_weight=1.0),
                                        [SimpleNamespace(dop_text_path="x")], torch.zeros(1, 8, 2, 2), 0, None, 0.0, 4),
     "watch": lambda tr, cfg: tr._make_region_watch([], 0),
-    "sweep": lambda tr, cfg: tr._make_sweep(cfg),
-    "maps": lambda tr, cfg: tr._setup_maps(dataclasses.replace(cfg, training_maps=True), 0),
     "reward": lambda tr, cfg: tr._reward_stage(None, {}, 0),
     "identity": lambda tr, cfg: tr._make_id_loss(),
     "alignment": lambda tr, cfg: tr._setup_alignment(dataclasses.replace(cfg, id_align=True), []),
@@ -773,12 +771,12 @@ SITES = {
     "checkrun.py": (3, "edit_control_check refuses (the family has no edit training)"),
     "idloss.py": (2, "predicted_x0: run only with Trainer._make_id_loss's model, which refuses"),
     "race_parallel.py": (4, "_rp_step refuses, as the config does"),
-    "regionsweep.py": (3, "read only through Trainer._make_sweep and probeworker._load_analysis, which refuse"),
+    "readings.py": (3, "the default reader's arithmetic: read only through Arch.reader(), and this family's reader "
+                       "(mgit/readings.py) hides codes instead"),
     "reward.py": (2, "run only by Trainer._reward_stage, which refuses"),
     "sampler.py": (2, "MOSS-Image's own sampler; this family samples with mgit.sampler"),
     "trainer.py": (6, "_eva_batches, _dop_job and _dop_pass are refused, a batch with sound does not exist here; the "
                       "step, its draw and the calibration ask the hooks"),
-    "trainmaps.py": (3, "read only through Trainer._setup_maps and probeworker._load_analysis, which refuse"),
 }
 NOISE = re.compile(r"\(1(?:\.0)? - \w+\) \* lat|noise - \(?lat|torch\.randn\((?!n\b|buf\.)|randn_like\(|"
                    r"noisy - sigma.* \* pred|- sigma\) \* pred")
