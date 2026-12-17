@@ -146,6 +146,18 @@ Since 0.63.0. **Export** in the chat header, in a chat's menu, or in a folder's 
 
 Regenerated and edited replies are recorded from 0.63.0 on; older chats have only what you rate in them.
 
+## Document folders (0.80.0)
+
+A chat can draw on folders of your own files: notes, Markdown, text, code and PDFs (scanned PDFs have no text).
+
+1. In **Settings ▸ Document folders**, choose an **embedding model**: a small GGUF embedding model from your models folder, such as nomic-embed-text, bge-small or multilingual-e5. It runs in its own `llama-server` on the CPU by default (**GPU layers 0**), so the chat model keeps the GPUs.
+2. **Add folder**. The app splits the files into parts and indexes them; the index lives in the app's data and your files are only read. It updates when files change, and **Index again** does it by hand. Hidden folders, `node_modules`, `.git` and build folders are skipped.
+3. In a chat's settings panel, tick the folders under **Document folders**.
+
+Each message then gets the parts of those files most related to it (6 by default, within a token budget you set), placed before your message. The reply shows **From your documents:** with the files and lines (or PDF pages); click it for the list and scores. **Try a search** in Settings shows what a message would get.
+
+Chats with OpenRouter models get no parts unless you switch on **Also for OpenRouter chats**, because the text would then leave your PC.
+
 ## Context
 
 A meter above the conversation shows how much of the model's context window the chat uses, for example `3.3K / 8K`. It includes the tool descriptions sent with every message, so it matches what the model actually receives.

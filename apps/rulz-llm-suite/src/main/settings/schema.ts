@@ -3,6 +3,7 @@ import { clampScale } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING, DEFAULT_SETTINGS } from '@shared/defaults'
 import type { EngineBuildRecord } from '@shared/engineUpdate'
 import { PYTHON_TIMEOUT_MAX, PYTHON_TIMEOUT_MIN } from '@shared/python'
+import { RAG_BUDGET_MAX, RAG_BUDGET_MIN, RAG_TOPK_MAX } from '@shared/rag'
 import { APP_MODES, modeDefaultsEmpty, type AllModeDefaults, type ModeDefaults, type ModelModeDefaults } from '@shared/modes'
 import { KV_CACHE_TYPES, REASONING_EFFORTS, type AppSettings, type LoadAdapter, type LoadConfig, type Preset, type SamplingParams } from '@shared/types'
 
@@ -140,6 +141,15 @@ export const settingsSchema = z.object({
       timeoutSeconds: z.number().int().min(PYTHON_TIMEOUT_MIN).max(PYTHON_TIMEOUT_MAX).catch(D.python.timeoutSeconds)
     })
     .catch(D.python),
+  rag: z
+    .object({
+      embeddingModelId: z.string().max(2000).nullable().catch(D.rag.embeddingModelId),
+      gpuLayers: z.number().int().min(0).max(999).catch(D.rag.gpuLayers),
+      topK: z.number().int().min(1).max(RAG_TOPK_MAX).catch(D.rag.topK),
+      budgetTokens: z.number().int().min(RAG_BUDGET_MIN).max(RAG_BUDGET_MAX).catch(D.rag.budgetTokens),
+      allowCloud: z.boolean().catch(D.rag.allowCloud)
+    })
+    .catch(D.rag),
   defaultLoadConfig: loadConfigSchema.catch(D.defaultLoadConfig),
   defaultSampling: samplingSchema.catch(D.defaultSampling),
   defaultSystemPrompt: z.string().catch(D.defaultSystemPrompt),

@@ -589,7 +589,9 @@ export const useChat = create<ChatState>((set, get) => {
           stats: e.stats,
           reasoningMs: e.type === 'done' ? (e.reasoningMs ?? m.reasoningMs) : m.reasoningMs,
           error: e.type === 'error' ? e.error : undefined,
-          tokenProbs: mergeTokenProbs(m.content, m.tokenProbs, e.type === 'done' ? e.tokenProbs : undefined)
+          tokenProbs: mergeTokenProbs(m.content, m.tokenProbs, e.type === 'done' ? e.tokenProbs : undefined),
+          // A reply that goes on after tools keeps the sources of its first round.
+          ragSources: (e.type === 'done' ? e.ragSources : undefined) ?? m.ragSources
         }))
         const conv = get().genConversation
         set({ generation: null, genConversation: null })
@@ -876,7 +878,8 @@ export const useChat = create<ChatState>((set, get) => {
         record: conv.re?.collect ? { conversationId: conv.id } : undefined,
         gateToken: turnHold?.token,
         // One more than the alternatives kept: the token the model picked is usually among them.
-        ...(conv.tokenProbs ? { tokenProbs: TOKEN_ALTS + 1 } : {})
+        ...(conv.tokenProbs ? { tokenProbs: TOKEN_ALTS + 1 } : {}),
+        ...(conv.ragFolders?.length ? { rag: { folderIds: conv.ragFolders } } : {})
       })
     } catch (e) {
       // A refused request (the gate) ends the turn like any failed one.

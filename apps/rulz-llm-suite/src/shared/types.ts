@@ -4,6 +4,7 @@ import type { EngineBuildRecord } from './engineUpdate'
 import type { RemoteHost } from './remote'
 import type { WebToolSettings } from './web'
 import type { PythonToolSettings } from './python'
+import type { RagSettings, RagSource } from './rag'
 
 export type Theme = 'dark' | 'light' | 'system'
 
@@ -187,6 +188,8 @@ export interface AppSettings {
   web: WebToolSettings
   /** The built-in run_python tool (0.78.0): Python in a sandbox. Off by default. */
   python: PythonToolSettings
+  /** Document folders (0.80.0): the embedding model and how many chunks a message gets. */
+  rag: RagSettings
   defaultLoadConfig: LoadConfig
   defaultSampling: SamplingParams
   defaultSystemPrompt: string
@@ -992,6 +995,8 @@ export interface ChatMessage {
   replacedReplies?: ReplacedReply[]
   /** How likely each token of the reply's answer was, when the chat asked for token probabilities (Conversation.tokenProbs). */
   tokenProbs?: TokenProb[]
+  /** The document chunks added to the message this reply answers (0.80.0), best first. */
+  ragSources?: RagSource[]
   createdAt: number
 }
 
@@ -1098,6 +1103,8 @@ export interface Conversation {
   handoffPrompted?: boolean
   /** Keep each reply token's probability and its likeliest other picks (the chat's Token probabilities switch). */
   tokenProbs?: boolean
+  /** Document folders attached to this chat (0.80.0), by id: each message gets their most relevant chunks. */
+  ragFolders?: string[]
   /** Tools the model has loaded in on-demand mode, least recently used first. */
   activeTools?: string[]
   /** Reverse-engineering session details; absent for ordinary chats. */
@@ -1197,12 +1204,14 @@ export interface ChatRequest {
    * (not OpenRouter), and never with tools, which llama-server does not stream probabilities for.
    */
   tokenProbs?: number
+  /** Document folders (0.80.0): add the chunks of these folders nearest to the last user message. */
+  rag?: { folderIds: string[] }
 }
 
 export type StreamEvent =
   | { type: 'progress'; requestId: string; processed: number; total: number }
   | { type: 'delta'; requestId: string; content?: string; reasoning?: string }
-  | { type: 'done'; requestId: string; stats: GenerationStats; reasoningMs?: number; toolCalls?: WireToolCall[]; tokenProbs?: TokenProb[] }
+  | { type: 'done'; requestId: string; stats: GenerationStats; reasoningMs?: number; toolCalls?: WireToolCall[]; tokenProbs?: TokenProb[]; ragSources?: RagSource[] }
   /** `transport`: the server could not be reached or the connection broke; says nothing about the model. */
   /** `fatal`: the same request would fail again (spending limit, key, credits), so a batch run stops. */
   | { type: 'error'; requestId: string; error: string; stats?: GenerationStats; transport?: boolean; fatal?: boolean }

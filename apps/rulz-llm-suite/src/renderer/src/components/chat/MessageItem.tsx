@@ -13,6 +13,7 @@ import { Markdown } from './Markdown'
 import { splitThink, ThinkingBlock } from './ThinkingBlock'
 import { TokenProbsView } from './TokenProbs'
 import { ToolCallBlock } from './ToolCalls'
+import { RagSources } from '../rag/RagSources'
 
 const STOP_REASONS: Record<string, string> = {
   stop: 'Finished',
@@ -211,6 +212,7 @@ export const MessageItem = memo(function MessageItem({
           )}
         </div>
       )}
+      {!streaming && !!message.ragSources?.length && <RagSources sources={message.ragSources} />}
       {!streaming && message.stats && <StatsLine stats={message.stats} />}
       {!streaming && <div className="mt-1">{actions}</div>}
     </div>

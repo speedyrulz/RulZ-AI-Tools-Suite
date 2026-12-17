@@ -13,6 +13,7 @@ import {
   type WireMessage,
   type WireToolCall
 } from '@shared/types'
+import type { RagSource } from '@shared/rag'
 import type { InstanceManager } from '../engine/instances'
 import { ownerOf } from '../engine/promptCache'
 import { parseChatAdapters } from '../settings/schema'
@@ -266,6 +267,29 @@ export interface ToolSet {
 }
 
 /** Appends `note` to the leading system message, or adds one. */
+/** The last user message's text (what the document search looks for). */
+export function lastUserText(messages: WireMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'user') return textOf(messages[i])
+  return ''
+}
+
+/** Puts the document block in front of the last user message's text (0.80.0). */
+export function withRagBlock(messages: WireMessage[], block: string): WireMessage[] {
+  if (!block) return messages
+  let i = messages.length - 1
+  while (i >= 0 && messages[i].role !== 'user') i--
+  if (i < 0) return messages
+  const m = messages[i]
+  const content: WireMessage['content'] =
+    typeof m.content === 'string'
+      ? `${block}${m.content}`
+      : [{ type: 'text', text: block }, ...m.content]
+  return [...messages.slice(0, i), { ...m, content }, ...messages.slice(i + 1)]
+}
+
+/** Finds document chunks for a request: the block to add and the sources to show (empty when none). */
+export type RagRetriever = (folderIds: string[], query: string, cloud: boolean, signal: AbortSignal) => Promise<{ block: string; sources: RagSource[] }>
+
 export function withSystemNote(messages: WireMessage[], note: string | undefined): WireMessage[] {
   if (!note) return messages
   const first = messages[0]
@@ -328,6 +352,12 @@ export class ChatService {
 
   private countCache = new Map<string, Map<string, Promise<number | null>>>()
   private tokenizeLimits = new Map<string, Limiter>()
+  private rag: RagRetriever | null = null
+
+  /** Document folders (0.80.0): set once at start-up. */
+  setRagRetriever(r: RagRetriever): void {
+    this.rag = r
+  }
 
   /** Token count of `text` on an instance, remembered (least recently used goes first). */
   private cachedCount(instanceId: string, text: string, count: () => Promise<number | null>): Promise<number | null> {
@@ -513,6 +543,8 @@ export class ChatService {
     let fullReasoning = ''
     // Each answer token's probability, when the request asked for them (at most TOKEN_PROBS_MAX).
     let probs: TokenProb[] | undefined
+    // The document chunks added to this request (0.80.0).
+    let ragSources: RagSource[] | undefined
     const deltas = new DeltaBatcher((content, reasoning) =>
       this.send({ type: 'delta', requestId, content: content || undefined, reasoning: reasoning || undefined })
     )
@@ -536,6 +568,13 @@ export class ChatService {
       const set = this.toolSet(req.tools)
       const tools = set.defs
       let messages = withSystemNote(req.messages, set.note)
+      // Document folders: the chunks go in front of the last user message, before the context fitting, which keeps
+      // that message whole.
+      if (req.rag?.folderIds.length && this.rag) {
+        const found = await this.rag(req.rag.folderIds, lastUserText(messages), !!inst.cloud, ctrl.signal)
+        messages = withRagBlock(messages, found.block)
+        if (found.sources.length) ragSources = found.sources
+      }
       let trimmed = false
       if (inst.contextLength) {
         const api = this.contextApi(inst, tools, by)
@@ -682,12 +721,13 @@ export class ChatService {
         stats: this.finalStats(stats, t0, firstTokenAt, predicted, finishReason),
         reasoningMs: reasoningMs(),
         toolCalls: calls.length ? calls : undefined,
-        ...(probs?.length ? { tokenProbs: probs } : {})
+        ...(probs?.length ? { tokenProbs: probs } : {}),
+        ...(ragSources ? { ragSources } : {})
       })
     } catch (err) {
       deltas.flush()
       const final = this.finalStats(stats, t0, firstTokenAt, predicted, ctrl.signal.aborted ? 'stopped' : 'error')
-      if (ctrl.signal.aborted) this.send({ type: 'done', requestId, stats: final, reasoningMs: reasoningMs(), ...(probs?.length ? { tokenProbs: probs } : {}) })
+      if (ctrl.signal.aborted) this.send({ type: 'done', requestId, stats: final, reasoningMs: reasoningMs(), ...(probs?.length ? { tokenProbs: probs } : {}), ...(ragSources ? { ragSources } : {}) })
       else {
         // Only for rentals (and a pinned instance that vanished): this PC's server dying is reported as it always was.
         const now = inst ? this.instances.get(inst.instanceId) : undefined

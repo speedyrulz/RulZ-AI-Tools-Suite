@@ -10,6 +10,7 @@ import { useApp } from '../../stores/app'
 import { useChat } from '../../stores/chat'
 import { modeDefaultsOf, useModels } from '../../stores/models'
 import { effectiveToolMode, findTool, tokensOf, useMcp } from '../../stores/mcp'
+import { useRag } from '../../stores/rag'
 import { NOT_SUPPORTED, supportsOf } from '../../lib/cloud'
 import { textToStops } from '../../lib/auditHelpers'
 import { formatCompact } from '../../lib/format'
@@ -294,6 +295,7 @@ export function VarietyFields({
 }
 
 const NO_TOOLS: string[] = []
+const NO_FOLDERS: string[] = []
 
 function TokenProbsSection() {
   const on = useChat((s) => !!s.current?.tokenProbs)
@@ -310,6 +312,46 @@ function TokenProbsSection() {
         <Switch disabled={!hasChat} checked={on} onCheckedChange={(v) => mutate((c) => ({ ...c, tokenProbs: v || undefined }))} />
       </Field>
       {on && toolsOn && <div className="text-[11px] text-warn-text">Tools are on: a reply that offers the model tools keeps no probabilities (llama-server sends none with tools).</div>}
+    </Section>
+  )
+}
+
+function DocumentsSection() {
+  const folders = useRag((s) => s.folders)
+  const attached = useChat((s) => s.current?.ragFolders ?? NO_FOLDERS)
+  const hasChat = useChat((s) => !!s.current)
+  const mutate = useChat((s) => s.mutateCurrent)
+  const setPage = useApp((s) => s.setPage)
+  const model = useApp((s) => s.settings?.rag.embeddingModelId)
+  const toggle = (id: string, on: boolean): void =>
+    mutate((c) => {
+      const next = (c.ragFolders ?? []).filter((x) => x !== id && folders.some((f) => f.id === x))
+      if (on) next.push(id)
+      return { ...c, ragFolders: next.length ? next : undefined }
+    })
+  return (
+    <Section
+      title="Document folders"
+      action={
+        <button className="text-[11px] text-muted hover:text-accent" onClick={() => setPage('settings')}>
+          Manage
+        </button>
+      }
+    >
+      {!folders.length ? (
+        <div className="text-[11px] text-muted">Add folders of notes, PDFs or code in Settings ▸ Document folders; then tick them here and each message gets their most relevant parts.</div>
+      ) : (
+        <div className="space-y-1">
+          {folders.map((f) => (
+            <label key={f.id} className="flex items-center gap-2 text-[13px]" title={f.path}>
+              <input type="checkbox" disabled={!hasChat} checked={attached.includes(f.id)} onChange={(e) => toggle(f.id, e.target.checked)} />
+              <span className="min-w-0 flex-1 truncate">{f.name}</span>
+              <span className="shrink-0 text-[11px] text-faint">{f.state === 'indexing' ? 'indexing…' : f.state === 'error' ? 'error' : `${f.chunks} parts`}</span>
+            </label>
+          ))}
+          {!model && attached.length > 0 && <div className="text-[11px] text-warn-text">Choose an embedding model in Settings ▸ Document folders.</div>}
+        </div>
+      )}
     </Section>
   )
 }
@@ -509,6 +551,8 @@ export function InferencePanel() {
       </Section>
 
       <TokenProbsSection />
+
+      <DocumentsSection />
 
       <Section title="Context">
         <Field label="When the chat outgrows the context">
