@@ -5,7 +5,7 @@ import { LENGTH_LABELS, mapLabel, mapRows } from '../../lib/adventure'
 import { invoke } from '../../lib/api'
 import { cn } from '../../lib/format'
 import { useAdventure, type PanelTab } from '../../stores/adventure'
-import { Button, Field, Input, NumberInput, Select } from '../ui'
+import { Button, Field, Input, NumberInput, Select, rovingKeys } from '../ui'
 import { FOCUS, Segmented, StateView } from './parts'
 
 const TABS: { id: PanelTab; label: string; icon: typeof Backpack }[] = [
@@ -19,12 +19,15 @@ export function AdventureSidePanel({ onEdit }: { onEdit: (nodeId: string) => voi
   const setTab = useAdventure((s) => s.setPanelTab)
   return (
     <aside aria-label="Adventure panel" className="flex w-80 shrink-0 flex-col border-l border-border bg-panel">
-      <div role="tablist" className="flex gap-1 border-b border-border p-2">
+      <div role="tablist" aria-label="Adventure panel" onKeyDown={(e) => rovingKeys(e, TABS.map((t) => t.id), tab, setTab)} className="flex gap-1 border-b border-border p-2">
         {TABS.map((t) => (
           <button
             key={t.id}
             role="tab"
+            id={`advtab-${t.id}`}
             aria-selected={tab === t.id}
+            aria-controls="advpanel"
+            tabIndex={tab === t.id ? 0 : -1}
             onClick={() => setTab(t.id)}
             className={cn(
               'flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md text-[13px] transition-colors',
@@ -36,7 +39,7 @@ export function AdventureSidePanel({ onEdit }: { onEdit: (nodeId: string) => voi
           </button>
         ))}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div id="advpanel" role="tabpanel" aria-labelledby={`advtab-${tab}`} className="min-h-0 flex-1 overflow-y-auto p-4">
         {tab === 'state' && <StateTab onEdit={onEdit} />}
         {tab === 'map' && <MapTab />}
         {tab === 'settings' && <SettingsTab />}
@@ -133,7 +136,7 @@ function SettingsTab() {
       </Field>
       <Field label="Model">
         <Select value={s.modelId ?? ''} onChange={(e) => set({ modelId: e.target.value || null })}>
-          <option value="">Loaded model (not OpenRouter)</option>
+          <option value="">The loaded model (not OpenRouter)</option>
           {!modelKnown && <option value={s.modelId ?? ''}>{s.modelId}</option>}
           {models.map((m) => (
             <option key={m.id} value={m.id}>
@@ -143,7 +146,7 @@ function SettingsTab() {
           ))}
         </Select>
       </Field>
-      <Field label="Temperature" hint="Empty = default">
+      <Field label="Temperature" hint="Empty = the Adventure default">
         <NumberInput value={s.temperature} onChange={(temperature) => set({ temperature })} placeholder="Default" min={0} max={2} step={0.1} className="h-8.5 w-28" />
       </Field>
       {s.world && (

@@ -45,7 +45,7 @@ Document folders (RAG) and the other features still to come are planned (see [do
   - **Inkling 2 Mini (loop model) GPU split** (0.39.0): llama.cpp divides this model's cache slots, not its weights, over the GPUs, so a plain `--tensor-split 55,45` puts every layer on the first GPU. LLM Suite converts your split (or, with two or more GPUs and an automatic split, the free memory of each GPU) so the weights land as the percentages say, and shows the value it passes under **GPUs**. Inkling models also need a large prompt scratch buffer that grows with context length and micro-batch size; the memory estimate counts it and, when it does not fit, says which micro-batch (512 down to 32) would. Your settings are never changed for you.
   - **Settings per mode** (0.33.0): each model can have its own load settings, sampling and system prompt for Chat,
     Coding (0.35.0, used by RulZ Coding Agent), Reverse engineering, Adventure and Writing (**My Models**, pick a model, **Settings for**). Anything a mode leaves
-    out stays as it is without it. The load dialog has **Load for** and, for a mode, its **Own sampling** (0.34.1).
+    out stays as it is without it. The load dialog has **Settings for** (called Load for before 0.69.0) and, for a mode, its **Own sampling** (0.34.1).
     **API server sampling** is only for other programs and is set for all modes. When a model is loaded with other settings than the
     mode wants, a bar offers to reload it; it never reloads by itself. Existing chats, sessions and Writing projects keep
     their settings.
@@ -97,6 +97,16 @@ Document folders (RAG) and the other features still to come are planned (see [do
   rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still
   exported). Cut-off, stopped, errored and empty replies are never training targets; prompts with images and email
   addresses are left out. Regenerated and edited replies are only recorded from this version on.
+- **Easier screens** (0.69.0) — an audit of the loading screens, Settings, Developer, Writing and Adventure against the
+  RulZ AI Tools design guide. The model picker shows **Fits in VRAM** (or the other verdicts) next to **Load model**, and
+  its switch says what it does: **Save as this model's default settings**. Settings has **On this page** links, the
+  default load settings sit under **Models** and save as you change them (no **Save load defaults** button any more).
+  The Writing status bar reads "12 words in this scene · 340 in the chapter · 5,120 in the book", and the writing
+  actions are grouped as Write, Change the selected text and Review; a greyed-out button says why when you point at it.
+  The Developer page says where RulZ Coding Agent's **Coding** settings are. Keyboard: every setting is named by its
+  label for screen readers, tabs and option rows move with the arrow keys, Esc also stops a Writing action or an
+  adventure passage, 1 to 4 pick an adventure choice (now written under the choices), the page buttons show their
+  Ctrl+number, and rows on **My Models** open with Enter.
 - **Fast resume** (0.68.0) — when a model on this PC is unloaded or the app closes, llama.cpp writes the long prompts it has
   processed (8,000 tokens or more) to disk. After the next load with the same model and settings, a long chat or Writing
   project continues without being read all over again. It is on by default, with a limit of 50 GB (the files used longest ago go

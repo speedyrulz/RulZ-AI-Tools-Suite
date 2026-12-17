@@ -48,6 +48,20 @@ function ramNote(e: MemoryEstimate): string | undefined {
   return undefined
 }
 
+/**
+ * The fit verdict alone, for the picker's footer next to Load: the full estimate is further up the form, often out of
+ * view once the settings are scrolled.
+ */
+export function FitBadge({ estimate }: { estimate: MemoryEstimate | null }) {
+  if (!estimate) return null
+  const v = VERDICT[estimate.verdict]
+  return (
+    <span title={`Estimated ${formatBytes(estimate.gpuBytes)} on the GPU`}>
+      <Badge tone={v.tone}>{v.text}</Badge>
+    </span>
+  )
+}
+
 export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) {
   if (!estimate) return null
   const v = VERDICT[estimate.verdict]
@@ -73,7 +87,7 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
       {estimate.calibration && (
         <p className="mt-2 text-xs text-faint tabular-nums">
           {calibrationNote(estimate, formatBytes)}
-          {estimate.calibration.otherBuild && <span className="text-warn"> from an older llama.cpp build</span>}
+          {estimate.calibration.otherBuild && <span className="text-warn-text"> from an older llama.cpp build</span>}
         </p>
       )}
       {estimate.adapterBytes > 0 && (
@@ -90,7 +104,7 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
         </div>
       )}
       {!estimate.calibration && estimate.scratch && estimate.scratch.overflowGpu !== null && (
-        <p className="mt-2 text-xs text-danger">
+        <p className="mt-2 text-xs text-danger-text">
           Prompt scratch buffer {formatBytes(estimate.scratch.bytes)} on GPU{estimate.scratch.overflowGpu} won't fit.
           {estimate.scratch.suggestedUbatch !== null
             ? ` Micro-batch ${estimate.scratch.suggestedUbatch} would.`
@@ -110,7 +124,7 @@ function GpuRow({ gpu }: { gpu: GpuEstimate }) {
         <span className="min-w-0 truncate text-muted">
           GPU{gpu.index}: {gpu.name} · {Math.round(gpu.share * 100)}%
         </span>
-        <span className={cn('shrink-0 tabular-nums', over && 'text-danger')}>
+        <span className={cn('shrink-0 tabular-nums', over && 'text-danger-text')}>
           {formatBytes(gpu.bytes)} <span className="text-faint">/ {formatBytes(gpu.freeBytes)} free</span>
         </span>
       </div>

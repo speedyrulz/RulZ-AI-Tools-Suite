@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, FolderOpen, FolderSearch, RefreshCw } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { LoadConfig, SamplingParams } from '@shared/types'
 import { ThinkingFields, VarietyFields } from '../components/chat/InferencePanel'
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
@@ -12,10 +12,28 @@ import { SHORTCUTS } from '../hooks/useShortcuts'
 import { invoke } from '../lib/api'
 import { useApp } from '../stores/app'
 
-function Card({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+/** The page's sections in order, for the "On this page" links; each Card's id is its entry here. */
+const SECTIONS = [
+  ['engine', 'Engine'],
+  ['models', 'Models'],
+  ['load', 'Default load settings'],
+  ['chats', 'New chats'],
+  ['writing', 'Writing'],
+  ['resume', 'Fast resume'],
+  ['phone', 'Phone access'],
+  ['vast', 'vast.ai machines'],
+  ['look', 'Appearance'],
+  ['keys', 'Keyboard shortcuts'],
+  ['about', 'About']
+] as const
+type SectionId = (typeof SECTIONS)[number][0]
+
+function Card({ id, title, description, children }: { id: SectionId; title: string; description?: string; children: ReactNode }) {
   return (
-    <section className="rounded-xl border border-border bg-panel p-5">
-      <h2 className="font-[family-name:var(--font-display)] text-sm font-semibold">{title}</h2>
+    <section id={`settings-${id}`} aria-labelledby={`settings-${id}-title`} className="scroll-mt-4 rounded-xl border border-border bg-panel p-5">
+      <h2 id={`settings-${id}-title`} className="font-[family-name:var(--font-display)] text-sm font-semibold">
+        {title}
+      </h2>
       {description && <p className="mt-0.5 text-xs text-muted">{description}</p>}
       <div className="mt-4 space-y-4">{children}</div>
     </section>
@@ -49,15 +67,47 @@ export function SettingsPage() {
   const refreshEngine = useApp((s) => s.refreshEngine)
   const [loadDefaults, setLoadDefaults] = useState<LoadConfig | null>(settings?.defaultLoadConfig ?? null)
   const [thinking, setThinking] = useState<Partial<SamplingParams>>({})
+  // The default load settings save themselves a moment after the last change, like every other setting here.
+  const pendingLoad = useRef<LoadConfig | null>(null)
+  const loadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const flushLoad = (): void => {
+    clearTimeout(loadTimer.current)
+    const c = pendingLoad.current
+    pendingLoad.current = null
+    if (c) void useApp.getState().updateSettings({ defaultLoadConfig: c })
+  }
+  const changeLoad = (c: LoadConfig): void => {
+    setLoadDefaults(c)
+    pendingLoad.current = c
+    clearTimeout(loadTimer.current)
+    loadTimer.current = setTimeout(flushLoad, 500)
+  }
+  // Leaving the page saves what is still waiting.
+  useEffect(() => () => flushLoad(), [])
 
   if (!settings) return null
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl space-y-5 px-6 py-8">
-        <h1 className="font-[family-name:var(--font-display)] text-lg font-semibold">Settings</h1>
+        <div className="space-y-2">
+          <h1 className="font-[family-name:var(--font-display)] text-lg font-semibold">Settings</h1>
+          <p className="text-xs text-muted">Changes are saved as you make them.</p>
+          <nav aria-label="On this page" className="flex flex-wrap gap-1.5">
+            {SECTIONS.map(([id, title]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => document.getElementById(`settings-${id}`)?.scrollIntoView({ block: 'start' })}
+                className="h-7 rounded-full border border-border px-2.5 text-xs text-muted hover:border-border-strong hover:bg-hover hover:text-text"
+              >
+                {title}
+              </button>
+            ))}
+          </nav>
+        </div>
 
-        <Card title="Engine" description="RulZ LLM Suite runs models with your own llama.cpp build (llama-server).">
+        <Card id="engine" title="Engine" description="RulZ LLM Suite runs models with your own llama.cpp build (llama-server).">
           <Field label="llama.cpp folder" hint="Folder containing llama-server.exe. Empty = auto-detect.">
             <div className="flex gap-2">
               <PathInput
@@ -79,16 +129,16 @@ export function SettingsPage() {
             </div>
           </Field>
           {engine && (
-            <div className={`rounded-lg border p-3 text-xs ${engine.ok ? 'border-ok/30 bg-ok/5' : 'border-danger/40 bg-danger/5'}`}>
+            <div className={`rounded-lg border p-3 text-xs ${engine.ok ? 'border-ok/30 bg-ok/5' : 'border-danger-border bg-danger-bg'}`}>
               <div className="flex items-center gap-2 font-medium">
-                {engine.ok ? <CircleCheck size={14} className="text-ok" /> : <CircleAlert size={14} className="text-danger" />}
+                {engine.ok ? <CircleCheck size={14} className="text-ok" /> : <CircleAlert size={14} className="text-danger-text" />}
                 {engine.ok ? `llama-server ${engine.version ?? ''}` : 'llama-server not available'}
               </div>
               {engine.exePath && <div className="mt-1 font-mono text-[11px] break-all text-muted">{engine.exePath}</div>}
-              {engine.error && <pre className="mt-2 font-mono text-[11px] whitespace-pre-wrap text-danger">{engine.error}</pre>}
+              {engine.error && <pre className="mt-2 font-mono text-[11px] whitespace-pre-wrap text-danger-text">{engine.error}</pre>}
               {engine.ok && (
                 <div className="mt-2 space-y-0.5">
-                  {engine.devices.length === 0 && <div className="text-warn">No GPU devices reported — models will run on the CPU.</div>}
+                  {engine.devices.length === 0 && <div className="text-warn-text">No GPU devices reported, so models will run on the CPU.</div>}
                   {engine.devices.map((d, i) => (
                     <div key={d.id} className="text-muted">
                       GPU{i} ({d.id}): {d.name} — {d.freeMiB?.toLocaleString()} / {d.totalMiB?.toLocaleString()} MiB free
@@ -106,7 +156,7 @@ export function SettingsPage() {
           <EngineUpdateSection />
         </Card>
 
-        <Card title="Models" description="Folder scanned (recursively) for .gguf files. Changes are picked up automatically.">
+        <Card id="models" title="Models" description="Folder scanned (recursively) for .gguf files. Changes are picked up automatically.">
           <Field label="Models folder">
             <div className="flex gap-2">
               <PathInput value={settings.modelsDir} onCommit={(v) => v && void update({ modelsDir: v })} />
@@ -125,55 +175,11 @@ export function SettingsPage() {
           </Field>
         </Card>
 
-        <Card
-          title="Fast resume"
-          description="When a model on this PC is unloaded or the app closes, llama.cpp saves the chats it has processed to disk. After the next load with the same settings they continue without being read all over again."
-        >
-          <FastResumeSection />
+        <Card id="load" title="Default load settings" description="Used when a model has no load settings of its own. A model's own settings are set in the model picker (Ctrl+L) or on My Models.">
+          {loadDefaults && <LoadSettingsForm model={null} config={loadDefaults} onChange={changeLoad} />}
         </Card>
 
-        <Card title="Writing" description="Folder that holds your novel projects, one folder per project. They are plain Markdown files you can also edit in other apps.">
-          <Field label="Projects folder" hint="Default: Documents\RulZ Novels">
-            <div className="flex gap-2">
-              <PathInput value={settings.writingRoot} placeholder="Default: Documents\RulZ Novels" onCommit={(v) => void update({ writingRoot: v })} />
-              <Button
-                onClick={async () => {
-                  const dir = await invoke('dialog:pickFolder', { title: 'Choose the folder for your novel projects', defaultPath: settings.writingRoot || undefined })
-                  if (dir) await update({ writingRoot: dir })
-                }}
-              >
-                <FolderSearch size={14} /> Change…
-              </Button>
-              <Button
-                onClick={async () => {
-                  const root = await invoke('novel:root')
-                  await invoke('shell:openPath', root)
-                }}
-              >
-                <FolderOpen size={14} /> Open folder
-              </Button>
-            </div>
-          </Field>
-        </Card>
-
-        <Card title="Phone access" description="Write in the Writing mode from the RulZ Writer app on your Android phone. The computer does the work; the phone is the screen.">
-          <PhoneAccessSection />
-        </Card>
-
-        <Card title="vast.ai machines" description="Favorites are listed first when you rent; ignored machines are never offered.">
-          <IgnoredMachinesSection />
-        </Card>
-
-        <Card title="Default load settings" description="Used for models without their own saved settings.">
-          {loadDefaults && <LoadSettingsForm model={null} config={loadDefaults} onChange={setLoadDefaults} />}
-          <div className="flex justify-end">
-            <Button variant="primary" onClick={() => loadDefaults && void update({ defaultLoadConfig: loadDefaults })}>
-              Save load defaults
-            </Button>
-          </div>
-        </Card>
-
-        <Card title="New chats" description="Starting values for new conversations.">
+        <Card id="chats" title="New chats" description="Starting values for new conversations.">
           <Field label="Default system prompt">
             <Textarea
               rows={4}
@@ -211,7 +217,46 @@ export function SettingsPage() {
           </Field>
         </Card>
 
-        <Card title="Appearance">
+        <Card id="writing" title="Writing" description="Folder that holds your novel projects, one folder per project. They are plain Markdown files you can also edit in other apps.">
+          <Field label="Projects folder" hint="Default: Documents\RulZ Novels">
+            <div className="flex gap-2">
+              <PathInput value={settings.writingRoot} placeholder="Default: Documents\RulZ Novels" onCommit={(v) => void update({ writingRoot: v })} />
+              <Button
+                onClick={async () => {
+                  const dir = await invoke('dialog:pickFolder', { title: 'Choose the folder for your novel projects', defaultPath: settings.writingRoot || undefined })
+                  if (dir) await update({ writingRoot: dir })
+                }}
+              >
+                <FolderSearch size={14} /> Change…
+              </Button>
+              <Button
+                onClick={async () => {
+                  const root = await invoke('novel:root')
+                  await invoke('shell:openPath', root)
+                }}
+              >
+                <FolderOpen size={14} /> Open folder
+              </Button>
+            </div>
+          </Field>
+        </Card>
+
+        <Card id="resume"
+          title="Fast resume"
+          description="When a model on this PC is unloaded or the app closes, llama.cpp saves the chats it has processed to disk. After the next load with the same settings they continue without being read all over again."
+        >
+          <FastResumeSection />
+        </Card>
+
+        <Card id="phone" title="Phone access" description="Write in the Writing mode from the RulZ Writer app on your Android phone. The computer does the work; the phone is the screen.">
+          <PhoneAccessSection />
+        </Card>
+
+        <Card id="vast" title="vast.ai machines" description="Favorites are listed first when you rent; ignored machines are never offered.">
+          <IgnoredMachinesSection />
+        </Card>
+
+        <Card id="look" title="Appearance">
           <Field inline label="Theme">
             <Select className="w-36" value={settings.theme} onChange={(e) => void update({ theme: e.target.value as typeof settings.theme, themeChosen: true })}>
               <option value="dark">Dark</option>
@@ -227,7 +272,7 @@ export function SettingsPage() {
           </Field>
         </Card>
 
-        <Card title="Keyboard shortcuts">
+        <Card id="keys" title="Keyboard shortcuts">
           <div className="grid grid-cols-[180px_1fr] gap-y-2 text-[13px]">
             {SHORTCUTS.map(([k, v]) => (
               <div key={k} className="contents">
@@ -240,7 +285,7 @@ export function SettingsPage() {
           </div>
         </Card>
 
-        <Card title="About">
+        <Card id="about" title="About">
           <div className="space-y-1 text-xs text-muted">
             <div>RulZ LLM Suite {info?.version}</div>
             <div className="flex items-center gap-2">
@@ -253,6 +298,17 @@ export function SettingsPage() {
             </div>
           </div>
         </Card>
+
+
+
+
+
+
+
+
+
+
+
       </div>
     </div>
   )

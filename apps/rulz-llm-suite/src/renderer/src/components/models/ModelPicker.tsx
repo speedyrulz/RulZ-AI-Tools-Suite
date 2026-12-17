@@ -19,7 +19,7 @@ import { modeDefaultsOf, useModels } from '../../stores/models'
 import { loadRemoteModel, useRemote } from '../../stores/remote'
 import { Badge, Button, Field, Select, Switch, Tooltip } from '../ui'
 import { CloudPanel } from './CloudPanel'
-import { EstimateView, useEstimate } from './EstimateView'
+import { EstimateView, FitBadge, useEstimate } from './EstimateView'
 import { LoadSettingsForm } from './LoadSettingsForm'
 import { ColorDot, FilterSelect, TagBadges } from './ModelLabels'
 import { OwnSampling } from './OwnSampling'
@@ -35,8 +35,8 @@ export function ModelPicker() {
     <UnloadToLoadDialog />
     <DialogPrimitive.Root open={open} onOpenChange={(o) => !o && close()}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/30 dark:bg-black/50 backdrop-blur-[2px]" />
-        <DialogPrimitive.Content className="fixed top-[6vh] left-1/2 z-50 flex h-[84vh] w-[min(1060px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-panel shadow-2xl focus:outline-none">
+        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
+        <DialogPrimitive.Content className="fixed top-[6vh] left-1/2 z-50 flex h-[84vh] w-[min(1060px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none">
           <DialogPrimitive.Title className="sr-only">Load a model</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">Choose a model and its load settings</DialogPrimitive.Description>
           {open && <PickerBody preselect={preselect} onDone={close} />}
@@ -93,6 +93,8 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
             ref={searchRef}
             className="h-8 flex-1 bg-transparent text-sm placeholder:text-faint focus:outline-none"
             placeholder={`Search ${models.length} models…`}
+            aria-label="Search models"
+            aria-describedby="picker-keys-hint"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -138,6 +140,9 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
             )}
           </div>
         )}
+        <p id="picker-keys-hint" className="sr-only">
+          Up and Down choose a model, Enter loads it, Esc closes.
+        </p>
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {filtered.length === 0 && (
             <div className="p-6 text-center text-sm text-muted">
@@ -167,6 +172,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
               <button
                 id={`model-row-${m.id}`}
                 key={m.id}
+                aria-pressed={selected?.id === m.id}
                 onClick={() => setSelectedId(m.id)}
                 onDoubleClick={() => document.getElementById('picker-load-button')?.click()}
                 className={cn(
@@ -213,7 +219,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                     <span className="flex-1" />
                     {m.cloud.info.vision && (
                       <Tooltip content="Takes images">
-                        <Eye size={12} className="text-accent" />
+                        <Eye size={12} className="text-muted" aria-label="Takes images" />
                       </Tooltip>
                     )}
                   </div>
@@ -224,7 +230,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                   <span className="flex-1" />
                   {m.mmproj && (
                     <Tooltip content="Has a vision projector">
-                      <Eye size={12} className="text-accent" />
+                      <Eye size={12} className="text-muted" aria-label="Takes images" />
                     </Tooltip>
                   )}
                   {m.info?.quantization && <Badge>{m.info.quantization}</Badge>}
@@ -339,7 +345,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
   return (
     <>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-        {model.error && <div className="rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger">Could not read this file: {model.error}</div>}
+        {model.error && <div className="rounded-md border border-danger-border bg-danger-bg p-2 text-xs text-danger-text">Could not read this file: {model.error}</div>}
         {plan?.kind === 'go' && (
           <div className="flex items-start gap-2 rounded-md border border-border bg-panel-2 px-3 py-2 text-xs text-muted">
             <Cloud size={14} className="mt-px shrink-0" />
@@ -351,8 +357,11 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
             Loads on {rentalLabel(rentals?.find((r) => r.id === plan.rentalId) ?? { id: plan.rentalId, gpuName: 'instance', numGpus: 1 })}.
           </div>
         )}
-        <Field label="Load for">
-          <Select value={scopeValue(scope)} onChange={(e) => pickScope(scopeFromValue(e.target.value))} aria-label="Load for">
+        <Field
+          label="Settings for"
+          hint={scope ? `Loads with the settings saved for ${MODE_LABELS[scope]}` : 'Loads with this model\'s default settings'}
+        >
+          <Select value={scopeValue(scope)} onChange={(e) => pickScope(scopeFromValue(e.target.value))}>
             <option value="all">All modes (default)</option>
             {APP_MODES.map((m) => (
               <option key={m} value={m}>
@@ -380,7 +389,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
       <div className="flex items-center gap-3 border-t border-border px-5 py-3">
         <label className="flex items-center gap-2 text-xs text-muted">
           <Switch checked={remember} onCheckedChange={setRemember} />
-          {scope ? `Remember ${MODE_LABELS[scope]} settings for this model` : 'Remember settings for this model'}
+          {scope ? `Save as this model's ${MODE_LABELS[scope]} settings` : "Save as this model's default settings"}
         </label>
         {hasCustom && (
           <Tooltip content={scope ? `Forget this model's own ${MODE_LABELS[scope]} load settings and use its default ones` : "Forget this model's saved settings and use the app defaults"}>
@@ -412,6 +421,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
           </Tooltip>
         )}
         <div className="flex-1" />
+        <FitBadge estimate={estimate} />
         {inst && (
           <Button variant="ghost" onClick={() => void unload(inst.instanceId)}>
             Eject

@@ -57,7 +57,7 @@ export function Checklist() {
   const isActive = (item: GuidedChecklistItem): boolean => itemIsActive(item, pane?.kind ?? null, current)
   return (
     <nav aria-label="Story setup" className="flex w-64 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-panel p-3">
-      <h2 className="px-2 pb-1 text-[11px] font-semibold tracking-wide text-faint uppercase">Story setup</h2>
+      <h2 className="px-2 pb-1 text-xs font-semibold text-faint">Story setup</h2>
       {checklist.items.map((item) => {
         const active = isActive(item)
         return (
