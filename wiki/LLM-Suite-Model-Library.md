@@ -1,0 +1,144 @@
+# Model Library
+
+The **My Models** page (Ctrl+2) lists every GGUF model in your models folder.
+
+![My Models page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-llm-suite/docs/screenshots/my-models.png)
+
+## How the folder is scanned
+
+The app reads every `.gguf` in your models folder (`C:\LLM` by default) and its subfolders, reading only the file headers.
+
+<details>
+<summary>More details</summary>
+
+- The default folder is `C:\LLM`. Change it with **Change folder** on the page or in **Settings → Models**.
+- The scan is recursive, down to about eight folders deep. Folders and files whose names start with a dot are skipped.
+- RulZ reads only the header of each file, so a scan of hundreds of gigabytes takes seconds. The results are cached in `gguf-cache.json` and re-read only when a file's size or date changes.
+- The folder is watched. New, removed or changed `.gguf` files show up a couple of seconds later; **Rescan** forces it.
+- A folder whose *name* ends in `.gguf` is handled correctly; only real files count as models.
+
+Each row shows the model's name (its file name without `.gguf`), architecture, parameter count, quantization, trained context length and size. A small eye icon marks models that have a vision projector.
+
+Type in the search box (**Search names, labels and tags**) to narrow the list, and use **Sort** to order it by name, size or date modified. **Open folder** opens the models folder in Explorer. The line under the title shows how many models there are, their total size and the models folder.
+
+Models on [vast.ai](LLM-Suite-vast-ai) rentals and at [OpenRouter](LLM-Suite-OpenRouter) are listed here too, with a **vast.ai** or **OpenRouter** badge. OpenRouter models come last under their own heading, show their price instead of a file size, and have **Use** instead of **Load**. They are not files on this PC, so they are not counted in the size, have no **Benchmark** or **Move to Recycle Bin**, and are edited on their own pages. A file the app cannot read shows an **Unreadable** badge.
+
+</details>
+
+## Sidecar files
+
+Vision projectors and draft models in the same folder are paired with their model automatically.
+
+<details>
+<summary>More details</summary>
+
+Some models come with extra files. RulZ pairs them with the model automatically **when they are in the same folder**:
+
+| Sidecar | How it is recognised | What it enables |
+| --- | --- | --- |
+| **Vision projector** | The file's architecture is `clip`, or its name contains `mmproj` | Image input. See [Chat](LLM-Suite-Chat#attachments). |
+| **Draft head** | The file name starts with `mtp`, `eagle3`, `dflash` or `dspark` (or its architecture ends in `-assistant`) | [Speculative decoding](LLM-Suite-Loading-Models#speculative-decoding) |
+| **Extra shards** | `name-00002-of-00005.gguf` and so on | Joined into one model; only the first shard is listed |
+
+Keeping each model, with its own projector and draft head, **in its own folder** is simplest. In a folder with several models, each sidecar goes to the model whose name it matches (quantization tags and words like `mmproj` aside), so `mmproj-Qwen3.5-9B-F16.gguf` goes to `Qwen3.5-9B-Q4_K_M.gguf`. A sidecar with a generic name such as `mmproj-F16.gguf` is only used when the model name stored inside it matches, or when the folder holds one model or several quantizations of one model.
+
+A model whose name merely contains "MTP" (for example `Some-Model-MTP-Q4_K_M.gguf`) is still treated as a model; draft heads are the small files that *start* with `mtp`.
+
+</details>
+
+## Adapters
+
+Since **0.18.0**, LoRA adapter GGUFs (files whose type is `adapter`) are listed in their own **Adapters** section instead of as models. Each row shows the adapter's name, architecture, size, LoRA alpha and the base model it was trained on, when the file records one. Each model's details list the adapters that go with it: every adapter with the same architecture, anywhere in the models folder. How to load them is on [Loading Models](LLM-Suite-Loading-Models#lora-adapters).
+
+**Move to Recycle Bin** works as for models, but is refused while a loaded model is using the adapter.
+
+### Converting a PEFT adapter
+
+Turns a fine-tuning tool's PEFT adapter folder into a GGUF adapter the app can load.
+
+<details>
+<summary>More details</summary>
+
+Fine-tuning tools usually save adapters in Hugging Face's PEFT format: a folder with `adapter_config.json` and `adapter_model.safetensors`. **Convert PEFT adapter** turns one into a GGUF in your models folder, using llama.cpp's `convert_lora_to_gguf.py`, which RulZ looks for next to the llama.cpp build it uses.
+
+- **Needs** Python with `torch`, `safetensors` and `transformers` installed.
+- **Base model.** Give the base model's folder (only its `config.json` is read) or its Hugging Face model id. With neither, the base named in `adapter_config.json` is used, but only when it is a Hugging Face model id (`owner/name`) or a folder on a local drive (0.41.0+); a network path or anything else stops the conversion and asks you to choose the base, so a downloaded adapter can never make the app open a network share.
+- **Inkling 2 adapters** (0.41.0+). Adapters for Inkling 2 models trained with Hugging Face Transformers are handled automatically. Without a base folder, the app fetches only the base model's `config.json` from Hugging Face and passes it as the base folder, so an older `transformers` that doesn't know Inkling 2 is no problem. The adapter's attention weights carry Transformers' names, so the app writes a copy with the names llama.cpp expects into a temporary folder and converts that; the weights themselves are copied unchanged and your adapter folder is never changed. An adapter with weights the app can't rename (for example on the MLP or experts) stops with a message naming one of them.
+- **Output.** Pick the type (`f16`, `bf16`, `q8_0`, `f32` or `auto`) and a file name. The converter's output is shown as it runs, and **Cancel** stops it. An existing file is never overwritten: if the name is taken, the conversion fails and says so. Commas and characters Windows doesn't allow are removed from the name.
+
+</details>
+
+## Labels and filters (0.48.0)
+
+File names like `Qwen3-30B-A3B-Instruct-2507-UD-Q4_K_XL` are hard to read, so you can give any model a **label**: a friendly name, tags and a colour.
+
+- **Adding a label.** Click a row to open the details panel and fill in **Label** at the top, or choose **Add a label…** in the row's **⋯** menu. Type a name, tags separated by commas (for example `coding, favourite`), pick a colour and press **Save label** (or Enter). **Remove** takes the label away.
+- **Where it shows.** The label's name replaces the file name in My Models and in the model picker (Ctrl+L), with the colour dot and the tags next to it and the file name underneath. Sorting by name uses the label. The file is not renamed and its load settings stay as they are.
+- **Filters.** Under the table header is a row of filters, one per column: **Architecture**, **Params**, **Quant**, **Context** and **Size** (in ranges), and in the Model column **Source** (this PC, vast.ai, OpenRouter), **Tag** and **Vision**, when your models differ there. Each choice shows how many models have it. The **Clear filter** button next to the search (it says **Clear 2 filters** when two are set, and so on), or the filter icon at the right end of the filter row, resets them, and a count shows how many models are left. The search box also finds label names and tags.
+- **In the model picker** the same filters are behind the filter button next to the search; the number on it says how many are set. Opening the picker with a model's **Load** button clears the picker's filters if they would hide that model.
+- Filters are kept while the app runs. Labels are saved in `model-labels.json` in the app's data folder, and are removed with a model you move to the Recycle Bin.
+
+## Model details and defaults
+
+Click a row to open the details panel: architecture, layers, attention heads, experts, sliding window, whether a chat template is included, the sidecar files, and the file path.
+
+At the bottom of the panel you can edit the model's **default load settings** and press **Save as default**. These are used whenever the model is loaded without opening the load panel, for example by a chat or by the [API server](LLM-Suite-Local-API-Server). **Reset** goes back to the app defaults from **Settings → Default load settings**.
+
+**Settings for** above them switches to one mode (Chat, Reverse engineering, Adventure or Writing), which can have its own load settings, sampling and system prompt. See [Settings per mode](LLM-Suite-Loading-Models#settings-per-mode).
+
+## Benchmarking load settings
+
+Loads a model with each combination of settings you choose and shows which is fastest on your hardware.
+
+<details>
+<summary>More details</summary>
+
+**Benchmark** in the details panel, or **Benchmark load settings…** in the row's **⋯** menu, opens a benchmark page for that model. It loads the model once for each combination of the settings you choose, sends the same prompt each time, and shows which combination is fastest on your hardware.
+
+- **Setup.** It starts from the model's saved default load settings. For each setting you want to vary, enter the values to try: GPU layers, MoE offload (mixture-of-experts models only), KV cache type, draft tokens (models with a draft model only), context length, batch size and micro-batch size. Every combination is run, up to 48. Pick the prompt length (512, 2048 or 8192 tokens), how many tokens to generate, and how many timed repeats to run. An optional **Label** names the run in the list of runs. **Skip combinations the estimate says won't fit** leaves out the combinations the [memory estimate](LLM-Suite-Loading-Models) says won't fit.
+- **For each combination**, the model is loaded, one untimed warm-up request is sent, and then the timed requests. The table shows the load time, time to first token, prompt and generation speed (tokens per second, middle value of the repeats), draft acceptance, and peak VRAM per GPU next to the estimate. VRAM is read with `nvidia-smi` about every half second, minus what was already in use before loading.
+- **Results.** The fastest row is marked. The save button on a finished row (after a confirmation, **Save as default**) saves that combination as the model's default load settings. Failed and skipped rows say why. Past runs for the model are listed below, and can be deleted.
+- **While it runs**, every loaded model is unloaded first, and nothing is left loaded when the run ends, however it ends. **Stop** cancels the current load or request. Don't use the app for other chats during a run, or the numbers will be off.
+- Runs are saved in `benchmarks.json` in the app's data folder (the newest 100).
+- **The memory estimate learns from them** (since 0.45.0): settings that were benchmarked show the measured VRAM, and other settings of the model are corrected by what the benchmarks found. See [Corrected by benchmarks](LLM-Suite-Loading-Models#corrected-by-benchmarks-0450).
+
+Not yet tried on a real GPU.
+
+</details>
+
+## Update notices (0.71.0)
+
+**Check for updates** at the top of My Models compares each model with the Hugging Face repository it came from. A model with a newer version there gets an **Update** badge (for example a re-uploaded quant or a fixed chat template); one whose files were taken down gets **Removed upstream** (your copy keeps working). The count shows next to the folder line.
+
+The model's details show the repository, what changed (old and new size) and **Download update**. The new files download beside the old ones, are checked against the Hub's sha256, and only then do the old files go to the Recycle Bin. Unload the model first: Windows does not let a file in use be replaced. If the Recycle Bin still refuses, the checked download waits on the Discover page until you resume it.
+
+<details>
+<summary>More details</summary>
+
+- Files that [Discover](#discover-and-download) downloaded are compared by the sha256 recorded when the download finished, so even a change that keeps the size is found.
+- A model from elsewhere counts when it sits in `<models folder>\<owner>\<repo>\` (the layout Discover uses), and is compared by size only.
+- Vision projectors and draft files are checked when Discover downloaded them (their names on disk can differ from the repository's).
+- **Settings → Models → Check for model updates once a day** runs the check in the background. It is off at first, because it tells Hugging Face which repositories you have.
+- The last result is kept in `model-updates.json` and the download records in `model-sources.json`, both in the app's data folder.
+
+</details>
+
+## Other actions
+
+- **Load** opens the load panel with that model selected.
+- The row's **⋯** menu has **Add a label…** / **Edit label…** (see [Labels and filters](#labels-and-filters-0480)), **Benchmark load settings…** (see above), **Show in Explorer**, which reveals the file, and **Move to Recycle Bin**.
+- **Move to Recycle Bin** removes the model's files after a confirmation, and they can be restored from the Recycle Bin. A model that is currently loaded must be ejected first.
+
+## Discover and download
+
+Since 0.65.0 the **Discover** page finds GGUF models on Hugging Face and downloads them into your models folder.
+
+- **Search** by name, sorted by most downloaded, recently updated or most liked. Gated and private repositories are marked.
+- **Open a repository** to see one row per quantization, smallest first, with its size. Split files (`-00001-of-00003.gguf`) are one row; vision projectors (`mmproj`) and MTP draft files are offered as extras under the model and are ticked when they belong to it. A row whose split files are incomplete on Hugging Face can't be downloaded. **On disk** marks one you already have.
+- **Fits your GPUs?** Each row is rated **Fits**, **Partly on CPU**, **Won't fit** or **Unknown**, using the same memory estimate as the load panel with your default load settings and the GPU memory free now. Only the start of the file (the GGUF header) is read for this, not the model. When the header can't be read, the rating is estimated from the file size and says so.
+- **Download** saves the files to `<models folder>\<owner>\<repository>\`. Large files are fetched over several connections. The downloads list shows progress and speed, with **Pause**, **Resume** and **Cancel**. Downloads that were running when the app closed come back paused, and **Resume** continues where they stopped.
+- **Checks:** free disk space is checked first. When the download ends, the file is checked against Hugging Face's sha256 before it is added; a file that doesn't match goes to the Recycle Bin and is not added. An existing file is never overwritten. **Cancel** sends the partial file to the Recycle Bin.
+- The new model appears in **My Models** by itself.
+- **Gated repositories** use the Hugging Face token set on the [vast.ai page](LLM-Suite-vast-ai). Accept the repository's terms on huggingface.co first. The token is sent only to huggingface.co.
+
+Not yet tried with a real download in the app.

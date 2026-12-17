@@ -1,0 +1,159 @@
+# RulZ AI Tools Suite
+
+One Windows launcher for all the RulZ apps. Browse every app with its screenshots and guide, install it with one
+click, keep it up to date and start it, all from one window.
+
+![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
+
+**Latest version: 1.45.1**. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
+put them back on this PC or another one.
+What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
+
+<details>
+<summary>What changed in recent launcher versions</summary>
+
+- **1.45.1** brings four app guides in the launcher up to date (LLM Suite, LLM Trainer, Coding Agent, ComfyUI
+  Launcher) and corrects the Music Trainer and Model Library pages.
+- **1.45.0** adds **Settings backup** to the Maintenance page. One file holds the settings of your installed apps, never a
+  key. A restore shows what changes, asks for a tick where a setting belongs to one PC or opens something, and can be
+  undone. See [Settings backup](Settings-and-Launcher-Updates#settings-backup).
+- **1.44.0** adds **Send to**: seven apps can hand their work to the next app, from found pictures up to a trained LoRA.
+  The launcher asks before it opens anything, and nothing is moved or copied. See
+  [Send to](Settings-and-Launcher-Updates#send-to).
+- **1.43.0** shows a Windows notification when a training run, a captioning job, a render queue or a merge ends in one of
+  six apps, and keeps a list behind the bell button. See
+  [Job notifications](Settings-and-Launcher-Updates#job-notifications).
+- **1.42.0** adds the **Rentals** page (cloud button in the top bar) for the instances on your vast.ai account, with an
+  idle warning, **Destroy** and **Ignore machine**. See
+  [Rentals](Settings-and-Launcher-Updates#rentals).
+- **1.41.0** adds **Keys** to Settings for the Hugging Face token, the vast.ai API key and the Civitai token. They go into
+  the standard files most apps already read, and a saved key is never shown again. Model Merger 0.19.0 uses them too
+  when it has no key of its own.
+- **1.40.0** adds the **Maintenance** page (stethoscope button in the top bar). **Check all apps** looks at each
+  installed app's folder, setup, Python, PyTorch against your NVIDIA driver, the onnxruntime clash, WSL and free space,
+  with **Repair** where it helps. **Disk use** splits each app into program, Python environment, models and outputs,
+  plus the shared caches. **Clean up** moves only the launcher's own unfinished-update folders and the pip cache to the
+  Recycle Bin; a kept previous version is only listed, for you to check.
+- **1.39.0** shows a green **Running** dot on apps that are running and adds **Stop**. A browser app (AI Trainer,
+  Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Huggingface Manager, Image Crawler) is asked to quit
+  through its own tray icon, which asks you first if a job is running; this needs the app versions released with 1.39.0.
+  Apps started from an .exe close cleanly, with **Force stop** if they don't; Python window apps close cleanly only.
+  **Open in browser** opens a running browser app's page, and the **Graphics cards** panel shows each card's memory and
+  load.
+- **1.38.0** adds the **Studio for Android** button and QR code for
+  [RulZ Studio for Android](Studio-Android-App), on the home page and on RulZ Studio's page. It also carries the
+  1.37.0 changes, which were not released on their own: RulZ Workflow to Bucket Helper in the **ComfyUI** category, and
+  a **ComfyUI Remote for Android** button and QR code for the RulZ ComfyUI Android Remote phone app.
+- **1.36.0** adds **Other versions** and **Hold** to an installed app's page: install one of its 10 newest releases
+  (an older one too), and keep the app at that version until you release the hold.
+- **1.34.0** adds [RulZ Studio](RulZ-Studio) to the **ComfyUI** category: text to image, LoRA tests, image edits,
+  video and a prompt helper on your own ComfyUI servers.
+- **1.33.0** adds [RulZ Pose and Body Match](Pose-Match): ranks reference images by how closely the body pose and
+  facing direction match an input image, with a compare view and drag-and-drop into ComfyUI.
+- **1.32.0** adds an optional **GitHub token** to Settings: 5,000 GitHub requests an hour instead of 60, kept
+  encrypted on this PC, with **Check** to see how many are left.
+- **1.31.0** adds three settings: **Keep the launcher in the tray** (closing hides it; the tray menu starts your
+  apps), **Start with Windows** and a **Quick-launch shortcut** that opens a search box from any program.
+- **1.30.0** turns the **Updates** chip into a list of what each update brings: the version you have and the new
+  one, date and size, one line from each release in between, and **Full notes** (or **New commits** for apps
+  installed from source).
+- **1.29.0** adds a jump list to the launcher's taskbar icon: right-click it for **Recently used** (up to 5 apps)
+  and **My apps** (the next 7 in your own order). A pick starts the app without a launcher window; if the app can't
+  start, the launcher opens on its page and says why.
+- **1.28.0** adds a **Works with** box to an app's page: the other apps it is used together with, each with one
+  line on what it does there and whether it is installed. The install dialog says so when the app needs another app
+  that is not installed (RulZ Coding Agent needs RulZ LLM Suite), and until the first app is installed the home page
+  shows a **Start here** panel with three ways into the suite.
+- **1.27.0** adds a third view to the home page, **Tiles**: small tiles with the app's icon and name, where one
+  click starts an installed app and the tile's **...** button holds everything else. The installed apps can be
+  sorted by **My order**, **Recently used** or **Name**, and Settings has **Clear launch history**.
+- **1.26.0** splits **AI Training** into three categories: **Training**, **Datasets** and **Models**. The row of
+  filter buttons stays on one line (categories that do not fit move into a **More** menu), and an app that is new to
+  the catalog shows a **New** badge until you open its page or install it.
+- **1.25.1** starts an app once when Enter is pressed twice or **Launch** is double-clicked: for 3 seconds after a
+  start, another start of the same app does nothing.
+- **1.25.0** makes the home page work from the keyboard: start typing to search, Up / Down pick a result, and Enter
+  launches it (or opens its page when it is not installed). Search also finds apps by short words such as `hf` or
+  `lora`, and the window opens at the size and place where you closed it.
+- **1.24.2** updates [RulZ Simple Video Clip Extractor](Clip-Extractor)'s description (clip list, scene cuts, sound
+  waveform) and the README copies of Image Organizer, Image Tournament, RulZ AI Trainer and Trainer Optimizer.
+- **1.24.1** updates [RulZ LLM Trainer](LLM-Trainer)'s description for its version 0.2: one or two 16 GB cards, with
+  Two copies (faster) or Split model (larger models, such as a 14B).
+- **1.24.0** adds [RulZ LLM Trainer](LLM-Trainer): LoRA adapters for local language models on one 16 GB card,
+  including long sessions from RulZ LLM Suite, exported as GGUF.
+- **1.23.2** shows the pictures in each app's README (before, only their descriptions appeared).
+- **1.23.1** corrects the app descriptions: RulZ AI Trainer's full model list, Stable Audio 3 in RulZ Music Trainer,
+  and what RulZ Model Library, RulZ Model Merger and Rulz Training Captioner can do now.
+- **1.23.0** adds [RulZ Model Library](Model-Library): every model file on your PC in one table (ComfyUI in WSL,
+  RulZ AI Trainer outputs, LLM Suite, the Hugging Face cache, your own folders), with duplicates, damaged copies,
+  Civitai names and links from LoRAs to their training runs.
+- **1.22.1** fixed **Check for updates** missing a newer app version when several came out on one day.
+- **1.22.0** added [RulZ Music Trainer](Music-Trainer): LoRAs for local music models, with a player for every
+  sample.
+- **1.21.0** added [RulZ Model Merger](Model-Merger) to the **ComfyUI** category.
+- **1.20.1** keeps your installed apps and settings safe when an update or a locked file goes wrong.
+- **1.20.0** added [RulZ ComfyUI Launcher](ComfyUI-Launcher), in a new **ComfyUI** category.
+- **1.19.0** added the **Writer for Android** button and QR code for [RulZ Writer for Android](Writer-Android-App).
+- **1.18.0** lets you drag your installed apps into the order you like (or move a selected tile with Alt+arrow
+  keys).
+
+</details>
+
+## Get it
+
+Download `RulZ-AI-Tools-Suite-Setup-<version>.exe` from the
+[Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases/latest) and run it. Then click an app and
+press **Install**. The launcher keeps itself and your apps up to date (see
+[Settings and Launcher Updates](Settings-and-Launcher-Updates)).
+
+## The apps
+
+Click an app's name for its guide. The sidebar on the right lists every page of each guide.
+
+| App (guide) | Category | What it does |
+| --- | --- | --- |
+| [RulZ AI Trainer](RulzTrainer) | Training | Trains LoRAs for image and video models (Krea 2, Qwen-Image, FLUX, Z-Image, Wan 2.2, LTX and more) with a guided WebUI, on your GPU or on rented vast.ai GPUs |
+| [RulZ Music Trainer](Music-Trainer) | Training | Trains music LoRAs (ACE-Step 1.5, Stable Audio 3, and experimental YuE2 and HeartMuLa), with a player for every sample and ComfyUI-ready exports |
+| [RulZ LLM Trainer](LLM-Trainer) | Training | Trains LoRA adapters for local language models on one or two 16 GB cards, including long sessions from RulZ LLM Suite, and exports them as GGUF |
+| [RulZ AI Trainer Optimizer](Trainer-Optimizer) | Training | Suggests starting settings for a character LoRA in RulZ AI Trainer, reads finished runs and suggests fixes |
+| [Rulz Training Captioner](Training-Captioner) | Datasets | Writes captions for training images with a vision model on your GPUs or a rented one |
+| [RulZ Image Preparer](Image-Preparer) | Datasets | Cleans up training images (noise, JPEG damage, dark shadows) and crops them to what you describe |
+| [RulZ Huggingface Manager](HF-Manager) | Models | Manages your Hugging Face repos and buckets, and sends models to a vast.ai instance |
+| [RulZ Model Library](Model-Library) | Models | Lists every model file on your PC, finds duplicates and damaged copies, and renames, moves or deletes them safely |
+| [RulZ Image Organizer](Image-Organizer) | Images | Groups the faces in your photo library by person and searches it, fully offline |
+| [RulZ Image Tournament](Image-Tournament) | Images | Finds your favourite picture, two at a time |
+| [RulZ Image Crawler](Image-Crawler) | Images | Saves the pictures from a website or folder that match your description |
+| [RulZ Image Grid](Image-Grid) | Images | Lays pictures out in a labelled grid and saves it as one image |
+| [RulZ Pose and Body Match](Pose-Match) | Images | Ranks reference images by how closely the body pose matches an input image |
+| [RulZ Simple Video Clip Extractor](Clip-Extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion |
+| [RulZ LLM Suite](LLM-Suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering, an API server and models on rented GPUs |
+| [RulZ Coding Agent](Coding-Agent) | LLM | Describe an app in plain English and a local model builds it |
+| [RulZ ComfyUI Launcher](ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers that run inside WSL |
+| [RulZ Model Merger](Model-Merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids |
+| [RulZ Workflow to Bucket Helper](Workflow-to-Bucket) | ComfyUI | Turns a ComfyUI workflow into a Hugging Face bucket with its models, custom nodes and install script, for a cloud GPU pod |
+| [RulZ Studio](RulZ-Studio) | ComfyUI | Renders pictures and video clips with your own models and LoRAs, without building workflows |
+
+### Phone apps
+
+These are not installed by the launcher: press **Coding Agent for Android**, **Writer for Android**, **Studio for
+Android** or **ComfyUI Remote for Android** on its home page and scan the QR code with your phone.
+
+| App (guide) | What it does |
+| --- | --- |
+| [RulZ Coding Agent for Android](Coding-Agent-Android-App) | Follow and steer RulZ Coding Agent from your phone, over Tailscale |
+| [RulZ Writer for Android](Writer-Android-App) | Write in RulZ LLM Suite's Writing mode, and play Adventure mode stories, from your phone |
+| [RulZ Studio for Android](Studio-Android-App) | Start renders, watch the queue and browse the gallery of RulZ Studio from your phone |
+| [RulZ ComfyUI Android Remote](ComfyUI-Android-Remote) | Run your saved ComfyUI workflows from your phone and follow the live preview, over Tailscale |
+
+Every app's source is in [apps/](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps) in this
+repository, and its downloads are on the [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)
+(tagged with the app's name).
+
+## Using the launcher
+
+- [Installing and Updating Apps](Installing-and-Updating-Apps): browse, search, install, launch, update, repair,
+  uninstall
+- [Prerequisites](Prerequisites): Python, FFmpeg, Git, GPU drivers, and how the launcher installs them
+- [Settings and Launcher Updates](Settings-and-Launcher-Updates): every setting, dark and light mode, how the
+  launcher updates itself, release history
+- [Development and Releases](Development-and-Releases): run the launcher from source, release an app, add a new one

@@ -1,0 +1,56 @@
+# RulZ Image Tournament
+
+**RulZ Image Tournament** is a Windows app that finds your favorite image by single-elimination tournament. It shows two images at a time. You keep one, and the other is moved to a Losers folder (or recycled, deleted, or left alone). This repeats until one champion is left.
+
+![A match side by side](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulZ-Image-Tournament/docs/screenshots/01-dark.png)
+
+## Start here
+
+| I want to… | Go to |
+|---|---|
+| Run the app for the first time | [Getting Started](Image-Tournament-Getting-Started) |
+| Understand how pairing, byes and rounds work | [How the Tournament Works](Image-Tournament-How-the-Tournament-Works) |
+| See every mouse action and shortcut | [Controls and Shortcuts](Image-Tournament-Controls-and-Shortcuts) |
+| Compare two images closely (split view, zoom, pan) | [Comparing Images](Image-Tournament-Comparing-Images) |
+| Choose what happens to the images that lose | [Options and Settings](Image-Tournament-Options-and-Settings) |
+| Find out which file types work | [Supported Formats](Image-Tournament-Supported-Formats) |
+| Fix a problem | [Troubleshooting and FAQ](Image-Tournament-Troubleshooting-and-FAQ) |
+| Build or change the app | [Building from Source](Image-Tournament-Building-from-Source) |
+
+## Highlights
+
+- **Two at a time:** pick the one you like more. The winner stays, the loser goes to a Losers folder you can choose.
+- **Any amount of images:** pick files, pick a folder, or drag images and folders into the window.
+- **Side by side or split view:** in split view, drag a divider to flip between the two images.
+- **Synced zoom and pan:** the mouse wheel zooms both images together, and dragging moves both, so you're always looking at the same spot in each.
+- **Undo, and resume where you left off:** progress is saved a moment after every pick.
+- **Dark and light looks:** black and red by default, or a white look if you prefer.
+
+## Recent versions
+
+| Version | What changed |
+| --- | --- |
+| 1.5.0 | When the tournament is decided, **Send to Image Preparer** beside **Show in Explorer** hands the champion to RulZ Image Preparer. Needs launcher 1.44.0 or newer, which asks first. See [Send to](Settings-and-Launcher-Updates#send-to). |
+| 1.4.2 | Pictures sent to the app before its window appears (for example during the first-start *Choose your look* question) are kept even if the app is ended or crashes before the window opens: the next start adds them. If Windows shuts down or the app crashes right after a pick moved, recycled or deleted its losing image, resuming records that pick instead of asking about a missing image. A copy of the app started as administrator is now recognised by a normal launch, so the two can't both run and overwrite the saved tournament. |
+| 1.4.1 | A second launch can no longer open a second window that overwrites the first one's saved tournament: pictures sent during the first-start *Choose your look* question now arrive, and if the open window doesn't respond for a minute the new launch says so instead. Picks no longer freeze the window while a large file moves to another drive or a network drive wakes up. If saving fails (another program holds the file, a read-only or full folder), the app keeps trying and tells you. After a Windows shutdown that another program cancels, the app finishes closing; your tournament is saved. |
+| 1.4.0 | A saved tournament can no longer be lost at start-up. Pictures sent from a second launch while the *Resume?* question is open wait for your answer instead of overwriting the save. A save another program has open is left for the next start, and a damaged one is kept as `tournament.txt.unreadable-<date>` instead of being deleted. On network drives that can't tell files apart, the same file under two names no longer risks removing the winner. A picture that failed to open is tried again, Shift+`=` (`+` on US keyboards) zooms in, and pictures load faster. |
+| 1.3.0 | New look: the same dark and light colours, fonts and keyboard focus outline as the launcher. Buttons, toggles and the checkbox are now rounded and drawn like the launcher's. The app has its own icon, a trophy. |
+| 1.2.1 | The app now tells .NET it's built for .NET Framework 4.8, so Windows' accessibility improvements for screen readers and high-contrast mode are turned on, and long paths no longer depend on a workaround at start-up. Nothing else looks or works differently. |
+| 1.2.0 | *Send to Recycle Bin* no longer deletes files for good that Windows can't recycle (network drives, most USB sticks, very long paths): they're left alone and the app tells you. Only one copy runs at a time, and a second launch hands its pictures to the open window. Undo uses far less memory and keeps pictures added after the pick; resuming asks before dropping missing pictures. Held-down keys and double-clicks no longer pick several times, the same file under two names can't remove the winner, hidden folders such as `$RECYCLE.BIN` are skipped, and paths over 260 characters work. Zooming and panning large pictures is faster. |
+
+<details>
+<summary>Older versions</summary>
+
+| Version | What changed |
+| --- | --- |
+| 1.1.1 | Arrow and number keys no longer pick a winner while a drop-down is open; mouse-wheel zoom keeps working after clicking a checkbox; adding big folders doesn't freeze the window; images load faster. |
+| 1.1.0 | A Light look next to the Dark one, and a *Choose your look* window on first launch. |
+
+</details>
+
+## Links
+
+- [Latest release](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) (Windows zip)
+- [Source code](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-Image-Tournament)
+- [Report a problem or suggest a feature](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues)
+- The source is under the MIT License. The RulZ name and logo are excluded; see [LOGO-NOTICE.md](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Image-Tournament/LOGO-NOTICE.md).

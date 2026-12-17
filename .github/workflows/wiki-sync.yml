@@ -1,0 +1,71 @@
+name: Wiki sync
+
+# Publishes the wiki from the wiki/ folder of main: every page (or image) a push to main adds, changes or removes in
+# wiki/ is copied to the repository's GitHub wiki, byte for byte (each page keeps its own line endings; .gitattributes
+# marks wiki/ as -text). Pages nobody touched in wiki/ are left as they are on the wiki, so edit the wiki here, not on
+# github.com: an edit made there is overwritten the next time that page changes in wiki/.
+#
+# It pushes with the workflow's GITHUB_TOKEN, or the WIKI_TOKEN secret when one is set (a token that can write this
+# repository). Run it by hand (Actions > Wiki sync > Run workflow) to copy the whole folder.
+
+on:
+  push:
+    branches: [main]
+    paths: ['wiki/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Clone the wiki
+        env:
+          TOKEN: ${{ secrets.WIKI_TOKEN || github.token }}
+        run: |
+          git -c core.autocrlf=false clone "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"
+      - name: Copy the changed pages
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/wiki"
+          if [ "$EVENT" = "workflow_dispatch" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            git ls-files -z wiki/ | sed -z 's#^#A\t#' | tr '\0' '\n' > "$RUNNER_TEMP/changes.txt"
+          else
+            git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA" -- wiki/ > "$RUNNER_TEMP/changes.txt"
+          fi
+          cat "$RUNNER_TEMP/changes.txt"
+          staged=0
+          while IFS=$'\t' read -r status path; do
+            [ -n "$path" ] || continue
+            rel="${path#wiki/}"
+            if [ "$status" = "D" ]; then
+              if [ -e "$W/$rel" ]; then git -C "$W" rm -q -- "$rel"; staged=1; fi
+            else
+              mkdir -p "$W/$(dirname "$rel")"
+              cp -- "$path" "$W/$rel"
+              git -C "$W" -c core.autocrlf=false add -- "$rel"
+              staged=1
+            fi
+          done < "$RUNNER_TEMP/changes.txt"
+          if [ "$staged" = 0 ] || git -C "$W" diff --cached --quiet; then echo "The wiki already matches."; exit 0; fi
+          git -C "$W" diff --cached --stat
+          subject=$(git log -1 --format=%s "$GITHUB_SHA")
+          git -C "$W" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "$subject" -m "From ${GITHUB_REPOSITORY}@${GITHUB_SHA::7} (wiki/ folder)."
+          for i in 1 2 3; do
+            if git -C "$W" push -q origin HEAD; then exit 0; fi
+            git -C "$W" -c core.autocrlf=false pull -q --rebase origin HEAD
+          done
+          echo "::error::Could not push to the wiki."; exit 1

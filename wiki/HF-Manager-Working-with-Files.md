@@ -1,0 +1,142 @@
+# Working with Files
+
+Open a repo or bucket from [My Hub](HF-Manager-My-Hub) (or type its name in the box at the top) to see its files.
+
+![A model's files with two selected](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/hf-manager/screenshots/02-file-browser.png)
+
+## Finding your way
+
+Click folders to open them, filter and sort the list, and tick files to work on several at once.
+
+<details>
+<summary>More details</summary>
+
+- Click a folder to open it; the path under the toolbar takes you back up (the house is the top level).
+- **Filter…** narrows the list as you type. Click a column heading to sort.
+- Tick files and folders to work on several at once. The bottom line shows how many and how big.
+- **Xet** and **LFS** badges mark large files stored the Hub's way for big files.
+- **Updated** shows when each file last changed; hover a date to see how long ago that was. In a repo it is the date of the last commit that changed the file, filled in a moment after the list appears, 500 at a time (for a folder of thousands of files, the first 3,000 get a date, in about 3 seconds since 1.8.2). The Hub keeps no record of when a file was first added, so repos have no "created" date per file; the header shows when the repo itself was created. In a bucket, **Updated** is the file's own date from before the upload, and **Uploaded** is when it reached the bucket.
+- The `hf://` path at the right copies the folder's address for the `hf` command line or Python.
+- At the top: the type, the name (with a copy button), public or private, size and other details. Repos have a
+  **Branch** picker; the star adds it to your favorites; **Open on HF** opens it on huggingface.co; the gear has
+  Rename / transfer, Change visibility, Create branch, Duplicate and Delete (Create branch and Duplicate only for
+  repos).
+
+</details>
+
+## Uploading
+
+Upload files or folders from this computer (best for big files), drag and drop small ones, or push or sync a whole folder.
+
+<details>
+<summary>More details</summary>
+
+**Upload** offers three ways:
+
+- **Files or folders from this computer:** pick them in the app's own file browser. Best for big files: they're
+  read straight from disk. Folders keep their structure. Jump to a place on the left (Home, Desktop, Downloads,
+  your drives) or paste a path in the box at the top, tick files and folders, then click **Select**. A folder with
+  more than 5,000 items shows 5,000 at a time; type in **Filter** to search the whole folder. `.git`,
+  `__pycache__`, `.ipynb_checkpoints` and `.cache\huggingface` folders are left out.
+- **Drag & drop files:** through the browser. Fine for small files.
+- **Push a whole folder** (repos) or **Sync a folder** (buckets): see below.
+
+Before anything is uploaded you see the list, with files that already exist (and would be replaced) marked. Two
+picked files that would land on the same path (`a/model.bin` and `b/model.bin` picked on their own) are refused:
+pick their folders instead. If the app could not check which files already exist, the list says so: files with the
+same name are then overwritten (a bucket keeps no earlier version; since 1.8.1).
+
+**Model cards from RulZ AI Trainer** (since 1.8.0): pick a run's `card` folder, a file in it, or the LoRA it was made
+from, and the app offers to upload it as a model card: exactly the files the card lists (`README.md`, the cleaned
+LoRA, the sample images), at the repo root rather than the open folder. Its `README.md` replaces the repo's README.
+`card.json` and `civitai.txt` are never uploaded. The confirm warns about local paths, e-mail addresses or tokens in the
+README and about images that carry text, and Upload stays off until you tick **Upload anyway**; a public repo is
+named as public, and when the app could not check whether the repo is public, it says that instead. The offer
+appears in model repos only, not in datasets, Spaces or buckets (both since 1.8.1).
+
+The card's two helper files, `card.json` and `civitai.txt`, are left out on every way of uploading (since 1.8.1):
+picked files and folders, drag and drop, **Push a whole folder** and a bucket sync upwards. A `card.json` counts as a
+helper file when its folder is named `card` or its content says it is a RulZ model card; a `civitai.txt` counts when
+such a `card.json` is next to it. Drag and drop passes no folder names, so there only a `card.json` that says so in
+its content is left out, together with a `civitai.txt` dropped with it. The upload list says how many files were left
+out. A `card.json` of your own in
+another folder is uploaded as usual.
+
+**New folder** makes a folder to upload into; it appears on the Hub once something is in it.
+
+</details>
+
+## Downloading
+
+Tick files or folders and click **Download (2)** (the number you ticked), or tick nothing and click
+**Download all here** for everything in the current folder:
+
+- **To my download folder** keeps the repo's folder structure there (`<folder>\models\<owner>\<name>\…`). When it's
+  done, the Activity panel has an **Open folder** button.
+- **Through the browser** saves one file, or a zip for several.
+
+Since 1.8.2 a download **to my download folder** takes the list of files from the Hub at the moment it starts, and
+checks afterwards that every file arrived with the right size. If any is missing it says how many, and names the
+first, instead of "Saved to …". On Windows, a file whose name Windows cannot store (ending in a dot or a space, or
+containing `< > : " | ? *`) stops the download before anything is saved, with a message naming the first such file;
+download the other files by ticking them.
+
+Each row also has its own buttons: preview (text and image files), rename, download to your download folder, and
+delete.
+
+## Rename, move, copy, delete
+
+| Button | What it does |
+| --- | --- |
+| Rename | One item. Type `subfolder/new-name` to move it at the same time. |
+| Move / Copy | Pick the destination folder in a folder picker (you can make a new folder there). Folders go with everything inside. |
+| Copy to… | Into another repo or bucket: pick one of yours from the list or type its `owner/name`, then the destination folder (and branch, for a repo). Runs on the Hub whenever it can; bucket-to-repo copies pass through your computer. |
+| Delete | Asks first. In a repo old versions stay in its history; in a bucket deleted files are gone. |
+
+In a **repo**, every action is **one commit**. You can write the commit message, or tick **Open as a pull request
+instead of committing directly** to propose the change instead. In a **bucket** changes apply at once.
+
+## Preview and edit
+
+Click a file name (or the eye button) to preview it: text files with colors for code, Markdown as a formatted page,
+images as pictures (Markdown files over 200 KB are shown as plain text). **Edit** changes a text file in place; **Save** asks for a commit message (or a pull request). If someone committed to the branch after you opened the file, the save is refused rather than overwriting their change: reopen the file and edit again.
+In a bucket, **Save** writes the file at once.
+
+Files over 5 MB can't be previewed: download them instead. Other file types (model weights, archives…) show their
+size and a **Download** button.
+
+![Previewing a README](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/hf-manager/screenshots/03-preview.png)
+
+## Branches and history (repos)
+
+Switch branches with the **Branch** picker. The gear menu's **Create branch** starts one from the branch you're
+on. The **History** tab lists the newest 200 commits; click an id to open it on huggingface.co.
+
+## Sync a folder with a bucket
+
+**Upload ▸ Sync a folder…** (or **Download ▸ Sync bucket folder to this computer…**) works like rsync:
+
+1. Choose the direction, the local folder and the bucket folder. Optional: include or exclude patterns, separated
+   by commas, such as `*.safetensors, *.json` or `logs/*`, and **Delete files at the destination that are not in
+   the source** to mirror. The local folder must be a full path, such as `D:\models\run1` (since 1.8.1); going
+   upwards it must exist.
+2. Click **Preview changes** to see exactly what will be uploaded, downloaded or deleted, and how much.
+3. Click **Run sync**.
+
+In a repo, **Upload ▸ Push a whole folder…** uploads a folder (a big folder goes in several commits; a push that broke
+off continues where it stopped when you run it again). With **Mirror** it also deletes files on the Hub that are no
+longer in the folder: in a last commit, once every upload has gone through, so a push that breaks off never leaves the
+repo with files deleted and the new ones missing. A pull request can be opened only on the `main` branch.
+
+Type or browse to the folder's full path. Since 1.8.1 the app always asks you to confirm before anything is sent,
+showing the folder, how many files it holds, their total size and where they go; a Mirror push names the deletion. An
+empty box, `.`, `..` or a bare drive letter is refused (before 1.8.1 these meant the app's own folder). A folder with
+nothing to send is not pushed, also with **Mirror** ticked: nothing is deleted then. To empty a repo folder, select
+its files and use **Delete**.
+
+## The Activity panel
+
+Uploads, downloads, moves and syncs run in the background, so you can keep working. The **Activity** button at the
+top right opens the panel (it opens by itself when something starts) with progress, time taken, any error in plain
+words, and **Open folder** for finished downloads. **Clear finished** tidies it up. Up to three jobs run at once;
+the rest wait as *queued*. The number on the Activity button counts the running and queued ones.
