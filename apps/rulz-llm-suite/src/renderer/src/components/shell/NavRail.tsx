@@ -1,4 +1,4 @@
-import { Binary, Cloud, CodeXml, Feather, FolderOpen, Globe, MessageSquare, Plug, Search, Settings, Signpost } from 'lucide-react'
+import { Binary, Cloud, CodeXml, Database, Feather, FolderOpen, Globe, MessageSquare, Plug, Search, Settings, Signpost } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '../../lib/format'
 import { useApp, type Page } from '../../stores/app'
@@ -11,6 +11,7 @@ const ITEMS: { page: Page; label: string; icon: ReactNode; soon?: boolean }[] = 
   { page: 'writing', label: 'Writing', icon: <Feather size={19} /> },
   { page: 'adventure', label: 'Adventure', icon: <Signpost size={19} /> },
   { page: 're', label: 'Reverse Engineering', icon: <Binary size={19} /> },
+  { page: 'datasets', label: 'Datasets', icon: <Database size={19} /> },
   { page: 'models', label: 'My Models', icon: <FolderOpen size={19} /> },
   { page: 'mcp', label: 'MCP Tools', icon: <Plug size={19} /> },
   { page: 'vast', label: 'vast.ai', icon: <Cloud size={19} /> },

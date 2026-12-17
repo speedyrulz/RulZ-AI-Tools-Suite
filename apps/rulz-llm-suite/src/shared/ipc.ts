@@ -15,6 +15,7 @@ import type { BatchTarget, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
 import type { WritingBenchIpcInvoke } from './writingBench'
 import type { CompareIpcInvoke } from './compare'
 import type { PromptsIpcInvoke } from './prompts'
+import type { DatasetIpcEvents, DatasetIpcInvoke } from './dataset'
 import type {
   AdapterConvertRequest,
   AdapterConvertResult,
@@ -107,7 +108,7 @@ export interface AppInfo {
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
@@ -278,7 +279,7 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
-export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents {
+export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents, DatasetIpcEvents {
   'models:changed': ModelEntry[]
   'models:modeDefaults': AllModeDefaults
   'models:labels': AllModelLabels
