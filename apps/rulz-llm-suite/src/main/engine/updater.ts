@@ -543,6 +543,8 @@ export interface UpdaterDeps {
   checkoutLock: CheckoutLock
   /** Sends a folder to the Recycle Bin (Electron's shell.trashItem). */
   trash: (path: string) => Promise<void>
+  /** Build folders that models are pinned to (0.73.0): Clean up never offers them. */
+  pinnedDirs?: () => string[]
   onStatus: (status: EngineUpdateStatus) => void
   onLog: (entry: EngineLogLine) => void
   /** After a switch (or its undo) changed the engine in use. */
@@ -1333,7 +1335,7 @@ export class EngineUpdater {
   /** The folders that must never be trashed: the engine setting's, the one in use and the previous one. */
   private protectedDirs(): string[] {
     const s = this.deps.settings.get()
-    const out = [this.currentExeDir, s.previousEngineDir, s.enginePath.trim()].filter((d): d is string => !!d)
+    const out = [this.currentExeDir, s.previousEngineDir, s.enginePath.trim(), ...(this.deps.pinnedDirs?.() ?? [])].filter((d): d is string => !!d)
     // A setting naming the exe itself protects its folder.
     return out.map((d) => (/\.exe$/i.test(d) ? dirname(d) : d))
   }

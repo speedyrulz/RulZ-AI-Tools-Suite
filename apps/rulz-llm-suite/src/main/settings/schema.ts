@@ -62,6 +62,7 @@ export const loadConfigSchema = z.object({
   draftCacheTypeV: kvType.catch(L.draftCacheTypeV),
   seed: z.number().int().nullable().catch(L.seed),
   chatTemplateFile: z.string().catch(L.chatTemplateFile),
+  engineDir: z.string().max(1000).catch(L.engineDir),
   thinking: z.enum(['auto', 'on', 'off']).catch(L.thinking),
   reasoningEffort: z.enum(REASONING_EFFORTS as [string, ...string[]]).catch(L.reasoningEffort),
   thinkingBudget: z.number().int().min(0).max(1_000_000).nullable().catch(L.thinkingBudget),

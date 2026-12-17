@@ -1,5 +1,5 @@
 import { promises as fs } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell, Tray, type WebContents } from 'electron'
@@ -10,7 +10,7 @@ import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { META_TOOL_DEFS, toolCatalogNote } from '@shared/tools'
-import type { AppSettings, ChatExportScope, Conversation, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, Theme } from '@shared/types'
+import type { AppSettings, ChatExportScope, Conversation, EngineBuildChoice, EngineInfo, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, Theme } from '@shared/types'
 import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
@@ -444,6 +444,7 @@ async function main(): Promise<void> {
   const updater = new EngineUpdater({
     engine,
     settings,
+    pinnedDirs: () => settings.pinnedEngineDirs(),
     gate: modelGate,
     instances,
     checkoutLock,
@@ -688,6 +689,26 @@ async function main(): Promise<void> {
   const discoverTable = discoverHandlers(discover)
   for (const channel of Object.keys(discoverTable) as (keyof typeof discoverTable)[]) handle(channel, discoverTable[channel] as never)
 
+  // A llama.cpp build per model (0.73.0): the builds a model's load settings can name.
+  handle('engine:builds', async () => {
+    const s = settings.get()
+    const app = await engine.getInfo()
+    const out: EngineBuildChoice[] = [{ dir: '', source: 'app', ok: app.ok, version: app.version, error: app.error }]
+    const seen = new Set<string>(app.exePath ? [dirname(app.exePath).toLowerCase()] : [])
+    const add = async (dir: string, source: EngineBuildChoice['source']): Promise<void> => {
+      if (!dir || seen.has(dir.toLowerCase())) return
+      seen.add(dir.toLowerCase())
+      const info = await engine.getInfoAt(dir).catch((e) => ({ ok: false, version: undefined, error: (e as Error).message }) as Partial<EngineInfo>)
+      out.push({ dir, source, ok: !!info.ok, version: info.version, error: info.error })
+    }
+    for (const b of [...s.engineBuilds].filter((b) => b.state === 'ready').sort((a, b) => b.build - a.build)) await add(b.exeDir, 'updater')
+    await add(s.previousEngineDir, 'previous')
+    return out
+  })
+  handle('engine:probeDir', (dir) => {
+    if (typeof dir !== 'string' || !dir.trim() || dir.length > 1000) throw new Error('Choose a folder.')
+    return engine.getInfoAt(dir, true)
+  })
   handle('engine:info', async (refresh) => { const info = await engine.getInfo(refresh); calibrationBuild = info.version; return info })
   // The load form asks when it opens and when the engine changes: which options the llama.cpp build in use has.
   handle('engine:options', async () => toOptionSupport(await engine.resolveExe().then((exe) => engineOptions.support(exe)).catch(() => null)))

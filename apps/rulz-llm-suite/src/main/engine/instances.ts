@@ -785,7 +785,7 @@ export class InstanceManager {
     if (madeRoom) await this.checkRoomAfterUnload(model, cfg, madeRoom)
     this.checkDisposed()
     if (found.remote) return this.startRemote(model, cfg, host!)
-    const exe = await this.deps.engine.resolveExe()
+    const exe = await (cfg.engineDir?.trim() ? this.deps.engine.resolveExeFor(cfg.engineDir) : this.deps.engine.resolveExe())
     this.checkDisposed()
     const instanceId = randomUUID()
     const { loaded: adapters, notes: adapterNotes } = resolveAdapters(cfg.adapters ?? [], this.deps.getAdapter ?? (() => undefined))
@@ -860,7 +860,7 @@ export class InstanceManager {
     const eo = this.deps.engineOptions
     if (!eo || !((cfg.moeCache && (model.info?.expertCount ?? 0) > 0) || cfg.ngramSuffix)) return null
     try {
-      const path = exe ?? (await this.deps.engine.resolveExe())
+      const path = exe ?? (await (cfg.engineDir?.trim() ? this.deps.engine.resolveExeFor(cfg.engineDir) : this.deps.engine.resolveExe()))
       return engineOptionsFor(cfg, model, await eo.support(path), engineEnv())
     } catch {
       return null

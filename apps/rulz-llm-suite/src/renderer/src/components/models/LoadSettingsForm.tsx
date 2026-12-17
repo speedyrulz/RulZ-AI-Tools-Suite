@@ -16,6 +16,7 @@ import { useModels } from '../../stores/models'
 import { Field, IconButton, Input, NumberInput, Select, Slider, Switch, Textarea } from '../ui'
 import { EFFORT_LABELS } from '../chat/InferencePanel'
 import { AdapterPicker } from './AdapterPicker'
+import { EngineBuildPicker } from './EngineBuildPicker'
 
 const MODE_NAMES = { writing: 'Writing', adventure: 'Adventure' } as const
 const CTX_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072, 262144]
@@ -509,6 +510,7 @@ export function LoadSettingsForm({
             </Field>
           )}
           <div className="space-y-3 pt-2">
+            {!remote && model && <EngineBuildPicker value={config.engineDir ?? ''} onChange={(d) => set('engineDir', d)} />}
             {!remote && (
               <Field label="Chat template override" hint="Jinja file; empty = model's own template">
                 <div className="flex gap-1.5">
