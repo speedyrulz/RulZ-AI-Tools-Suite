@@ -17,6 +17,7 @@ from safetensors.torch import load_file
 from torch import nn
 
 from .common.lora import LoRALinear, factorization
+from .core.ema import checkpoint_weights_file
 from .families.acestep15.export import is_plain_lora, save_ace_peft, save_peft_folder
 from .families.acestep15.stage import AceStepSettings
 from .train import RunConfig, resolve_rights
@@ -88,7 +89,7 @@ def _export_checkpoint(run: str | Path, step: int, name: str | None = None) -> d
     checkpoint = run / "checkpoints" / f"checkpoint-{step:06d}"
     if not (checkpoint / "state.json").is_file():
         raise FileNotFoundError(f"checkpoint is incomplete or missing state.json: {checkpoint}")
-    tensors = load_file(str(checkpoint / "trainable.safetensors"), device="cpu")
+    tensors = load_file(str(checkpoint_weights_file(checkpoint)), device="cpu")  # the weight average when it has one
     adapters = _rebuild_adapters(tensors, settings)
     name = name or f"{cfg.name}-chosen"
     check_export_name(name)

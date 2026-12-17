@@ -253,6 +253,9 @@ def check_finetune_config(cfg: "RunConfig", *, race: bool = False) -> FinetuneCo
     if model.get("dora"):
         raise ValueError("a full fine-tune has no DoRA (it trains the weights themselves): turn DoRA off or turn the "
                          "full fine-tune off")
+    if float((cfg.train or {}).get("ema_decay") or 0) > 0:
+        raise ValueError("a full fine-tune has no weight average (EMA): set ema_decay to 0 or turn the full fine-tune "
+                         "off")
     return ft
 
 
