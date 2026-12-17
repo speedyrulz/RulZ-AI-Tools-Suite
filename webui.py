@@ -4185,6 +4185,7 @@ class Form:
             keel_lookahead_lr=float(v("keel_lookahead_lr")), keel_lookahead_lr_to=num("keel_lookahead_lr_to", float),
             keel_lookahead_lock=bool(v("keel_lookahead_lock")), keel_lookahead_grace=int(v("keel_lookahead_grace")),
             keel_lookahead_holdout=bool(v("keel_lookahead_holdout")),
+            keel_lookahead_holdout_band=num("keel_lookahead_holdout_band", float),
             keel_lookahead_switch1=str(v("keel_lookahead_switch1") or ""),
             keel_lookahead_switch1_lr=num("keel_lookahead_switch1_lr", float),
             keel_lookahead_stage1_min=num("keel_lookahead_stage1_min", int),
@@ -4193,6 +4194,7 @@ class Form:
             keel_lookahead_switch2_lr=num("keel_lookahead_switch2_lr", float),
             keel_lookahead_stage2_min=num("keel_lookahead_stage2_min", int),
             keel_lookahead_stage2_max=num("keel_lookahead_stage2_max", int),
+            keel_lookahead_step_up=bool(v("keel_lookahead_step_up")),
             keel_face_gain=float(v("keel_face_gain")), keel_face_gain_max=float(v("keel_face_gain_max")),
             keel_face_gain_beta=float(v("keel_face_gain_beta")), keel_body_weight=float(v("keel_body_weight")),
             timestep_shift=float(v("timestep_shift")), resolution_shift=bool(v("resolution_shift")),
@@ -4314,7 +4316,7 @@ class Form:
             region_sweep_every=int(v("region_sweep_every") or 0),
             region_sweep_pictures=int(v("region_sweep_pictures") or 0),
             holdout_images=int(v("holdout_images") or 0), holdout_track_best=bool(v("holdout_track_best")),
-            holdout_patience=int(v("holdout_patience") or 0),
+            holdout_patience=int(v("holdout_patience") or 0), holdout_percent=float(v("holdout_percent") or 0),
             training_maps=bool(v("training_maps")), training_maps_images=int(v("training_maps_images") or 3),
             training_maps_every=int(v("training_maps_every") or 0),
             training_maps_trigger_off=bool(v("training_maps_trigger_off")),
@@ -11604,10 +11606,12 @@ RACE_LABELS = {
     "keel_lookahead_lr": "Keel pull lr factor", "keel_lookahead_lr_to": "Keel pull to lr",
     "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
     "keel_lookahead_holdout": "Keel lookahead on held-out photos",
+    "keel_lookahead_holdout_band": "Keel held-out gain to count",
     "keel_lookahead_switch1": "Keel 1st switch: timesteps", "keel_lookahead_switch1_lr": "Keel 1st switch lr",
     "keel_lookahead_stage1_min": "Keel 1st type: min steps", "keel_lookahead_stage1_max": "Keel 1st type: max steps",
     "keel_lookahead_switch2": "Keel 2nd switch: timesteps", "keel_lookahead_switch2_lr": "Keel 2nd switch lr",
     "keel_lookahead_stage2_min": "Keel 2nd type: min steps", "keel_lookahead_stage2_max": "Keel 2nd type: max steps",
+    "keel_lookahead_step_up": "Keel step up resolution at each pull",
     "keel_face_gain": "Keel face gain", "keel_face_gain_max": "Keel face gain limit",
     "keel_face_gain_beta": "Keel face gain EMA", "keel_body_weight": "Keel body weight",
     "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
@@ -11637,6 +11641,7 @@ RACE_LABELS = {
     "region_steer_holdout": "Region steering: held-out gap", "region_sweep_every": "Region sweep every (epochs)",
     "region_steer_subject_ahead": "Region steering: subject ahead",
     "region_sweep_pictures": "Region sweep: pictures per sweep", "holdout_images": "Held-out photos",
+    "holdout_percent": "Held-out photos (percent)",
     "holdout_track_best": "Held-out best checkpoint", "holdout_patience": "Held-out stop patience",
     "block_audit_every": "Block audit every (probes)", "block_audit_groups": "Block audit groups",
     "block_audit_seeds": "Block audit seeds",
@@ -23929,7 +23934,18 @@ def build_page(local: bool = True):
                                              "best file and the held-out steering rule read the mean over four "
                                              "levels, and their scores are not comparable with runs on three. "
                                              "Turn on Pull lowers Max lr to keep the rate from climbing back after "
-                                             "a pull.")
+                                             "a pull. Not with Step up resolution at each pull (held-out photos "
+                                             "cannot run with Resolution step-up).")
+                                w["keel_lookahead_holdout_band"] = ui.number(
+                                    "Held-out gain to count (points)", value=d.keel_lookahead_holdout_band, min=0,
+                                    max=10, step=0.1, format="%.2f").classes("w-32") \
+                                    .tooltip("With Use held-out photos: how far the held-out subject score (in "
+                                             "percent points) must rise to count as a gain, and to count as still "
+                                             "rising. 0.5 is the default; 0 pulls back only when the score did not "
+                                             "rise at all. Stop after N sweeps without a better score and the "
+                                             "held-out best file keep their own 0.5.")
+                                w["keel_lookahead_holdout_band"].bind_visibility_from(w["keel_lookahead_holdout"],
+                                                                                      "value")
                                 w["keel_lookahead_switch1"] = ui.select(
                                     {"": "none", **{k: k for k in KEEL_SWITCH_SAMPLINGS}},
                                     value=d.keel_lookahead_switch1, label="After 1st pull: timesteps") \
@@ -23985,6 +24001,24 @@ def build_page(local: bool = True):
                                              "step it began (0 = no limit). At the maximum it switches to the "
                                              "2nd switch's type even while the score improves (pulling back "
                                              "first, as a pull does). Needs the 2nd switch.")
+                                w["keel_lookahead_step_up"] = ui.switch("Step up resolution at each pull",
+                                                                        value=d.keel_lookahead_step_up) \
+                                    .tooltip("Each lookahead pull also moves training to the next resolution of "
+                                             "Resolution step-up, together with that pull's timestep switch if it "
+                                             "has one; at the highest resolution a pull changes nothing more. The "
+                                             "pulls then decide the step-ups: the step-up's own count (probes "
+                                             "without improvement before the next resolution) is not used, unless "
+                                             "the lookahead has no probes to follow. Its stop at the highest "
+                                             "resolution still applies. Needs Lookahead and Resolution step-up "
+                                             "(so not with Use held-out photos). A resume keeps the resolution.")
+
+                                def show_step_up_at_pull(_=None):  # (shown with Lookahead and Resolution step-up)
+                                    w["keel_lookahead_step_up"].set_visibility(bool(w["keel_lookahead"].value
+                                                                                    and w["resolution_step_up"].value))
+
+                                w["keel_lookahead"].on_value_change(show_step_up_at_pull)
+                                w["resolution_step_up"].on_value_change(show_step_up_at_pull)
+                                show_step_up_at_pull()
                                 w["keel_face_gain"] = ui.number("Face gain", value=d.keel_face_gain, min=0, max=4,
                                                                 step=0.25, format="%.2f").classes("w-32") \
                                     .tooltip("Scales each LoRA pair's step by how much of its gradient comes from the "
@@ -24967,6 +25001,13 @@ def build_page(local: bool = True):
                                 "The gap to the training pictures is memorising. Needs at least 10 photos, at most a "
                                 "fifth held out. A held-out photo that nearly matches a training photo is not "
                                 "unseen. Sweeps every epoch unless set otherwise.")
+                            w["holdout_percent"] = ui.number(
+                                "Or hold out N% of photos (0 = off; at least 10, at most a fifth)",
+                                value=d.holdout_percent, min=0, max=20, step=1).classes("w-56").tooltip(
+                                "Experimental. Holds out a share of the photos instead of a fixed number: N% of the "
+                                "set's photos, but at least 10 and never more than a fifth of the set (a set under "
+                                "50 photos holds out a fifth). 0 is off. Cannot be set together with Hold out N "
+                                "photos. Everything else is as for Hold out N photos.")
                             w["holdout_track_best"] = ui.switch("Keep the held-out best", value=d.holdout_track_best) \
                                 .tooltip("Saves <job>_holdout_best.safetensors whenever the held-out photos' subject "
                                          "score (face, hair and skin together) reaches a new best.")

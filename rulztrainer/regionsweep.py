@@ -72,12 +72,12 @@ def pick_holdout(items, n: int) -> set[str]:
     return {sources[int((i + 0.5) * len(sources) / n)] for i in range(n)}
 
 
-def check_holdout(n_photos: int, n: int) -> None:
-    """Raises ValueError when n photos cannot be held out of a set of n_photos."""
+def check_holdout(n_photos: int, n: int, setting: str = "holdout_images") -> None:
+    """Raises ValueError when n photos cannot be held out of a set of n_photos; `setting` is the one named in it."""
     if n_photos < MIN_SET:
-        raise ValueError(f"holdout_images needs a set of at least {MIN_SET} photos, this one has {n_photos}")
+        raise ValueError(f"{setting} needs a set of at least {MIN_SET} photos, this one has {n_photos}")
     if n > max(1, int(n_photos * MAX_SHARE)):
-        raise ValueError(f"holdout_images {n} is more than a fifth of the set's {n_photos} photos: at most "
+        raise ValueError(f"{setting} {n} is more than a fifth of the set's {n_photos} photos: at most "
                          f"{max(1, int(n_photos * MAX_SHARE))}")
 
 

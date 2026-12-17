@@ -51,7 +51,7 @@ SUMMARY_KEYS = (
 )
 SWITCHES = (  # settings worth naming on the summary when they are on
     ("race", "configuration race"), ("region_watch", "region watch"), ("region_steer", "region steering"),
-    ("region_class_weights", "region class weights"), ("holdout_images", "held-out photos"),
+    ("region_class_weights", "region class weights"), ("holdout_images", "held-out photos"), ("holdout_percent", "held-out photos (percent)"),
     ("training_maps", "training maps"), ("likeness_curriculum", "face / body curriculum"),
     ("likeness_lr_control", "likeness lr control"), ("likeness_track_best", "best checkpoint kept"),
     ("region_weights", "region-weighted loss"), ("element_boost", "element boost"), ("loss_watch", "loss watch"), ("per_image_lr", "per-image lr"),

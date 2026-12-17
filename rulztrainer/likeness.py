@@ -285,6 +285,9 @@ class LikenessController:
         self.stage = 0
         self.stage_best = None
         self.stage_since_improve = 0
+        self.pulls_step_up = False  # set by the trainer: Keel's lookahead pulls step up the resolution
+        #                             (keel_lookahead_step_up), so a stall here steps up nothing (the stop at the
+        #                             highest stage is unchanged)
         # identity-loss guard: face EMA best and consecutive probes far below it
         self.face_best = None
         self.face_drop_count = 0
@@ -569,7 +572,8 @@ class LikenessController:
                     self.stage_best, self.stage_since_improve = comb, 0
                 elif not self.last_stage or step > self.count_after:  # (a step-up is no early stop)
                     self.stage_since_improve += 1
-                    if not self.last_stage and self.stage_since_improve >= cfg.step_up_patience:
+                    if (not self.last_stage and self.stage_since_improve >= cfg.step_up_patience
+                            and not getattr(self, "pulls_step_up", False)):
                         actions["step_up"] = self.stage + 1
                     elif (self.last_stage and self.stage_since_improve >= cfg.step_up_stop_patience
                           and not self.hold_stops):
