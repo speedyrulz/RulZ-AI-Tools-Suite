@@ -169,6 +169,29 @@ says what the last check found, or that the folder was never checked.
 - **Bad steps are left out:** a step whose loss or gradients are not finite (NaN or infinite) changes nothing; the
   log says so and `status.json` counts it (`skipped_steps`). After 25 such steps in a row the run
   stops, saves a checkpoint of the weights from before it went wrong, and says to try a lower learning rate.
+- **Weight average (EMA decay):** 0 (off) trains as before. A value such as 0.999 keeps a running average of the
+  adapter weights next to the trained ones; the samples, probes, checkpoints and the final export use the average,
+  which is often smoother than the last step's weights. The average warms up over the first examples, so it is not
+  stuck near the untrained start. LoRA and LoKr only, not a full fine-tune. Not yet measured on real songs.
+
+### Section crops
+
+With 30 s crops, every crop is normally paired with the lyrics of the whole song, so the model sees a chorus while
+reading lyrics that start with the first verse. **Section crops** (ACE-Step 1.5, off by default) pairs each crop with
+the lines sung in it:
+
+1. Tick **Time lyric lines** on the Prepare card (or `python -m rulzmusic.prepare <folder> --timing`). Whisper
+   large-v3 transcribes each song with timestamps and the song's own lyrics are matched to it line by line; the
+   lyrics are not changed. The timings are kept in `.rulz_prep` and made again only when the lyrics change. A song
+   whose transcript matches fewer than half of its lines gets no timings. With **Lyrics from the vocal stem** ticked
+   and stems made, Whisper reads the vocal stem.
+2. Turn on **Section crops** on the Train page. When the cache is encoded, each song gets one condition per section
+   (a window starting at the song start and at each `[Verse]`, `[Chorus]` and so on, up to 12), holding only the lines
+   sung in that window. A crop then starts at a section, with that section's lyrics. Songs without timings, and songs
+   no longer than one crop, train as before.
+
+Each section adds about 3 MB to the song's cache entry, and turning the setting on or off encodes the songs again.
+Whether it trains better LoRAs has **not been measured** yet.
 
 ## Stable Audio 3
 
@@ -264,6 +287,17 @@ Every scored step keeps a checkpoint. **Keep this one** exports that step's LoRA
 `<run name>-chosen.safetensors` and `<run name>-chosen_peft/`, the same files as the run's own export; a kept LoRA from
 before is only replaced once both new files are written. It runs on the CPU in a few seconds and is refused while that
 run is still training.
+
+## Try it
+
+The **Try it** page renders a run's LoRA from your own prompts without a training run: pick a run and a checkpoint
+(the latest by default), write up to four prompts (caption and lyrics), and press **Render**. Every prompt is rendered
+without the LoRA first (strength 0, the base model) and then at each strength, all with the same seed, so the only
+difference is the LoRA. **Strength sweep** fills in 0.5, 0.75, 1 and 1.25: a LoRA that sounds best below 1 was
+trained too hard, one that needs more than 1 too little. The results stay in the run's `tryit` folder, and
+**ComfyUI workflow at X** writes a workflow with that strength next to the LoRA. A checkpoint with a weight average
+(EMA) renders the average. It is a GPU job like training, refused for a full fine-tune, and has not yet been run
+with real models.
 
 ## Races
 
