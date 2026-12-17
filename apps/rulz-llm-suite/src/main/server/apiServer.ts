@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { isAbsolute } from 'node:path'
-import type { AdapterEntry, ApiReSession, ReOverview, RePracticeInfo, ApiRequestLog, ApiServerSettings, ApiServerStatus, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
+import type { AdapterEntry, ApiReSession, ReOverview, RePracticeInfo, ApiRequestLog, ApiServerSettings, ApiServerStatus, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, MoeCacheResult } from '@shared/types'
 import { isCloudModelId, isLocalInstance } from '@shared/cloud'
 import { fileName } from '@shared/draft'
 import { modeLoad, modePromptExtra, reloadFor, type AppMode, type ModelModeDefaults } from '@shared/modes'
@@ -67,6 +67,8 @@ const NO_PROMPT_POST = new Set(['/tokenize', '/detokenize', '/apply-template', '
 const LOAD_CONFIG_SUFFIX = '/load-config'
 /** POST /v1/models/{id}/unload stops every running instance of a model. */
 const UNLOAD_SUFFIX = '/unload'
+/** GET /v1/moe-cache reads, POST gives back or takes again the GPU cache of loaded models. */
+const MOE_CACHE_PATH = '/v1/moe-cache'
 /** GET or POST /v1/re/sessions/{id} reads or describes and grades an RE session another app runs. */
 const RE_SESSIONS_PREFIX = '/v1/re/sessions/'
 /** GET /v1/re/overview: every RE session, the practice tasks and the prompt templates. */
@@ -459,6 +461,55 @@ export class ApiServer {
           }
         }
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(this.loadConfigEntry(model, preview)))
+        return finish(200)
+      }
+      if (path === MOE_CACHE_PATH && (method === 'GET' || method === 'POST')) {
+        let action: 'release' | 'restore' | null = null
+        let asked: unknown = url.searchParams.get('model') ?? undefined
+        if (method === 'POST') {
+          const json = await jsonBody()
+          if (!json) return
+          if (json.action !== 'release' && json.action !== 'restore') return fail(400, 'action must be "release" or "restore".', 'invalid_request_error')
+          if (json.model !== undefined && (typeof json.model !== 'string' || !json.model.trim())) return fail(400, 'model must be a model id.', 'invalid_request_error')
+          action = json.action
+          asked = json.model
+        }
+        let only: ModelEntry | undefined
+        if (typeof asked === 'string' && asked.trim()) {
+          only = this.resolveApi(asked.trim())
+          if (!only) return fail(404, 'Model not found.', 'not_found_error')
+          if (only.remote) return fail(409, remoteRefusal(only, 'change its GPU cache'), 'invalid_request_error')
+          if (only.cloud) return fail(409, cloudRefusal(only, 'change its GPU cache'), 'invalid_request_error')
+        }
+        const targets = this.deps.instances.list().filter((i) => isLocalInstance(i) && i.status === 'ready' && i.moeCache && (!only || i.modelId === only.id))
+        if (only && !targets.length) {
+          return fail(409, `${only.name} has no GPU cache loaded: it is not loaded, or the model has no experts, or the llama.cpp build or the settings do not give it one.`, 'invalid_request_error')
+        }
+        const row = (i: LoadedInstance, extra: object = {}): object => {
+          const m = this.deps.getModels().find((x) => x.id === i.modelId)
+          return { id: m ? publicModelId(m, this.deps.getModels()) : i.modelId, state: i.moeCache!.state, configured_mib: i.moeCache!.configuredMiB, reclaimed_mib: i.moeCache!.reclaimedMiB, ...extra }
+        }
+        if (method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'moe_cache', models: targets.map((i) => row(i)) }))
+          return finish(200)
+        }
+        let results: PromiseSettledResult<MoeCacheResult>[] = []
+        try {
+          // Through the model gate, like an unload: refused (the holder's sentence) while a job holds it. One failing model
+          // does not hide the others' results.
+          const run = () => Promise.allSettled(targets.map((i) => this.deps.instances.setMoeCache(i.instanceId, action!)))
+          results = targets.length ? (this.deps.loadGate ? await this.deps.loadGate.guard(run) : await run()) : []
+        } catch (err) {
+          return fail(503, (err as Error).message, 'server_error')
+        }
+        const models = targets.map((i, n) => {
+          const r = results[n]
+          const now = this.deps.instances.get(i.instanceId) ?? i
+          if (r.status === 'rejected') return row(now, { ok: false, error: (r.reason as Error).message })
+          return row({ ...now, moeCache: r.value.moeCache }, { ok: r.value.ok, ...(r.value.ok ? {} : { error: r.value.error }) })
+        })
+        const all = models.every((m) => (m as { ok: boolean }).ok)
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'moe_cache', ok: all, models }))
         return finish(200)
       }
       if (method === 'POST' && path.startsWith('/v1/models/') && path.endsWith(UNLOAD_SUFFIX)) {

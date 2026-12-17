@@ -5,11 +5,12 @@ import { isLocalInstance } from '@shared/cloud'
 import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { AppMode } from '@shared/modes'
 import type { RemoteHost } from '@shared/remote'
-import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, SidecarFile, UnloadPlanItem } from '@shared/types'
+import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, MoeCacheInfo, MoeCacheResult, SidecarFile, UnloadPlanItem } from '@shared/types'
 import type { CloudGateway } from '../cloud/contract'
-import { fitsPerGpu, pickUnloadSet } from '../models/estimate'
+import { addMoeCache, fitsPerGpu, pickUnloadSet, type MoeCacheSupport } from '../models/estimate'
 import { buildServerArgs } from './args'
 import type { EngineService } from './engine'
+import { engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
 import { killOrphanProcesses, savePidFile, startLocalServer } from './localServer'
 import { describeExitCode, describeLoadLog, engineEnv, freePort } from './process'
 import { LogLineSplitter, nextProgress, progressFromDots } from './progress'
@@ -27,11 +28,25 @@ const RECONNECT_POLL_MS = 2000
 const QUIT_CLOSE_MS = 20_000
 /** And then, once the servers that took too long are killed, for what they saved to be recorded. */
 const QUIT_SETTLE_MS = 3000
+/** Giving the cache back or taking it again waits for the running batch of requests, which can be long. */
+const MOE_CACHE_CHANGE_MS = 120_000
+const MOE_CACHE_READ_MS = 5000
+/** The log line of a load with the cache: the MiB each GPU holds, in llama.cpp's device order. */
+const MOE_CACHE_SPLIT = /--moe-cache-split\s*:\s*([\d,\s.]+?)\s*\(MiB for each device\)/
 
 type UseBy = 'window' | 'api' | 'phone'
 
 interface Running {
   info: LoadedInstance
+  /**
+   * The estimate of the load without the GPU cache. `info.estimate` is derived from it (see refreshEstimate), because
+   * auto-unload reads it as what unloading the instance frees.
+   */
+  baseEstimate: MemoryEstimate | null
+  /** The load passed --moe-cache-fit, so the server's cache is read once it is up. */
+  moeCacheAsked?: boolean
+  /** A release or restore is under way. */
+  moeBusy?: boolean
   /** Null only while a remote server is still being started (nothing to stop yet). */
   handle: ServerHandle | null
   host?: RemoteHost
@@ -117,8 +132,11 @@ export interface InstanceManagerDeps {
   /** The load settings of a model, for a mode when given (that mode's own, else the model's defaults). */
   getDefaults: (id: string, mode?: AppMode) => LoadConfig
   unloadPreviousOnLoad: () => boolean
-  /** `kept`: models a load keeps loaded (they free no memory), see LoadOptions. */
-  estimate: (model: ModelEntry, config: LoadConfig, kept?: readonly string[]) => MemoryEstimate | null
+  /**
+   * `kept`: models a load keeps loaded (they free no memory), see LoadOptions. `moeCache`: whether the build has the
+   * automatic GPU cache, when it is known (a load knows it); without it the caller's own guess is used.
+   */
+  estimate: (model: ModelEntry, config: LoadConfig, kept?: readonly string[], moeCache?: MoeCacheSupport) => MemoryEstimate | null
   /** This PC's GPUs with their free memory, for splits LLM Suite works out itself (Inkling loop models). */
   gpus?: (config: LoadConfig, kept?: readonly string[]) => { index: number; freeBytes: number }[]
   /** An adapter file by id, for the adapters a load config names. */
@@ -163,6 +181,8 @@ export interface InstanceManagerDeps {
   loadSettleMs?: number
   /** Fast resume; without it no load uses llama-server's disk prompt cache and every unload is a kill. */
   promptCache?: PromptCache
+  /** What the llama.cpp build can do (automatic GPU cache, repeated-text speed-up); without it no load passes those options. */
+  engineOptions?: EngineOptions
   /** Asks a server to shut down normally; injectable for tests. */
   sendBreak?: (proc: ChildProcess) => Promise<boolean>
   /** Overrides the normal close limits [without progress, in total] in ms; for tests. */
@@ -174,6 +194,25 @@ export interface InstanceManagerDeps {
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
   // The adapter list is part of the config, so the same model with other adapters or strengths is a new load.
   return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** The GPU cache as a server reports it ({"moe_cache":{"state","configured_mib","reclaimed_mib"}}); null for no cache or an unreadable answer. */
+export function parseMoeCache(body: unknown): MoeCacheInfo | null {
+  const m = (body as { moe_cache?: { state?: unknown; configured_mib?: unknown; reclaimed_mib?: unknown } } | null)?.moe_cache
+  if (!m || (m.state !== 'active' && m.state !== 'released')) return null
+  const mib = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+  return { state: m.state, configuredMiB: mib(m.configured_mib), reclaimedMiB: mib(m.reclaimed_mib) }
+}
+
+/** The MiB per GPU the server's log gave for its cache (last such line), in device order; null when it gave none. */
+export function latestCacheSplit(log: readonly string[]): number[] | null {
+  for (let i = log.length - 1; i >= 0; i--) {
+    const m = MOE_CACHE_SPLIT.exec(log[i])
+    if (!m) continue
+    const list = m[1].split(',').map((x) => Number(x.trim()))
+    return list.length && list.every((n) => Number.isFinite(n) && n >= 0) ? list : null
+  }
+  return null
 }
 
 /**
@@ -688,6 +727,9 @@ export class InstanceManager {
       // Asked before planning too, so a load that would be refused anyway never asks about unloading.
       const early = refuse?.()
       if (early) throw new Error(early)
+      // The estimate below must be the one of what will really be launched, so the build is asked about the cache first.
+      await this.askEngineOptions(cfg, model)
+      this.checkDisposed()
       room = await this.planRoom(model, cfg, existing, kept, autoUnload!)
     }
     // Asked in the same step as the first unload, so nothing can start using a model in between; what has to go then goes
@@ -741,6 +783,9 @@ export class InstanceManager {
     this.checkDisposed()
     const instanceId = randomUUID()
     const { loaded: adapters, notes: adapterNotes } = resolveAdapters(cfg.adapters ?? [], this.deps.getAdapter ?? (() => undefined))
+    // What the build can do, asked before the prompt cache run is begun: nothing here may throw after that.
+    const engineOptions = await this.resolveEngineOptions(cfg, model, exe)
+    this.checkDisposed()
     const cache = opts?.noDiskCache ? undefined : this.deps.promptCache
     const cacheDisk = cache ? await cache.begin(instanceId, { exe, extraArgs: cfg.extraArgs, env: engineEnv() }) : null
     let port: number
@@ -750,7 +795,7 @@ export class InstanceManager {
       this.checkDisposed()
       port = await freePort()
       this.checkDisposed()
-      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk })
+      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk, engineOptions })
       handle = startLocalServer({
         exe,
         args,
@@ -781,9 +826,11 @@ export class InstanceManager {
       contextLength: null,
       hasVision: false,
       adapters,
-      estimate: this.deps.estimate(model, cfg, kept)
+      // For what is really launched: a cache that was left out is not in it.
+      estimate: this.deps.estimate(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no')
     }
-    const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...adapterNotes])
+    const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...adapterNotes, ...engineOptions.notes])
+    if (engineOptions.moeCache) run.moeCacheAsked = true
     if (cacheDisk) run.diskCache = { long: false, open: 0, saving: false }
     this.running.set(instanceId, run)
     this.attachHandle(run, handle)
@@ -793,6 +840,97 @@ export class InstanceManager {
     void this.savePids()
     this.emit()
     return { ready: run.ready, started: true }
+  }
+
+  /**
+   * Asks the build about the options the load config wants (only then). Never rejects; the answer is also remembered, so
+   * the memory estimate can use it.
+   */
+  private async askEngineOptions(cfg: LoadConfig, model: ModelEntry, exe?: string): Promise<EngineOptionsPlan | null> {
+    const eo = this.deps.engineOptions
+    if (!eo || !((cfg.moeCache && (model.info?.expertCount ?? 0) > 0) || cfg.ngramSuffix)) return null
+    try {
+      const path = exe ?? (await this.deps.engine.resolveExe())
+      return engineOptionsFor(cfg, model, await eo.support(path), engineEnv())
+    } catch {
+      return null
+    }
+  }
+
+  /** What a load on this PC gets of the engine options, with a log line for each wanted one that is left out. Never rejects. */
+  private async resolveEngineOptions(cfg: LoadConfig, model: ModelEntry, exe: string): Promise<EngineOptionsPlan> {
+    return (await this.askEngineOptions(cfg, model, exe)) ?? NO_ENGINE_OPTIONS
+  }
+
+  /** The estimate of an instance with its GPU cache: in it while the cache is active, out of it once it is given back. */
+  private refreshEstimate(run: Running): void {
+    const base = run.baseEstimate
+    const cache = run.info.moeCache
+    if (!base || !cache) {
+      run.info.estimate = base
+      return
+    }
+    const { moeCache: _flag, ...plain } = base
+    run.info.estimate = cache.state === 'active' ? addMoeCache(plain, cache.configuredMiB * 1024 ** 2, latestCacheSplit(run.log)) : plain
+  }
+
+  /**
+   * Reads the server's GPU cache once it is up (informational: a server without the route, or an answer that cannot be
+   * read, leaves the instance without a cache and the load goes on).
+   */
+  private async readMoeCache(run: Running, base: string): Promise<void> {
+    if (!run.moeCacheAsked) return
+    try {
+      const res = await fetch(`${base}/moe-cache`, { signal: AbortSignal.timeout(MOE_CACHE_READ_MS) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const info = parseMoeCache(await res.json())
+      if (!info) return
+      run.info.moeCache = info
+      this.refreshEstimate(run)
+    } catch (err) {
+      run.log.push(`[GPU cache not read] ${(err as Error).message}`)
+    }
+  }
+
+  /**
+   * Gives a loaded model's GPU cache back to the GPU ('release') or takes it again ('restore'). Local, ready instances with
+   * a cache only; one change at a time. It is no use of the model (nothing is acquired), so it neither blocks an unload nor
+   * counts as activity. A refused restore (the VRAM is taken) answers ok false and leaves the server working without it.
+   */
+  async setMoeCache(instanceId: string, action: 'release' | 'restore'): Promise<MoeCacheResult> {
+    const run = this.running.get(instanceId)
+    if (!run || run.cloud || run.host || run.info.status !== 'ready' || !run.info.moeCache) throw new Error('This model has no GPU cache to change.')
+    if (run.moeBusy) throw new Error(`The GPU cache of ${run.info.modelName} is being changed already.`)
+    run.moeBusy = true
+    const name = run.info.modelName
+    try {
+      let res: Response
+      try {
+        res = await fetch(`${this.baseUrl(run.info)}/moe-cache`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+          signal: AbortSignal.timeout(MOE_CACHE_CHANGE_MS)
+        })
+      } catch (err) {
+        if (run.exited || this.running.get(instanceId) !== run) throw new Error(`${name} was unloaded meanwhile.`)
+        throw new Error(`${name} did not answer in time: ${(err as Error).message}`)
+      }
+      if (run.exited || this.running.get(instanceId) !== run) throw new Error(`${name} was unloaded meanwhile.`)
+      if (!res.ok) throw new Error(`The server of ${name} refused the change (HTTP ${res.status}).`)
+      const body = (await res.json().catch(() => null)) as { ok?: unknown; moe_cache?: unknown } | null
+      if (run.exited || this.running.get(instanceId) !== run) throw new Error(`${name} was unloaded meanwhile.`)
+      const info = parseMoeCache(body)
+      if (!info) throw new Error(`The server of ${name} gave an answer that cannot be read.`)
+      const ok = body?.ok === true
+      run.info.moeCache = info
+      this.refreshEstimate(run)
+      run.log.push(`[GPU cache] ${action}: ${ok ? 'done' : 'not done'} (${info.state})`)
+      this.emit()
+      return { ok, moeCache: info, ...(ok ? {} : { error: action === 'restore' ? 'The VRAM is still in use by another program.' : `The server of ${name} could not give the cache back.` }) }
+    } finally {
+      run.moeBusy = false
+    }
   }
 
   /**
@@ -839,6 +977,7 @@ export class InstanceManager {
     promise.catch(() => undefined)
     return {
       info,
+      baseEstimate: info.estimate,
       handle,
       host,
       log,
@@ -1008,6 +1147,7 @@ export class InstanceManager {
       // props are informational only
     }
     await this.applyAdapterScales(run, base)
+    await this.readMoeCache(run, base)
     // An unload (or a crash) while /props was being read: report that, not a ready model, or the
     // exit that follows would look like an unexpected stop.
     this.checkStillLoading(run)

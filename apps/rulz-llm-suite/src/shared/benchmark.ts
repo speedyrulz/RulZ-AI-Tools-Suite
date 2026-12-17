@@ -159,7 +159,11 @@ export function comboCount(axes: BenchAxis[]): number {
 export function comboConfig(base: LoadConfig, combo: BenchCombo): LoadConfig {
   const cfg: LoadConfig = { ...base, sampling: { ...base.sampling }, adapters: base.adapters.map((a) => ({ ...a })) }
   if (combo.gpuLayers !== undefined) cfg.gpuLayers = combo.gpuLayers
-  if (combo.cpuMoe !== undefined) cfg.cpuMoe = combo.cpuMoe
+  if (combo.cpuMoe !== undefined) {
+    cfg.cpuMoe = combo.cpuMoe
+    // The varied MoE offload is what runs; the automatic cache would hide it.
+    cfg.moeCache = false
+  }
   if (combo.cacheType !== undefined) {
     cfg.cacheTypeK = combo.cacheType
     cfg.cacheTypeV = combo.cacheType
