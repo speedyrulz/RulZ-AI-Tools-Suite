@@ -30,7 +30,8 @@ const QUIT_CLOSE_MS = 20_000
 const QUIT_SETTLE_MS = 3000
 /** Giving the cache back or taking it again waits for the running batch of requests, which can be long. */
 const MOE_CACHE_CHANGE_MS = 120_000
-const MOE_CACHE_READ_MS = 5000
+/** Short: the load waits for it, and a server that is up answers this at once. */
+const MOE_CACHE_READ_MS = 2000
 const MOE_CACHE_READ_TRIES = 3
 /** The log line of a load with the cache: the MiB each GPU holds, in llama.cpp's device order. */
 const MOE_CACHE_SPLIT = /--moe-cache-split\s*:\s*([\d,\s.]+?)\s*\(MiB for each device\)/
@@ -897,7 +898,6 @@ export class InstanceManager {
         const body = (await res.json()) as { moe_cache?: { state?: unknown } } | null
         const info = parseMoeCache(body)
         if (info) {
-          run.cacheSplit = latestCacheSplit(run.log)
           run.info.moeCache = info
         } else if (body?.moe_cache?.state !== 'disabled') throw new Error('the answer cannot be read')
         else if (run.noCacheEstimate) run.baseEstimate = run.noCacheEstimate
@@ -1086,6 +1086,8 @@ export class InstanceManager {
       let p = { progress: run.info.progress, stage: run.info.stage }
       for (const line of lines) {
         run.log.push(line)
+        // Read as it arrives: a long log drops its first lines.
+        if (run.moeCacheAsked && line.includes('--moe-cache-split')) run.cacheSplit = latestCacheSplit([line]) ?? run.cacheSplit
         if (run.info.status === 'loading') p = nextProgress(p, line)
       }
       if (run.log.length > MAX_LOG_LINES) run.log.splice(0, run.log.length - MAX_LOG_LINES)

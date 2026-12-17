@@ -367,7 +367,7 @@ export function LoadSettingsForm({
           <Field
             inline
             label="Faster repeated text"
-            hint="Copies longer passages that already appeared in the chat, so editing code or text is much faster. New writing gains nothing. The output quality is unchanged."
+            hint="Copies longer passages that already appeared in the chat, so repeating long text or code is faster. New writing gains nothing, and short edits can be a little slower. The output quality is unchanged."
           >
             <Switch checked={config.ngramSuffix} disabled={ngram.missing && !config.ngramSuffix} onCheckedChange={(v) => set('ngramSuffix', v)} />
           </Field>

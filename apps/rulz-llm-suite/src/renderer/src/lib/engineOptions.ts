@@ -42,5 +42,5 @@ export function moeCacheToast(action: 'release' | 'restore', name: string, r: Mo
     return { ok: true, text: `Freed ${formatBytes(mib * MiB)} of VRAM from ${name}. Replies are slower until you take it back.` }
   }
   if (!r.ok) return { ok: false, text: `The VRAM is still in use by another program, so ${name} runs without its cache. Try again later.` }
-  return { ok: true, text: `${name} has its GPU cache back.` }
+  return { ok: true, text: `${name} has its GPU cache back. It starts empty, so the speed returns over the next replies.` }
 }

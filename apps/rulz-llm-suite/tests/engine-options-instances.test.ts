@@ -268,9 +268,9 @@ describe('the estimate of a loaded model with a cache', () => {
       { index: 1, bytes: 3 * G, share: 0.5 }
     ])
     r.cache = { state: 'active', configured: 9000, reclaimed: 0 }
-    r.logLines = ['--moe-cache-split      : 8000,1000 (MiB for each device)']
+    // More lines than the kept log holds follow it, still before the load is ready.
+    r.logLines = ['--moe-cache-split      : 8000,1000 (MiB for each device)', ...Array.from({ length: 4000 }, () => 'x')]
     const inst = await r.load('moe', { moeCache: true })
-    r.servers.get('moe')!.stdout.emit('data', 'x\n'.repeat(4000))
     expect(latestCacheSplit(r.mgr.getLog(inst.instanceId))).toBeNull()
     await r.mgr.setMoeCache(inst.instanceId, 'release')
     await r.mgr.setMoeCache(inst.instanceId, 'restore')
