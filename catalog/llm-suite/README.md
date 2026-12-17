@@ -125,6 +125,13 @@ Document folders (RAG) and the other features still to come are planned (see [do
   `llama-server` on the CPU by default so the chat model keeps the GPUs; the index lives in the app's data (your
   files are only read) and is updated when files change. A **Try a search** box shows what a message would get. Chats
   with OpenRouter models get no parts unless you allow it.
+- **Voice** (0.81.0) — dictate with the microphone button (or **Ctrl+Shift+Space**) in the chat box, the scene editor,
+  Adventure and the character interview: it records until you click again, and whisper.cpp's `whisper-server` writes
+  the words in, on this PC (CPU by default). The speaker button under a reply reads it aloud with llama.cpp's
+  `llama-tts` (build that target too) and OuteTTS + WavTokenizer, on the GPU by default; **Read new replies aloud**
+  does it for every reply. **Settings ▸ Voice** downloads the whisper.cpp build (CPU or CUDA, from its GitHub
+  release, checked against GitHub's sha256), a speech model and the read-aloud models (from Hugging Face, checked
+  against their sha256), or uses files you choose.
 - **Token probabilities** (0.75.0) — turn on **Token probabilities** in a chat's settings panel and each reply keeps how
   likely every token was, with the model's five likeliest other picks. The **%** button under a reply shows it token by
   token, shaded by how unsure the model was; click a token to see the other picks and their odds, and the fast-forward
