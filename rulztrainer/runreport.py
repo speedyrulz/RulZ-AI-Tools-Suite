@@ -187,10 +187,11 @@ def load(job_dir, root=None) -> Run:
     run.watch = watch_data(job_dir)
     run.audits = [r for r in _jsonl(job_dir / "block_audit.jsonl") if isinstance(r, dict) and r.get("groups")]
     maps_dir = job_dir / "training_maps"
-    pictures = (_json(maps_dir / "probes.json", {}) or {}).get("probes") or []
+    meta = _json(maps_dir / "probes.json", {}) or {}
+    pictures = meta.get("probes") or []
     rows = _jsonl(maps_dir / "maps.jsonl")
     if pictures and rows:
-        run.maps = {"pictures": pictures, "rows": rows, "dir": maps_dir}
+        run.maps = {"pictures": pictures, "rows": rows, "dir": maps_dir, "labels": meta.get("sigma_labels")}
     run.dataset = dataset_images(root, run.cfg)
     try:
         text = (job_dir / "train.log").read_text(encoding="utf-8", errors="replace")
@@ -1112,8 +1113,13 @@ def settings_rows(run: Run) -> list[tuple[str, str]]:
     return rows
 
 
+def maps_level(run: Run) -> str:
+    """The name of the level map_views takes: a model whose levels are not noise names its own (probes.json)."""
+    return str(((run.maps or {}).get("labels") or {}).get("0.5") or "middle noise level")
+
+
 def map_views(run: Run, row: dict, pid: str) -> list[tuple[str, dict]]:
-    """The map grids of one picture at one capture, at the middle noise level: [(label, grid)]."""
+    """The map grids of one picture at one capture, at the middle level: [(label, grid)]."""
     levels = (row.get("maps") or {}).get(str(pid)) or {}
     if not levels:
         return []
@@ -1664,7 +1670,7 @@ def pdf(run: Run, path: Path) -> Path:
             for pic in run.maps["pictures"][:3]:
                 page = new("Training maps")
                 page.text(0.5, 0.85, "One training photo, and what the maps showed at three points of the run "
-                          "(middle noise level)", size=8.5, color=MUTED)
+                          f"({maps_level(run)})", size=8.5, color=MUTED)
                 yy = 1.15
                 tile = 1.32
                 for row in picks:
