@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createEditor, type EditorHandle, type FindingSpec, type PendingView } from '../../lib/novelEditor'
 import { registerEditor } from '../../stores/novel'
+import { MicButton } from '../voice/MicButton'
+import { cn } from '../../lib/format'
 
 /** True while the app is in its dark theme (the root element carries the `dark` class). */
 export function useIsDark(): boolean {
@@ -35,6 +37,7 @@ export function CodeEditor({
   findings,
   onChange,
   onSelection,
+  dictation,
   className
 }: {
   path: string
@@ -50,6 +53,8 @@ export function CodeEditor({
   findings?: FindingSpec[]
   onChange: (text: string) => void
   onSelection?: (sel: { from: number; to: number }) => void
+  /** Show a dictation button that types at the cursor (0.81.0). */
+  dictation?: boolean
   className?: string
 }) {
   const host = useRef<HTMLDivElement>(null)
@@ -117,5 +122,24 @@ export function CodeEditor({
     handle.current?.setDark(dark)
   }, [dark, path])
 
-  return <div ref={host} className={className ?? 'h-full min-h-0'} />
+  const insertWords = (words: string): void => {
+    const view = handle.current?.view
+    if (!view || readOnly) return
+    const { from, to } = view.state.selection.main
+    const before = view.state.doc.sliceString(Math.max(0, from - 1), from)
+    const insert = (before && !/\s/.test(before) ? ' ' : '') + words
+    view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length } })
+    view.focus()
+  }
+  if (!dictation) return <div ref={host} className={className ?? 'h-full min-h-0'} />
+  return (
+    <div className={cn('relative', className ?? 'h-full min-h-0')}>
+      <div ref={host} className="h-full min-h-0" />
+      {!readOnly && (
+        <div className="absolute right-3 bottom-3 rounded-lg bg-panel/90 shadow-sm">
+          <MicButton hotkey onText={insertWords} />
+        </div>
+      )}
+    </div>
+  )
 }

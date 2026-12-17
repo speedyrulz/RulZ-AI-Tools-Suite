@@ -1,4 +1,4 @@
-import { BookMarked, Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, Percent, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert } from 'lucide-react'
+import { BookMarked, Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, Percent, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, Volume2, VolumeX, LoaderCircle } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type { ChatMessage, GenerationStats } from '@shared/types'
 import { costText } from '../../lib/cloud'
@@ -14,6 +14,7 @@ import { splitThink, ThinkingBlock } from './ThinkingBlock'
 import { TokenProbsView } from './TokenProbs'
 import { ToolCallBlock } from './ToolCalls'
 import { RagSources } from '../rag/RagSources'
+import { useVoice } from '../../stores/voice'
 
 const STOP_REASONS: Record<string, string> = {
   stop: 'Finished',
@@ -21,6 +22,23 @@ const STOP_REASONS: Record<string, string> = {
   tool_calls: 'Called tools',
   stopped: 'Stopped',
   error: 'Error'
+}
+
+/** Reads a reply aloud (0.81.0), or stops it. */
+function ReadAloudButton({ id, text, disabled }: { id: string; text: string; disabled?: boolean }) {
+  const speaking = useVoice((s) => s.speakingId === id)
+  const preparing = useVoice((s) => s.speakingId === id && s.preparing)
+  return (
+    <IconButton
+      size="sm"
+      label={speaking ? 'Stop reading' : 'Read aloud'}
+      active={speaking}
+      disabled={disabled}
+      onClick={() => (speaking ? useVoice.getState().stop() : void useVoice.getState().speak(id, text))}
+    >
+      {preparing ? <LoaderCircle size={13} className="animate-spin" /> : speaking ? <VolumeX size={13} /> : <Volume2 size={13} />}
+    </IconButton>
+  )
 }
 
 function StatsLine({ stats }: { stats: GenerationStats }) {
@@ -113,6 +131,7 @@ export const MessageItem = memo(function MessageItem({
           <FastForward size={13} />
         </IconButton>
       )}
+      {!isUser && content.trim() && <ReadAloudButton id={message.id} text={content} disabled={streaming} />}
       {!isUser && !!message.tokenProbs?.length && (
         <IconButton size="sm" label={showProbs ? 'Hide token probabilities' : 'Token probabilities'} active={showProbs} onClick={() => setShowProbs(!showProbs)}>
           <Percent size={13} />

@@ -158,6 +158,21 @@ Each message then gets the parts of those files most related to it (6 by default
 
 Chats with OpenRouter models get no parts unless you switch on **Also for OpenRouter chats**, because the text would then leave your PC.
 
+## Voice (0.81.0)
+
+**Dictation.** The microphone button next to the chat box (or **Ctrl+Shift+Space**) records until you click it again; whisper.cpp then writes the words into the box. The same button is in Writing's scene editor (it types at the cursor), the character interview and Adventure. Audio stays on your PC.
+
+**Read-aloud.** The speaker button under a reply reads it aloud (code, links and thinking are skipped); click it again to stop. **Read new replies aloud** in Settings does it for every reply.
+
+**Setting it up** in **Settings ▸ Voice**:
+
+- **Get whisper.cpp** (CPU or CUDA) downloads the official Windows build from whisper.cpp's GitHub release, checked against GitHub's sha256. Or point to your own `whisper-server.exe`.
+- **Get speech model** downloads a whisper model (Base or Small, English-only or any language, or Large v3 turbo), checked against its sha256. Base and Small are fast enough on the CPU, which is the default (**Use the GPU** off).
+- **Language**: detect, or a fixed language.
+- Read-aloud uses `llama-tts` from your llama.cpp build (build the `llama-tts` target too) with the OuteTTS and WavTokenizer models: **Get read-aloud models** downloads them (670 MB). It runs on the GPU by default (**GPU layers**; 0 for the CPU, slow).
+
+whisper.cpp starts on first use and stops after ten idle minutes.
+
 ## Context
 
 A meter above the conversation shows how much of the model's context window the chat uses, for example `3.3K / 8K`. It includes the tool descriptions sent with every message, so it matches what the model actually receives.

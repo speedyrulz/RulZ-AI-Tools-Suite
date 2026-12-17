@@ -4,6 +4,7 @@ import { interviewKey, voiceNoteBlock } from '../../lib/novelRun'
 import { entryPath, sceneOf, useNovel } from '../../stores/novel'
 import { Button, Select, Textarea } from '../ui'
 import { PanelSection } from './common'
+import { MicButton } from '../voice/MicButton'
 
 export function InterviewPanel() {
   const state = useNovel((s) => s.state)
@@ -102,6 +103,7 @@ export function InterviewPanel() {
           }}
         />
         <div className="flex justify-end gap-2">
+          <MicButton disabled={busy && !busyInterview} onText={(w) => setQuestion((t) => (t && !/\s$/.test(t) ? `${t} ${w}` : `${t}${w}`))} />
           {busyInterview ? (
             <Button size="sm" onClick={() => store.stop()}>
               <Square size={13} /> Stop
