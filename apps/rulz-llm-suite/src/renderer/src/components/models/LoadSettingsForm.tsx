@@ -154,7 +154,7 @@ export function LoadSettingsForm({
         >
           <div className="flex items-center gap-2">
             <Select
-              className="w-40"
+              className="w-56"
               aria-label="MoE expert offload"
               value={cacheOn ? 'cache' : typeof config.cpuMoe === 'number' ? 'custom' : config.cpuMoe}
               onChange={(e) => {
