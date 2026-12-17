@@ -66,6 +66,8 @@ DISPLAY_ONLY = {
     "build_page | lambda e: w['datasets'].set_probe_visible(bool(e.value))":
         "shows the per-person probe prompts with LoRA Isolation (the headless DatasetsControl keeps the flag)",
     "build_page | show_probe_gpu": "shows or hides the probe GPU",
+    "build_page | show_step_up_at_pull": "shows or hides Step up resolution at each pull (Lookahead and Resolution "
+                                         "step-up)",
     "build_page | show_link_clash": "the either-or note under the model link (file and link both set)",
     "Wizard.model_link_setting | show_clash": "the either-or note under the wizard's model link (file and link both set)",
     "build_page | race_rules_visible": "shows the race rules that apply",
@@ -698,11 +700,15 @@ VISIBILITY_SITES = {
          'keel_cautious', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power', 'keel_face_gain',
          'keel_face_gain_beta', 'keel_face_gain_max', 'keel_gauge', 'keel_gauge_eps', 'keel_lookahead',
          'keel_lookahead_grace', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
-         'keel_lookahead_holdout', 'keel_lookahead_pullback', 'keel_lookahead_stage1_max', 'keel_lookahead_stage1_min',
-         'keel_lookahead_stage2_max', 'keel_lookahead_stage2_min', 'keel_lookahead_switch1',
+         'keel_lookahead_holdout', 'keel_lookahead_holdout_band', 'keel_lookahead_pullback', 'keel_lookahead_stage1_max', 'keel_lookahead_stage1_min',
+         'keel_lookahead_stage2_max', 'keel_lookahead_stage2_min', 'keel_lookahead_step_up', 'keel_lookahead_switch1',
          'keel_lookahead_switch1_lr', 'keel_lookahead_switch2', 'keel_lookahead_switch2_lr', 'keel_pair_sigma'),
     "train tab | w['automagic_lr_reset_to'].bind_visibility_from(w['automagic_lr_reset'], 'value')":
         ('automagic_lr_reset_to',),
+    "train tab | w['keel_lookahead_holdout_band'].bind_visibility_from(w['keel_lookahead_holdout'], 'value')":
+        ('keel_lookahead_holdout_band',),
+    "train tab.show_step_up_at_pull | w['keel_lookahead_step_up'].set_visibility(bool(w['keel_lookahead'].value and w['resolution_step_up'].value))":
+        ('keel_lookahead_step_up',),
     "train tab | w[lcm_key].bind_visibility_from(w['sample_sampler'], 'value', lambda x: x == 'lcm')":
         ('sample_lcm_noise', 'sample_lcm_noise_end'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in ('automagic4', 'keel', 'keel_fb'))":
@@ -712,9 +718,9 @@ VISIBILITY_SITES = {
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL) #2":
         ('keel_band_weights', 'keel_bands', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power',
          'keel_face_gain', 'keel_face_gain_beta', 'keel_face_gain_max', 'keel_lookahead', 'keel_lookahead_grace',
-         'keel_lookahead_holdout', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
+         'keel_lookahead_holdout', 'keel_lookahead_holdout_band', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
          'keel_lookahead_pullback', 'keel_lookahead_stage1_max', 'keel_lookahead_stage1_min',
-         'keel_lookahead_stage2_max', 'keel_lookahead_stage2_min', 'keel_lookahead_switch1',
+         'keel_lookahead_stage2_max', 'keel_lookahead_stage2_min', 'keel_lookahead_step_up', 'keel_lookahead_switch1',
          'keel_lookahead_switch1_lr', 'keel_lookahead_switch2', 'keel_lookahead_switch2_lr', 'keel_pair_sigma'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL_FB)":
         ('keel_body_weight',),

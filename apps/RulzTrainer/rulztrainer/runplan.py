@@ -77,7 +77,7 @@ def check_edit_settings(cfg) -> None:
         (cfg.id_loss_weight > 0, "id_loss_weight"),
         (cfg.region_weights or bool(cfg.region_class_weights) or cfg.region_steer or cfg.element_boost,
          "region-weighted loss / element boost"),
-        (cfg.wants_region_sweep(), "region_sweep_every / holdout_images"),
+        (cfg.wants_region_sweep(), "region_sweep_every / holdout_images / holdout_percent"),
         (cfg.training_maps, "training_maps"),
         (cfg.isolation, "isolation (LoRA Isolation / DOP)"),
         (cfg.train_frames > 1, "train_frames"),

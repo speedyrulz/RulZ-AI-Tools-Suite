@@ -1582,6 +1582,9 @@ class TrainConfig:
     keel_lookahead_grace: int = 2  # keel: probes without a gain before a pull (the count starts over after one)
     keel_lookahead_holdout: bool = False  # keel: the lookahead follows the held-out photos' subject score (a sweep's,
     #                               mean over four noise levels) instead of the probes' likeness; needs holdout_images
+    keel_lookahead_holdout_band: float = 0.5  # keel: with keel_lookahead_holdout, how far (percent points) the held-out
+    #                               score must rise to count as a gain or as rising (0 = any rise: a pull only when it
+    #                               did not go up); the held-out stop and best file keep their own 0.5
     keel_lookahead_switch1: str = ""  # keel: at the 1st pull, timestep sampling changes to this ("" = no switch; one
     #                               of KEEL_SWITCH_SAMPLINGS, taken exactly as named on every family)
     keel_lookahead_switch1_lr: float = 0.0  # keel: the 1st switch's pull lr (0 = the normal pull setting)
@@ -1593,6 +1596,10 @@ class TrainConfig:
     #                               the score improves (0 = no limit)
     keel_lookahead_stage2_min: int = 0  # keel: the same for the type after the 1st switch (only with a 2nd switch)
     keel_lookahead_stage2_max: int = 0  # keel: ... its maximum
+    keel_lookahead_step_up: bool = False  # keel: every lookahead pull also steps up to the next resolution stage (acts
+    #                               only with keel_lookahead and resolution_step_up, else ignored); the pulls then own
+    #                               the step-ups: the probe-stall trigger (step_up_patience) steps up only when the
+    #                               lookahead has nothing to follow
     keel_face_gain: float = 0.0  # keel: face-token gain: a LoRA pair's step is scaled by (the share of its gradient
     #                              from the face's tokens / the median pair's share) ** this; needs region maps with
     #                              faces (face detection); 0 = off
@@ -1757,6 +1764,7 @@ class TrainConfig:
     region_sweep_every: int = 0  # epochs between sweeps; 0 = off (with holdout_images: every epoch)
     region_sweep_pictures: int = 0  # training pictures per sweep: 0 = all, K = K in turn, -1 = none (held-out only)
     holdout_images: int = 0  # photos kept out of training and swept: what is learned of the subject, not of the photos
+    holdout_percent: float = 0.0  # or hold out this % of the photos (0 = off): at least 10, at most a fifth of the set
     holdout_track_best: bool = False  # keep <job>_holdout_best.safetensors at the best held-out subject score
     holdout_patience: int = 0  # stop after this many sweeps without a better held-out subject score; 0 = never
     # --- training maps (trainmaps.py): heatmaps over a few training pictures, before training and about each epoch ---
@@ -2426,10 +2434,15 @@ class TrainConfig:
                 or self.holdout_patience < 0:
             raise ValueError("region_sweep_every, holdout_images and holdout_patience must be 0 or more, "
                              "region_sweep_pictures -1 or more")
-        if (self.holdout_track_best or self.holdout_patience > 0) and self.holdout_images <= 0:
-            raise ValueError("holdout_track_best and holdout_patience need holdout_images above 0")
-        if self.region_sweep_pictures < 0 and self.holdout_images <= 0:
-            raise ValueError("region_sweep_pictures -1 sweeps the held-out pictures only: set holdout_images")
+        if not 0.0 <= self.holdout_percent <= 20.0:
+            raise ValueError(f"holdout_percent must be 0 (off) to 20, got {self.holdout_percent}")
+        if self.holdout_images > 0 and self.holdout_percent > 0:
+            raise ValueError("holdout_images and holdout_percent both hold photos out: set one of them, not both")
+        if (self.holdout_track_best or self.holdout_patience > 0) and not self.holds_out():
+            raise ValueError("holdout_track_best and holdout_patience need holdout_images or holdout_percent above 0")
+        if self.region_sweep_pictures < 0 and not self.holds_out():
+            raise ValueError("region_sweep_pictures -1 sweeps the held-out pictures only: set holdout_images "
+                             "or holdout_percent")
         if self.wants_region_sweep() and self.resolution_step_up:
             raise ValueError("region sweeps and held-out pictures are measured against a first sweep at one "
                              "resolution: not with resolution_step_up")
@@ -2446,8 +2459,9 @@ class TrainConfig:
         if self.region_steer_subject_ahead > 0 and (not self.wants_region_sweep() or self.region_sweep_pictures < 0):
             raise ValueError("region_steer_subject_ahead reads the sweeps of the training pictures: set "
                              "region_sweep_every (and region_sweep_pictures 0 or more)")
-        if self.region_steer_holdout > 0 and (self.holdout_images <= 0 or self.region_sweep_pictures < 0):
+        if self.region_steer_holdout > 0 and (not self.holds_out() or self.region_sweep_pictures < 0):
             raise ValueError("region_steer_holdout compares training pictures with held-out ones: set holdout_images "
+                             "or holdout_percent "
                              "and sweep the training pictures too (region_sweep_pictures 0 or more)")
         if self.wants_parts():
             raise ValueError("region_steer refuses hull_regions parts: Hull's region gains are its only weighting")
@@ -2923,6 +2937,8 @@ class TrainConfig:
             raise ValueError("keel_lookahead_lr_to must be below automagic_max_lr")
         if self.keel_lookahead_grace < 0:
             raise ValueError("keel_lookahead_grace must be 0 or more")
+        if not 0 <= self.keel_lookahead_holdout_band <= 10:  # (NaN too)
+            raise ValueError("keel_lookahead_holdout_band must be between 0 and 10 (percent points)")
         self.validate_lookahead_stages()
         if self.keel_face_gain < 0:
             raise ValueError("keel_face_gain must be 0 (off) or above")
@@ -3449,9 +3465,23 @@ class TrainConfig:
         return (self.wants_parts() or self.wants_region_watch() or self.wants_region_sweep()
                 or bool(str(self.region_class_weights or "").strip()) or bool(self.element_boost))
 
+    def holds_out(self) -> bool:
+        """Photos are kept out of training: a fixed number (holdout_images) or a percentage (holdout_percent)."""
+        return self.holdout_images > 0 or self.holdout_percent > 0
+
+    def holdout_count(self, photos: int) -> int:
+        """How many of `photos` whole photos are held out: holdout_images as it is, or holdout_percent of them (at
+        least 10, never more than a fifth of the set); 0 when off."""
+        if self.holdout_images > 0:
+            return int(self.holdout_images)
+        if self.holdout_percent <= 0:
+            return 0
+        from . import regionsweep
+        return min(max(10, round(self.holdout_percent / 100 * photos)), max(1, int(photos * regionsweep.MAX_SHARE)))
+
     def wants_region_sweep(self) -> bool:
         """Fixed-noise sweeps run: asked for, or needed by held-out pictures."""
-        return self.region_sweep_every > 0 or self.holdout_images > 0
+        return self.region_sweep_every > 0 or self.holds_out()
 
     def lookahead_acts(self) -> bool:
         """Keel's probe-gated lookahead runs: the effective optimizer is a Keel and keel_lookahead is on. The held-out
@@ -3473,6 +3503,11 @@ class TrainConfig:
             out.append((str(self.keel_lookahead_switch2), float(self.keel_lookahead_switch2_lr)))
         return out
 
+    def lookahead_steps_up(self) -> bool:
+        """Every lookahead pull also steps up to the next resolution stage (keel_lookahead_step_up): the lookahead acts
+        and resolution_step_up is on."""
+        return self.lookahead_acts() and bool(self.keel_lookahead_step_up) and bool(self.resolution_step_up)
+
     def lookahead_limits(self) -> list[tuple[int, int]]:
         """The step limits of each timestep type that has a switch to come, [(min, max)] for the starting type and the
         one after the 1st switch, aligned with lookahead_switches() (0 = no limit); the last type has none. Empty
@@ -3483,7 +3518,8 @@ class TrainConfig:
     def validate_lookahead_stages(self) -> None:
         """keel_lookahead_holdout and the timestep switches (keel_lookahead_switch1 / 2): raises ValueError naming the
         setting. They act only with a Keel optimizer and keel_lookahead on; otherwise nothing here is checked. The
-        families that cannot take a switch are the table in capabilities.py."""
+        families that cannot take a switch are the table in capabilities.py. keel_lookahead_step_up is ignored (the
+        trainer says so) without resolution_step_up, and refused only with keel_lookahead_holdout."""
         if not self.lookahead_acts():
             return
         for key in ("keel_lookahead_switch1", "keel_lookahead_switch2"):
@@ -3508,8 +3544,12 @@ class TrainConfig:
             if lo > 0 and hi > 0 and lo > hi:
                 raise ValueError(f"keel_lookahead_stage{i}_min ({lo}) must not be above keel_lookahead_stage{i}_max "
                                  f"({hi})")
-        if self.keel_lookahead_holdout and self.holdout_images <= 0:
-            raise ValueError("keel_lookahead_holdout follows the held-out photos' score: set holdout_images above 0")
+        if self.keel_lookahead_holdout and not self.holds_out():
+            raise ValueError("keel_lookahead_holdout follows the held-out photos' score: set holdout_images or "
+                             "holdout_percent above 0")
+        if self.keel_lookahead_step_up and self.keel_lookahead_holdout:
+            raise ValueError("keel_lookahead_step_up needs resolution_step_up, which the held-out photos "
+                             "(keel_lookahead_holdout) cannot run with: not together")
         staged = self.keel_lookahead_holdout or self.keel_lookahead_switch1
         if staged and self.race:
             raise ValueError("keel_lookahead_holdout and keel_lookahead_switch1 / 2 are not supported in a race "

@@ -966,6 +966,7 @@ picture is then compared with its own first sweep.
 | `region_sweep_every` | Epochs between sweeps of the training pictures (0 = off). |
 | `region_sweep_pictures` | How many training pictures each sweep takes: 0 = all, a number = that many in turn, -1 = none (only the held-out photos). |
 | `holdout_images` | Keeps this many photos out of training and sweeps them every time. |
+| `holdout_percent` | Since 4.126.0: or keep this percentage of the photos out instead (0 = off, at most 20): at least 10 photos, but never more than a fifth of the set, so a set under 50 photos holds out a fifth. Set one of the two, not both. |
 | `holdout_track_best` | Saves `<job>_holdout_best.safetensors` whenever the held-out photos' score for the person reaches a new best. |
 | `holdout_patience` | Stops training after this many sweeps without the held-out score rising more than 0.5 points, counted from its last such rise (0 = never). Since 3.35.2 the best checkpoint and the chart's *best* marker follow every rise, however small; only the stop waits for 0.5 points. |
 | `region_steer_signal` | With region steering: `sweep` makes its per-picture rules use the sweeps instead of the training steps. |
@@ -1162,6 +1163,13 @@ switch. They are race keys; none has been measured on a real run yet. **Min lr**
   reached the ceiling drops. The log notes each reset and the run's total.
 - **Pull to lr** (`keel_lookahead_lr_to`, Keel's lookahead): at each pull the rate is set to this value instead of
   multiplied by **Pull lr factor** (0 = multiply as before).
+- **Step up resolution at each pull** (`keel_lookahead_step_up`, since 4.126.0): with Resolution step-up and the
+  lookahead on, every pull also moves training to the next resolution stage (after any timestep switch of that pull),
+  and the usual "probe score stalled" step-up waits for the pulls instead. Not with held-out photos, which cannot run
+  with Resolution step-up. Ignored (the log says why) when the lookahead or Resolution step-up is off.
+- **Held-out gain to count** (`keel_lookahead_holdout_band`, since 4.126.0): with **Use held-out photos**, how many
+  points the held-out score must rise to count as a gain (default 0.5, as before). 0 counts any rise, so the lookahead
+  pulls back only when the score did not go up at all.
 - **Pull lowers Max lr** (`keel_lookahead_lock`): after a pull, Max lr becomes the pulled rate for the rest of the run,
   so the rate can only drop or hold. It is kept across a resume and a race relay, but a full fine-tune's next layer
   window starts from the configured ceiling again. Reset lr at Max lr leaves a locked group alone.

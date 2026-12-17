@@ -13,8 +13,8 @@ PATH_KEYS = {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", 
              "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from",
              "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs",
              "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images", "merge_loras"}
-NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora", "holdout_images", "training_maps_images",
-             "selftrain_images"}
+NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora", "holdout_images", "holdout_percent",
+             "training_maps_images", "selftrain_images"}
 # the pictures a run reads (likeness references, the sample clips' first / last frames and reference pictures): sent as
 # a dataset's files, the rest of the path settings as model files
 _REFS = {"face_refs", "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images"}
