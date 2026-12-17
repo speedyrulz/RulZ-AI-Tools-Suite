@@ -19,6 +19,7 @@ import { useServer } from './stores/server'
 import { SettingsPage } from './pages/SettingsPage'
 import { VastPage } from './pages/VastPage'
 import { useRemote } from './stores/remote'
+import { DatasetPage } from './pages/DatasetPage'
 import { OpenRouterPage } from './pages/OpenRouterPage'
 import { useCloud } from './stores/cloud'
 import { DiscoverPage } from './pages/DiscoverPage'
@@ -98,6 +99,7 @@ export function App() {
             {page === 'developer' && <DeveloperPage />}
             {page === 'vast' && <VastPage />}
             {page === 'openrouter' && <OpenRouterPage />}
+            {page === 'datasets' && <DatasetPage />}
           </main>
         </div>
       </div>

@@ -16,8 +16,11 @@ import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
 import { discoverHandlers } from './discover/ipc'
 import { PromptStore } from './prompts/store'
+import { DatasetService } from './dataset/service'
+import { exportDatasetRun } from './dataset/export'
+import { parseInputs } from '@shared/dataset'
 import { DiscoverService } from './discover/service'
-import { exportChatDocuments, exportChatTraining } from './chat/export'
+import { exportChatDocuments, exportChatTraining, safeFileName } from './chat/export'
 import { CheckoutLock } from './engine/checkoutLock'
 import { EngineService } from './engine/engine'
 import { EngineUpdater } from './engine/updater'
@@ -901,6 +904,44 @@ async function main(): Promise<void> {
     if (r.canceled || !r.filePaths[0]) return null
     const done = await exportChatDocuments(chats, r.filePaths[0], req.format === 'json' ? 'json' : 'markdown', { forbid: [userData] })
     return { ...done, skipped }
+  })
+  // Dataset generator (0.74.0).
+  const datasets = new DatasetService({
+    userData,
+    chat: chatAdapter(chat, chatTap, 'window'),
+    models: modelsAdapter(catalog, instances, { by: 'window' }),
+    gate: modelGate,
+    onChange: (run) => broadcast('dataset:changed', run),
+    onDelta: (d) => broadcast('dataset:delta', d)
+  })
+  handle('dataset:list', () => datasets.list())
+  handle('dataset:get', (id) => datasets.read(String(id)))
+  handle('dataset:create', (req) => datasets.create(req))
+  handle('dataset:start', (id) => datasets.start(String(id)))
+  handle('dataset:stop', (id, now) => datasets.stop(String(id), now === true))
+  handle('dataset:mark', (id, itemId, patch) => datasets.mark(String(id), String(itemId), patch ?? {}))
+  handle('dataset:retry', (id, itemIds) => datasets.retry(String(id), Array.isArray(itemIds) ? itemIds.map(String).slice(0, 10000) : []))
+  handle('dataset:delete', (id) => datasets.remove(String(id)))
+  handle('dataset:export', async (id, opts) => {
+    const run = await datasets.read(String(id))
+    const r = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Export training data: name a new folder',
+      buttonLabel: 'Export',
+      defaultPath: join(app.getPath('documents'), safeFileName(run.title, 'dataset')),
+      properties: ['createDirectory']
+    })
+    if (r.canceled || !r.filePath) return null
+    return exportDatasetRun(run, r.filePath, { undecided: opts?.undecided === true, forbid: [userData], appVersion: app.getVersion(), modelName: (mid) => catalog.get(mid)?.name ?? mid })
+  })
+  handle('dataset:importInputs', async () => {
+    const r = await dialog.showOpenDialog(mainWindow!, { title: 'Import inputs', filters: [{ name: 'Inputs', extensions: ['jsonl', 'csv', 'txt'] }], properties: ['openFile'] })
+    const file = r.canceled ? null : r.filePaths[0]
+    if (!file) return null
+    const st = await fs.stat(file)
+    if (st.size > 50 * 1024 * 1024) throw new Error('The file is larger than 50 MB.')
+    const text = await fs.readFile(file, 'utf8')
+    const kind = /\.jsonl$/i.test(file) ? 'jsonl' : /\.csv$/i.test(file) ? 'csv' : 'lines'
+    return { inputs: parseInputs(text, kind), file }
   })
   handle('chatExport:training', async (req) => {
     const { chats, label, skipped } = await chatsInScope(req.scope)

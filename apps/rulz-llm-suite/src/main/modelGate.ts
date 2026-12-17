@@ -20,7 +20,8 @@ const DESCRIPTIONS: readonly (readonly [string, string])[] = [
   ['bench:', 'the hardware benchmark'],
   ['batch:', 'a practice or batch run'],
   ['re:', 'a Reverse Engineering session'],
-  ['guided:', 'a guided writing step']
+  ['guided:', 'a guided writing step'],
+  ['dataset:', 'the dataset generator']
 ]
 
 /** "adventure:<id>" and "writing:<id>" read as what is running, not as an id. */

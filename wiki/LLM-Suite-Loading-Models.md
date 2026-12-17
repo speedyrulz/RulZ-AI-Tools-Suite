@@ -350,6 +350,16 @@ The [API server](LLM-Suite-Local-API-Server), the load benchmark and the writing
 
 </details>
 
+## A llama.cpp build per model (0.73.0)
+
+**llama.cpp build** under **Advanced** in a model's load settings (on My Models or in the load dialog, also per mode) pins the model to one build:
+
+- **App's engine** (the default): whatever **Settings ▸ Engine** points to.
+- A build the [llama.cpp updater](LLM-Suite-Building-the-Engine) made, or the build in use before the last switch.
+- **Another folder…**: any folder with a `llama-server.exe`.
+
+A pinned model keeps loading with its build when the app's engine is updated or switched, and **Clean up** never offers a build a model is pinned to. If the pinned folder stops working, the load says so and names the folder; it does not fall back to another build. The engine options (automatic GPU cache, faster repeated text) are asked of the pinned build. vast.ai rentals always use the build that matches the app's engine, and the API server's load settings never show or change the folder.
+
 ## Several models at once
 
 By default, loading a model **unloads the previous one**. Turn that off in **Settings → Models** to keep several loaded; each is a separate process with its own memory. The top bar shows every loaded model with its progress, a log button and an eject button; **Ctrl+E** ejects them all.
