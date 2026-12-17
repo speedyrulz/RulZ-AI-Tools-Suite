@@ -88,7 +88,7 @@ describe('inputs.clipFromItem', () => {
     add('short', { frames: 55 })
     await no('short', /too short to extend/)
     add('full', { frames: 1440 })
-    await no('full', /already at the 60-second limit/)
+    await no('full', /no room left to extend/)
   })
 
   it('also trusts the length of the file over the library\'s figure', async () => {

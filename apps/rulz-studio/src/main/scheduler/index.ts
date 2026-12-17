@@ -9,6 +9,7 @@ import {
   inputUploadName,
   type ApiGraph,
   type BatchRequest,
+  type ClipInfo,
   type ClipRef,
   type InputRef,
   type Job,
@@ -33,12 +34,12 @@ import {
   type ServerHandle,
   type SystemStats
 } from '../contracts'
-import type { StudioComfyClient } from '../comfy/client'
+import { uploadExtraMs, type StudioComfyClient } from '../comfy/client'
 import { jobInputRefs } from '../recipes/build'
 import { isRentalServerId, type RentalJobs, type RentalService } from '../rental/contract'
 import { makeId, normalizeSeed, seedFor } from './ids'
 import { loadState, saveState, type Persisted, type PersistedStop, type Speed } from './jobs'
-import { VIDEO_FPS, extendProblem, extendedFrames, isRtx50 } from '@shared/video'
+import { EXTEND_OVERLAP, VIDEO_FPS, extendProblem, extendedFrames, isRtx50 } from '@shared/video'
 import { WORKFLOW_COUNT_MAX, WORKFLOW_FAMILY, WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import { readMp4Facts } from '../workflows/mp4'
 import { WORKFLOW_NOT_RENTED, isWorkflowJob, type WorkflowRunner } from '../workflows/runner'
@@ -1051,6 +1052,16 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return found
   }
 
+  /** Where the parts of an extended clip start. The stored clip says it; when that is gone by now, the clip's gallery item
+   *  and the sum of the join do. */
+  function extendedJoins(job: Job, from: { length: number; info: ClipInfo | null }, frames: number): { clip?: { joins: number[] } } {
+    if (from.info) return { clip: { joins: [...from.info.joins, from.info.frames] } }
+    const start = frames - (from.length - EXTEND_OVERLAP)
+    if (!(start > 0)) return {}
+    const before = (job.sourceItemId ? deps.library.get(job.sourceItemId)?.clip?.joins : undefined) ?? []
+    return { clip: { joins: [...before.filter((j) => j < start), start] } }
+  }
+
   function collect(job: Job, o: { immediate?: boolean; lost?: boolean }): Promise<void> {
     const p = collectNow(job, o)
     running.add(p)
@@ -1144,7 +1155,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         emitJobs()
       }
       // An extension is filed from the joined file itself: the render length in its settings is not the clip's.
-      let extendFrom: { clip: ClipRef; length: number; info: ReturnType<NonNullable<SchedulerDeps['inputs']>['clipInfo']> } | undefined
+      let extendFrom: { clip: ClipRef; length: number; info: ClipInfo | null } | undefined
       if (plan?.extend) {
         try {
           const e = plan.extend()
@@ -1229,9 +1240,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           ...(extendedFacts
             ? {
                 video: extendedFacts,
-                ...(extendFrom?.info && extendedFacts.frames !== undefined
-                  ? { clip: { joins: [...extendFrom.info.joins, extendFrom.info.frames] } }
-                  : {})
+                ...(extendFrom && extendedFacts.frames !== undefined ? extendedJoins(job, extendFrom, extendedFacts.frames) : {})
               }
             : facts || plan?.output.kind === 'video'
               ? {
@@ -2109,20 +2118,21 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const epoch0 = uploadEpoch.get(serverId) ?? 0
     /** The server restarted, went offline or was replaced since the uploads began: what is there is unknown. */
     const changed = (): boolean => rts.get(serverId) !== rt || (uploadEpoch.get(serverId) ?? 0) !== epoch0
-    const deadline = Date.now() + uploadTimeoutMs
+    let allowedMs = uploadTimeoutMs // grows with the size of the files
+    const started = Date.now()
     const TIMED_OUT = Symbol('timeout')
     /** Resolves with TIMED_OUT once the job's whole upload time is used up (the late answer is ignored). */
     const bounded = <T>(work: Promise<T>): Promise<T | typeof TIMED_OUT> => {
       let timer: ReturnType<typeof setTimeout> | undefined
       const late = new Promise<typeof TIMED_OUT>((r) => {
-        timer = unref(setTimeout(() => r(TIMED_OUT), Math.max(0, deadline - Date.now())))
+        timer = unref(setTimeout(() => r(TIMED_OUT), Math.max(0, started + allowedMs - Date.now())))
       })
       work.catch(() => undefined) // a loser that fails later must not be an unhandled rejection
       return Promise.race([work, late]).finally(() => clearTimeout(timer))
     }
     const timedOut = (what: string): false => {
       if (stillUploading(job, serverId)) {
-        uploadRollback(job, rt, `Sending the ${what} to ${serverName} took longer than ${Math.round(uploadTimeoutMs / 1000)} s; trying again`, true)
+        uploadRollback(job, rt, `Sending the ${what} to ${serverName} took longer than ${Math.round(allowedMs / 1000)} s; trying again`, true)
       }
       return false
     }
@@ -2154,6 +2164,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         finish(job, 'failed', clip ? CLIP_GONE : INPUT_GONE)
         return false
       }
+      allowedMs += uploadExtraMs(bytes.length)
       let res: { name: string; subfolder: string }
       try {
         const answer = await bounded(

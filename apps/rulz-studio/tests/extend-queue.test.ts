@@ -178,6 +178,21 @@ describe('an extension in the queue', () => {
     expect(H().library.query({ kind: 'video' }).total).toBe(2)
   })
 
+  it('still says where the parts start when the stored clip is gone by the time the job is filed', async () => {
+    rig({ videoBytes: makeFactsMp4({ width: 1024, height: 1024, frames: 226, fps: 24.003, marker: 1 }) })
+    await H().scheduler.start()
+    const first = await runOne(putClip(124))
+    H().fakes[0].videoBytes = makeFactsMp4({ width: 1024, height: 1024, frames: 328, fps: 24.003, marker: 2 })
+    const id = H().submit({ count: 1, settings: makeExtendSettings(putClip(226, [124])), sourceItemId: `${first}-1` }).jobIds[0]
+    await waitState(id, 'queued')
+    H().fakes[0].startNext()
+    await waitState(id, 'running')
+    inputs.clipInfo = () => null
+    H().fakes[0].finishRunning()
+    await waitState(id, 'done')
+    expect(H().library.get(`${id}-1`)).toMatchObject({ video: { frames: 328 }, clip: { joins: [124, 226] } })
+  })
+
   it('sends the clip wording when the clip cannot be sent or is gone from the store meanwhile', async () => {
     rig()
     await H().scheduler.start()
@@ -222,7 +237,7 @@ describe('an extension that cannot work is refused before it is queued', () => {
     const nearly = putClip(1400)
     refuse(makeExtendSettings(nearly), /longer than 60 seconds/) // 1400 + 141 - 39 = 1502
     const full = putClip(1440)
-    refuse(makeExtendSettings(full), /already at the 60-second limit/)
+    refuse(makeExtendSettings(full), /no room left to extend/)
     // the longest length that still fits is accepted: 1400 + 73 - 39 = 1434
     const ok = H().submit({ count: 1, settings: makeExtendSettings(nearly, { values: { prompt: 'x', seed: 1, width: 1024, height: 1024, length: 73, clip: nearly } }) })
     expect(ok.jobIds).toHaveLength(1)

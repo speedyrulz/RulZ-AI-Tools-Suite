@@ -57,6 +57,22 @@ describe('the clip store', () => {
     expect(a.bytes).toBe(makeFactsMp4({ width: 1024, height: 576, frames: 124 }).length)
   })
 
+  it('writes a damaged stored clip again when the clip is opened once more', async () => {
+    const s = store()
+    const file = clipFile('d.mp4', { width: 640, height: 640, frames: 124 })
+    const good = readFileSync(file)
+    const a = await s.addClip(file, [])
+    const kept = s.path(a.ref)!
+    writeFileSync(kept, good.subarray(0, 40)) // cut off
+    expect((await s.addClip(file, [])).bytes).toBe(good.length)
+    expect(readFileSync(kept).equals(good)).toBe(true)
+    const flipped = Buffer.from(good)
+    flipped[good.length - 1] ^= 1 // the right size, one wrong bit
+    writeFileSync(kept, flipped)
+    await s.addClip(file, [])
+    expect(readFileSync(kept).equals(good)).toBe(true)
+  })
+
   it('takes an extension of the original and an extension of an extension, at 24.003 fps like a joined file', async () => {
     const s = store()
     const first = await s.addClip(clipFile('first.mp4', { width: 1024, height: 1024, frames: 124 }), [])

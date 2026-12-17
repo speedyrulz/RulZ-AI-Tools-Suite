@@ -10,6 +10,9 @@ import type { InputStore } from './contracts'
 import { readMp4Facts } from './workflows/mp4'
 
 export const INPUT_MAX_BYTES = 256 * 1024 * 1024
+/** A ComfyUI server takes uploads of up to 100 MiB (its --max-upload-size, form included), so a longer clip could never
+ *  be sent. */
+export const CLIP_MAX_BYTES = 99 * 1024 * 1024
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
 export interface InputStoreOptions {
@@ -213,6 +216,17 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
     }
   }
 
+  /** Whether the file is there with exactly these bytes. A damaged one (cut off by a power loss, say) sits under the
+   *  right name all the same: it is written again instead of being sent to a server for ever. */
+  const holds = async (file: string, bytes: Uint8Array): Promise<boolean> => {
+    try {
+      if ((await stat(file)).size !== bytes.length) return false
+      return (await readFile(file)).equals(bytes)
+    } catch {
+      return false
+    }
+  }
+
   const readMeta = (stem: string): { kind: InputInfo['kind']; width: number; height: number } | null => {
     try {
       const m = JSON.parse(readFileSync(locate(stem).json, 'utf8')) as Record<string, unknown>
@@ -286,8 +300,8 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
       const stem = createHash('sha256').update(png).digest('hex')
       const p = filePaths(stem)
       await mkdir(dir(), { recursive: true })
-      // an existing PNG with the same hash is kept as it is
-      if (!existsSync(p.png)) await writeAtomic(p.png, png)
+      // an existing PNG with the same content is kept as it is
+      if (!(await holds(p.png, png))) await writeAtomic(p.png, png)
       let meta = readMeta(stem)
       if (!meta) {
         meta = { kind, width: size.width, height: size.height }
@@ -314,7 +328,7 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
       if (typeof path !== 'string' || path === '') throw new Error('The clip file is missing.')
       const st = await stat(path)
       if (!st.isFile()) throw new Error('That is not a file.')
-      if (st.size > INPUT_MAX_BYTES) throw new Error('That clip file is too big (over 256 MiB).')
+      if (st.size > CLIP_MAX_BYTES) throw new Error('This clip cannot be extended: its file is over 99 MiB, more than a ComfyUI server takes.')
       const bytes = new Uint8Array(await readFile(path))
       if (!isMp4(bytes)) throw new Error('That is not an mp4 clip.')
       // The frame count comes from the file's own index. Its frame rate is never checked: a joined clip reads 24.003.
@@ -329,8 +343,8 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
       const stem = createHash('sha256').update(bytes).digest('hex')
       const p = filePaths(stem, 'mp4')
       await mkdir(dir(), { recursive: true })
-      // an existing file with the same hash is kept as it is
-      if (!existsSync(p.png)) await writeAtomic(p.png, bytes)
+      // an existing file with the same content is kept as it is
+      if (!(await holds(p.png, bytes))) await writeAtomic(p.png, bytes)
       let meta = readClipMeta(stem)
       if (!meta || meta.joins.length !== joins.length || meta.joins.some((j, i) => j !== joins[i])) {
         meta = { width, height, frames, joins: [...joins] }

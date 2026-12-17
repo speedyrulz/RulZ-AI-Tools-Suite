@@ -61,7 +61,7 @@ export function extendMaxLength(clipFrames: number): number {
 export function extendProblem(clipFrames: number, length?: number): string | null {
   if (!Number.isInteger(clipFrames) || clipFrames < EXTEND_MIN_CLIP_FRAMES) return 'This clip is too short to extend: it needs at least 2.3 seconds.'
   const max = extendMaxLength(clipFrames)
-  if (max === 0) return 'This clip is already at the 60-second limit.'
+  if (max === 0) return 'There is no room left to extend this clip: 60 seconds is the limit.'
   if (length === undefined) return null
   if (!Number.isInteger(length) || length < EXTEND_MIN_FRAMES || length > VIDEO_MAX_FRAMES || (length - EXTEND_MIN_FRAMES) % VIDEO_FRAME_STEP !== 0) return 'That is not a length the model can make.'
   return length > max ? 'The extended clip would be longer than 60 seconds.' : null

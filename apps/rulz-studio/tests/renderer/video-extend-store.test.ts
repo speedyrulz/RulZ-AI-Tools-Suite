@@ -205,7 +205,7 @@ describe('building the job', () => {
     expect(v().buildSettings(1)!.values.length).toBe(73)
     expect(v().blocker()).toBeNull()
     useVideo.setState({ clip: { ...v().clip!, frames: 1440 } })
-    expect(v().blocker()).toBe('This clip is already at the 60-second limit.')
+    expect(v().blocker()).toBe('There is no room left to extend this clip: 60 seconds is the limit.')
   })
 
   it('blocks without a clip, in the words of the page', () => {

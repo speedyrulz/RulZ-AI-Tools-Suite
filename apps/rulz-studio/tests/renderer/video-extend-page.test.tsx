@@ -94,7 +94,7 @@ describe('the Video page in extend mode', () => {
     expect(html(LengthSizeCard)).toContain('Adds 6.4 s')
     useVideo.setState({ clip: { ...useVideo.getState().clip!, frames: 1440 } })
     const out = html(LengthSizeCard)
-    expect(out).toContain('This clip is already at the 60-second limit.')
+    expect(out).toContain('There is no room left to extend this clip: 60 seconds is the limit.')
     expect(out).toMatch(/<input[^>]*type="range"[^>]*disabled/)
   })
 
