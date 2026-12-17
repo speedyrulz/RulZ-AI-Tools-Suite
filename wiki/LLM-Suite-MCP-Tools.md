@@ -107,6 +107,18 @@ Two built-in tools let a model look things up on the internet. They are **off** 
 
 Each call asks first unless you marked the tool **always allow**. RE auto-approve never covers them, and practice runs never get them.
 
+### Python (0.78.0)
+
+The built-in `run_python` tool lets a model run Python 3 for exact arithmetic, dates, data wrangling or checking an idea. It is **off** until you switch on **Let models run Python** in **Settings ▸ Python tool**.
+
+The code runs in **Pyodide** (Python compiled to WebAssembly, standard library only) inside a separate process with Node's permission model:
+
+- It sees **no files of your PC**. Files it writes exist only during that call.
+- It **cannot start programs** and has **no network**.
+- Each call starts fresh and is stopped at the **time limit** you set (30 seconds by default, 5 to 300).
+
+The model gets what the code printed, the value of its last line, and any error. Each call asks first unless you marked the tool **always allow**; RE auto-approve never covers it, and practice runs never get it.
+
 ### Calculator
 
 If Python 3.8 or later is installed, the page also shows a **calc** server: the calculator the [Reverse Engineering](LLM-Suite-Reverse-Engineering) mode uses for exact arithmetic. A server named `calc` in your `mcp.json` takes its place.

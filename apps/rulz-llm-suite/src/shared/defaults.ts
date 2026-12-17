@@ -1,4 +1,5 @@
 import { DEFAULT_WEB_SETTINGS } from './web'
+import { DEFAULT_PYTHON_SETTINGS } from './python'
 import { DEFAULT_RE_SETTINGS } from './re'
 import type { AppSettings, LoadConfig, SamplingParams } from './types'
 
@@ -99,6 +100,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   unloadPreviousOnLoad: true,
   checkModelUpdates: false,
   web: DEFAULT_WEB_SETTINGS,
+  python: DEFAULT_PYTHON_SETTINGS,
   defaultLoadConfig: DEFAULT_LOAD_CONFIG,
   defaultSampling: DEFAULT_SAMPLING,
   defaultSystemPrompt: '',

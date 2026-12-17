@@ -21,6 +21,8 @@ import { JudgeService } from './judge/service'
 import { CloudKeyStore } from './cloud/keyStore'
 import { searchWeb, type WebToolDeps } from './web/tools'
 import { WEB_TOOLS } from '@shared/web'
+import { RUN_PYTHON_TOOL } from '@shared/python'
+import type { PythonDeps } from './python/sandbox'
 import { exportDatasetRun } from './dataset/export'
 import { parseInputs } from '@shared/dataset'
 import { DiscoverService } from './discover/service'
@@ -421,6 +423,18 @@ async function main(): Promise<void> {
   const webKeys = new CloudKeyStore({ path: join(userData, 'web-secrets.json'), safeStorage })
   void webKeys.load()
   const webDeps: WebToolDeps = { settings: () => settings.get().web, braveKey: () => webKeys.get() }
+  // Python tool (0.78.0): this app's own executable runs as Node in a locked-down process, with Pyodide beside it.
+  const pythonDeps: PythonDeps = {
+    settings: () => settings.get().python,
+    paths: () => {
+      const base = app.isPackaged ? join(process.resourcesPath, 'python-sandbox') : join(__dirname, '../../resources/python-sandbox')
+      return {
+        execPath: process.execPath,
+        runner: join(base, 'runner.cjs'),
+        pyodideDir: app.isPackaged ? join(base, 'pyodide') : join(__dirname, '../../node_modules/pyodide')
+      }
+    }
+  }
   const mcp = new McpManager(
     mcpConfigPath,
     (s) => broadcast('mcp:changed', s),
@@ -430,7 +444,8 @@ async function main(): Promise<void> {
     () => broadcast('mcp:reaTaken', undefined),
     pdfReader,
     skillLibrary,
-    webDeps
+    webDeps,
+    pythonDeps
   )
   void findPython()
     .then((p) => {
@@ -617,6 +632,7 @@ async function main(): Promise<void> {
     const disabled = new Set(settings.get().disabledTools)
     // The web tools exist only once switched on in Settings.
     if (!settings.get().web.enabled) for (const n of WEB_TOOLS) disabled.add(n)
+    if (!settings.get().python.enabled) disabled.add(RUN_PYTHON_TOOL)
     // The write/read file tools exist only in clone sessions.
     if (!req.files) for (const n of CLONE_FILE_TOOLS) disabled.add(n)
     // Practice sessions keep the tools and prompts their recorded data was made with.

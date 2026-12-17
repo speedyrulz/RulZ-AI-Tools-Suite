@@ -42,7 +42,7 @@ describe('RE answers and tools', () => {
     const servers = [{ name: 'rulz', transport: 'builtin' as const, state: 'connected' as const, tools: [t('list_directory'), t('read_pdf'), t('read_file')], log: [] }]
     const settings: ToolSettings = { toolsEnabled: true, toolMode: 'all', toolBudgetTokens: 6000, disabledTools: [], re: { toolBudgetTokens: 6000 } }
     const names = (o: { clone?: boolean; practice?: boolean }) => availableToolsOf(servers, settings, o).map((x) => x.name)
-    expect(PRACTICE_HIDDEN_TOOLS).toEqual(['rulz__read_pdf', 'rulz__grep', 'rulz__web_search', 'rulz__fetch_url'])
+    expect(PRACTICE_HIDDEN_TOOLS).toEqual(['rulz__read_pdf', 'rulz__grep', 'rulz__web_search', 'rulz__fetch_url', 'rulz__run_python'])
     expect(names({})).toEqual(['list_directory', 'read_pdf'])
     expect(names({ clone: true })).toEqual(['list_directory', 'read_pdf', 'read_file'])
     expect(names({ practice: true })).toEqual(['list_directory'])
