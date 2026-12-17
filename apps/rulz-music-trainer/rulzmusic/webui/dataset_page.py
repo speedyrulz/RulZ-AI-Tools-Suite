@@ -11,6 +11,7 @@ from pathlib import Path
 import yaml
 from nicegui import background_tasks, run, ui
 
+from ..prep import health
 from . import audio, dataset, prep, state
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok
 from .jobs import JobError, encode_command, prep_display_state, prep_job_dir, read_status  # noqa: F401  (encode_command: the default EncodeJob command)
@@ -114,6 +115,18 @@ def build() -> None:
                   "and remove a song yourself if you want to."):
             dup_info = ui.label("").classes("text-sm rulz-muted")
             dup_box = ui.column().classes("w-full gap-3")
+
+        with card("Health check", "health_and_safety",
+                  "Looks for songs that would train badly: clipping, long silences, very quiet or low-rate files, songs "
+                  "that do not decode, and captions or lyrics that are missing or shared by many songs. Runs on the CPU "
+                  "and changes nothing."):
+            with ui.row().classes("items-center gap-3"):
+                health_btn = button("Check songs", icon="health_and_safety").mark("health-check")
+                health_stop_btn = button("Stop", icon="stop", on_click=lambda: health_state.update(stop=True))
+                health_stop_btn.set_visibility(False)
+                health_info = ui.label("").classes("text-sm rulz-muted rz-num").mark("health-info")
+            health_box = ui.column().classes("w-full gap-1")
+        health_state: dict = {"stop": False, "running": False}
 
         with card("Songs", "queue_music"):
             with ui.row().classes("w-full items-center gap-3"):
@@ -508,6 +521,68 @@ def build() -> None:
                         await render_duplicates()
                     button(f"Show more ({len(pairs) - len(shown)} left)", on_click=more)
 
+        def paint_health(report: dict) -> None:
+            health_box.clear()
+            c = report["counts"]
+            if report["stopped"]:
+                health_info.set_text("Stopped.")
+                return
+            if not report["checked"]:
+                health_info.set_text("No songs to check.")
+                return
+            health_info.set_text(
+                f"{report['checked']} songs checked: {report['flagged']} need a look "
+                f"({c['error']} problem{'s' if c['error'] != 1 else ''}, {c['warn']} to check, {c['info']} "
+                f"note{'s' if c['info'] != 1 else ''}).")
+            with health_box:
+                for issue in report["dataset"]:
+                    with ui.row().classes("items-start gap-2 no-wrap").mark("health-dataset"):
+                        ui.icon("warning").classes("text-base rz-warn")
+                        ui.label(issue["text"]).classes("text-sm")
+                for rel, res in report["songs"].items():
+                    issues = [i for i in res["issues"] if i["severity"] != "info"] or []
+                    notes = [i for i in res["issues"] if i["severity"] == "info"]
+                    if not issues and not notes:
+                        continue
+                    shown = issues + notes
+                    with ui.row().classes("items-start gap-2 no-wrap w-full").mark(f"health-{rel}"):
+                        icon = "error" if any(i["severity"] == "error" for i in shown) else \
+                            ("warning" if issues else "info")
+                        ui.icon(icon).classes("text-base " + ("rz-warn" if issues else "rulz-muted"))
+                        ui.label(rel).classes("rulz-mono text-sm").style("min-width: 12rem")
+                        ui.label(" ".join(i["text"] for i in shown)).classes(
+                            "text-sm" + ("" if issues else " rulz-muted"))
+
+        async def check_health() -> None:
+            path, gen = root(), data["gen"]
+            if not path or health_state["running"]:
+                return
+            health_state.update(stop=False, running=True)
+            health_btn.disable()
+            health_stop_btn.set_visibility(True)
+            progress = {"text": "Checking..."}
+
+            def on_progress(i: int, n: int, rel: str) -> None:
+                progress["text"] = f"Checking {i + 1 if rel else i} of {n}..."
+
+            timer = ui.timer(0.5, lambda: health_info.set_text(progress["text"]))
+            try:
+                long_seconds = dataset.health_long_seconds(st.form)
+                report = await run.io_bound(health.check_folder, path, long_seconds, on_progress,
+                                            lambda: health_state["stop"])
+            except Exception as e:  # noqa: BLE001
+                notify_error(e)
+                report = None
+            finally:
+                timer.cancel()
+                health_state["running"] = False
+                health_btn.enable()
+                health_stop_btn.set_visibility(False)
+            if report is not None and gen == data["gen"]:
+                paint_health(report)
+
+        health_btn.on_click(check_health)
+
         async def dismiss_duplicate(pair: dict) -> None:
             try:
                 await run.io_bound(prep.dismiss_duplicate, root(), pair["a"], pair["b"])
@@ -617,6 +692,8 @@ def build() -> None:
             container.clear()
             dup_box.clear()
             dup_info.set_text("")
+            health_box.clear()
+            health_info.set_text("")
             held_out_info.set_text("")
             encode_btn.disable()
             prep_all_btn.disable()

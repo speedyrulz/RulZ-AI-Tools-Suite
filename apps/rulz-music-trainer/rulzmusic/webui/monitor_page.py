@@ -25,9 +25,10 @@ RACE_RESCAN_SECONDS = 15.0  # the folders next to a run are searched for its rac
 SAMPLE_FILE_TRIES = 5  # a sample listed in status.json whose file is not there is looked for this many times
 SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
                "spread and nothing is flagged.")
-EXPORT_KEYS = ("delta", "lora", "peft_folder", "sa3_lora", "notice", "license")
+EXPORT_KEYS = ("delta", "lora", "peft_folder", "sa3_lora", "notice", "license", "workflow")
 EXPORT_LABELS = {
     "lora": "LoRA",
+    "workflow": "ComfyUI workflow",
     "peft_folder": "PEFT folder",
     "sa3_lora": "Stable Audio 3 LoRA",
     "notice": "Notice",
