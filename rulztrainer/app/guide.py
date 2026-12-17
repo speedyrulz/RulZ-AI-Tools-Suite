@@ -1767,7 +1767,9 @@ EXPERIMENTS = [
      "cost": "No extra model calls, except one more forward pass a step while the background prior acts. Needs "
              "MediaPipe for the parts maps. Not in a configuration race, not with Hull's region gains."},
     {"key": "holdout_images", "group": "Likeness boosters", "title": "Held-out photos", "off": 0,
-     "control": "number", "precision": 0, "hint": "0 = none; 2 or 3 of a set of 20 or more", "evidence": "tool",
+     "control": "number", "precision": 0, "hint": "0 = none; 2 or 3 of a set of 20 or more (or set a percentage, Or hold out N% of photos, instead)",
+     "evidence": "tool", "on": lambda wz: wz.w["holdout_images"].value or wz.w["holdout_percent"].value,
+     "also_off": {"holdout_percent": 0.0},
      "short": "Keeps a few photos out of training to see what was learned of the person, not of the photos.",
      "what": "N photos, spread evenly through the set by file name, never train. Once an epoch the model is run on "
              "them at three fixed noise levels, and how much of their face, hair, skin, clothes and background error "
@@ -2339,11 +2341,15 @@ class Guide:
         return self.model_auto_applied.get(ex["key"], ex["off"])
 
     def experiment_on(self, ex: dict) -> bool:
+        if ex.get("on"):  # an extra with a second control that turns it on too (held-out photos: a number or a percentage)
+            return bool(ex["on"](self))
         return not _same(self.w[ex["key"]].value, self.experiment_off(ex))
 
     def experiments_off(self):
         for ex in EXPERIMENTS:
             self.put(ex["key"], self.experiment_off(ex))
+            for key, value in (ex.get("also_off") or {}).items():
+                self.put(key, value)
 
     def extras_answer(self, yes: bool, quiet: bool = False):
         self.extras_yes = yes

@@ -88,7 +88,7 @@
      "text_encoder_file_quant": "fp8_scaled"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -201,7 +201,7 @@
      "text_encoder_file_quant": "fp8_scaled"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -244,7 +244,7 @@
      "text_encoder_file_quant": "bf16"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -333,7 +333,7 @@
      "text_encoder_file_quant": "bf16"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -1647,7 +1647,7 @@
      "train_frames": 39
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -2562,7 +2562,7 @@
      "optimizer": "adamw"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -2812,7 +2812,7 @@
      "optimizer": "adamw"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -2838,7 +2838,7 @@
      "optimizer": "adamw"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "notices": [["warning", "The soup and noise check are not available for Wan 2.2 A14B: the soup and noise files of this config were cleared"]],
     "options": {
@@ -2864,7 +2864,7 @@
      "optimizer": "adamw"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -2892,7 +2892,7 @@
      "turbo_lora_2": "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -2920,7 +2920,7 @@
      "turbo_lora_2": "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -2949,7 +2949,7 @@
      "text_encoder_file_quant": null
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -2983,7 +2983,7 @@
      "optimizer": "adamw"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3017,7 +3017,7 @@
      "optimizer": "adamw"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "notices": [["warning", "LTX-2.5 reads Hugging Face only: the model source was moved from single files to Hugging Face"]],
     "options": {
@@ -3120,7 +3120,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3154,7 +3154,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3222,7 +3222,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3266,7 +3266,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3296,7 +3296,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3338,7 +3338,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3379,7 +3379,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3429,7 +3429,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3824,7 +3824,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -3854,7 +3854,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -4797,7 +4797,7 @@
      "sample_steps": 4
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "notices": [["info", "Region sweeps on the second GPU reset: not available for Wan 2.2 T2V-A14B"]],
     "options": {
@@ -5176,7 +5176,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5203,7 +5203,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5227,7 +5227,7 @@
      "text_encoder_file_quant": "fp8_scaled"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5250,7 +5250,7 @@
      "text_encoder_file_quant": "fp8_scaled"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5275,7 +5275,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5302,7 +5302,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5330,7 +5330,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -5363,7 +5363,7 @@
      "text_encoder_file_quant": "fp8_scaled"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -5397,7 +5397,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -5432,7 +5432,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -5467,7 +5467,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -5499,7 +5499,7 @@
      "sample_steps": 8
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
@@ -5701,7 +5701,7 @@
      "sample_steps": 4
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5742,7 +5742,7 @@
      "sample_steps": 4
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5766,7 +5766,7 @@
      "sample_steps": 4
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "notices": [["info", "Photos only: pictures only; the feed-forward layers of every block train, the attention (motion) is left alone"]],
     "options": {
@@ -5798,7 +5798,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5830,7 +5830,7 @@
      "turbo_lora_2": ""
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5862,7 +5862,7 @@
      "turbo_lora_2": "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/low_noise_model.safetensors"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
      "background_kept": ["all"],
@@ -5890,7 +5890,7 @@
      "sample_steps": 4
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "notices": [["info", "Target layers set to Wan 2.2 I2V-A14B's defaults: the choices made for Wan 2.2 T2V-A14B do not carry over to another model"], ["info", "The previous model's turbo LoRA cleared (set back to auto) for the new model"]],
     "options": {
@@ -5959,7 +5959,7 @@
      "train_frames": 49
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
-    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "notices": [["info", "Layers photos train set to Wan 2.2 T2V-A14B's defaults: the choices made for Wan 2.2 TI2V-5B do not carry over to another model"]],
     "options": {
