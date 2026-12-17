@@ -97,6 +97,16 @@ Since it reads what is in a file, `read_pdf` always follows your approval settin
 
 </details>
 
+### Web search and fetch (0.77.0)
+
+Two built-in tools let a model look things up on the internet. They are **off** until you switch on **Let models search the web and read pages** in **Settings ▸ Web tools** (and tools must be on in the chat).
+
+- `web_search` searches with **DuckDuckGo** (no key), the **Brave Search API** (your key, saved encrypted on this PC) or **your own SearXNG** (its JSON output must be switched on). **Test** in Settings runs one search.
+- `fetch_url` reads a page as plain text, in parts for long pages (up to 3 MB).
+- `fetch_url` refuses addresses on this PC or the local network, also when a name resolves to one or a page redirects there, unless you switch on **Allow addresses on this PC and the local network**.
+
+Each call asks first unless you marked the tool **always allow**. RE auto-approve never covers them, and practice runs never get them.
+
 ### Calculator
 
 If Python 3.8 or later is installed, the page also shows a **calc** server: the calculator the [Reverse Engineering](LLM-Suite-Reverse-Engineering) mode uses for exact arithmetic. A server named `calc` in your `mcp.json` takes its place.
