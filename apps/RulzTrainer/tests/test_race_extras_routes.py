@@ -106,7 +106,7 @@ def test_the_summary_is_the_classic_text(over):
 def test_the_summary_says_what_the_classic_says():
     c = client()
     assert c.get("/api/v1/race/summary", params=qs({**SUMMARY, "rows": 1})).json()["text"] == "Add at least two configurations."
-    assert "Set 'Probe every N steps'" in c.get("/api/v1/race/summary", params=qs({**SUMMARY, "probe_every": 0})).json()["text"]
+    assert "Set 'Probe every N'" in c.get("/api/v1/race/summary", params=qs({**SUMMARY, "probe_every": 0})).json()["text"]
     assert "3 configurations: 3 rounds and 8 probes" in c.get("/api/v1/race/summary", params=qs(SUMMARY)).json()["text"]
 
 
