@@ -8916,6 +8916,33 @@ def hf_sources(root: Path | None = None, digests: bool = True) -> list[dict]:
         return []
 
 
+HF_SAVE_CACHE_TIP = ("After a vast.ai run, upload this dataset's cache (face analysis, region maps, latents, text "
+                     "features) next to its zip, with the same password, so new instances skip that work.")
+
+
+def hf_save_cache(name: str, on: bool, root: Path | None = None) -> str:
+    """Turn "Save cache for reuse" on or off for a source. "" when done, else the readable reason it was not."""
+    try:
+        _hfzip().set_save_cache(name, bool(on), None if root is None or _same_path(root, DATASETS_ROOT) else root)
+    except ValueError as e:
+        return hf_scrub(e)
+    except Exception as e:  # noqa: BLE001
+        return hf_scrub(f"Could not save it: {type(e).__name__}: {e}")
+    return ""
+
+
+def hf_cache_text(cache) -> str:
+    """"Saved cache: 1.2 GB, 2026-12-17" for a source's saved cache record; "" when none."""
+    if not isinstance(cache, dict) or not cache.get("commit"):
+        return ""
+    import time as _time
+
+    saved = cache.get("saved")
+    day = _time.strftime("%Y-%m-%d", _time.localtime(saved)) if isinstance(saved, (int, float)) \
+        and not isinstance(saved, bool) else ""
+    return f"Saved cache: {size_text(int(cache.get('size') or 0))}" + (f", {day}" if day else "")
+
+
 def hf_scrub(text) -> str:
     """text that is safe to show: nothing shaped like a token or a signed address (hfzip.scrub)."""
     try:
@@ -11005,6 +11032,16 @@ def build_dataset_tab(f: Form):
                                 ui.button("Forget", icon="delete").props("flat dense no-caps") \
                                     .on("click.stop", lambda _, n=src["name"], p=d["path"],
                                         h=bool(src.get("here") or src.get("changed_here")): hf.forget(n, p, h))
+                            async def save_cache_changed(e, n=src["name"]):
+                                why = await run.io_bound(hf_save_cache, n, bool(e.value))
+                                if why:
+                                    ui.notify(why, type="negative")
+
+                            ui.switch("Save cache for reuse", value=bool(src.get("save_cache")),
+                                      on_change=save_cache_changed).props("dense").tooltip(HF_SAVE_CACHE_TIP) \
+                                .on("click.stop", lambda _: None)
+                            if hf_cache_text(src.get("cache")):
+                                ui.label(hf_cache_text(src.get("cache"))).classes("text-xs rz-hint")
                 if src and not d["here"]:
                     c.on("click", lambda _: ui.notify("Not on this PC yet: use Download here first.", type="warning"))
                 else:

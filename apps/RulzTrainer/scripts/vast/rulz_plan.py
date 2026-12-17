@@ -406,7 +406,9 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
     """datasets_root: where the WebUI keeps its datasets and the Hugging Face zip sources (default root/datasets). A
     dataset folder that came from a source goes as kind "hf_zip" (the instance downloads the zip; nothing uploads),
     even when the folder is not on this PC, unless its files changed here since it was unpacked: then it is uploaded
-    as a folder and plan.notes says why.
+    as a folder and plan.notes says why. Its source carries "cache" ({path, sha256, size, commit}) when a dataset
+    cache was saved for it, and the entry "save_cache": True (with "protected": whether the zip has a password here)
+    when the source saves one (contract section 13); they are left out otherwise.
 
     links: {link as set: checked source or {"error": text}} (check_links: the network is asked there, once, never
     here). A model link (transformer_link) becomes one files entry of kind "link" {"keys", "path": <pinned link>,
@@ -516,6 +518,12 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
             entry = {"path": str(folder) if folder.is_dir() else "", "name": src["name"], "kind": "hf_zip",
                      "files": 0, "bytes": int(src["size"]),
                      "source": {k: src[k] for k in ("repo_type", "repo_id", "path", "commit", "sha256", "size")}}
+            cache = src.get("cache")  # a saved dataset cache (contract section 13): put back on the instance
+            if isinstance(cache, dict) and all(cache.get(k) for k in ("path", "sha256", "size", "commit")):
+                entry["source"]["cache"] = {k: cache[k] for k in ("path", "sha256", "size", "commit")}
+            if src.get("save_cache"):  # and saved after the run (the send's "cache" step)
+                entry["save_cache"] = True
+                entry["protected"] = bool(src.get("has_password"))  # its pack is never uploaded unencrypted
             used.add(src["name"].casefold())
             hf_folders.append((entry, folder))
             plan.datasets.append(entry)

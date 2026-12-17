@@ -45,6 +45,7 @@
 .ds-actions { display: flex; flex-direction: column; gap: var(--space-2); flex: 1 1 360px; min-width: 0; }
 .ds-actions__row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .ds-train { padding: 0; }
+.ds-cache { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
 .ds-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .ds-cols { display: inline-flex; align-items: center; gap: var(--space-2); font-size: 12.5px; }
 .ds-cols .rz-select { width: 72px; height: var(--control-sm); }
