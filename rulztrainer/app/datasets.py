@@ -605,7 +605,9 @@ class Datasets:
                                    if k == e["key"]],
                     "check": row.get("check") if row else None,
                     "hf": {"name": src["name"], "has_password": bool(src.get("has_password")),
-                           "downloaded": bool(exists), "link": str(src.get("link") or "")} if src else None,
+                           "downloaded": bool(exists), "link": str(src.get("link") or ""),
+                           "save_cache": bool(src.get("save_cache")), "cache": hf_cache_view(src.get("cache"))}
+                    if src else None,
                     "in_use": None, "note": NETWORK_NOTE if (network and not e["owned"]) else ""}
             using = self.in_use(e)
             item["in_use"] = WHAT.get(using[0], using[0]) if using else None
@@ -1155,7 +1157,8 @@ class Datasets:
                 "link": str(s.get("link") or ""), "repo_id": str(s.get("repo_id") or ""),
                 "file": str(s.get("path") or ""), "size": int(s.get("size") or 0),
                 "has_password": bool(s.get("has_password")), "here": bool(s.get("here")),
-                "changed_here": bool(s.get("changed_here")), "downloaded": Path(abs_path(path, self.base)).is_dir()}
+                "changed_here": bool(s.get("changed_here")), "downloaded": Path(abs_path(path, self.base)).is_dir(),
+                "save_cache": bool(s.get("save_cache")), "cache": hf_cache_view(s.get("cache"))}
 
     def hf_source(self, name: str, digests: bool = False) -> dict:
         for s in self.api.hf_list(digests=digests):
@@ -1277,6 +1280,23 @@ class Datasets:
                 "token": hashlib.sha256(f"{name}|{changed}|{digest}".encode("utf-8", "surrogatepass"))
                 .hexdigest()[:32]}
 
+    def hf_save_cache(self, name: str, body) -> dict:
+        """Turn "Save cache for reuse" on or off for one source (docs/vast-send-contract.md section 13): after a vast.ai
+        run of it, its dataset cache is saved next to the zip on Hugging Face and put back on the next Send. Off keeps
+        a cache already saved (it is still put back)."""
+        if not isinstance(body, dict) or set(body) != {"on"} or not isinstance(body.get("on"), bool):
+            raise ApiError(400, "bad_request", 'The body is {"on": true | false}.')
+        self.hf_source(name)
+        from rulztrainer import hfzip
+
+        try:
+            src = hfzip.set_save_cache(name, body["on"], root=self.api.root())
+        except ValueError as err:
+            raise ApiError(404, "hf", self.hf_text(err)) from None
+        except OSError as err:
+            raise ApiError(500, "hf", f"Could not save it: {self.hf_text(err)}") from None
+        return {"name": name, "save_cache": bool(src.get("save_cache")), "cache": hf_cache_view(src.get("cache"))}
+
     def hf_password(self, name: str, body) -> dict:
         if not isinstance(body, dict) or set(body) != {"password"} or not isinstance(body.get("password"), str):
             raise ApiError(400, "bad_request", 'The body is {"password": <text; empty removes it>}.')
@@ -1344,6 +1364,16 @@ class Datasets:
                 self.invalidate()
         rev = untick(self.ui, {e["key"]}, self.base) if deleted else None
         return {"name": name, "deleted_folder": deleted, "draft_rev": rev}
+
+
+def hf_cache_view(cache) -> dict | None:
+    """A source's saved dataset cache as the page shows it: {"size" (bytes), "saved" (unix time or None), "commit"}, or
+    None when none was saved."""
+    if not isinstance(cache, dict) or not cache.get("commit"):
+        return None
+    saved = cache.get("saved")
+    return {"size": int(cache.get("size") or 0), "commit": str(cache["commit"]),
+            "saved": saved if isinstance(saved, (int, float)) and not isinstance(saved, bool) else None}
 
 
 def _entry(path: str, source: str, owned: bool, base, key: str, **extra) -> dict:

@@ -2646,7 +2646,7 @@ null, "text", "result"?, "error"?}`; a finished job is answered for 10 minutes. 
   spread over the dataset, kept while the folder's stamp holds), `"training"` (ticked in the draft),
   `"draft_rows"` (the indexes in the draft's `datasets` list of the rows the server counts as this dataset: the same
   match as `training`, by the one spelling of the path; `[]` when none; the page unticks by these indexes), `"check"` (the
-  saved Check dataset report, `{"warnings", "stale"}` or null), `"hf": {"name", "has_password", "downloaded", "link"} | null, "in_use", "note"}`. The
+  saved Check dataset report, `{"warnings", "stale"}` or null), `"hf": {"name", "has_password", "downloaded", "link", "save_cache", "cache"} | null, "in_use", "note"}`. The
   password itself is never in it.
 - `POST /api/v1/datasets` `{"name"}` -> `{"id", "datasets"}`: `create_dataset`'s rules; 400 `name` with its reason
   (taken, a device name, bad characters).
@@ -2765,7 +2765,9 @@ answers `<password>` in its place. Off the local viewer (a proxied or remote pag
 `{"error", "message"}`).
 
 - `GET /api/v1/datasets/hf` -> `{"sources": [{"name", "id", "path", "link", "repo_id", "file", "size",
-  "has_password", "here", "changed_here", "downloaded"}]}`.
+  "has_password", "here", "changed_here", "downloaded", "save_cache", "cache"}]}`. `"save_cache"` is the source's
+  "Save cache for reuse" switch (docs/vast-send-contract.md section 13); `"cache"` is `{"size"` (bytes), `"commit"`,
+  `"saved"` (unix time or null)`}` for the cache saved next to its zip on Hugging Face, or null when none.
 - `POST /api/v1/datasets/hf` `{"rows": [{"link", "name", "password"}] (1 to 50), "download"?}` -> `{"added": [{"name",
   "id"}], "failed": [{"row", "name", "message"}], "jobs": [job...], "datasets"}`: each row with `add_source`'s rules
   (a row that fails does not stop the others); with `download: true` each added zip starts its download job.
@@ -2776,6 +2778,8 @@ answers `<password>` in its place. Off the local viewer (a proxied or remote pag
   have finished (none to wait for when the zip was never unzipped), so an edit just before the start is caught and no
   file is touched), 409 `busy` (anything runs on it, or the run going on this PC trains on it),
   404 `hf`. A download that meets files changed here after the plan fails with the classic "kept" text.
+- `PUT /api/v1/datasets/hf/{name}/save_cache` `{"on": true | false}` -> `{"name", "save_cache", "cache"}` (off keeps a
+  cache already saved: it is still put back on the next Send); 404 `hf`, 400 `bad_request`.
 - `PUT /api/v1/datasets/hf/{name}/password` `{"password"}` (empty removes it) -> `{"name", "has_password"}`; 404 `hf`,
   400 `hf` (scrubbed reason), 400 `bad_request`.
 - `POST /api/v1/datasets/hf/{name}/forget` `{"delete_folder"?, "apply": false}` -> `{"name", "id", "folder",

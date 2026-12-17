@@ -4209,6 +4209,7 @@ class Form:
             logit_mean=float(v("logit_mean")), logit_std=float(v("logit_std")), loss_weighting=v("loss_weighting"),
             loss_type=v("loss_type") or "mse",
             run_report=bool(v("run_report")),
+            **({"every_unit": v("every_unit") or "steps"} if "every_unit" in self.w else {}),
             save_every=int(v("save_every")), keep_checkpoints=int(v("keep_checkpoints") or 0),
             sample_every=int(v("sample_every")), sample_prompts=prompts,
             sample_start_images=[p.strip() for p in (v("sample_start_images") or "").splitlines()
@@ -8919,6 +8920,33 @@ def hf_sources(root: Path | None = None, digests: bool = True) -> list[dict]:
         return []
 
 
+HF_SAVE_CACHE_TIP = ("After a vast.ai run, upload this dataset's cache (face analysis, region maps, latents, text "
+                     "features) next to its zip, with the same password, so new instances skip that work.")
+
+
+def hf_save_cache(name: str, on: bool, root: Path | None = None) -> str:
+    """Turn "Save cache for reuse" on or off for a source. "" when done, else the readable reason it was not."""
+    try:
+        _hfzip().set_save_cache(name, bool(on), None if root is None or _same_path(root, DATASETS_ROOT) else root)
+    except ValueError as e:
+        return hf_scrub(e)
+    except Exception as e:  # noqa: BLE001
+        return hf_scrub(f"Could not save it: {type(e).__name__}: {e}")
+    return ""
+
+
+def hf_cache_text(cache) -> str:
+    """"Saved cache: 1.2 GB, 2026-12-17" for a source's saved cache record; "" when none."""
+    if not isinstance(cache, dict) or not cache.get("commit"):
+        return ""
+    import time as _time
+
+    saved = cache.get("saved")
+    day = _time.strftime("%Y-%m-%d", _time.localtime(saved)) if isinstance(saved, (int, float)) \
+        and not isinstance(saved, bool) else ""
+    return f"Saved cache: {size_text(int(cache.get('size') or 0))}" + (f", {day}" if day else "")
+
+
 def hf_scrub(text) -> str:
     """text that is safe to show: nothing shaped like a token or a signed address (hfzip.scrub)."""
     try:
@@ -11008,6 +11036,16 @@ def build_dataset_tab(f: Form):
                                 ui.button("Forget", icon="delete").props("flat dense no-caps") \
                                     .on("click.stop", lambda _, n=src["name"], p=d["path"],
                                         h=bool(src.get("here") or src.get("changed_here")): hf.forget(n, p, h))
+                            async def save_cache_changed(e, n=src["name"]):
+                                why = await run.io_bound(hf_save_cache, n, bool(e.value))
+                                if why:
+                                    ui.notify(why, type="negative")
+
+                            ui.switch("Save cache for reuse", value=bool(src.get("save_cache")),
+                                      on_change=save_cache_changed).props("dense").tooltip(HF_SAVE_CACHE_TIP) \
+                                .on("click.stop", lambda _: None)
+                            if hf_cache_text(src.get("cache")):
+                                ui.label(hf_cache_text(src.get("cache"))).classes("text-xs rz-hint")
                 if src and not d["here"]:
                     c.on("click", lambda _: ui.notify("Not on this PC yet: use Download here first.", type="warning"))
                 else:
@@ -12398,7 +12436,7 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                                    "to judge the checkpoints by (Samples & probes page)."))
     elif cfg.sample_every <= 0 or not cfg.sample_prompts:
         out.append(("info", "No sample prompts (or sampling is off): there will be no preview images while training."))
-    if cfg.save_every > cfg.steps:
+    if cfg.every_unit == "steps" and cfg.save_every > cfg.steps:
         out.append(("info", "Save every is more than the number of steps, so only the final LoRA is saved."))
     return out
 
@@ -12428,7 +12466,7 @@ def likeness_review_text(cfg: TrainConfig, focus: str) -> str:
     folders, so they are not counted as photos), and how often the probes run."""
     refs = " and ".join(([f"face"] if focus != "body_only" else []) + ([f"body"] if focus != "face_only" else []))
     return (f"{CHARACTER_FOCUS[focus][1].lower()}: references from your photos ({refs}), likeness check every "
-            f"{cfg.probe_every} steps")
+            f"{cfg.probe_every} {cfg.every_unit}")
 
 
 def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list[tuple[str, str]]:
@@ -12464,7 +12502,7 @@ def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list
         ("GPUs", f"{multi}; model quant {cfg.transformer_quant}, text encoder quant {cfg.text_encoder_quant}"),
         *extra_review_rows(cfg),
         ("Experimental", ", ".join(ex["title"] for ex in EXPERIMENTS if experiment_on(ex)) or "none"),
-        ("Saving", f"every {cfg.save_every} steps; samples every {cfg.sample_every} steps "
+        ("Saving", f"every {cfg.save_every} {cfg.every_unit}; samples every {cfg.sample_every} {cfg.every_unit} "
                    f"({len(cfg.sample_prompts)} prompts)"),
     ]
     if cfg.preset == "identity":
@@ -12487,7 +12525,7 @@ def race_summary_text(n_rows: int, *, steps, probe_every, race_warmup_probes, ra
     warmup = int(race_warmup_probes or 0)
     if n_rows < 2 or every <= 0:
         return ("Add at least two configurations." if n_rows < 2 else
-                "Set 'Probe every N steps' above: the race runs on the probes.")
+                "Set 'Probe every N' above: the race runs on the probes.")
     lowest = bool(race_drop_lowest) and not race_follow
     est = race.estimate_steps(n_rows, warmup, every, steps, lowest)
     if race_follow:
@@ -12959,6 +12997,14 @@ class Wizard(Guide):
         """Bind a wizard control to the form widget `key` and keep the recommendations current."""
         widget.bind_value(self.w[key], "value")
         widget.on_value_change(lambda _: self.refresh())
+        return widget
+
+    def unit_suffix(self, widget):
+        """A number box counted in steps or epochs: its suffix follows the Count in choice (every_unit)."""
+        def show(*_):
+            widget.props(f'suffix={self.w["every_unit"].value or "steps"}')
+        self.w["every_unit"].on_value_change(show)
+        show()
         return widget
 
     def show_when(self, element, when, adv: bool = False, show_if=None):
@@ -13917,19 +13963,26 @@ class Wizard(Guide):
             self.bind(ui.textarea("Sample prompts (one per line)"), "sample_prompts").classes("w-full")
             ui.button("Suggest prompts", icon="lightbulb", on_click=self.suggest).props("flat")
         with self.setting("sample_every", "Preview pictures every",
-                          "Steps between sample sets (0 = never). Training pauses while they render; they show on the "
+                          "Steps (or epochs) between sample sets (0 = never). Training pauses while they render; they show on the "
                           "Monitor and Samples tabs."):
-            self.bind(ui.number("Sample every", min=0, precision=0, suffix="steps"), "sample_every").classes("w-full")
+            self.unit_suffix(self.bind(ui.number("Sample every", min=0, precision=0, suffix="steps"),
+                                            "sample_every")).classes("w-full")
         with self.setting("save_every", "Save a checkpoint every",
-                          "Steps between saved LoRAs. Several of them let you pick a different one afterwards; on a "
+                          "Steps (or epochs) between saved LoRAs. Several of them let you pick a different one afterwards; on a "
                           "character run the best by likeness is saved as <job>_best.safetensors anyway."):
-            self.bind(ui.number("Save every", min=1, precision=0, suffix="steps"), "save_every").classes("w-full")
+            self.unit_suffix(self.bind(ui.number("Save every", min=1, precision=0, suffix="steps"),
+                                            "save_every")).classes("w-full")
+        with self.setting("every_unit", "Count them in",
+                          "Steps or epochs (a pass over all your photos) for the three settings above and the "
+                          "likeness check below. The run's log says how many steps the epochs come to.", adv=True):
+            self.bind(ui.select({"steps": "Steps", "epochs": "Epochs"}, label="Count in"), "every_unit").classes("w-full")
         with self.setting("probe_every", "Likeness check every",
                           "A quick, small headshot (and full-body shot) every N steps, scored against your photos. "
                           "Frequent checks pick the best checkpoint more precisely; each takes a few seconds.",
                           when=self.is_character):
-            self.bind(ui.number("Probe every", min=0, precision=0, suffix="steps"), "probe_every").classes("w-full")
-        adv_keys = ["sample_every", "save_every", "probe_every", "sample_model_path", "keep_checkpoints", "turbo_mode",
+            self.unit_suffix(self.bind(ui.number("Probe every", min=0, precision=0, suffix="steps"),
+                                            "probe_every")).classes("w-full")
+        adv_keys = ["sample_every", "save_every", "every_unit", "probe_every", "sample_model_path", "keep_checkpoints", "turbo_mode",
                     "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt",
                     "sample_mp", "sample_downscale", "probe_size"]
         with ui.column().classes("w-full") as bar:
@@ -23530,7 +23583,7 @@ def build_page(local: bool = True):
                                                             value=d.save_state) \
                                     .tooltip("Lets a stopped or crashed run continue where it was. Each state "
                                              "takes about 3 times the size of the LoRA in fp32")
-                                w["save_state_every"] = ui.number("State every N steps (0 = with each LoRA save)",
+                                w["save_state_every"] = ui.number("State every N (steps or epochs; 0 = with each LoRA save)",
                                                                   value=d.save_state_every, precision=0) \
                                     .classes("w-80")
                                 w["keep_states"] = ui.number("States to keep (rolling, 0 = all)", value=d.keep_states,
@@ -24153,9 +24206,15 @@ def build_page(local: bool = True):
                                 "checkpoint marked, examples of the dataset and the training maps; and a longer PDF with "
                                 "every probe step, every changed setting, captions and the log's warnings. Takes about "
                                 "half a minute at the end. Previous Runs makes the same for an earlier run.")
-                            w["save_every"] = ui.number("Save every N steps", value=d.save_every, precision=0) \
+                            w["save_every"] = ui.number("Save every N (steps or epochs)", value=d.save_every, precision=0) \
                                 .classes("w-44") \
-                                .tooltip("Saves a checkpoint every this many steps. 0 saves the final file only.")
+                                .tooltip("Saves a checkpoint every this many steps (or epochs: see Count saves, samples "
+                                         "and probes in). 0 saves the final file only.")
+                            w["every_unit"] = ui.select({"steps": "Steps", "epochs": "Epochs"}, value=d.every_unit,
+                                                        label="Count saves, samples and probes in").classes("w-60") \
+                                .tooltip("What Save every, Sample every, Probe every and State every count: steps, or "
+                                         "epochs (a pass over the dataset: the trainer works the steps out from the "
+                                         "dataset when the run starts and writes them in the log).")
                             w["keep_checkpoints"] = ui.number("Checkpoints to keep (0 = all)",
                                                               value=d.keep_checkpoints, min=0, precision=0) \
                                 .classes("w-56").tooltip(
@@ -24165,7 +24224,7 @@ def build_page(local: bool = True):
                             w["lora_save_dtype"] = ui.select(["bf16", "fp16", "fp32"], value=d.lora_save_dtype,
                                                              label="Save LoRA as").classes("w-36") \
                                 .tooltip("The number format of the saved LoRA files.")
-                            w["sample_every"] = ui.number("Sample every N steps (0 = off)", value=d.sample_every,
+                            w["sample_every"] = ui.number("Sample every N (steps or epochs; 0 = off)", value=d.sample_every,
                                                           precision=0).classes("w-60") \
                                 .tooltip("Renders the sample prompts every this many steps. 0 renders none during "
                                          "the run; with sample prompts set, the final samples are still made at the "
@@ -25084,7 +25143,7 @@ def build_page(local: bool = True):
                              "/ timesteps toward whichever of face or body is lagging. Works with any optimizer. Needs "
                              "face/body references (Identity similarity).")
                         with fields():
-                            w["probe_every"] = ui.number("Probe every N steps (0 = off)", value=d.probe_every,
+                            w["probe_every"] = ui.number("Probe every N (steps or epochs; 0 = off)", value=d.probe_every,
                                                          precision=0).classes("w-60")                                 .tooltip("Also probed once at the last step, so the final LoRA has its own score")
                             w["probe_at_start"] = ui.switch("Probe at step 0 (baseline)", value=d.probe_at_start)
                             w["probe_async"] = ui.switch("Render probes on the second GPU", value=d.probe_async) \
