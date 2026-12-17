@@ -10,7 +10,7 @@ from typing import Any
 
 from nicegui import run, ui
 
-from .. import tryit
+from .. import publish, tryit
 from . import audio, state
 from .frame import StatusBadge, frame, notify_error, notify_ok
 from .jobs import JobError, list_runs, read_status, tryit_job_dir
@@ -115,6 +115,25 @@ def workflow_at(run_dir: str | Path, strength: float) -> Path:
 # The page
 # ----------------------------------------------------------------------------------------------------------------
 
+def publish_runs(output_root: str | Path) -> list[dict]:
+    """Runs of this computer with a LoRA to publish: [{"name", "path", "loras"}], newest first."""
+    out = []
+    for r in list_runs(output_root):
+        loras = publish.lora_files(r["path"])
+        if loras:
+            out.append({"name": r["name"], "path": r["path"], "loras": loras})
+    return out
+
+
+def publish_preview(run_dir: str | Path, lora: str, repo: str, samples: bool, rights_note: bool) -> dict:
+    """What Publish would upload: {"files", "card"}; a PublishError says why it cannot."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="rulz-preview-") as tmp:
+        files = publish.stage(run_dir, lora, repo, tmp, samples, rights_note)
+        return {"files": files, "card": (Path(tmp) / "README.md").read_text(encoding="utf-8")}
+
+
 def build() -> None:
     st = state.get()
     view: dict[str, Any] = {"runs": [], "job": None, "painted": None, "rows": []}
@@ -161,6 +180,27 @@ def build() -> None:
             jobs_sel = ui.select({}, label="Renders of this run").props("outlined dense").classes("w-96") \
                 .mark("tryit-jobs")
             results = ui.column().classes("w-full gap-3")
+
+        with card("Publish to Hugging Face", "cloud_upload",
+                  "Uploads a LoRA with its ComfyUI workflow and a model card to a repository of your Hugging Face "
+                  "account (signed in with HF_TOKEN or hf auth login). Never the songs, captions or lyrics."):
+            with ui.row().classes("w-full items-start gap-3 no-wrap"):
+                pub_run = ui.select({}, label="Run").props("outlined dense").classes("flex-1").mark("publish-run")
+                pub_lora = ui.select({}, label="LoRA").props("outlined dense").classes("flex-1").mark("publish-lora")
+                pub_repo = ui.input("Repository (user/name)").props("outlined dense stack-label").classes("flex-1") \
+                    .mark("publish-repo")
+            with ui.row().classes("items-center gap-4"):
+                pub_private = ui.switch("Private", value=True).mark("publish-private")
+                pub_samples = ui.switch("Include the step's sample renders", value=False).mark("publish-samples")
+                pub_note = ui.switch("Include my rights note", value=False).mark("publish-note")
+            ui.label("Samples rendered from your first song's lyrics sing those lyrics: leave them out unless the "
+                     "songs are yours. A run whose rights are unknown is refused.").classes("rz-hint")
+            with ui.row().classes("items-center gap-3"):
+                preview_btn = button("Preview", icon="visibility").mark("publish-preview")
+                pub_btn = button("Publish", icon="cloud_upload").mark("publish-go")
+                pub_state = ui.label("").classes("text-sm rulz-muted").mark("publish-state")
+            pub_files = ui.label("").classes("rz-hint rz-num").mark("publish-files")
+            pub_card = ui.markdown("").classes("w-full").mark("publish-card")
 
         # ------------------------------------------------------------------------------------------------------
         def prompt_row(caption: str = "", lyrics: str = "") -> None:
@@ -354,5 +394,80 @@ def build() -> None:
                 badge.set("none")
                 job_state.set_text("")
 
+        # ---- publish
+        pub_view: dict[str, Any] = {"runs": []}
+
+        async def load_publish_runs() -> None:
+            pub_view["runs"] = await run.io_bound(publish_runs, st.output_root())
+            pub_run.set_options({r["path"]: r["name"] for r in pub_view["runs"]})
+            if pub_view["runs"] and pub_run.value not in {r["path"] for r in pub_view["runs"]}:
+                pub_run.set_value(pub_view["runs"][0]["path"])
+            elif not pub_view["runs"]:
+                pub_state.set_text("No run on this computer has a LoRA yet.")
+
+        def on_pub_run() -> None:
+            info = next((r for r in pub_view["runs"] if r["path"] == pub_run.value), None)
+            if info is None:
+                return
+            pub_lora.set_options(info["loras"])
+            pub_lora.set_value(info["loras"][0])
+            pub_repo.props(f"placeholder=your-name/{info['name']}")
+
+        pub_run.on_value_change(on_pub_run)
+
+        def pub_args() -> tuple:
+            return (pub_run.value, pub_lora.value, (pub_repo.value or "").strip(), bool(pub_samples.value),
+                    bool(pub_note.value))
+
+        async def preview() -> dict | None:
+            if not pub_run.value or not pub_lora.value:
+                notify_error("Choose a run and a LoRA first.")
+                return None
+            try:
+                got = await run.io_bound(publish_preview, *pub_args())
+            except publish.PublishError as e:
+                pub_state.set_text(str(e))
+                notify_error(str(e))
+                return None
+            pub_files.set_text("Uploads: " + ", ".join(got["files"]))
+            pub_card.set_content(got["card"].split("---", 2)[-1])
+            pub_state.set_text("")
+            return got
+
+        preview_btn.on_click(preview)
+
+        async def do_publish() -> None:
+            got = await preview()
+            if got is None:
+                return
+            where = "a private" if pub_private.value else "a PUBLIC"
+            with ui.dialog() as dialog, ui.card():
+                ui.label(f"Upload {len(got['files'])} files to {where} repository {pub_args()[2]}? A new repository "
+                         "is made " + ("private" if pub_private.value else "public") + "; an existing one keeps its "
+                         "visibility.")
+                with ui.row():
+                    button("Upload", icon="cloud_upload", kind="primary", on_click=lambda: dialog.submit(True)) \
+                        .mark("publish-confirm")
+                    button("Cancel", on_click=lambda: dialog.submit(False))
+            if not await dialog:
+                return
+            pub_btn.set_enabled(False)
+            pub_state.set_text("Uploading...")
+            try:
+                run_dir, lora, repo, samples, note = pub_args()
+                result = await run.io_bound(publish.publish, run_dir, lora, repo, bool(pub_private.value), samples,
+                                            note)
+            except Exception as e:  # noqa: BLE001  (no token, no network, no write access: say so)
+                pub_state.set_text(f"Not published: {e}")
+                notify_error(f"Not published: {e}")
+            else:
+                pub_state.set_text(f"Published to {result['url']}")
+                notify_ok("Published.")
+            finally:
+                pub_btn.set_enabled(True)
+
+        pub_btn.on_click(do_publish)
+
         ui.timer(1.0, tick)
         ui.timer(0.1, load_runs, once=True)
+        ui.timer(0.1, load_publish_runs, once=True)

@@ -299,6 +299,18 @@ trained too hard, one that needs more than 1 too little. The results stay in the
 (EMA) renders the average. It is a GPU job like training, refused for a full fine-tune, and has not yet been run
 with real models.
 
+### Publish to Hugging Face
+
+The **Publish to Hugging Face** card at the bottom of the Try it page (or `python -m rulzmusic.publish <run> <lora file>
+<user/name>`) uploads one of a run's LoRAs to a model repository of your Hugging Face account, signed in with
+`HF_TOKEN` or `hf auth login`. It uploads the LoRA, its ComfyUI workflow, Stable Audio 3's licence and notice files
+when the LoRA has them, and a model card: the base model, the adapter and training settings, the custom tag to put in
+a caption, and the rights you recorded. **Preview** shows the card and the file list first, and nothing is uploaded
+before you confirm. A new repository is private unless you turn **Private** off; an existing one keeps its
+visibility. The songs, their captions and lyrics, and local paths are never uploaded; the step's sample renders and
+your rights note only when you tick them (samples of the first song sing its lyrics). A run whose rights are unknown
+is refused. Checked with tests only: nothing has been uploaded to Hugging Face yet.
+
 ## Races
 
 The **Race** group on the Train page trains the same dataset 2 to 4 times, with one setting changed: LoRA rank,
@@ -581,6 +593,10 @@ behaviour.
   adding and removing a watch, and the Spend panel reading a real vast.ai account. **Not yet checked:** a message
   sent to a real ntfy topic or webhook, a watch firing on a real run, the sleep or shutdown actually happening, a real
   sleep and wake during a countdown, and a bucket synced on a real instance.
+- 0.19.0 (weight average, Try it, strength sweep, section crops, Publish to Hugging Face) was checked with tests on
+  the CPU, with tiny models, fake transcripts and a fake Hugging Face. **Not yet checked:** any of them with real
+  models on a GPU, the Try it page in a browser, a real upload to Hugging Face, and whether the weight average or
+  section crops train better LoRAs.
 
 ## Run the tests
 
