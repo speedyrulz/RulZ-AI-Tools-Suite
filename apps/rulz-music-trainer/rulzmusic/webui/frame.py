@@ -27,6 +27,7 @@ STATUS = {
     "starting": ("Starting", "hourglass_top", "ok"), "downloading": ("Downloading", "download", "ok"),
     "encoding": ("Encoding", "graphic_eq", "ok"), "training": ("Training", "play_circle", "ok"),
     "analysing": ("Analysing", "equalizer", "ok"), "transcribing": ("Transcribing", "lyrics", "ok"),
+    "timing": ("Timing lyrics", "timer", "ok"),
     "captioning": ("Captioning", "subtitles", "ok"), "separating": ("Separating", "call_split", "ok"),
     "comparing": ("Comparing", "compare_arrows", "ok"),
     "sampling": ("Sampling", "music_note", "ok"), "scoring": ("Scoring", "analytics", "ok"), "exporting": ("Exporting", "inventory_2", "ok"),

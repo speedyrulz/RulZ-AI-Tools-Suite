@@ -28,16 +28,18 @@ DOWNLOADS_NOTE = ("The first time, models are downloaded: the ACE-Step transcrib
 STEMS_LABEL = "Stems (vocals and instrumental)"
 LYRICS_VOCALS_LABEL = "Lyrics from the vocal stem"
 DUPLICATES_LABEL = "Find duplicates"
+TIMING_LABEL = "Time lyric lines (for section crops)"
 STEMS_DIR = ".rulz_stems"  # `rulzmusic.prep.stems.STEMS_DIR`, used when that module is not there
 STEM_LABELS = {"vocals": "Vocals", "instrumental": "Instrumental"}
 STATE_WORDS = {"starting": "Starting", "downloading": "Downloading", "analysing": "Analysing",
-               "separating": "Separating", "transcribing": "Transcribing", "captioning": "Captioning",
+               "separating": "Separating", "transcribing": "Transcribing", "timing": "Timing lyrics", "captioning": "Captioning",
                "comparing": "Comparing"}
 
 
 def default_form() -> dict[str, Any]:
     return {"lyrics": True, "captions": True, "analysis": True, "lyrics_source": "auto",
-            "stems": False, "lyrics_vocals": False, "duplicates": False}
+            "stems": False, "lyrics_vocals": False, "duplicates": False,
+            "timing": False}
 
 
 def downloads_note() -> str:
@@ -176,8 +178,8 @@ def build_args(form: dict[str, Any], *, only: list[str] | None = None, redo: boo
                hf_cache_dir: str = "") -> list[str]:
     """The options of `python -m rulzmusic.prepare` for the Prepare card's choices. ValueError when nothing is chosen."""
     if not (form.get("lyrics") or form.get("captions") or form.get("analysis") or form.get("stems")
-            or form.get("duplicates")):
-        raise ValueError("Choose what to generate: lyrics, captions, BPM and key, stems, or duplicates.")
+            or form.get("duplicates") or form.get("timing")):
+        raise ValueError("Choose what to generate: lyrics, captions, BPM and key, stems, lyric timings or duplicates.")
     source = form.get("lyrics_source") or "auto"
     if source not in LYRICS_SOURCES:
         raise ValueError(f"unknown lyrics source {source!r}")
@@ -190,6 +192,10 @@ def build_args(form: dict[str, Any], *, only: list[str] | None = None, redo: boo
         args += ["--lyrics-from", "vocals"]
     if form.get("duplicates"):
         args.append("--duplicates")
+    if form.get("timing"):
+        args.append("--timing")
+    if form.get("timing") and form.get("lyrics_vocals") and "--lyrics-from" not in args:
+        args += ["--lyrics-from", "vocals"]  # timing reads the vocal stem too
     for rel in only or []:
         args.append(f"--only={rel}")  # "=" so that a name starting with "-" is still a value
     if redo:
@@ -201,6 +207,19 @@ def build_args(form: dict[str, Any], *, only: list[str] | None = None, redo: boo
 
 def utc_stamp(now: datetime | None = None) -> str:
     return (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _needs_timing(dataset: str | Path, audio: Path) -> bool:
+    """A song whose sidecar lyrics are sung and have no lyric timings yet."""
+    timing = _module("timing")
+    if timing is None:
+        return False
+    try:
+        from ..train import read_sidecars
+
+        return bool(timing.needs_timing(dataset, audio, read_sidecars(audio).get("lyrics") or ""))
+    except Exception:  # noqa: BLE001  (an unreadable sidecar is the health check's business)
+        return False
 
 
 def missing_count(rows: list[dict], form: dict[str, Any] | None = None, dataset: str | Path | None = None) -> int:
@@ -223,6 +242,8 @@ def missing_count(rows: list[dict], form: dict[str, Any] | None = None, dataset:
             missing = True
         if form.get("lyrics") and form.get("lyrics_vocals") and need & {"lyrics", "language"} and not r.get("stems"):
             missing = True
+        if form.get("timing") and dataset is not None and not missing:
+            missing = _needs_timing(dataset, audio)
         if dup is not None and not missing:
             try:
                 missing = dup.cached_embedding(Path(dataset), audio) is None

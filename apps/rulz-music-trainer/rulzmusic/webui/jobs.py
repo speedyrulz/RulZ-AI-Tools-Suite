@@ -582,7 +582,8 @@ class EncodeJob:
 PREP_RECORD_FILE = ".webui_prep_job.json"
 PREP_LOG_FILE = "prepare.log"
 PREP_DIR = "_prepare"
-PREP_ACTIVE_STATES = ("starting", "downloading", "analysing", "separating", "transcribing", "captioning", "comparing")
+PREP_ACTIVE_STATES = ("starting", "downloading", "analysing", "separating", "transcribing", "timing", "captioning",
+                      "comparing")
 
 
 def prepare_command(dataset: str | Path, job_dir: str | Path, options: Sequence[str] = ()) -> list[str]:
