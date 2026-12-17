@@ -50,7 +50,19 @@ The WebUI opens at `http://localhost:7880` (RulZ AI Trainer uses 7870, so both c
    checkpoint and exports the LoRA first).
 
 The LoRA is written to the run folder as `<name>.safetensors` (for ComfyUI's LoRA loader) and `<name>_peft/` (a PEFT
-adapter folder for ACE-Step's own tools).
+adapter folder for ACE-Step's own tools), with `<name>.workflow.json` next to it: a ComfyUI workflow to drag into
+ComfyUI (see [ComfyUI workflow](#comfyui-workflow)).
+
+### ComfyUI workflow
+
+Every export (the run's own, **Keep this one**, and each rank a full fine-tune extracts) writes
+`<lora name>.workflow.json`. Copy the LoRA into `ComfyUI/models/loras`, drag the workflow into ComfyUI and press Queue.
+It loads the base model the LoRA was trained on, the LoRA at strength 1.0, and the first training song's caption (with
+the run's custom tag), lyrics, BPM and key, and saves an mp3. The graph follows ComfyUI's own ACE-Step 1.5 and Stable
+Audio 3 templates (December 2026) with a LoRA loader added; a note node in it lists the model files and where they go
+(Comfy-Org's `ace_step_1.5_ComfyUI_files` and `stable-audio-3`). ACE-Step's 2B sft model has no ComfyUI file, so its
+workflow loads the 2B base model and the note says so. The workflows were checked against those templates' node names
+and widgets, not yet by running them in ComfyUI.
 
 ## The song folder
 
@@ -112,6 +124,20 @@ Which transcriber is the default was measured on the 20 English songs of the Jam
 measurement only): ACE-Step's transcriber missed 26.3% of the words (word error rate), Whisper large-v3 28.4%. ACE-Step's
 also writes the section tags and the language itself; Whisper is about four times faster (5 s against 19 s a song on
 an RTX 5090). `tools/eval_lyrics.py` repeats the measurement on songs of your own with reference lyrics.
+
+### Health check
+
+The **Health check** card on the Dataset page (or `python -m rulzmusic.prep.health <folder>`) looks for songs that
+would train badly, on the CPU, without changing anything:
+
+| Severity | What it finds |
+| --- | --- |
+| Problem | A file that does not decode, a song under 5 s, a song that is silent all through, a JSON sidecar that does not parse |
+| Check | Clipping (over 0.1% of samples at full scale, in runs), silence of 3 s or more at the start or end or 5 s in the middle, a very quiet file (peak below -20 dBFS), a sample rate below 32 kHz, no caption, half or more of the songs sharing one caption, the same lyrics in several songs |
+| Note | Mono or fake stereo, a song longer than ACE-Step 1.5 encodes (240 s: the rest is not used), no lyrics (trains as an instrumental) |
+
+The results are kept in `.rulz_health.json` in the folder, so a second check only reads songs that changed. The wizard
+says what the last check found, or that the folder was never checked.
 
 ## Settings worth knowing
 
@@ -432,6 +458,11 @@ fired, a send that needs you; the daily budget and the credit alert. A channel U
 topic can read it): the page shows only its last 4 characters and it never appears in a log. Messages carry run names,
 steps and instance numbers, never folder paths; a JSON webhook gets the title, the text and a few plain fields.
 **Send a test** sends one message.
+
+*Launcher notifications:* when a training or a race ends (done or failed, here or on a vast.ai instance the Fleet
+follows; not one you stopped, not one under a minute), the app also leaves a small job note for the RulZ AI Tools Suite
+launcher, which shows it as a Windows notification and in its news list. A race is one note with its done and failed
+runs. A note has no error text and no path, and needs the launcher but no channel.
 
 **When all work is done** (Monitor page, only from a browser on this computer) puts this PC to sleep, hibernates it,
 shuts it down or runs a command of yours once nothing is left to do: no run, race, encode or preparation on this PC, no

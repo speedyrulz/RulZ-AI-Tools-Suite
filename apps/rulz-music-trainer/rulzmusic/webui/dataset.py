@@ -223,6 +223,16 @@ def write_held_out(folder: str | Path, held_out: Iterable[str]) -> Path:
     return _update_dataset_file(folder, lambda d: d.__setitem__("held_out", items), "try again")
 
 
+def health_long_seconds(form: dict | None) -> float:
+    """How much of a song the chosen family encodes, for the health check's "long" note: ACE-Step 1.5 encodes the
+    first 240 s; Stable Audio 3 crops from the whole song (0: no note)."""
+    family = str((form or {}).get("family") or "acestep15")
+    if family == "acestep15":
+        from ..families.acestep15.stage import AceStepSettings
+        return float(AceStepSettings.cache_max_seconds)
+    return 0.0
+
+
 def meta_path(audio: Path) -> Path:
     return Path(str(audio.with_suffix("")) + ".json")
 
