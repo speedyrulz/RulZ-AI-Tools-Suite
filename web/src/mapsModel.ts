@@ -37,6 +37,8 @@ export interface MapsAnswer {
   words: string[]
   captures: Capture[]
   source: 'folder' | 'kept' | 'none'
+  // a model whose levels are not noise names them (level -> name); absent for the others
+  sigma_labels?: Record<string, string>
 }
 
 export type MapKind = 'learned' | 'loss' | 'effect' | 'effect_off' | 'attn'
@@ -195,7 +197,8 @@ export function captureLabel(c: { step: number; epoch?: number | null }): string
   return `step ${step.toLocaleString('en-US')}${typeof c.epoch === 'number' ? ` (epoch ${Number(c.epoch.toPrecision(6))})` : ''}`
 }
 
-export function sigmaLabel(s: string): string {
+export function sigmaLabel(s: string, labels?: Record<string, string>): string {
+  if (labels && labels[s] !== undefined) return labels[s]
   const v = Number(s)
   if (!Number.isFinite(v)) return 'All levels'
   return ({ 0.25: 'Low noise (detail)', 0.5: 'Mid noise', 0.75: 'High noise (layout)' } as Record<number, string>)[v] ?? `sigma ${v}`

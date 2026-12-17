@@ -15,9 +15,10 @@ Two kinds of picture are swept:
     the subject, not of the photos; the gap to the training pictures is memorising. The held-out subject score can
     keep a best checkpoint (holdout_track_best) and stop the run (holdout_patience).
 
-Like the training maps it changes nothing about training: no gradients, the model in eval mode and put back, the
-global RNG restored, the weight average used as samples and probes use it. A failure is never fatal: one log line and
-the sweeps stop for the rest of the run.
+How the model is read (the noise it is given, the number a region gets) is the family's reader's (readings.py): Ostris
+MGIT has no noise, its levels are shares of hidden codes. Like the training maps it changes nothing about training: no
+gradients, the model in eval mode and put back, the global RNG restored, the weight average used as samples and probes
+use it. A failure is never fatal: one log line and the sweeps stop for the rest of the run.
 
 Output in the job folder: region_sweep.jsonl (one line per sweep) and region_sweep.json (the whole state: a resumed
 run reads it back, because a first sweep of an already trained model would be the wrong start).
@@ -35,7 +36,8 @@ import time
 import zlib
 from pathlib import Path
 
-from .regionwatch import COLUMNS, MIN_CELLS, PROTECTED, REGIONS, SUBJECT, region_losses, tracked
+from .regionwatch import COLUMNS, MIN_CELLS, PROTECTED, REGIONS, SUBJECT, tracked
+from .regionwatch import region_losses  # noqa: F401  (the default reader's call, kept here for the tests)
 
 log = logging.getLogger("rulztrainer")
 
@@ -89,13 +91,16 @@ def split_holdout(items, n: int) -> tuple[list, list]:
             [it for it in items if str(it.image) in held and whole_photo(it)])
 
 
-def fixed_noise(key: str, level: int, shape):
-    """The noise of one picture at one noise level: its own generator, the same in every sweep and every run."""
+def fixed_noise(key: str, level: int, shape, reader=None):
+    """The noise of one picture at one noise level: its own generator, the same in every sweep and every run. What is
+    drawn from it is the reader's (readings.py: Gaussian noise; Ostris MGIT's, the order its codes are hidden in)."""
     import torch
+
+    from .readings import DEFAULT
 
     g = torch.Generator("cpu").manual_seed((SEED * 1000003 + zlib.crc32(str(key).encode("utf-8")) * 31 + level)
                                            % (2 ** 63 - 1))
-    return torch.randn(shape, generator=g)
+    return (reader or DEFAULT).draw(shape, g)
 
 
 SWEEP_BATCH = 12
@@ -112,9 +117,11 @@ def clear_cache():
     _cache_bytes = 0
 
 
-def _cache_identity(pr, sigmas=SIGMAS):
+def _cache_identity(pr, sigmas=SIGMAS, reader=None):
     paths = (pr.get("latent_path"), pr.get("text_path"))
     levels = tuple(float(x) for x in sigmas)  # (the noise tensors held depend on how many levels there are)
+    if reader is not None and reader.name != "noise":
+        levels += (reader.name,)  # (and on what they are: a noise tensor is not a code order)
     if not any(paths):
         return ("probe", id(pr), levels), None
     names = tuple(str(p) if p is not None else None for p in paths)
@@ -128,11 +135,11 @@ def _cache_identity(pr, sigmas=SIGMAS):
     return ("files", *names, pr["key"], levels), tuple(stamps)
 
 
-def _picture_data(pr, sigmas=SIGMAS):
+def _picture_data(pr, sigmas=SIGMAS, reader=None):
     """Load a picture and its fixed noise (one tensor per level), retaining it on the CPU if the budget permits."""
     import torch
     global _cache_bytes
-    identity, stamp = _cache_identity(pr, sigmas)
+    identity, stamp = _cache_identity(pr, sigmas, reader)
     entry = _cache.get(identity)
     if entry is not None:
         if entry[0] == stamp:
@@ -142,7 +149,7 @@ def _picture_data(pr, sigmas=SIGMAS):
     latents, embeds, mask = pr["load"]()
     latents = latents.to("cpu", torch.float32).clone()
     embeds, mask = embeds.to("cpu").clone(), mask.to("cpu").clone()
-    noises = tuple(fixed_noise(pr["key"], i, latents.shape) for i in range(len(sigmas)))
+    noises = tuple(fixed_noise(pr["key"], i, latents.shape, reader) for i in range(len(sigmas)))
     tensors = (latents, embeds, mask, *noises)
     size = sum(t.numel() * t.element_size() for t in tensors)
     data = (latents, embeds, mask, noises)
@@ -154,31 +161,32 @@ def _picture_data(pr, sigmas=SIGMAS):
     return data, False
 
 
-def _forward_chunk(model, device, chunk, sigmas=SIGMAS):
+def _forward_chunk(model, device, chunk, sigmas=SIGMAS, reader=None):
     """Read compatible picture/level items in one forward pass."""
     import torch
 
+    from .readings import DEFAULT
+
+    reader = reader or DEFAULT
     latents = torch.cat([item[2][0] for item in chunk]).to(device, torch.float32)
     embeds = torch.cat([item[2][1] for item in chunk]).to(device)
     mask = torch.cat([item[2][2] for item in chunk]).to(device)
     noise = torch.cat([item[2][3][item[1]] for item in chunk]).to(device)
     levels = torch.tensor([sigmas[item[1]] for item in chunk], device=device, dtype=torch.float32)
-    scale = levels.view(-1, *([1] * (latents.ndim - 1)))
-    noisy = ((1 - scale) * latents + scale * noise).to(torch.bfloat16)
-    err = (model(noisy, levels * 1000.0, embeds, mask).float() - (noise - latents)).pow(2)
-    if err.dim() != 4:
-        raise RuntimeError("the model's prediction is not a latent grid")
+    given, held = reader.corrupt(latents, noise, levels)
+    out = model(given, levels * 1000.0, embeds, mask)
+    losses, cells = reader.region_readings(model, out, given, held, latents, [item[0]["parts"] for item in chunk])
     rows = []
     for i, (pr, _, _) in enumerate(chunk):
-        losses, cells = region_losses(err[i:i + 1], [pr["parts"]])
-        if losses[0] is None:
+        if losses[i] is None:
             raise RuntimeError(f"the parts map of {Path(pr['key']).name} does not fit its latent")
-        rows.append([losses[0], cells[0]])
+        rows.append([losses[i], cells[i]])
     return rows
 
 
-def forward_readings(model, device, chosen: list[dict], averaged=None, sigmas=SIGMAS) -> dict:
-    """key -> per noise level [losses, cells] (COLUMNS order) at the fixed noise, at the levels `sigmas`."""
+def forward_readings(model, device, chosen: list[dict], averaged=None, sigmas=SIGMAS, reader=None) -> dict:
+    """key -> per noise level [losses, cells] (COLUMNS order) at the fixed noise, at the levels `sigmas`. reader: how
+    the family's model is read (readings.py; None: the flow-matching families' noise)."""
     import torch
 
     from .trainmaps import eager_stance
@@ -200,7 +208,7 @@ def forward_readings(model, device, chosen: list[dict], averaged=None, sigmas=SI
                 while start < len(items):
                     chunk = items[start:start + batch_size]
                     try:
-                        rows = _forward_chunk(model, device, chunk, sigmas)
+                        rows = _forward_chunk(model, device, chunk, sigmas, reader)
                     except RuntimeError as e:
                         if not isinstance(e, torch.cuda.OutOfMemoryError) and "out of memory" not in str(e).lower():
                             raise
@@ -217,7 +225,7 @@ def forward_readings(model, device, chosen: list[dict], averaged=None, sigmas=SI
                     start += len(chunk)
 
             for pr in chosen:
-                data, cached = _picture_data(pr, sigmas)
+                data, cached = _picture_data(pr, sigmas, reader)
                 items = [(pr, i, data) for i in range(len(sigmas))]
                 out[pr["key"]] = [None] * len(sigmas)
                 if cached:
@@ -309,10 +317,14 @@ class RegionSweep:
     """probes: [{"key", "held": bool, "parts": the picture's parts tensor, "load": () -> (latents [1, C, h, w],
     embeds [1, S, D], mask [1, S])}]. every: steps between sweeps. rotate: training pictures per sweep (0 = all); the
     first sweep and the held-out pictures always take all. tag / extra (a race configuration's sweep): the tag
-    picks the file names (file_names) and the extra keys are added to every summary row."""
+    picks the file names (file_names) and the extra keys are added to every summary row. reader: how the family's
+    model is read (readings.py; None: the flow-matching families' noise)."""
 
     def __init__(self, job_dir, probes: list[dict], every: int, rotate: int = 0, resume: bool = False,
-                 patience: int = 0, tag: str = "", extra: dict | None = None, sigmas=SIGMAS):
+                 patience: int = 0, tag: str = "", extra: dict | None = None, sigmas=SIGMAS, reader=None):
+        from .readings import DEFAULT
+
+        self.reader = reader or DEFAULT
         self.job_dir = Path(job_dir)
         self.sigmas = tuple(float(x) for x in sigmas)  # the fixed noise levels every picture is read at
         self.hold_stop = False  # the trainer holds the held-out stop back (Keel's lookahead has a switch to come)
@@ -454,7 +466,7 @@ class RegionSweep:
 
     def _forward(self, model, device, chosen: list[dict], averaged) -> dict:
         """key -> per noise level [losses, cells] (COLUMNS order) at the fixed noise."""
-        return forward_readings(model, device, chosen, averaged, self.sigmas)
+        return forward_readings(model, device, chosen, averaged, self.sigmas, self.reader)
 
     def _record(self, key: str, rows: list, step: int) -> None:
         """A picture's reading against its own first sweep: the learned share per region (the mean over the noise

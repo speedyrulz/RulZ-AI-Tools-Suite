@@ -58,6 +58,7 @@ from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, d
 from .archs import detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
+from .readings import reader_of
 from .losses import apply_loss_mask, elementwise_loss
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
@@ -6166,7 +6167,7 @@ class Trainer(RaceParallelMixin):
 
         from .regions import load_region_map
 
-        refuse_without_velocity(getattr(self, "arch", None), "region_sweep_every")
+        reader = reader_of(getattr(self, "arch", None))  # (how this family's model is read: noise, or hidden codes)
         try:
             def probe(it, held: bool) -> dict:
                 rm = load_region_map(it.region_path) if it.region_path is not None else None
@@ -6187,13 +6188,14 @@ class Trainer(RaceParallelMixin):
             levels = regionsweep.LOOKAHEAD_SIGMAS if not tag and cfg.lookahead_holdout_on() else regionsweep.SIGMAS
             sweep = regionsweep.RegionSweep(self.job_dir, probes, every, rotate=max(0, cfg.region_sweep_pictures),
                                             resume=resume, patience=0 if tag else cfg.holdout_patience, tag=tag,
-                                            extra=extra, sigmas=levels)
+                                            extra=extra, sigmas=levels, reader=reader)
             missing = len(probes) - len(sweep.probes)
-            log.info("Region sweep on%s: %d training pictures%s and %d held-out, every %d steps%s at %d fixed noise "
-                     "levels%s%s", f" for {label}" if label else "", len([p for p in sweep.probes if not p["held"]]),
+            log.info("Region sweep on%s: %d training pictures%s and %d held-out, every %d steps%s at %d fixed %ss%s%s",
+                     f" for {label}" if label else "", len([p for p in sweep.probes if not p["held"]]),
                      f" ({cfg.region_sweep_pictures} in turn per sweep)" if cfg.region_sweep_pictures > 0 else "",
                      len([p for p in sweep.probes if p["held"]]), every, " of its own" if label else "",
-                     len(sweep.sigmas), f"; {missing} without a parts map left out" if missing else "",
+                     len(sweep.sigmas), reader.level_noun,
+                     f"; {missing} without a parts map left out" if missing else "",
                      "; no saved state for this resume, so it counts from here" if sweep.late else "")
             return sweep if sweep.probes else None
         except Exception as e:  # noqa: BLE001
@@ -7353,7 +7355,6 @@ class Trainer(RaceParallelMixin):
         self.maps = None
         if not cfg.training_maps:
             return
-        refuse_without_velocity(getattr(self, "arch", None), "training_maps")
         if self.race_rows is not None:
             log.info("Training maps are off for a race (its configurations take turns on one model)")
             return
@@ -7383,7 +7384,7 @@ class Trainer(RaceParallelMixin):
                 log.warning("Training maps: no whole photos to map in this dataset")
                 return
             every = cfg.training_maps_every or self._maps_epoch_steps()[0]
-            self.maps = trainmaps.TrainingMaps(self.job_dir, probes, every)
+            self.maps = trainmaps.TrainingMaps(self.job_dir, probes, every, reader=reader_of(self.arch))
             self.maps.start(step, resume=bool(cfg.resume_state) and step > 0, pictures=pictures,
                             words=self._trigger_words([cfg]))
             if self.ft is not None:

@@ -366,6 +366,14 @@ class Arch:
 
         return elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma), None
 
+    def reader(self):
+        """How the region sweeps and the training maps read this family's model at fixed levels with fixed draws
+        (rulztrainer.readings): the flow-matching families' noise formula here, a family with another kind of target
+        returns its own."""
+        from .readings import DEFAULT
+
+        return DEFAULT
+
     def loss_tools(self, cfg: TrainConfig, model_dir: Path | None, device):
         """Frozen models the loss runs on a training device (loaded once before the memory is measured, held for the
         run), or None. Default: none."""
@@ -3261,6 +3269,12 @@ class MgitArch(Arch):
                                         float(cfg.mgit_feature_cutoff)).term
                     extra[i] = weight * term.to(sq.device)
         return sq, torch.stack(extra)
+
+    def reader(self):
+        """The sweeps and the maps hide codes as the step does, and read the model's guesses (mgit.readings)."""
+        from .mgit.readings import CodeReader
+
+        return CodeReader()
 
     def calibration_sigma(self, cfg):
         # few enough hidden codes that the feature loss takes part: the decode with a gradient is the step's other peak

@@ -63,5 +63,8 @@ describe('mapsModel', () => {
     expect(captureLabel({ step: 1200, epoch: 4 })).toBe('step 1,200 (epoch 4)')
     expect(sigmaLabel('0.25')).toBe('Low noise (detail)')
     expect(sigmaLabel('all')).toBe('All levels')
+    const own = { '0.25': '25% of the codes hidden (detail)' }
+    expect(sigmaLabel('0.25', own)).toBe('25% of the codes hidden (detail)')
+    expect(sigmaLabel('0.5', own)).toBe('Mid noise')
   })
 })

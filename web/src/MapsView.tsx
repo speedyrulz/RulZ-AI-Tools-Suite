@@ -123,10 +123,10 @@ export function MapsView({ maps, state, id }: { maps: Loaded<MapsAnswer>; state:
             {kinds.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </label>
-        <label className="mv-f"><span className="rz-faint">Noise</span>
+        <label className="mv-f"><span className="rz-faint">{d.sigma_labels ? 'Hidden' : 'Noise'}</span>
           <select className="rz-select" value={level} onChange={(e) => setLevel(e.target.value)}>
             <option value="all">All levels</option>
-            {d.sigmas.map((s) => <option key={s} value={String(s)}>{sigmaLabel(String(s))}</option>)}
+            {d.sigmas.map((s) => <option key={s} value={String(s)}>{sigmaLabel(String(s), d.sigma_labels)}</option>)}
           </select>
         </label>
         {kind === 'learned' && (
