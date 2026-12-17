@@ -289,6 +289,24 @@ instance runs an older RulZ AI Trainer than this computer, the dialog offers **U
 first**. A send that is refused shows its reason (for example a run of that name already being sent) instead of a
 general message (4.25.1). Renting, starting and destroying work only in a browser on the computer that runs the WebUI.
 
+### Save a dataset's cache for the next instance (4.125.0)
+
+A dataset from a Hugging Face zip has a switch, **Save cache for reuse**, on its page (and on its card in the classic
+page). With it on, after a run on vast.ai the instance packs what the run worked out for that dataset (face and body
+analysis, region maps, latents, text features) into a zip with the dataset zip's own password. This computer copies it
+down and uploads it next to the dataset zip in the same Hugging Face repo (`<name>.rulzcache.zip`). The instance does
+not wait for the upload: it is stopped or destroyed as usual once the zip is copied. The page then shows *Saved cache:
+size, date*.
+
+On every later send of that dataset, the instance downloads the saved cache and puts it back before training, so
+none of that work runs again. Latents are only reused with the same model, as on one machine. Nothing is saved when the
+cache did not change, when the dataset had to go to another folder on the instance, or when a password-protected
+dataset's password is no longer on this computer (a cache is never uploaded unencrypted). Putting a cache back is given
+20 minutes at most and saving one an hour; if either fails, the run goes on and computes the cache as before, and the
+send shows a warning.
+
+*Built and tested against stand-ins; not yet tried on a real rental and a real Hugging Face upload.*
+
 `python scripts/vast/rulz_market.py search|account|templates|instances|rentals` prints the same as JSON (it only reads).
 The rules all of this keeps to are in [docs/vast-send-contract.md](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulzTrainer/docs/vast-send-contract.md).
 

@@ -66,6 +66,10 @@ class ChangedHere(ValueError):
     """fetch_here without overwrite_changes on a folder whose files changed since it was unpacked."""
 
 
+class NotFound(ValueError):
+    """check_remote: Hugging Face answered 404 (the file is not in the repository at that revision)."""
+
+
 def _opener_default(request, timeout=TIMEOUT):
     """urlopen that does not follow redirects (a 3xx comes back as HTTPError)."""
     class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -229,7 +233,7 @@ def check_remote(info: dict, token: str | None = None, *, revision: str | None =
             raise ValueError("Hugging Face refused the token for that repository (it may be gated: accept its terms "
                              "on the website first, or use a token that can read it).")
         if code == 404:
-            raise ValueError(f"{name} is not in that repository at that revision.")
+            raise NotFound(f"{name} is not in that repository at that revision.")
         raise ValueError(f"Hugging Face answered HTTP {code}.")
     raise ValueError("Hugging Face kept redirecting.")
 
@@ -348,14 +352,17 @@ def _view(name: str, entry: dict, root: Path, passwords: dict, digests: bool = T
     return {"name": name, "repo_type": entry.get("repo_type", ""), "repo_id": entry.get("repo_id", ""),
             "path": entry.get("path", ""), "revision": entry.get("revision", "main"), "link": entry.get("link", ""),
             "size": entry.get("size") or 0, "sha256": entry.get("sha256") or "", "commit": entry.get("commit") or "",
-            "here": here, "changed_here": changed, "has_password": bool(passwords.get(key))}
+            "here": here, "changed_here": changed, "has_password": bool(passwords.get(key)),
+            "save_cache": bool(entry.get("save_cache")), "cache": _cache_view(entry.get("cache"))}
 
 
 def list_sources(root: Path | None = None, digests: bool = True) -> list[dict]:
     """Every saved source (no password): name, repo_type, repo_id, path, revision, link, size, sha256, commit (the last
     three empty until checked), here (datasets/<name> was unpacked from this sha256 and is unchanged since),
-    changed_here (the folder's files changed since it was unpacked), has_password. digests=False skips the folder walk:
-    here then only says the folder exists and was unpacked by this source, and changed_here is always False."""
+    changed_here (the folder's files changed since it was unpacked), has_password, save_cache (its dataset cache is
+    saved to Hugging Face after a vast.ai run) and cache (the saved cache pack: {"path", "sha256", "size", "commit",
+    "saved"}, or None). digests=False skips the folder walk: here then only says the folder exists and was unpacked by
+    this source, and changed_here is always False."""
     root = _root(root)
     passwords = _passwords()
     return [_view(n, e, root, passwords, digests)
@@ -524,8 +531,10 @@ def _update(root: Path, name: str, **fields) -> None:
 
 def refresh_source(name: str, root: Path | None = None) -> dict:
     """Ask Hugging Face again (HEAD at the source's saved revision) for the zip's size, sha256 and commit and save them
-    when they changed (a zip replaced on Hugging Face is then seen as new). Returns the source as list_sources shows
-    it. ValueError (readable, scrubbed) when Hugging Face cannot be asked; the saved record stays as it was then."""
+    when they changed (a zip replaced on Hugging Face is then seen as new). A saved cache pack is asked about too (HEAD
+    on CACHE_REVISION): gone (404) drops its record, a different file there (another PC saved a newer one) replaces
+    it, any other answer leaves it as it is. Returns the source as list_sources shows it. ValueError (readable,
+    scrubbed) when Hugging Face cannot be asked about the zip; the saved record stays as it was then."""
     root = _root(root)
     entry = _get(name, root)
     try:
@@ -535,7 +544,89 @@ def refresh_source(name: str, root: Path | None = None) -> dict:
     fresh = {"size": remote["size"], "sha256": remote["sha256"], "commit": remote["commit"]}
     if any(entry.get(k) != v for k, v in fresh.items()):
         _update(root, name, checked=time.time(), **fresh)
+    cache = _cache_record(entry.get("cache"))
+    if cache is not None:
+        try:
+            head = check_remote({**entry, "path": cache["path"]}, revision=CACHE_REVISION)
+        except NotFound:
+            set_cache(name, None, root=root)
+        except ValueError:
+            pass  # not reachable now, or refused: the record stays as it was
+        else:
+            if (head["sha256"], head["size"]) != (cache["sha256"], cache["size"]):
+                set_cache(name, {"path": cache["path"], "sha256": head["sha256"], "size": head["size"],
+                                 "commit": head["commit"]}, root=root)
     return _view(name, _get(name, root), root, _passwords())
+
+
+# ---------------------------------------------------------------- saved dataset caches (docs/vast-send-contract.md 13)
+
+CACHE_SUFFIX = ".rulzcache.zip"
+CACHE_REVISION = "main"  # the branch a cache pack is uploaded to and looked for (a repository's default branch)
+
+
+def cache_path_for(source: dict) -> str:
+    """Where a source's cache pack lives in its repository: the dataset zip's path with its .zip / .7z ending replaced
+    by .rulzcache.zip (folder/anna.zip -> folder/anna.rulzcache.zip)."""
+    path = str(source.get("path") or "")
+    for ending in ARCHIVE_ENDINGS:
+        if path.lower().endswith(ending):
+            path = path[: -len(ending)]
+            break
+    return path + CACHE_SUFFIX
+
+
+def _cache_record(info) -> dict | None:
+    """A cache record as it may be kept: {"path", "sha256", "size", "commit"} (+ "saved"), else None."""
+    if not isinstance(info, dict):
+        return None
+    path, sha, size, commit = info.get("path"), info.get("sha256"), info.get("size"), info.get("commit")
+    if (not isinstance(path, str) or not path.endswith(CACHE_SUFFIX) or not isinstance(sha, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha) or isinstance(size, bool) or not isinstance(size, int)
+            or size <= 0 or not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)):
+        return None
+    out = {"path": path, "sha256": sha, "size": size, "commit": commit}
+    if isinstance(info.get("saved"), (int, float)) and not isinstance(info.get("saved"), bool):
+        out["saved"] = info["saved"]
+    return out
+
+
+def _cache_view(info) -> dict | None:
+    rec = _cache_record(info)
+    return None if rec is None else {**rec, "saved": rec.get("saved")}
+
+
+def set_save_cache(name: str, on: bool, root: Path | None = None) -> dict:
+    """Turn "Save cache for reuse" on or off for a source (ValueError: no such source). Off keeps a pack already
+    saved (it is still put back on the next Send). Returns the source as list_sources shows it."""
+    root = _root(root)
+    with _lock:
+        _get(name, root)
+        _update(root, name, save_cache=bool(on))
+    return _view(name, _get(name, root), root, _passwords(), digests=False)
+
+
+def set_cache(name: str, info: dict | None, root: Path | None = None) -> dict:
+    """Record the cache pack uploaded for a source ({"path", "sha256", "size", "commit"}; "saved" is set to now when
+    it is not given), or forget it (None). ValueError: no such source, or a record that is not one."""
+    root = _root(root)
+    rec = None
+    if info is not None:
+        rec = _cache_record(info)
+        if rec is None:
+            raise ValueError("That is not a saved cache record.")
+        rec.setdefault("saved", time.time())
+    with _lock:
+        sources = _sources(root)
+        entry = sources.get(name)
+        if not isinstance(entry, dict):
+            raise ValueError(f"There is no Hugging Face zip called {name}.")
+        if rec is None:
+            entry.pop("cache", None)
+        else:
+            entry["cache"] = rec
+        _save_sources(root, sources)
+    return _view(name, _get(name, root), root, _passwords(), digests=False)
 
 
 # ---------------------------------------------------------------- safe unzip (rulz_agent.UNZIP_PROGRAM has a copy)

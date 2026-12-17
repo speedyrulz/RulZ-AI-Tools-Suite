@@ -1609,7 +1609,8 @@ def test_the_views_have_the_shape_the_ui_uses(world):
     view = world.view(send["id"])
     assert set(view) >= {"id", "job", "created", "instance", "label", "after", "idle_minutes", "state", "step", "steps",
                          "error", "warnings", "per_hour", "rented", "run", "entry", "countdown", "action", "result"}
-    assert [s["key"] for s in view["steps"]] == list(send_module.STEP_KEYS)
+    # (a send none of whose datasets saves its cache has no "cache" step: the same steps as before it existed)
+    assert [s["key"] for s in view["steps"]] == [k for k in send_module.STEP_KEYS if k not in send_module.OPTIONAL_STEPS]
     assert set(view["steps"][0]) == {"key", "label", "state", "text", "frac", "started", "ended"}
     assert world.mgr.sends()[0]["id"] == send["id"] and world.mgr.sends(active=True)
     world.run_to_end(send["id"])

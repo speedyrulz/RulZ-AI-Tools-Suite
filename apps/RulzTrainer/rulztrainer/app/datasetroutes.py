@@ -121,6 +121,11 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
     def ds_hf_password(name: str, request: Request, body=Depends(json_body)) -> Response:
         return hf_reply(svc().hf_password(name, body), request)
 
+    @api.put("/datasets/hf/{name}/save_cache")
+    def ds_hf_save_cache(name: str, request: Request, body=Depends(json_body)) -> Response:
+        """{"on": true | false} -> {"name", "save_cache", "cache"} (section 13 of docs/vast-send-contract.md)."""
+        return hf_reply(svc().hf_save_cache(name, body), request)
+
     @api.post("/datasets/hf/{name}/forget")
     def ds_hf_forget(name: str, request: Request, body=Depends(json_body)) -> Response:
         out = svc().hf_forget(name, body)
