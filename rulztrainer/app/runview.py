@@ -575,7 +575,8 @@ def _read_maps(d: Path) -> dict | None:
     return {"probes": meta.get("probes") or [], "sigmas": meta.get("sigmas") or [0.25, 0.5, 0.75],
             "words": meta.get("words") or [],
             "captures": [{"step": s, "epoch": by[s].get("epoch"), "maps": by[s].get("maps") or {},
-                          "bleed": by[s].get("bleed")} for s in sorted(by)]}
+                          "bleed": by[s].get("bleed")} for s in sorted(by)],
+            **({"sigma_labels": meta["sigma_labels"]} if meta.get("sigma_labels") else {})}
 
 
 def maps_answer(run: Run, step: int | None = None) -> dict:
@@ -618,7 +619,8 @@ def maps_answer(run: Run, step: int | None = None) -> dict:
         if step is not None:
             caps = [c for c in caps if c["step"] == step]
         return {"steps": [c["step"] for c in data["captures"]], "probes": probes, "sigmas": data["sigmas"],
-                "words": data["words"], "captures": caps, "source": "kept" if is_kept else "folder"}
+                "words": data["words"], "captures": caps, "source": "kept" if is_kept else "folder",
+                **({"sigma_labels": data["sigma_labels"]} if data.get("sigma_labels") else {})}
     return {"steps": [], "probes": [], "sigmas": [], "words": [], "captures": [], "source": "none"}
 
 

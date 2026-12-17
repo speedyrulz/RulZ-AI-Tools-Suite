@@ -50,11 +50,17 @@ Prompts are cut at 256 tokens. Picture sizes are multiples of 32.
 
 Previews and probes render 30 steps at CFG 3.5 on the model itself, picking each hidden code at random: sharply at a low **temperature**. The temperature goes in a line from the first-step value to the last-step value. No turbo LoRA or sampling LoRA exists.
 
+## Readings
+
+The training maps, the region sweeps and the held-out photos work, on the second GPU too and in a race one after another (sweeps only). They only read: training does not change. There is no noise, so a reading hides a share of the picture's codes and counts how well the model guesses them. The levels are named for it: 25%, 50% and 75% of the codes hidden.
+
+A region's number is the part of the code list the model still hesitates between: 1 means no idea, a small number means it knows. "Learned" is how much shorter that list got since the first reading. The maps show one value per image token. Only hidden codes count. The numbers compare between MGIT runs only, not with another model. Not yet run on the real model.
+
 ## Switched off
 
-These are greyed out with the reason, because the model has no noise level or velocity for them to use: LoRA Isolation (its trigger-free pass), the region prior, the identity and body losses, reward fine-tuning, the attention and alignment boosters, the training maps, Keel's feedback optimizers and face gain, Band loss and the min-SNR and sigma weightings, a full fine-tune, edit pairs, video frames, parallel races, the region watch and steering, element boost, held-out photos, EVA start and a trained text projection.
+These are greyed out with the reason: LoRA Isolation (its trigger-free pass), the region prior, the identity and body losses, reward fine-tuning, the attention and alignment boosters, Keel's feedback optimizers and face gain, Band loss and the min-SNR and sigma weightings, a full fine-tune, edit pairs, video frames, parallel races, the region watch and steering, element boost, EVA start and a trained text projection. The held-out best checkpoint, the held-out stop and Keel's lookahead on the held-out score wait until the readings' range is measured here.
 
-Still on: region weights (face and person), the loss watch, per-photo learning rates, a regularisation dataset, caption dropout, flips, batch and accumulation, the weight average, weight noise, one-after-another races, probes, samples and resume.
+Still on: region weights (face and person), the loss watch, per-photo learning rates, a regularisation dataset, caption dropout, flips, batch and accumulation, the weight average, weight noise, one-after-another races, probes, samples, resume, the training maps, the region sweeps and the held-out photos.
 
 ## ComfyUI and licences
 

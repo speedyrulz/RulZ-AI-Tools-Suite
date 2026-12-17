@@ -86,13 +86,14 @@ def test_the_fields_are_checked_on_every_family():
 MGIT_BAD = [
     ("dop_weight", 2.0, {"isolation": True}), ("region_prior_weight", 0.5, {}), ("id_loss_weight", 0.5, {}),
     ("reward_steps", 10, {}), ("attn_localize", True, {"trigger_word": "sks"}), ("id_align", True, {}),
-    ("body_align", True, {}), ("training_maps", True, {}), ("optimizer", "keel_fb", {}), ("optimizer", "keel3_fb", {}),
+    ("body_align", True, {}), ("optimizer", "keel_fb", {}), ("optimizer", "keel3_fb", {}),
     ("optimizer", "hull", {"hull_rho": 0.01}), ("keel_face_gain", 0.5, {"optimizer": "keel"}), ("loss_type", "band", {}),
     ("loss_weighting", "min_snr", {}), ("loss_weighting", "sigma_sqrt", {}),
     ("turbo_lora", "x.safetensors", {}), ("sample_lora", "x.safetensors", {}), ("training_adapter", "x.safetensors", {}),
     ("finetune", True, {}), ("race_parallel", True, {}), ("region_watch", True, {}), ("region_steer", True, {}),
-    ("region_class_weights", "person:2", {}), ("element_boost", True, {}), ("region_sweep_every", 100, {}),
-    ("holdout_images", 2, {}), ("keel_lookahead_holdout", True, {"keel_lookahead": True, "optimizer": "keel"}),
+    ("region_class_weights", "person:2", {}), ("element_boost", True, {}),
+    ("holdout_track_best", True, {"holdout_images": 2}), ("holdout_patience", 3, {"holdout_images": 2}),
+    ("keel_lookahead_holdout", True, {"keel_lookahead": True, "optimizer": "keel", "holdout_images": 2}),
     ("lora_init", "eva", {}), ("train_text_embedder", True, {}),
     ("sample_frames", 4, {}), ("probe_frames", 4, {}), ("train_frames", 4, {}), ("background_kept", "half", {}),
 ]

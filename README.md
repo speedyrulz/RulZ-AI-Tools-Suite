@@ -1545,7 +1545,7 @@ and a run cannot disagree. There are two kinds:
   GPUs, races, the async helpers, seed soups and probe noise checks); and clip frames above 1 on a model that is
   not a video model (the video models are PAN 2, MiniMax H3, Wan 2.2 TI2V-5B, Wan 2.2 A14B text-to-video and
   image-to-video, LTX-2.3 and LTX-2.5); and Ostris MGIT's (see [Ostris MGIT](#ostris-mgit-experimental-preview): it
-  has no noise, so the settings that read it are refused).
+  has no noise, so the settings that act on a noise reading or on the step's regions are refused).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
@@ -5431,14 +5431,28 @@ file, train again, and keep the file's name or date with the LoRA.
   AdamW8bit at 1e-4 are the Wizard's picks (ai-toolkit's values; 4e-4 scored the same in one run). Precision: bf16 linears;
   quantization (int8 ConvRot, nvfp4) is for the blocks' linears only. `auto` picks bf16 from 22 GB of GPU memory, int8
   from 14 GB, else nvfp4.
+- **Readings (4.123.0; not yet run on the real model).** The training maps, the region sweeps and the held-out photos work,
+  also on the second GPU (`maps_async`, `sweep_async`) and in a race one after another (sweeps only; maps stay off in a
+  race, as for every model). They only read: nothing about training changes. There is no noise here, so a reading hides a
+  share of the picture's codes and counts how well the model guesses them. The three levels are named for what they
+  hide: 25%, 50% and 75% of the codes hidden (the viewers say "Hidden" where they say "Noise" for other models), and the
+  log says "hidden shares". A region's number is the part of the code list the model still hesitates between: 1 means no
+  idea, a small number means it knows. "Learned" is how much shorter that list got since the first reading, so the cross-entropy
+  itself is not shown (it moves only 1 to 2% in a whole run). The maps show one value per image token (2 by 2 code
+  positions): "Not learned yet" is the same number, "Where the LoRA acts" is how far the LoRA moves the model's guess (0:
+  the same guess, 1: an entirely different one), and the trigger word's attention is read from the model's own blocks. Only
+  hidden codes count; a code the model was told does not. The numbers compare between MGIT runs only, not with another model.
+  Not yet run on the real model; what a reading is worth is not measured.
 - **Switched off, with the reason shown** (see [Settings a model cannot use](#settings-a-model-cannot-use)): LoRA
   Isolation's trigger-free pass (`dop_weight`), the region prior, the identity and body losses, reward steps, the
-  attention and alignment boosters, training maps, `keel_fb` / `keel3_fb` / `hull` and Keel's face gain, Band loss and the
+  attention and alignment boosters, `keel_fb` / `keel3_fb` / `hull` and Keel's face gain, Band loss and the
   min-SNR and sigma-sqrt weightings, turbo, sampling and training adapters, a full fine-tune, edit pairs, video frames,
-  parallel races, region watch and steering, region class weights, element boost, region sweeps, held-out photos, EVA
-  start and a trained text projection. Resolution shift and text-encoder quantization are ignored. Left on: region weights
-  (face and person), the loss watch, per-photo learning rates, a regularisation dataset, caption dropout, flips, batch and
-  accumulation, the timestep modes, the weight average, weight noise, races one after another, probes, samples and resume.
+  parallel races, region watch and steering, region class weights and element boost (they change or read the step's loss
+  region by region, not built for this model), the held-out best checkpoint, the held-out stop and Keel's lookahead on the
+  held-out score (not yet measured here), EVA start and a trained text projection. Resolution shift and text-encoder
+  quantization are ignored. Left on: region weights (face and person), the loss watch, per-photo learning rates, a
+  regularisation dataset, caption dropout, flips, batch and accumulation, the timestep modes, the weight average, weight
+  noise, races one after another, probes, samples, resume, and the readings above.
 - **ComfyUI.** The LoRA needs Ostris' custom nodes, [ComfyUI-Ostris-MGIT](https://github.com/ostris/ComfyUI-Ostris-MGIT)
   (*MGIT Checkpoint Loader* and *MGIT Sampler*) and goes in with ComfyUI's normal LoRA loader (model only). Tested with
   LoRAs trained in bf16 and in int8: all 252 layers load, and the pictures show the trained face.
