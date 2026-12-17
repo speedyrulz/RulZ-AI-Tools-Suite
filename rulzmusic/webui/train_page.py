@@ -57,7 +57,7 @@ def build() -> None:
     race_settings = _race_settings()
     default_race_setting = next(iter(race_settings), "rank")
     for key, value in (("family", "acestep15"), ("adapter", "lora"), ("dora", False), ("lokr_factor", 8),
-                       ("base_precision", "bf16"), ("probes_enabled", True), ("probes_seeds", 4),
+                       ("base_precision", "bf16"), ("section_crops", False), ("probes_enabled", True), ("probes_seeds", 4),
                        ("probes_neutral", DEFAULT_NEUTRAL_CAPTION), ("probes_scores", list(PROBE_SCORES)),
                        ("probes_device", "auto"), ("race_setting", default_race_setting), ("race_values", "")):
         form.setdefault(key, value)
@@ -206,6 +206,8 @@ def build() -> None:
             base_prec_sel.set_visibility(not is_sa3)
             int8_hint.set_visibility(not is_sa3)
             grad_ckpt_sw.set_visibility(not is_sa3)
+            section_sw.set_visibility(not is_sa3)
+            section_hint.set_visibility(not is_sa3)
             lyrics_hint.set_visibility(not is_sa3)
             sa3_license_row.set_visibility(is_sa3)
             sa3_hint.set_visibility(is_sa3)
@@ -364,6 +366,11 @@ def build() -> None:
                            hint="Empty leaves loudness as it is; -14 is typical").props("placeholder=-14 stack-label") \
                         .mark("loudness-lufs")
                 grad_ckpt_sw = switch("Gradient checkpointing", "gradient_checkpointing")
+                section_sw = switch("Section crops (each crop with the lyrics sung in it)", "section_crops")
+                section_sw.mark("section-crops")
+                section_hint = ui.label("Needs lyric timings: run Prepare with Time lyric lines. Songs without them "
+                                        "train as before. Not yet measured against plain crops.") \
+                    .classes("rz-hint rz-faint").mark("section-crops-hint")
 
             with card("Optimisation", "tune"):
                 with ui.row().classes("w-full no-wrap gap-3"):
