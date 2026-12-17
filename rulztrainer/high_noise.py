@@ -139,13 +139,17 @@ def native_reason(cfg, regions, *, id_loss_on: bool = False, region_watch_on: bo
     return None
 
 
+def past_start(cfg, step: int, total_steps: int) -> bool:
+    """The setting is on and `step` (steps done) is at or past high_noise_from x total_steps: only then are the small
+    latents read from disk at all."""
+    return enabled(cfg) and step >= float(cfg.high_noise_from) * max(1, int(total_steps))
+
+
 def trains_small(cfg, step: int, total_steps: int, sigma: torch.Tensor, small_latents, reason: str | None) -> bool:
     """Does this batch train on its small latents? The setting is on, `step` (steps done) is at or past
     high_noise_from x total_steps, every sigma of the batch is above high_noise_sigma, the batch has its small latents
     (None when any picture lacks one) and no feature needs the native grid (`reason` from native_reason)."""
-    if not enabled(cfg) or small_latents is None or reason is not None:
-        return False
-    if step < float(cfg.high_noise_from) * max(1, int(total_steps)):
+    if small_latents is None or reason is not None or not past_start(cfg, step, total_steps):
         return False
     return bool((sigma > float(cfg.high_noise_sigma)).all())
 

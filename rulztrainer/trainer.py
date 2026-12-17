@@ -2988,7 +2988,7 @@ class Trainer(RaceParallelMixin):
                 for bk, r in enumerate(job_order(counts)):  # every batch and its noise drawn in the main thread (shared RNG), in
                     batch = next(self.batch_iter)  # lockstep order: copy 0, copy 1, copy 0, ...
                     step_images += len(batch)
-                    loaded = load_batch(batch, cfg, rng, **({"small": True} if high_noise.enabled(cfg) else {}))
+                    loaded = load_batch(batch, cfg, rng, **({"small": True} if high_noise.past_start(cfg, step, cfg.steps) else {}))
                     latents, embeds, mask, regions = loaded
                     if cfg.element_boost and regions is not None:  # Fizgig counts batches: each has its own place
                         regions.batch_index = step * self.boost_per_step + bk
