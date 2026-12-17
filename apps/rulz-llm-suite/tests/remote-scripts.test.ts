@@ -632,6 +632,17 @@ describe.skipIf(!hasBash)('bash: foreign process check (probe)', () => {
     })
   )
 
+  bashIt('takes the uptime as the age where it is shorter than the start ticks (lxcfs)', () =>
+    withBox((box) => {
+      // One tick per second makes the start later than the uptime, as a container with its own uptime has it.
+      box.put('bin/getconf', '#!/bin/bash\necho 1\n', true)
+      box.put('bin/sed', '#!/bin/bash\n[ "$2" = /proc/1/stat ] && { echo "S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 999999999 0"; exit; }\nexec /bin/sed "$@"\n', true)
+      const b = probe(box, {}).boot
+      expect(b!.id).toMatch(/:999999999$/)
+      expect(b!.ageSeconds).toBeGreaterThan(0)
+    })
+  )
+
   bashIt('counts memory used far above our servers share as foreign', () => {
     withBox((box) => expect(probe(box, { NV_USED: '5000' }).foreign).toBe(true))
     withBox((box) => expect(probe(box, { NV_USED: '4500' }, `${ourServer}`).foreign).toBe(false))

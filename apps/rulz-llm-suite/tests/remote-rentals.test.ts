@@ -1360,6 +1360,43 @@ describe('review fixes', () => {
       }
     })
 
+    it('state saved before starts were recorded: a start after the app last saw it running is a restart', async () => {
+      const h = new Harness()
+      const id = await h.running()
+      h.t += 10 * HOUR
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 60) }
+      await reopen(h)
+      await steps(h, 3, 10_000)
+      expect(rental(h, id).capAt!).toBeGreaterThan(h.t + 11.9 * HOUR)
+    })
+
+    it('an instance that keeps reporting restarts is believed once, then stopped at its limit', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      await h.m.setAutoStop(id, { enabled: false })
+      for (let i = 1; i <= 14 * 60 && !h.calls.includes('stop'); i++) {
+        h.probeResult = { ...h.probeResult, boot: boot(`x:${i}`, 0) }
+        await h.step(MIN)
+      }
+      expect(h.calls).toContain('stop')
+    })
+
+    it('a status that flaps does not restart the wait for the first look', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      h.t += 13 * HOUR
+      h.probeFails = true
+      await reopen(h)
+      for (let i = 0; i < 5 && !h.calls.includes('stop'); i++) {
+        h.instances.get(id)!.status = 'exited'
+        await h.step(MIN)
+        if (h.calls.includes('stop')) break
+        h.instances.get(id)!.status = 'running'
+        await steps(h, 3, MIN)
+      }
+      expect(h.calls).toContain('stop')
+    })
+
     it('an old limit waits five minutes for the first look at the rental, then stops it all the same', async () => {
       const h = new Harness()
       await started(h)

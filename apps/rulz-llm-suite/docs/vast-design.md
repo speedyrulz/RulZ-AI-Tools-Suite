@@ -59,6 +59,10 @@ the instance can stop itself; the remote model works everywhere a model is used.
      "Cannot stop itself" and why, and only the app's own timer protects it.
    - App rentals install it from `onstart` (so it survives stop/start and a restart from vast's site) and it touches
      `keepalive` at boot; the app re-arms it on every attach and start.
+   - The limits count from each start. The probe reports which start of the container it sees, so a restart the app did
+     not see (it was closed, or the status changed back within 10 minutes) also begins a new period: the old limit is
+     neither sent nor acted on. One such report is believed until vast.ai shows the rental stop and run again. A rental
+     that never restarted and ran past its limit is still stopped. A due limit waits up to 5 minutes for the first look.
    - The app has the same timers and stops through the account API, with a visible 60 s countdown and **Keep
      running**. A batch run can ask to stop its rentals when it ends (same countdown).
 6. Auto-stop only stops (the disk stays and is billed, which the dialog says). Destroy is never automatic, and is

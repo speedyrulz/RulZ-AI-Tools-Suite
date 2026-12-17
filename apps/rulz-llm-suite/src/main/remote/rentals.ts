@@ -159,6 +159,10 @@ interface Rec {
   boot: { id: string; at: number } | null
   /** Since when it runs without having been reached; null once a probe answered. */
   unseenSince: number | null
+  /** Loaded from disk: when the app last saw it running. A container that started later was restarted. */
+  lastSeenRunning: number | null
+  /** A restart was taken on the instance's word alone; the next needs vast.ai to have shown it stop and run. */
+  restartTaken: boolean
   /** The price the rent was confirmed at, until the contract's own price has been compared with it. */
   agreedPrice: number | null
   /** Loaded from disk: the time the app was closed (ms), counted if the rental turns out to be still running. */
@@ -399,6 +403,7 @@ export class RentalManager implements RentalDirectory {
     rec.models = r.models
     rec.boot = r.boot
     rec.unseenSince = isBilling(r.rentalStatus) ? this.now() : null
+    rec.lastSeenRunning = r.rentalStatus === 'running' ? r.spentAt : null
     return rec
   }
 
@@ -433,6 +438,8 @@ export class RentalManager implements RentalDirectory {
       leftBillingAt: null,
       boot: null,
       unseenSince: null,
+      lastSeenRunning: null,
+      restartTaken: false,
       agreedPrice: null,
       gap: 0,
       destroySent: false,
@@ -684,20 +691,25 @@ export class RentalManager implements RentalDirectory {
     r.spentAt = now
     r.lastUsedAt = null
     r.boot = null
+    r.lastSeenRunning = null
     r.capAt = r.autoStop.capHours !== null ? at + r.autoStop.capHours * HOUR : null
   }
 
   /**
    * A restart the app did not see (it was closed, or the status changed back quickly) begins a new period too: the
    * instance gave itself fresh limits at that start, and the old ones would stop it. Only the instance can tell this
-   * from a rental that simply ran past its limit, which must still be stopped. Returns whether it was one.
+   * from a rental that simply ran past its limit, which must still be stopped. One such answer is believed until vast.ai
+   * shows it stop and run again, so an instance cannot put its limit off for ever. Returns whether it was a restart.
    */
   private noteBoot(r: Rec, boot: ProbeResult['boot']): boolean {
     if (!boot || r.rentalStatus !== 'running' || r.boot?.id === boot.id) return false
     const at = this.now() - boot.ageSeconds * 1000
-    // Nothing recorded (saved by an older version, or not reached before): only a start after the limit is surely new.
-    const restarted = r.boot ? at > r.boot.at + BOOT_SLACK_MS : r.capAt !== null && at > r.capAt
+    // Nothing recorded (saved by an older version, or not reached before): only a start after the limit, or after the app
+    // last saw it running, is surely new.
+    const after = r.boot ? r.boot.at + BOOT_SLACK_MS : Math.min(r.capAt ?? Infinity, r.lastSeenRunning !== null ? r.lastSeenRunning + MINUTE : Infinity)
+    const restarted = at > after && !r.restartTaken
     if (restarted) {
+      r.restartTaken = true
       const old = r.capAt
       this.beginPeriod(r, at)
       // Hours added with Extend still count.
@@ -747,7 +759,9 @@ export class RentalManager implements RentalDirectory {
     if (next === 'running' && prev !== 'running') {
       rec.ssh = { state: 'unknown' }
       rec.nextProbeAt = 0
-      rec.unseenSince = now
+      // Kept over a status that flaps, so the wait for the first look ends.
+      rec.unseenSince ??= now
+      rec.restartTaken = false
       rec.watchdog = { state: 'unknown' }
       if (rec.error.startsWith('vast.ai reports') || rec.error.startsWith('It is still running')) rec.error = ''
     }
@@ -758,7 +772,10 @@ export class RentalManager implements RentalDirectory {
       // Started again elsewhere: a new period from now (vast's start_date is the contract's). A short gap is a status
       // that flapped: the limits go on as they were, so it neither gets a fresh cap nor loses hours that were added.
       const flap = rec.leftBillingAt !== null && now - rec.leftBillingAt < FLAP_MS
-      if (!flap) this.beginPeriod(rec, now)
+      if (!flap) {
+        this.beginPeriod(rec, now)
+        rec.unseenSince = now
+      }
     }
     if (rec.gap > 0 && next !== 'unknown') {
       // It can only have cost money all along if it is still the same running period.
