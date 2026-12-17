@@ -80,8 +80,8 @@ from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FAMILY_FORM_KEYS, FAMI
                                    single_file_source_allowed, sync_alpha_scale, sync_schedule, sync_weight_noise)
 # read by the moved Wizard logic (guide.py) and still reached as webui.X
 from rulztrainer.app.rules import LTX_ARCHS, anima_29b  # noqa: F401
-from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, PRESETS, WAN22_14B_FAMILIES,  # noqa: F401
-                                WAN22_14B_MEMORY_GB)  # noqa: F401
+from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, MGIT_FIELDS, PRESETS,  # noqa: F401
+                                WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB)  # noqa: F401
 # the setup Wizard's value logic and the tables it reads (NiceGUI-free, shared with the new UI's draft)
 from rulztrainer.app.guide import (adapter_extra_gb, ADAPTER_NAMES, adapter_overrides, ADAPTER_PLAN_KEYS,  # noqa: F401
                                    adapter_words, AUTO_QUANT_BY_CARD, block_swap_fit, block_swap_plan, _BY_EYE,  # noqa: F401
@@ -2092,6 +2092,8 @@ def _download_model(model_path: str, arch: str | None = None) -> str:
             return f"Failed: {e}"
     if arch == "anima":  # the DiT, text encoder and VAE only (the 2.9B: its DiT from its own repo)
         from rulztrainer.anima.loading import resolve_model_dir
+    if arch == "ostris_mgit":  # the one 17 GB checkpoint, config.json and tokenizer/ (a path to a file stays itself)
+        from rulztrainer.mgit.loading import resolve_model_dir
     if arch == "ideogram4":  # without its unconditional model (9.3 GB)
         from rulztrainer.ideogram4.loading import resolve_model_dir
     if arch == "ideogram46":  # the transformer, text encoder and VAE of the gated bf16 repo (4.6 has no unconditional model)
@@ -4101,6 +4103,8 @@ class Form:
             sample_lcm_noise=float(v("sample_lcm_noise") if v("sample_lcm_noise") is not None else 0.95),
             sample_lcm_noise_end=float(v("sample_lcm_noise_end") if v("sample_lcm_noise_end") is not None else 0.90),
             sdxl_prediction=v("sdxl_prediction"), sdxl_zero_terminal_snr=bool(v("sdxl_zero_terminal_snr")),
+            # (Ostris MGIT's five settings: a hidden number keeps its value, an emptied box falls back to the default)
+            **{k: float(v(k) if v(k) is not None else getattr(TrainConfig, k)) for k in MGIT_FIELDS},
             **({"zimage_variant": v("zimage_variant") or "auto"}
                if "zimage_variant" in TrainConfig.__dataclass_fields__ and "zimage_variant" in self.w else {}),
             datasets=self.w["datasets"].value, dataset_dir=(self.w["datasets"].selected or [""])[0],
@@ -11606,6 +11610,9 @@ RACE_LABELS = {
     "copy_check": "Copy check (SSCD)", "copy_max": "Copy limit",
     "dop_weight": "DOP weight (LoRA Isolation)", "dop_every": "DOP every N steps (LoRA Isolation)",
     "sdxl_prediction": "SDXL prediction", "sdxl_zero_terminal_snr": "SDXL zero terminal SNR",
+    "mgit_first_step_chance": "MGIT first-step chance", "mgit_feature_weight": "MGIT picture-feature loss weight",
+    "mgit_feature_cutoff": "MGIT picture-feature cutoff", "mgit_temperature": "MGIT temperature",
+    "mgit_temperature_end": "MGIT temperature (last step)",
     "int8_backward": "int8 backward", "nvfp4_backward": "nvfp4 backward (fp4 is faster on RTX 50)",
     "fused_lora": "fused LoRA (int8 layers)",
 }
@@ -11799,6 +11806,15 @@ MODEL_NOTES["Anima-2.9B"] = (
                       "4-bit on an L40S and plans for 9.4, 7.7 and 6.9 GB; the plan here counts his planning figures. "
                       "CircleStone Labs Non-Commercial License: non-commercial use. Not yet run on the real model in RulZ "
                       "AI Trainer.")
+MODEL_NOTES["Ostris-MGIT-Preview"] = (
+    "Experimental", "Ostris' MGIT preview (Apache-2.0, not gated): a MaskGIT picture model, not a diffusion model. It "
+                    "writes a picture as a grid of codes and is trained by hiding some of them and guessing them, so "
+                    "there is no noise here. 36 Qwen3 blocks; one file of about 17 GB (the text side and the image "
+                    "tokenizer are inside it); a 1 MP step peaked at 19.2 GB of GPU memory in bf16, 12.2 GB in "
+                    "int8 and 9.2 GB in nvfp4. Previews take 30 steps at CFG 3.5; prompts are "
+                    "cut at 256 tokens. A preview whose weights will change: a LoRA belongs to the weights it was "
+                    "trained on. ComfyUI needs github.com/ostris/ComfyUI-Ostris-MGIT, where a LoRA trained here loads "
+                    "and works.")
 MODEL_NOTES["SDXL-Base-1.0"] = (
     "Experimental", "Stability AI's SDXL 1.0 base (2.6B UNet, two CLIP text encoders), the model most community "
                     "checkpoints (Illustrious, Pony, NoobAI) are fine-tuned from. Trains a LoRA on the UNet only, "
@@ -12300,6 +12316,15 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         if cfg.sample_model_path and get_arch(cfg).distilled_sample_model(cfg.sample_model_path):
             out.append(("info", "Previews render on Anima Turbo: their text is cached with Turbo's own LLM adapter (a "
                                 "second, short caching pass), and Turbo samples 10 steps at CFG 1."))
+    elif cfg.arch_name() == "ostris_mgit":
+        out.append(("info", "Ostris MGIT (ostris/ostris_mgit_preview) is Apache-2.0 and not gated: no Hugging Face "
+                            "login is needed. It is an experimental preview whose weights will change, so a LoRA "
+                            "belongs to the weights it was trained on (the download is one 17 GB file; check the free "
+                            "disk space). Prompts are cut at 256 tokens. ComfyUI needs the custom nodes "
+                            "github.com/ostris/ComfyUI-Ostris-MGIT to use the LoRA. The picture-feature loss (on by "
+                            "default) downloads google/siglip2-base-patch16-naflex and needs several GB more GPU "
+                            "memory at 1 MP. Never run on the real model in RulZ AI Trainer: check the first "
+                            "samples."))
     elif cfg.arch_name() == "wan22_5b":
         out.append(("info", "Wan 2.2 TI2V-5B is Apache-2.0 and not gated: no Hugging Face login is needed for "
                             "Wan-AI's diffusers repo or Comfy-Org's single files. Trains text-to-video LoRAs only "
@@ -13935,7 +13960,7 @@ class Wizard(Guide):
                           "A step-distilled LoRA used only while rendering samples and probes, never in training: "
                           "previews take seconds. The model's own is downloaded, all at CFG 1: MOSS-Image 12 steps; "
                           "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 and FLUX.2 "
-                          "Klein 9B 4. Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein 4B, Z-Image and Anima have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
+                          "Klein 9B 4. Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein 4B, Z-Image, Anima and Ostris MGIT have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
                           "below follow it. A new Ideogram 4 setup starts with none: community reports say its turbo "
                           "LoRA at CFG 1 wrecks character LoRAs.",
                           adv=True):
@@ -14583,7 +14608,7 @@ def metric_chips(metrics, on_change, title: str = "Show lines (all runs):",
 
 PROBE_SETTING_KEYS = ("probe_face_prompt", "probe_body_prompt", "probe_seed", "probe_size", "probe_steps", "probe_cfg",
                       "sample_downscale", "sample_sampler", "sample_lcm_noise", "sample_lcm_noise_end", "turbo_lora",
-                      "resolutions")
+                      "mgit_temperature", "mgit_temperature_end", "resolutions")
 
 
 def probe_image_groups(runs: list[dict]) -> list[tuple[str, dict, list[dict]]]:
@@ -22373,7 +22398,9 @@ def build_page(local: bool = True):
                                      "file from BFL (gated), its text encoder and VAE from Comfy-Org; P-H3-Image from "
                                      "PrunaAI; LTX-2.3's all-in-one file from Lightricks/LTX-2.3 (bf16 46.1 GB) or "
                                      "Lightricks/LTX-2.3-fp8 (29.1 GB; nvfp4 file refused) and Gemma 3 12B from "
-                                     "Comfy-Org/ltx-2; SDXL is one stabilityai checkpoint; PAN 2 has none (make them with "
+                                     "Comfy-Org/ltx-2; SDXL is one stabilityai checkpoint; Ostris MGIT is one file "
+                                     "(ostris_mgit_preview.safetensors, about 17 GB) from ostris/ostris_mgit_preview; "
+                                     "PAN 2 has none (make them with "
                                      "scripts/pan2/convert_pan2.py). To use files you already have, set them below.")
                                 tf_inp = path_input(f, "transformer_file", "Diffusion model file (optional)", "file", "",
                                                     "w-[40rem]")
@@ -22477,13 +22504,14 @@ def build_page(local: bool = True):
                                                                 "Qwen-Image 2.1, Ideogram 4, Ideogram 4.6. Qwen3-8B: FLUX.2 Klein 9B. "
                                                                 "Qwen3-4B: Klein 4B, Z-Image. Qwen3 0.6B: Anima. Qwen3-VL-32B: MiniMax H3 and "
                                                                 "H3-Image. UMT5-XXL: Wan 2.2 TI2V-5B. Gemma 3 12B (with "
-                                                                "tokenizer inside): LTX-2.3. SDXL: the checkpoint's own.")
+                                                                "tokenizer inside): LTX-2.3. SDXL and Ostris MGIT: the "
+                                                                "checkpoint's own.")
                                 path_input(f, "vae_file", "VAE file (optional)", "file", "", "w-[40rem]") \
                                     .tooltip("Empty: downloaded. Flux2 VAE: FIBO 2.0, FLUX 3 Klein, both FLUX.2 Kleins, "
                                              "Ideogram 4 and 4.6 (MOSS-Image: its small variant). Qwen-Image VAE: Krea 2, Anima. "
                                              "FLUX.1 VAE (ae.safetensors): Z-Image. Wan 2.2 VAE: PAN 2, Wan 2.2 TI2V-5B. "
-                                             "Qwen-Image 2.1, MiniMax H3, H3-Image and P-H3-Image: their own. SDXL and "
-                                             "LTX-2.3: the checkpoint's own (nothing is downloaded).")
+                                             "Qwen-Image 2.1, MiniMax H3, H3-Image and P-H3-Image: their own. SDXL, "
+                                             "LTX-2.3 and Ostris MGIT: the checkpoint's own (nothing is downloaded).")
                                 path_input(f, "tokenizer_path", "Tokenizer folder (optional)", "dir", "", "w-[40rem]") \
                                     .tooltip("Empty: downloaded with the model.")
                         with fields().bind_visibility_from(model_view, "state", lambda m: m.family == "zimage"):
@@ -22525,6 +22553,49 @@ def build_page(local: bool = True):
                                 .tooltip("The model's noise schedule ends at pure noise (zero terminal SNR), as "
                                          "v-prediction fine-tunes are made. A checkpoint's own ztsnr key turns it on "
                                          "by itself; leave it off for SDXL base.")
+                        with fields().bind_visibility_from(model_view, "state", lambda m: m.family == "ostris_mgit"):
+                            w["mgit_first_step_chance"] = ui.number(
+                                "First-step chance", value=d.mgit_first_step_chance, min=0, max=1, step=0.05) \
+                                .classes("w-44") \
+                                .tooltip("Experimental. Ostris MGIT learns to fill in a picture whose codes are partly "
+                                         "hidden. This is how often a training step hides every code, as the first "
+                                         "step of generation does (0 to 1; ai-toolkit's 0.1). Only used with the "
+                                         "reference timesteps.")
+                            w["mgit_feature_weight"] = ui.number(
+                                "Picture-feature loss weight", value=d.mgit_feature_weight, min=0, step=0.1) \
+                                .classes("w-44") \
+                                .tooltip("Experimental. Besides guessing the hidden codes, the guesses are decoded to a "
+                                         "picture and compared with the real one through a SigLIP 2 model (ai-toolkit's "
+                                         "1.0; 0 = off). It needs several GB more GPU memory at 1 MP and downloads "
+                                         "google/siglip2-base-patch16-naflex on first use.")
+                            w["mgit_feature_cutoff"] = ui.number(
+                                "Picture-feature cutoff", value=d.mgit_feature_cutoff, min=0, max=1, step=0.05) \
+                                .classes("w-44") \
+                                .tooltip("Experimental. The picture-feature loss is used only for pictures with at least "
+                                         "this share of their codes known (0 to 1; ai-toolkit's 0.2): with nearly all of "
+                                         "the picture hidden the decoded guess says little.")
+                            w["mgit_temperature"] = ui.number(
+                                "Preview temperature (first step)", value=d.mgit_temperature, min=0.01, step=0.1) \
+                                .classes("w-44") \
+                                .tooltip("Experimental. Previews and probes pick each hidden code at random, sharper "
+                                         "at a lower temperature. This is the temperature on the first step "
+                                         "(ai-toolkit's 1.0); it falls in a line to the last-step value.")
+                            w["mgit_temperature_end"] = ui.number(
+                                "Preview temperature (last step)", value=d.mgit_temperature_end, min=0, step=0.1) \
+                                .classes("w-44") \
+                                .tooltip("Experimental. The temperature on the last step (ai-toolkit's 0.2); 0 takes "
+                                         "the most likely code each time.")
+                        hint("Ostris MGIT (experimental preview): a MaskGIT-style picture model, not a diffusion "
+                             "model. It hides parts of a picture's codes and learns to guess them, so there is no noise "
+                             "level here: timesteps are the share of codes hidden, samples take 30 steps at CFG 3.5, "
+                             "and Shift is ignored. The model is a preview whose weights will change: a LoRA belongs to "
+                             "the weights it was trained on. Prompts are cut at 256 tokens; picture sizes are "
+                             "multiples of 32. Single files: the one ostris_mgit_preview.safetensors (about 17 GB). "
+                             "Isolation's trigger-free pass (DOP weight), fine-tune, turbo or training adapters, edit "
+                             "pairs, the region and attention boosters and Keel's face gain are greyed out with the "
+                             "reason. ComfyUI needs "
+                             "github.com/ostris/ComfyUI-Ostris-MGIT.").bind_visibility_from(
+                            model_view, "state", lambda m: m.family == "ostris_mgit")
                         hint("SDXL: a LoRA on the UNet only. Give it a Hugging Face folder (or the "
                              "stabilityai preset), or one all-in-one .safetensors checkpoint under Single files: the "
                              "VAE and both text encoders then come from that file unless you set them. Captions are "
@@ -24279,6 +24350,12 @@ def build_page(local: bool = True):
                              "sampling model below, takes 10 steps at CFG 1 (the sampler's shift of 3 is built in). No "
                              "turbo LoRA applies."
                              ).bind_visibility_from(model_view, "state", lambda m: m.family == "anima")
+                        hint("Ostris MGIT: samples render 30 steps at CFG 3.5 on the model itself (no turbo LoRA or "
+                             "sampling LoRA applies), each step filling in more of the picture's hidden codes. The "
+                             "temperature (under Model and files) sets how sharply a code is picked: 1.0 on "
+                             "the first step falling to 0.2 on the last. Shift is ignored; prompts are cut at 256 "
+                             "tokens and sizes are multiples of 32."
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "ostris_mgit")
                         hint("FLUX.2 Klein 4B: no turbo LoRA exists. Base samples 50 steps at CFG 4.0 (the diffusers "
                              "Klein pipeline's defaults); the distilled "
                              "black-forest-labs/FLUX.2-klein-4B as the sampling model below takes 4 steps at CFG 1."

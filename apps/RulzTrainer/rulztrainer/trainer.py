@@ -51,11 +51,11 @@ from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCH
     keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
 from .config import side_to_mp, training_adapter_in_finetune
-from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, dropout_text_path,
-                      ideogram4_caption_warning, items_for_side, load_batch,
+from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
+                      dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
                       batch_loss_mask,
                       scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
-from .archs import detect_arch, get_arch
+from .archs import detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
 from .losses import apply_loss_mask, elementwise_loss
@@ -1289,6 +1289,9 @@ class Trainer(RaceParallelMixin):
         self._audio_seen: list[float] = []  # the sound's part of each batch's loss this step (the step's log reads it)
         self.audio_losses: list[float] = []  # ... per step (0 where a step had no sound): the Monitor's second curve
         self.audio_losses_on = False  # a run that trains sound (clips with sound, recordings) reports it
+        self.loss_tools: dict[str, object] = {}  # Arch.loss_tools per training device (Ostris MGIT's feature loss)
+        self._feature_seen: list[float] = []  # that loss' part of each batch this step, apart from the step's loss
+        self.feature_losses: list[float] = []  # ... per step (0 where no picture had enough known codes)
         self._silent_rec_warned = False
         self.sample_graphs: set = set()  # (device, shape) pairs a compiled model has already traced for sampling
         self.face_scorer = None
@@ -1705,12 +1708,16 @@ class Trainer(RaceParallelMixin):
         if cfg.selftrain:
             prompts += list(cfg.selftrain_prompts) + [self.negative_prompt()]
         prompts += self._trigger_off_prompts(cfg, items)
-        from .dataset import audio_missing, conditions_missing
+        from .dataset import audio_missing, conditions_missing, features_missing
 
+        stamp = getattr(self.arch, "latent_fingerprint", None)  # (a stand-in arch has none)
+        stamp = stamp(cfg, self.model_dir) if stamp is not None else None
+        if stamp is not None:  # latents another encoder made go first, so the check below finds them missing
+            drop_other_latents(items, self.arch.latent_tag, stamp)
         need_latents = cfg.recache or any(
             not it.latent_path.exists() or (it.ref_latent_path and not it.ref_latent_path.exists())
             or (it.latent_flip_path and not it.latent_flip_path.exists())
-            or audio_missing(it)
+            or audio_missing(it) or features_missing(it, cfg, self.arch)
             or conditions_missing(it, cfg, self.arch) for it in items)  # (I2V: a T2V cache of the same latents)
         need_text = cfg.recache or not dropout_text_path(cfg).exists() or any(
             not it.text_path.exists() or (it.dop_text_path is not None and not it.dop_text_path.exists())
@@ -2110,6 +2117,13 @@ class Trainer(RaceParallelMixin):
         if self.arch.name == "sdxl":  # found by its folder or file only now: validate() may have guessed another family
             cfg.validate_sdxl()
             self.ts_strata = make_strata(cfg)  # (validate_sdxl may move timestep_sampling to reference)
+        if not self.arch.velocity_target:  # Ostris MGIT, the same way: what it cannot train is refused, race rows too
+            for _, row_cfg, _ in race_mod.variant_configs(cfg) if cfg.race else [("", cfg, {})]:
+                for msg in capabilities.violations(self.arch.name, row_cfg).values():
+                    raise ValueError(msg)
+            self.ts_strata = make_strata(cfg)  # (its reference draw takes timestep_buckets, the guessed family's may not)
+        if cfg.sample_model_path and not cfg.finetune:  # (a fine-tune renders itself)
+            self.arch.check_sample_model(cfg, cfg.sample_model_path)
         # background_kept again, for the family found: validate() guesses MOSS-Image for a folder that names no family,
         # and MOSS-Image takes it, so a model without token_keep would fail at its first step (nothing runs with all)
         cfg.validate_background_kept()
@@ -2558,6 +2572,7 @@ class Trainer(RaceParallelMixin):
         model.train()
         if self.dp is not None:
             self.dp.train(True)
+        self._setup_loss_tools(cfg)  # (before the memory is measured: they stay on the GPU for the run)
         self._setup_checkpointing(items, backprop)
         if self.ft is not None:
             self._ft_mark_peak(optimizer)
@@ -2598,10 +2613,9 @@ class Trainer(RaceParallelMixin):
                 observe(sigma, hook=rmodel is model)  # gradient reaches take_replica, not the hook
             latents = latents.to(rdev, torch.float32)
             embeds, mask, sigma, noise = embeds.to(rdev), mask.to(rdev), sigma.to(rdev), noise.to(rdev)
-            s = sigma.view(-1, *([1] * (latents.ndim - 1)))  # [B, C, h, w], or a clip's [B, C, T, h, w]
-            noisy = (1 - s) * latents + s * noise
-            target = noise - latents
-            noisy_in = noisy.to(torch.bfloat16)
+            # what the model is given and the target, by family (Arch.corrupt): the noised latents and the velocity;
+            # Ostris MGIT: the codes with a share of them hidden, and no target (its loss_map reads the codes)
+            noisy_in, target = self.arch.corrupt(latents, noise, sigma)
             refs = refs.to(rdev, noisy_in.dtype) if refs is not None else None
             taps = getattr(rmodel, "_rz_taps", None)
             use_attn = bool(cfg.attn_localize and taps is not None and regions is not None)
@@ -2642,7 +2656,7 @@ class Trainer(RaceParallelMixin):
                 raise RuntimeError("a batch of sound recordings got no audio prediction: the model has no audio stream")
             pred = None if audio_only else out.float()  # (a recording's video prediction is never read)
             del out
-            aux = None
+            aux = feature_per = None
             if use_attn or use_align:
                 taps.stop()  # later forwards (the prior pass, the backward's recompute) record nothing
                 aux = self._alignment_losses(cfg, taps, batch, regions, use_attn, use_align)
@@ -2653,7 +2667,11 @@ class Trainer(RaceParallelMixin):
             elif keep is not None:  # the loss over the kept cells only ([B, C, 1, K], like the prediction)
                 sq = elementwise_loss(cfg.loss_type, pred, thinning.take(target, keep), thinning.take(latents, keep),
                                       thinning.take(noise, keep), sigma)
-            else:
+            elif target is None:  # a family with a loss of its own (Ostris MGIT: the cross-entropy on the hidden codes,
+                # and each picture's feature loss, which joins after the region weights and the loss watch)
+                sq, feature_per = self.arch.loss_map(cfg, rmodel, pred, None, noisy_in, latents, noise, sigma,
+                                                     refs=refs, tools=self.loss_tools.get(norm_device(rdev)))
+            else:  # (Arch.loss_map's default, called here by its own name)
                 sq = elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma)
             region_obs = class_w = None
             watch = self.region_watch
@@ -2679,6 +2697,9 @@ class Trainer(RaceParallelMixin):
             pair_masks = batch_loss_mask(batch)  # LoRA Isolation: a stranger's background stays out of the loss (the
             if pair_masks is not None:  # subject's half trains whole), with or without region_weights; the DOP pass
                 sq = apply_loss_mask(sq, pair_masks)  # below is the plain preservation loss and is not masked
+                if feature_per is not None:  # (Ostris MGIT's feature loss sees the whole side-by-side picture, so a
+                    whole = pair_masks.flatten(1).amin(1) >= 1.0  # picture with a masked part takes no part in it)
+                    feature_per = feature_per * whole.to(feature_per.device)
             if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
                 at = regions.batch_index if regions is not None and regions.batch_index >= 0 \
                     else (cur_step - 1) * self.boost_per_step  # (this batch's own place in the run's batches)
@@ -2720,6 +2741,8 @@ class Trainer(RaceParallelMixin):
                 per = float(cfg.audio_loss_weight) * audio_per if per is None else (
                     per + float(cfg.audio_loss_weight) * audio_per)
                 del pred_audio
+            if feature_per is not None:  # (Ostris MGIT: weighted with mgit_feature_weight already)
+                per = per + feature_per
             weights = self.arch.loss_weight(cfg, sigma)
             look = self._look_factors(batch, cur_step, cfg, self.batcher,
                                       cfg.batch_size * cfg.gradient_accumulation * len(self.replicas))
@@ -2756,12 +2779,16 @@ class Trainer(RaceParallelMixin):
             if audio_per is not None:  # the sound's part of it, for the log beside the whole (it is in `report`)
                 self._audio_seen.append(float(((float(cfg.audio_loss_weight) * audio_per.detach()) * weights.detach())
                                               .mean() / n_total))
+            if feature_per is not None:  # the log's loss is the cross-entropy alone; the feature loss stands beside it
+                report = (watched.detach() * weights.detach()).mean() / n_total
+                self._feature_seen.append(float((feature_per.detach() * weights.detach()).mean() / n_total))
             if aux is not None:
                 loss = loss + aux.to(loss.device) / n_total
             result = None
             if self.id_loss is not None and regions is not None and rmodel is model:  # primary replica only
                 t_id = time.time()
-                id_val, n_id = self.id_loss(noisy, pred, sigma, regions.meta, self.id_ref)
+                id_val, n_id = self.id_loss(self.arch.noised(latents, noise, sigma), pred, sigma, regions.meta,
+                                            self.id_ref)
                 if id_val is not None:
                     (loss + id_w * id_val / n_total).backward()
                     if str(rdev).startswith("cuda"):
@@ -2777,7 +2804,7 @@ class Trainer(RaceParallelMixin):
             if face_sink is not None:
                 lora_mod.disarm_face_tap(rinj)  # the trigger-free pass and the next batch report nothing stale
             if dop is not None:  # LoRA Isolation: the trigger-free pass, after this batch's backward freed its graph
-                del pred, sq, per, noisy, noisy_in
+                del pred, sq, per, noisy_in
                 if observe is not None:
                     observe(dop[3], hook=rmodel is model)
                 self._dop_pass(rmodel, rinj, rdev, latents, len(batch), dop, n_total, cfg)
@@ -2867,6 +2894,7 @@ class Trainer(RaceParallelMixin):
                 self.id_align_opt.zero_grad(set_to_none=True)
             accum_loss = 0.0
             self._audio_seen.clear()
+            self._feature_seen.clear()
             step_images = 0
             step_lr_mult = 1.0
             step_id: list[tuple] = []
@@ -2897,6 +2925,7 @@ class Trainer(RaceParallelMixin):
                     if getattr(loaded, "condition", None) is not None:
                         # an image-to-video family (Wan 2.2 I2V-A14B; no edit data): the first-frame condition rides
                         # where an edit batch's reference latents go, and _forward hands it to the model as condition=
+                        # (Ostris MGIT's picture features ride there too, for its loss alone)
                         refs = loaded.condition
                     tok = latents.shape[-2] * latents.shape[-1]  # one frame's cells (the shifts are per picture)
                     shift = self.ts_logit_shift + self._clean_offset(
@@ -2906,7 +2935,7 @@ class Trainer(RaceParallelMixin):
                                                     self.ts_strata,
                                                     expert=(self.pair.active, self.pair.boundary)
                                                     if self.pair is not None else None)
-                    noise = torch.randn(latents.shape, generator=gen)
+                    noise = self.arch.draw_noise(latents, gen)
                     if thin_frac is not None and regions is not None:  # background_kept: its own generator, so
                         self._draw_keep(regions, self.arch.thin_text_len(embeds, mask), thin_frac, step + 1, bk)
                         # (`gen` is untouched)
@@ -3077,7 +3106,9 @@ class Trainer(RaceParallelMixin):
                 snap.stop()
             step_times.append(time.perf_counter() - t_step)
             self._clock_tick(step, step_times[-1], time.time() - start)  # (the clock never alters step_times)
-            self._slow_check(step, step_times[-1], step_elements, counts_step(compute_done, compiled_now))
+            # (Ostris MGIT: a step whose feature loss no picture took part in is about 40% shorter, not the run's speed)
+            fair = not self._feature_seen or any(v > 0 for v in self._feature_seen)
+            self._slow_check(step, step_times[-1], step_elements, fair and counts_step(compute_done, compiled_now))
             if self.balancer is not None:
                 if compute_done > 2 and not compiled_now:  # warm-up and compiling steps are not the GPUs' speed
                     self.balancer.observe(timed)
@@ -3090,6 +3121,10 @@ class Trainer(RaceParallelMixin):
             self.audio_losses.append(0.0 if step_audio is None else step_audio)
             if len(self.audio_losses) > 4000:
                 del self.audio_losses[:-2000]
+            step_feature = sum(self._feature_seen) if self._feature_seen else None  # (not part of accum_loss)
+            self.feature_losses.append(0.0 if step_feature is None else step_feature)
+            if len(self.feature_losses) > 4000:
+                del self.feature_losses[:-2000]
             grad_norms.append(grad_norm)
             avg = sum(losses[-50:]) / len(losses[-50:])
             elapsed = time.time() - start
@@ -3160,6 +3195,8 @@ class Trainer(RaceParallelMixin):
                     id_s += f" | lr resets {self._lr_resets_total}"
                 if step_audio is not None:  # the sound's part of the loss (clips with sound, recordings)
                     id_s += f" | audio {step_audio:.4f}"
+                if step_feature is not None:  # Ostris MGIT's decoded-picture loss, beside the cross-entropy
+                    id_s += f" | feature {step_feature:.4f}"
                 log.info("%sstep %d/%d loss %.4f avg %.4f lr %s grad %s %.1fs/it (last %d steps %.2fs each)%s", who,
                          step, cfg.steps, accum_loss, avg, lr_s, format_grad_norm(grad_norm, cfg.clip_norm),
                          elapsed / done_steps, len(last), sum(last) / len(last), id_s)
@@ -3182,7 +3219,9 @@ class Trainer(RaceParallelMixin):
                                loss=accum_loss, avg_loss=avg, elapsed=elapsed, eta=eta, lr=lr_now,
                                losses=losses[-2000:],
                                **({"audio_loss": step_audio, "audio_losses": self.audio_losses[-2000:]}
-                                  if self.audio_losses_on else {}), step_times=[round(t, 3) for t in step_times[-2000:]],
+                                  if self.audio_losses_on else {}),
+                               **({"feature_loss": step_feature, "feature_losses": self.feature_losses[-2000:]}
+                                  if self.loss_tools else {}), step_times=[round(t, 3) for t in step_times[-2000:]],
                                grad_norm=grad_norm, grad_norms=round_norms(grad_norms[-2000:]),
                                grad_clip=cfg.clip_norm, peak_mem=peak, peak_ram=peak_ram.peak_gb(),
                                **self._second_gpu_status(), **self._clock_status(), **id_extra)
@@ -3675,7 +3714,8 @@ class Trainer(RaceParallelMixin):
                     time.sleep(0.05 * (attempt + 1))
             shutil.rmtree(state_dir, ignore_errors=True)
         state_dir.mkdir(exist_ok=True)
-        lora_mod.save_lora(injected, state_dir / "lora.safetensors", dtype=torch.float32, fmt=self.arch.lora_format)
+        lora_mod.save_lora(self.arch.lora_file_view(injected), state_dir / "lora.safetensors", dtype=torch.float32,
+                           fmt=self.arch.lora_format)
         # a converted kind's own tensors, since its LoRA file cannot resume it (each writes nothing for other kinds;
         # before train_state.pt)
         delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)
@@ -4356,6 +4396,7 @@ class Trainer(RaceParallelMixin):
             return
         if rows is not None and not rows:
             return
+        refuse_without_velocity(self.arch, "lora_init: eva")
         if self.pair is not None:
             raise ValueError("lora_init: eva does not work on the Wan 2.2 A14B expert pair yet: set lora_init to default")
         if rows is None and (cfg.resume_from or cfg.resume_state):
@@ -4460,7 +4501,8 @@ class Trainer(RaceParallelMixin):
         its expert and the boundary in the metadata. Returns the files written."""
         metadata = {**metadata, **self._lora_init_meta(), **self._merge_meta()}  # (merge_loras: named)
         if self.pair is None:
-            lora_mod.save_lora(injected, path, metadata=metadata, dtype=dtype, fmt=self.arch.lora_format)
+            lora_mod.save_lora(self.arch.lora_file_view(injected), path, metadata=metadata, dtype=dtype,
+                               fmt=self.arch.lora_format)
             return [Path(path)]
         import uuid
 
@@ -4850,6 +4892,21 @@ class Trainer(RaceParallelMixin):
                     "without them (W^T is requantized every backward)", when)
         return True
 
+    def _setup_loss_tools(self, cfg) -> None:
+        """The frozen models a family's loss runs on every training device (Arch.loss_tools): Ostris MGIT's image
+        tokenizer and SigLIP 2, when the run (or any configuration of a race) has the feature loss on."""
+        self.loss_tools = {}
+        rows = [r[1] for r in self.race_rows] if self.race_rows is not None else [cfg]
+        want = next((c for c in rows if self.arch.wants_features(c)), None)
+        if want is None:
+            return
+        self.status.update(stage="loading the feature loss")
+        for _, _, dev in self.replicas:
+            dev = norm_device(dev)
+            if dev not in self.loss_tools:
+                self.loss_tools[dev] = self.arch.loss_tools(want, self.model_dir, dev)
+        log.info("Feature loss: the decoded pictures are compared on %s", ", ".join(self.loss_tools))
+
     def _setup_checkpointing(self, items, blocks) -> None:
         """Pick the blocks that keep their activations (see rulztrainer.checkpointing)."""
         cfg = self.cfg
@@ -4907,8 +4964,10 @@ class Trainer(RaceParallelMixin):
         loaded = load_batch([big] * cfg.batch_size, dataclasses.replace(cfg, caption_dropout=0.0), rng)
         latents, embeds, mask, _ = loaded
         refs = loaded.ref_latents
-        noise = torch.randn(latents.shape, generator=gen)
-        sigma = torch.full((latents.shape[0],), 0.5)
+        if getattr(loaded, "condition", None) is not None and self.loss_tools:
+            refs = loaded.condition  # (the features the loss reads, as in the step)
+        noise = self.arch.draw_noise(latents, gen)
+        sigma = torch.full((latents.shape[0],), self.arch.calibration_sigma(cfg))
         tokens = big.model_tokens + mask.shape[1]
         figures: dict = {}  # per GPU, for status.json (checkpoint_memory)
 
@@ -4919,11 +4978,13 @@ class Trainer(RaceParallelMixin):
             per_dev = {d: [i for i in candidates if assignment[i] == d] for d in devices}
 
             def step_once() -> None:
-                noisy = ((1 - 0.5) * latents + 0.5 * noise).to(dev, torch.bfloat16)
-                pred = self._forward(m, noisy, sigma.to(dev) * 1000.0, embeds.to(dev), mask.to(dev),
-                                     refs.to(dev, noisy.dtype) if refs is not None else None,
+                noisy, _ = self.arch.corrupt(latents, noise, sigma)
+                noisy = noisy.to(dev)
+                rrefs = refs.to(dev, noisy.dtype) if refs is not None else None
+                pred = self._forward(m, noisy, sigma.to(dev) * 1000.0, embeds.to(dev), mask.to(dev), rrefs,
                                      edit_batch=big.ref is not None).float()
-                pred.pow(2).mean().backward()
+                self.arch.calibration_loss(cfg, m, pred, noisy, latents, refs=rrefs,
+                                           tools=self.loss_tools.get(dev)).backward()
                 del pred
 
             def clear_grads() -> None:
@@ -5088,7 +5149,9 @@ class Trainer(RaceParallelMixin):
                                    # sound recordings are scanned when any row trains sound: a row at 0 meets their
                                    # batches as a zero contribution (work_batch, race_parallel)
                                    audio_loss_weight=max(float(r[1].audio_loss_weight) for r in rows),
-                                   likeness_curriculum=any(r[1].likeness_curriculum for r in rows))
+                                   likeness_curriculum=any(r[1].likeness_curriculum for r in rows),
+                                   # (Ostris MGIT: the picture features are cached when any row's loss reads them)
+                                   mgit_feature_weight=max(float(r[1].mgit_feature_weight) for r in rows))
         self.race_parallel = bool(cfg.race_parallel)
         if self.race_parallel:
             log.info("Race in parallel: one configuration per GPU at the same time; a lone one left over trains over "
@@ -5438,11 +5501,11 @@ class Trainer(RaceParallelMixin):
                 "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg), **self._merge_meta()}
         if v is self.race.active and not self.race_parallel:
             with self._averaged():
-                lora_mod.save_lora(v.state["injected"], path, metadata=meta, dtype=cfg.lora_save_dtype,
-                                   fmt=self.arch.lora_format)
+                lora_mod.save_lora(self.arch.lora_file_view(v.state["injected"]), path, metadata=meta,
+                                   dtype=cfg.lora_save_dtype, fmt=self.arch.lora_format)
         else:
-            lora_mod.save_lora(v.view(use_average=True), path, metadata=meta, dtype=cfg.lora_save_dtype,
-                               fmt=self.arch.lora_format)
+            lora_mod.save_lora(self.arch.lora_file_view(v.view(use_average=True)), path, metadata=meta,
+                               dtype=cfg.lora_save_dtype, fmt=self.arch.lora_format)
         why = (" (by hand)" if v.idx in sched.manual else
                f" ({sched.patience} probes without improvement)" if v.idx in sched.stale else
                f" (its probes left their prompts' frame {sched.drift_probes} probes in a row)"
@@ -5902,6 +5965,8 @@ class Trainer(RaceParallelMixin):
                     steps, guidance = len(edit["sigmas"]) - 1, 1.0
             edit = {**edit, **self._keyframe_render_kwargs(slot, job)}  # (MiniMax H3: a clip on its first frame)
             edit = {**edit, **self._reference_render_kwargs(slot, job)}  # (MiniMax H3 Ref2VA: on its pictures)
+            options = getattr(self.arch, "sample_options", None)  # (Ostris MGIT's temperatures; a stand-in has none)
+            edit = {**edit, **(options(cfg) if options is not None else {})}
             log.info("%s on %s (seed %d, %d steps, %dx%d): %s", job.label[:1].upper() + job.label[1:], slot.device,
                      job.seed, steps, job.width, job.height, (job.shown or job.prompt)[:80])
             board.set(slot.device, f"{job.label} | step 0/{steps}")
@@ -6101,6 +6166,7 @@ class Trainer(RaceParallelMixin):
 
         from .regions import load_region_map
 
+        refuse_without_velocity(getattr(self, "arch", None), "region_sweep_every")
         try:
             def probe(it, held: bool) -> dict:
                 rm = load_region_map(it.region_path) if it.region_path is not None else None
@@ -6477,6 +6543,7 @@ class Trainer(RaceParallelMixin):
                      ", ".join(f"{r} x{w:g}" for r, w in fixed.items()))
         if not cfg.wants_region_watch():
             return None
+        refuse_without_velocity(getattr(self, "arch", None), "region_watch")
         if self.race_rows is not None:
             log.info("Region watch%s is off for a race (its configurations take turns on one model)",
                      " and region steering" if cfg.region_steer else "")
@@ -6831,6 +6898,7 @@ class Trainer(RaceParallelMixin):
         sel = [i for i, it in enumerate(batch) if it.dop_text_path is not None]
         if not sel:
             return None
+        refuse_without_velocity(getattr(self, "arch", None), "dop_weight (LoRA Isolation's trigger-free pass)")
         from safetensors.torch import load_file
         emb, mask = self.arch.pad_embeds([load_file(str(batch[i].dop_text_path))["embeds"] for i in sel])
         sigma = (step_sigma.expand(len(sel)).clone() if step_sigma is not None
@@ -7083,6 +7151,8 @@ class Trainer(RaceParallelMixin):
 
         rows = [r[1] for r in self.race_rows] if self.race_rows is not None else [cfg]
         attn, align = any(c.attn_localize for c in rows), any(c.id_align or c.body_align for c in rows)
+        if attn or align:
+            refuse_without_velocity(getattr(self, "arch", None), "attn_localize, id_align or body_align")
         if not (attn or align):
             if self.race_rows is None and getattr(self, "resumed_alignment", None) is not None:
                 log.info("Alignment is off; saved projectors start fresh")
@@ -7283,6 +7353,7 @@ class Trainer(RaceParallelMixin):
         self.maps = None
         if not cfg.training_maps:
             return
+        refuse_without_velocity(getattr(self, "arch", None), "training_maps")
         if self.race_rows is not None:
             log.info("Training maps are off for a race (its configurations take turns on one model)")
             return
@@ -7421,6 +7492,7 @@ class Trainer(RaceParallelMixin):
         from . import reward as RW
         from .likeness import probe_body_size
 
+        refuse_without_velocity(getattr(self, "arch", None), "reward_steps")
         cfg = self.cfg
         if self.face_scorer is None and self.body_scorer is None:
             log.warning("Reward stage skipped: no face or body scorer (references and the scoring packages)")
@@ -7857,6 +7929,10 @@ class Trainer(RaceParallelMixin):
                                 loss_scale=cfg.selftrain_weight))
         if new:
             try:
+                stamp = getattr(self.arch, "latent_fingerprint", None)
+                stamp = stamp(cfg, getattr(self, "model_dir", None)) if stamp is not None else None
+                if stamp is not None:  # (a job run again with another checkpoint: prepare_cache's check)
+                    drop_other_latents(new, tag, stamp)
                 cache_latents(new, cfg, self._home_vae())
             finally:
                 self._park_vae()
@@ -10209,6 +10285,7 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if cfg.id_loss_weight <= 0:
             return None
+        refuse_without_velocity(getattr(self, "arch", None), "id_loss_weight")
         if self.face_scorer is None:
             log.warning("Identity loss needs face_refs (and insightface) for the reference identity; disabled")
             return None

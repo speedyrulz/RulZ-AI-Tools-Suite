@@ -209,8 +209,8 @@ PAGE_ONLY = {
 IRREGULAR = {
     "background_kept": ("'only: krea2, ..., flux klein, H3 image' names model groups; capabilities lists the "
                         "families that cannot thin", FAMILIES - set(capabilities.BACKGROUND_KEPT)),
-    "loss_type": ("'sdxl: mse only' puts the family first", {"sdxl"}),
-    "loss_weighting": ("'sdxl: not sigma_sqrt' puts the family first", {"sdxl"}),
+    "loss_type": ("'sdxl, ostris_mgit: mse only' puts the families first", {"sdxl", "ostris_mgit"}),
+    "loss_weighting": ("'sdxl: not sigma_sqrt; ostris_mgit: none only' puts the families first", {"sdxl", "ostris_mgit"}),
     "sample_model_quant": ("'sdxl: no nvfp4' puts the family first", {"sdxl"}),
 }
 

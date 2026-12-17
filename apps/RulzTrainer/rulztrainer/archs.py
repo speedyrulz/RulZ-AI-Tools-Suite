@@ -1,13 +1,15 @@
 """Model architectures the trainer can train: MOSS-Image, Bria FIBO 2.0, Krea 2, Qwen-Image 2.1 and the others below.
 
-Everything the training loop, sampler, caches and LoRA export need to know about a model family lives in an `Arch`.
-All families share the training loss (flow matching, velocity target), the 16-pixel latent cell (so region maps and
-the likeness code are the same) and the model call convention: `model(latents, sigma * 1000, embeds, mask)` with
-latents in a normalized 2x2-patchified layout [B, C, H/16, W/16]. MOSS-Image and FIBO 2.0 share the Flux2 VAE
-(C = 128); Krea 2 uses the Qwen-Image VAE (C = 64) and caches its latents under their own names (`latent_tag`).
-Qwen-Image 2.1 has its own RGBA VAE, 16x with 64 channels, read unpatched: the same [B, 64, H/16, W/16] layout, on a
-32 px grid (`size_multiple`: its image tokens come in 2x2 groups).
-FLUX 3 Klein and FLUX.2 Klein 9B use the Flux2 VAE too and share MOSS-Image's / FIBO 2.0's latents (C = 128, 16 px grid).
+Everything the training loop, sampler, caches and LoRA export need to know about a model family lives in an `Arch`. All
+families but Ostris MGIT share the training loss (flow matching, velocity target), and all share the 16-pixel latent
+cell (so region maps and the likeness code are the same) and the model call convention: `model(latents, sigma * 1000,
+embeds, mask)` with latents in a normalized 2x2-patchified layout [B, C, H/16, W/16]. Ostris MGIT's latents are whole
+code numbers and its "noise" is the order they are hidden in: Arch.draw_noise, corrupt and loss_map are where a family
+says how a training step spoils a picture and reads the model's answer. MOSS-Image and FIBO 2.0 share the Flux2 VAE (C =
+128); Krea 2 uses the Qwen-Image VAE (C = 64) and caches its latents under their own names (`latent_tag`). Qwen-Image
+2.1 has its own RGBA VAE, 16x with 64 channels, read unpatched: the same [B, 64, H/16, W/16] layout, on a 32 px grid
+(`size_multiple`: its image tokens come in 2x2 groups). FLUX 3 Klein and FLUX.2 Klein 9B use the Flux2 VAE too and share
+MOSS-Image's / FIBO 2.0's latents (C = 128, 16 px grid).
 
     get_arch(cfg)              the Arch for a config (model_arch, or guessed from the model path)
     detect_arch(cfg, model_dir) the Arch from a resolved model directory's transformer/config.json
@@ -44,6 +46,17 @@ ARCH_NAMES += ("wan22_5b",)
 ARCH_NAMES += ("ltx2",)
 ARCH_NAMES += ("ltx25",)
 ARCH_NAMES += ("wan22_14b", "wan22_14b_i2v")
+ARCH_NAMES += ("ostris_mgit",)
+
+
+def refuse_without_velocity(arch, what: str) -> None:
+    """Stop a feature that mixes noise into latents by hand, or reads the model's answer as noise - x0, on a family that
+    does neither (Arch.velocity_target False: Ostris MGIT). The settings are refused by name long before
+    (capabilities.py); this is the last guard, at the place the formula sits, so a route nobody thought of stops with
+    the reason instead of training on garbage. A stand-in arch without the flag is a velocity model."""
+    if not getattr(arch, "velocity_target", True):
+        raise ValueError(f"{what} is not available for {arch.label}: it mixes noise into a picture or reads a "
+                         "predicted noise, and this model does neither (it hides picture codes and guesses them)")
 
 
 def _match_suffix(name: str, suffixes: Iterable[str]) -> bool:
@@ -213,6 +226,10 @@ class Arch:
         """Make local whatever text_cache_path reads to name a cache file, so a path taken now is the one the renderer
         reads once its model has loaded (Anima: the DiT files whose LLM adapter tags the cache). Default: nothing."""
 
+    def check_sample_model(self, cfg: TrainConfig, path: str) -> None:
+        """Refuse a sampling model (sample_model_path) that cannot render with the training model's cached prompts and
+        VAE: raises ValueError. Asked at the start of a run and once the model has loaded. Default: nothing."""
+
     def distilled_sample_model(self, path: str) -> bool:
         """Does sample_model_path name a distilled (few-step, no guidance) model? By name: a turbo model."""
         return "turbo" in (path or "").lower()
@@ -238,6 +255,12 @@ class Arch:
     # ---- LoRA
     def lora_module_names(self, model: nn.Module, targets: Iterable[str], blocks: Iterable[int] | None,
                           include_text_embedder: bool = False) -> list[str]: ...
+
+    def lora_file_view(self, injected: dict) -> dict:
+        """The LoRA's modules under the names a saved file gives them: the model's own, unless other tools know the
+        model by longer ones (Ostris MGIT). Only the names change, the modules are the same objects;
+        lora.load_lora_weights finds both."""
+        return injected
 
     def compile_blocks(self, model: nn.Module) -> list[nn.Module]:
         return list(model.layers)
@@ -307,6 +330,80 @@ class Arch:
         from .trainer import loss_weight
 
         return loss_weight(cfg, sigma)
+
+    # ---- the training step's own maths: what is drawn per picture, what the model is given and what its answer is held
+    # to. The defaults are the flow-matching formulas every family but Ostris MGIT trains with; a family with another
+    # kind of target sets velocity_target False and overrides all of them
+    velocity_target = True  # the model's answer is noise - x0 of a noised latent (refuse_without_velocity reads it)
+
+    def draw_noise(self, latents: torch.Tensor, gen: torch.Generator) -> torch.Tensor:
+        """What a batch is spoiled with, drawn once with the batch in the main loop from the run's CPU generator (a
+        retry of the step uses it again): unit Gaussian noise in the latents' shape."""
+        return torch.randn(latents.shape, generator=gen)
+
+    def noised(self, latents: torch.Tensor, noise: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
+        """(1 - sigma) x0 + sigma noise in the latents' own precision (the identity loss reads x0 back out of it).
+        sigma: one level per row [B], for a picture [B, C, h, w] or a clip [B, C, T, h, w]."""
+        s = sigma.view(-1, *([1] * (latents.ndim - 1)))
+        return (1 - s) * latents + s * noise
+
+    def corrupt(self, latents: torch.Tensor, noise: torch.Tensor,
+                sigma: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """(what the model is given, what its answer is held to) for fp32 latents at sigma [B]: the noised latents in
+        bf16 and the velocity noise - x0. A family whose input must not be rounded returns it in fp32."""
+        return self.noised(latents, noise, sigma).to(torch.bfloat16), noise - latents
+
+    def loss_map(self, cfg: TrainConfig, model, pred: torch.Tensor, target: torch.Tensor | None,
+                 model_input: torch.Tensor, latents: torch.Tensor, noise: torch.Tensor, sigma: torch.Tensor,
+                 refs: torch.Tensor | None = None, tools=None) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """(the unreduced loss per latent cell, a second loss per picture [B] or None). The map is what the region
+        weights and masks multiply and its mean over a picture is the picture's loss; the second loss is added after the
+        loss watch has read the first, and logged apart from it. pred: the model's fp32 answer; model_input: what
+        corrupt gave it; refs: what rode with the batch (LoadedBatch.condition); tools: loss_tools' for this device. The
+        trainer calls elementwise_loss itself for the velocity families (with background_kept's cells); this default is
+        that loss."""
+        from .losses import elementwise_loss
+
+        return elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma), None
+
+    def loss_tools(self, cfg: TrainConfig, model_dir: Path | None, device):
+        """Frozen models the loss runs on a training device (loaded once before the memory is measured, held for the
+        run), or None. Default: none."""
+        return None
+
+    def calibration_sigma(self, cfg: TrainConfig) -> float:
+        """The level the memory calibration's step trains at (trainer._calibrate_checkpointing)."""
+        return 0.5
+
+    def calibration_loss(self, cfg: TrainConfig, model, pred: torch.Tensor, model_input: torch.Tensor,
+                         latents: torch.Tensor, refs: torch.Tensor | None = None, tools=None) -> torch.Tensor:
+        """The scalar the memory calibration runs backward from. Its value means nothing, only what it holds in memory:
+        a plain MSE needs next to nothing beside the model, so the default is the cheapest one."""
+        return pred.pow(2).mean()
+
+    # ---- caches beside the latents
+    def wants_features(self, cfg: TrainConfig) -> bool:
+        """Whether a run caches features of the real pictures beside their latents (feature_path) for its loss."""
+        return False
+
+    def feature_path(self, latent_path: Path) -> Path:
+        """Where the features of a latent's picture are cached: beside the latent; a flipped latent has its own."""
+        raise NotImplementedError(f"{self.label} caches no picture features")
+
+    def feature_extractor(self, cfg: TrainConfig, device):
+        """A function images [B, 3, H, W] in [-1, 1] -> their features [B, ...] on `device` (wants_features)."""
+        raise NotImplementedError(f"{self.label} caches no picture features")
+
+    def latent_fingerprint(self, cfg: TrainConfig, model_dir: Path | None) -> str | None:
+        """What made the cached latents, for a family whose encoder ships inside its checkpoint and may change with it:
+        the latents folder remembers it, and latents made by another one are encoded again (dataset.drop_other_latents).
+        None: the encoder is fixed, its file name tag (latent_tag) is enough."""
+        return None
+
+    # ---- renders
+    def sample_options(self, cfg: TrainConfig) -> dict:
+        """Extra keywords for sample() from the run's settings, for every picture the run renders."""
+        return {}
 
     def init_noise_scale(self, sigma0: float) -> float:
         """What a sampler's pure-noise start is multiplied by when it starts at sigma0 (the flow families: 1)."""
@@ -2939,6 +3036,242 @@ class AnimaArch(Arch):
 
 
 _ARCHS["anima"] = AnimaArch
+
+
+class MgitArch(Arch):
+    """Ostris MGIT (Ostris, Apache-2.0; a preview whose weights will change): a masked generative transformer, 36 Qwen3
+    blocks that write a picture as a grid of codes (rulztrainer.mgit). No noise, no timestep, no velocity. The trainer's
+    words mean other things here, and these hooks are the whole difference:
+
+        latents   the picture's codes, [B, 8, H/16, W/16], whole numbers in fp32 (bf16 would round them to other codes)
+        sigma     the share of the codes that is hidden (1.0: all of them, the sampler's first step)
+        noise     the order the codes are hidden in, a permutation per picture from a Halton sequence (draw_noise)
+        loss      the cross-entropy on the hidden codes (loss_map), and beside it how far the decoded guess is from the
+                  real picture in SigLIP 2's features (mgit_feature_weight; ai-toolkit's code_siglip loss)
+
+    How it trains is ai-toolkit's ostris_mgit.get_llm_loss (Copyright Ostris, MIT)."""
+
+    name = "ostris_mgit"
+    label = "Ostris MGIT"
+    modelspec = "ostris-mgit"
+    lora_format = "comfy_ab"  # lora_A / lora_B at scale 1, as ai-toolkit writes them, under FILE_PREFIX's names
+    FILE_PREFIX = "language_model."  # diffusion_model.language_model.layers.N...: ai-toolkit's names, ComfyUI's too
+    n_blocks = 36
+    GROUPS = {
+        "q": ("self_attn.q_proj",), "k": ("self_attn.k_proj",), "v": ("self_attn.v_proj",), "o": ("self_attn.o_proj",),
+        "ffn_up_gate": ("mlp.gate_proj", "mlp.up_proj"), "ffn_down": ("mlp.down_proj",),
+    }
+    target_groups = {"q": "attention query", "k": "attention key", "v": "attention value", "o": "attention out",
+                     "ffn_up_gate": "feed-forward gate and up", "ffn_down": "feed-forward down"}
+    default_targets = ARCH_DEFAULT_TARGETS["ostris_mgit"]
+    supports_single_files = True  # the repo is one file: the transformer, the word table and the image tokenizer
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["ostris_mgit"]
+    latent_tag = "_di16"
+    size_multiple = 32  # an image token is 2 x 2 code positions
+    reference_sigmas_exact = True  # the shares as drawn: no 1000-step rounding, no sigma range
+    reference_exact_curriculum = True  # ... through the run's logit shift, timestep_shift and timestep_buckets
+    velocity_target = False
+
+    def __init__(self):
+        from .mgit import loading
+
+        self._loading = loading
+
+    # ---- loading / encoding (rulztrainer.mgit.loading)
+    def resolve_for_config(self, cfg):
+        return self._loading.resolve_for_config(cfg)
+
+    def _get_transformer(self, cfg, model_dir, device=None):
+        return self._loading.get_transformer(cfg, model_dir, device)
+
+    def get_vae(self, cfg, model_dir):
+        # building a network draws random weights from torch's global stream before the file fills them, and the LoRA's
+        # starting weights come from that stream: without the fork they depended on whether the caches were there
+        with torch.random.fork_rng(devices=[]):
+            return self._loading.get_vae(cfg, model_dir)
+
+    def get_text_encoder(self, cfg, model_dir):
+        return self._loading.get_text_encoder(cfg, model_dir)
+
+    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
+        return self._loading.load_any_transformer(path, device, quant, models_dir)
+
+    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
+        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
+
+    def pad_embeds(self, rows):
+        return self._loading.pad_embeds(rows)
+
+    def encode_images(self, vae, images):
+        return self._loading.encode_images(vae, images)
+
+    def decode_latents(self, vae, latents):
+        return self._loading.decode_latents(vae, latents)
+
+    def decode_latents_grad(self, vae, latents):
+        refuse_without_velocity(self, "Decoding a predicted clean picture")  # (the feature loss decodes in loss_map)
+
+    def grad_vae(self, vae):
+        refuse_without_velocity(self, "Decoding a predicted clean picture")
+
+    def model_kwargs(self, ref_latents):
+        return {}  # what rides in `refs` here is the real pictures' features: the loss reads them, never the model
+
+    def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
+        from .mgit.sampler import sample
+
+        return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
+
+    def sample_options(self, cfg):
+        return {"temperature": float(cfg.mgit_temperature), "temperature_end": float(cfg.mgit_temperature_end)}
+
+    # ---- caches
+    def wants_features(self, cfg):
+        return float(cfg.mgit_feature_weight) > 0.0
+
+    def feature_path(self, latent_path):
+        return self._loading.features_path(latent_path)
+
+    def feature_extractor(self, cfg, device):
+        from .mgit.losses import FeatureLoss
+
+        with torch.random.fork_rng(devices=[]):  # (see get_vae)
+            return FeatureLoss(device).features
+
+    def fetch_for_text_cache(self, cfg):
+        """The checkpoint, whose word table tags the text cache, when it is not here yet."""
+        if self._loading.local_weights_path(cfg) is None and cfg.model_path:
+            self._loading.resolve_for_config(cfg)
+
+    def check_sample_model(self, cfg, path):
+        self._loading.check_sample_model(cfg, path)
+
+    def latent_fingerprint(self, cfg, model_dir):
+        return self._loading.tokenizer_fingerprint(self._loading.weights_path(cfg, model_dir))
+
+    # ---- LoRA
+    def lora_module_names(self, model, targets, blocks, include_text_embedder=False):
+        from .lora import _is_linear_like
+
+        block_set = None if blocks is None else {int(b) for b in blocks}
+        in_block = [s for t in set(targets) for s in self.GROUPS.get(t, ())]
+        return [name for name, module in model.named_modules()
+                if name.startswith("layers.") and _is_linear_like(module) and _match_suffix(name, in_block)
+                and (block_set is None or int(name.split(".")[1]) in block_set)]
+
+    def lora_file_view(self, injected):
+        return {self.FILE_PREFIX + name: module for name, module in injected.items()}
+
+    @staticmethod
+    def lora_module_name(name: str) -> str:
+        """A LoRA file's module name (ComfyUI's and ai-toolkit's language_model.layers.N..., the checkpoint's own
+        model.language_model.layers.N...) -> the model's layers.N...."""
+        for prefix in ("base_model.model.", "diffusion_model.", "transformer.", "model.", MgitArch.FILE_PREFIX):
+            name = name.removeprefix(prefix)
+        return name
+
+    def param_group_of(self, name):
+        return "attn" if ".self_attn." in name else "mlp" if ".mlp." in name else "other"
+
+    # ---- the hidden share and the loss
+    def reference_sigmas(self, n, gen, tokens, logit_shift: float = 0.0, u=None, timestep_shift: float = 1.0, cfg=None):
+        """ai-toolkit's recipe (ostris_mgit._train_code_mask): a uniform share of the codes is hidden, through
+        timestep_shift, then each picture hides all of them with chance mgit_first_step_chance, the sampler's first
+        step. That chance comes last, so neither a shift nor the curriculum changes how many pictures train it. The
+        run's logit shift (likeness_curriculum, clean_share) acts on the uniform draw; `u`: timestep_buckets' draw
+        instead of a fresh one."""
+        from .trainer import _shift_logit
+
+        s = _shift_logit(torch.rand(n, generator=gen) if u is None else u.float(), logit_shift)
+        if timestep_shift != 1.0:
+            s = timestep_shift * s / (1 + (timestep_shift - 1) * s)
+        chance = float((cfg if cfg is not None else TrainConfig).mgit_first_step_chance)
+        if chance > 0:
+            s = torch.where(torch.rand(n, generator=gen) < chance, torch.ones_like(s), s)
+        return s
+
+    def reference_exact_note(self, cfg):
+        chance = 100 * float(cfg.mgit_first_step_chance)
+        if cfg.timestep_sampling != "reference":
+            return [("info", f"timestep_sampling: {cfg.timestep_sampling} on {self.label} draws the share of a "
+                             "picture's codes that is hidden. mgit_first_step_chance is not read: only reference, "
+                             f"ai-toolkit's recipe, hides every code of {chance:g}% of the pictures")]
+        out = []
+        if cfg.sigma_min > 0.0 or cfg.sigma_max < 1.0:
+            out.append(("warning", f"timestep_sampling: reference trains {self.label} on every share of hidden codes: "
+                                   "sigma_min / sigma_max do not narrow it (use timestep_shift or the curriculum)"))
+        out.append(("info", f"timestep_sampling: reference on {self.label}: a uniform share of each picture's codes is "
+                            "hidden, through timestep_shift and the logit curriculum (likeness_curriculum, "
+                            f"clean_share); then {chance:g}% of the pictures hide all of them "
+                            "(mgit_first_step_chance)"))
+        return out
+
+    def resolution_mu(self, tokens):
+        return 0.0  # a share of codes is the same at any picture size
+
+    def loss_weight(self, cfg, sigma):
+        return torch.ones_like(sigma)  # the map is already the mean over each picture's hidden codes
+
+    def draw_noise(self, latents, gen):
+        from .mgit.codes import draw_order
+
+        return draw_order(latents.shape, gen)
+
+    def noised(self, latents, noise, sigma):
+        refuse_without_velocity(self, "Mixing noise into a picture")
+
+    def corrupt(self, latents, noise, sigma):
+        """(the codes with -1 on the hidden ones, fp32; no target: loss_map reads the codes themselves)."""
+        from .mgit.codes import corrupt
+
+        return corrupt(latents, noise, sigma), None
+
+    def loss_tools(self, cfg, model_dir, device):
+        """The frozen image tokenizer and SigLIP 2 for the feature loss; None when its weight is 0."""
+        if not self.wants_features(cfg):
+            return None
+        from .mgit.losses import FeatureLoss
+
+        with torch.random.fork_rng(devices=[]):  # (see get_vae)
+            return self.get_vae(cfg, model_dir).to(device), FeatureLoss(device)
+
+    def loss_map(self, cfg, model, pred, target, model_input, latents, noise, sigma, refs=None, tools=None):
+        """(the cross-entropy map of mgit.losses.code_loss_map, mgit_feature_weight x each picture's feature loss or
+        None). A picture with too few known codes (mgit_feature_cutoff) has 0 there, so the batch mean is ai-toolkit's
+        mse x the share of the pictures that took part. Each picture is decoded on its own, because the trainer weights
+        pictures one by one (a regularisation dataset, LoRA Isolation's pairs)."""
+        from .mgit.codes import hidden_mask
+        from .mgit.losses import code_loss_map, feature_rows, feature_term
+
+        weight = float(cfg.mgit_feature_weight)
+        if weight > 0 and (refs is None or tools is None):
+            raise RuntimeError("the feature loss has no cached picture features or no frozen models to read them with")
+        rows = feature_rows(model_input, float(cfg.mgit_feature_cutoff)).tolist() if weight > 0 else []
+        sq, digits = code_loss_map(model, pred, model_input, latents, digits=any(rows))
+        if weight <= 0:
+            return sq, None
+        extra = [sq.new_zeros(())] * len(rows)
+        if digits is not None:
+            vae, features = tools
+            parts = digits.split(hidden_mask(model_input).flatten(1).sum(1).tolist())  # (in the pictures' order)
+            for i, takes_part in enumerate(rows):
+                if takes_part:
+                    one = slice(i, i + 1)
+                    term = feature_term(vae, features, model_input[one], latents[one], parts[i], refs[one],
+                                        float(cfg.mgit_feature_cutoff)).term
+                    extra[i] = weight * term.to(sq.device)
+        return sq, torch.stack(extra)
+
+    def calibration_sigma(self, cfg):
+        # few enough hidden codes that the feature loss takes part: the decode with a gradient is the step's other peak
+        return min(0.5, max(0.001, 0.95 * (1.0 - float(cfg.mgit_feature_cutoff))))
+
+    def calibration_loss(self, cfg, model, pred, model_input, latents, refs=None, tools=None):
+        sq, extra = self.loss_map(cfg, model, pred, None, model_input, latents, None, None, refs=refs, tools=tools)
+        return sq.mean() if extra is None else sq.mean() + extra.mean()
+
+
+_ARCHS["ostris_mgit"] = MgitArch
 _cache: dict[str, Arch] = {}
 
 
@@ -2998,7 +3331,9 @@ def arch_from_transformer_file(path: str) -> str | None:
                     from .zimage.single_file import zimage_kind
 
                     zkind = zimage_kind({k: f.get_slice(k).get_shape() for k in f.keys()})
-            if looks_anima:
+            if {"model.code_in.weight", "model.code_proj.weight", "model.code_head.weight"} <= names:
+                found = "ostris_mgit"  # (mgit.loading.looks_like_mgit's keys)
+            elif looks_anima:
                 found = "anima"
             elif wan:
                 found = wan_family or "wan22_5b"  # (a variant nobody trains here stays the 5B's: refused by name on load)
@@ -3094,6 +3429,19 @@ def is_ltx25_dir(model_dir: Path) -> bool:
     return "Gemma4UnifiedForConditionalGeneration" in index
 
 
+def _is_mgit_model(model_dir: Path) -> bool:
+    """An Ostris MGIT model, whatever it is called: its one checkpoint file, or a folder that holds it at the top. The
+    family has no transformer/config.json, so the file's own tensor names tell (its header alone is read)."""
+    from .mgit.loading import find_weights, is_mgit_file
+
+    if model_dir.is_file():
+        return is_mgit_file(model_dir)
+    try:
+        return is_mgit_file(find_weights(model_dir))
+    except (OSError, ValueError):
+        return False
+
+
 def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
     """The Arch for a resolved model directory (its transformer/config.json), falling back to the config's."""
     guessed = guess_arch_name(cfg)
@@ -3148,6 +3496,8 @@ def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
                  "MiniMaxH3ImageTransformer2DModel": "minimax_h3_image",
                  "PAN2Transformer3DModel": "pan2", "UNet2DConditionModel": "sdxl",
                  "ZImageTransformer2DModel": "zimage"}.get(cls)
+        if cls is None and _is_mgit_model(Path(model_dir)):
+            found = "ostris_mgit"
         if is_ltx25_dir(Path(model_dir)):
             found = "ltx25"  # transformer/ is the distilled DiT (LTX-2.3's class too): the trainable one is transformer_full/
         if found == "ideogram4":  # (Ideogram 4's class name with 4.6's reference weights in the shard index: 4.6)

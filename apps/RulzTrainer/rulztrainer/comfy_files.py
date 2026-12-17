@@ -15,8 +15,8 @@ from pathlib import Path
 
 from .config import (ARCH_SAMPLE_LORA, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
                      COMFY_TEXT_ENCODER_FILES, COMFY_TEXT_ENCODER_QUANTS, COMFY_VAE_FILES, SDXL_SINGLE_FILE, TrainConfig)
-from .config import (COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, COMFY_VAE_REPOS, WAN22_14B_FAMILIES,
-                     training_adapter_for, training_adapter_in_finetune)
+from .config import (COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, COMFY_VAE_REPOS, MGIT_FILE, MGIT_REPO,
+                     WAN22_14B_FAMILIES, training_adapter_for, training_adapter_in_finetune)
 
 log = logging.getLogger("rulztrainer")
 
@@ -101,6 +101,13 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         # checkpoint is downloaded
         if not _has_model(cfg):
             out.append(("transformer_file", *SDXL_SINGLE_FILE))
+    elif cfg.model_source == "files" and fam == "ostris_mgit":
+        # Ostris MGIT's one all-in-one file (about 17 GB, bf16) holds the transformer, the word table that is its text
+        # encoder, the vision tower and the image tokenizer: transformer_file alone (text_encoder_file and vae_file mean the
+        # same file). Left empty, Ostris' release is downloaded; the prompt tokenizer (the repo's tokenizer/ folder) is
+        # fetched by mgit/loading.py when the file has none beside it
+        if not _has_model(cfg):
+            out.append(("transformer_file", MGIT_REPO, MGIT_FILE))
     elif cfg.model_source == "files" and fam == "ltx2":
         out += _ltx2_downloads(cfg)
     elif fam == "ltx25" and cfg.model_source == "files":

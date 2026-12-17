@@ -143,6 +143,12 @@ MODEL_GB["anima_29b"] = {"bf16": 4.9, "int8": 3.2, "nvfp4": 2.4}
 # estimate, not measured. nvfp4 is not available (capabilities.py; its 5.0 is a placeholder). The two text encoders
 # (CLIP-L + OpenCLIP bigG, about 1.6 GB in bf16) and the fp32 VAE (0.3 GB) are not counted in this table
 MODEL_GB["sdxl"] = {"bf16": 5.0, "int8": 3.2, "nvfp4": 5.0}
+# Ostris MGIT (preview): 36 Qwen3 blocks of width 4096, read from the file's header. The blocks' linears are 13.89 GB in
+# bf16, the code in/out layers 0.41 GB and the word table (embed_tokens, 1.24 GB) stays on the CPU, so bf16 is 14.3 GB.
+# int8 and nvfp4 quantize the blocks' linears only (about 1 and 0.55 bytes a weight with their scales): 7.4 and 4.3 GB.
+# Computed from the shapes, not measured; the decoded-picture (SigLIP 2) loss needs several GB more at 1 MP (its own
+# note, not counted here).
+MODEL_GB["ostris_mgit"] = {"bf16": 14.7, "int8": 7.7, "nvfp4": 4.7}
 # Ideogram 4: 9.29 B weights (the release's fp8 file, 9.29 GB): bf16 about 18.6 GB; Comfy-Org's int8_convrot file
 # 9.58 GB, nvfp4_mixed 5.49 GB
 MODEL_GB["ideogram4"] = {"bf16": 18.6, "int8": 9.6, "nvfp4": 5.5}
@@ -258,7 +264,8 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
     if fam == "sdxl":
         return "int8" if quant in ("int8", "int8_convrot") else "bf16"
     if quant == "auto":
-        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS):  # their float files are quantized for the memory
+        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "ostris_mgit", "wan22_5b", *WAN22_14B_FAMILIES,
+                                                *LTX_ARCHS):  # their float files are quantized for the memory
             quant = "bf16" if model_file_quant == "bf16" else "int8"
             quant = "nvfp4" if model_file_quant == "nvfp4_mixed" else quant  # Ideogram 4's 5.5 GB file
         elif vram is None:
@@ -274,6 +281,8 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
                      "zimage": "bf16" if vram >= 22 else "int8" if vram >= 10 else "nvfp4",
                      # anima/loading.py's auto: bf16 from 12 GB, int8 from 8 GB, else nvfp4 (Fizgig's peaks: 8.9 / 7.3 / 6.6 GB)
                      "anima": "bf16" if vram >= 12 else "int8" if vram >= 8 else "nvfp4",
+                     # mgit/loading.py's auto: bf16 from 22 GB, int8 from 14 GB, else nvfp4 (measured peaks: 19.2 / 12.2 / 9.2 GB)
+                     "ostris_mgit": "bf16" if vram >= 22 else "int8" if vram >= 14 else "nvfp4",
                      "wan22_5b": "bf16" if vram >= 20 else "int8" if vram >= 10 else "nvfp4",  # wan22/loading.py (estimates)
                      "wan22_14b": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",  # wan22/loading.py (estimates, per expert)
                      "wan22_14b_i2v": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",
@@ -297,7 +306,7 @@ ESTIMATED_NOTE = "; estimated (no comparable finished run of yours yet)"
 
 # Families whose `auto` quantization of a model that is quantized as it loads is known by card size (plan_quant_of)
 AUTO_QUANT_BY_CARD = ("krea2", "fibo2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4",
-                      "ideogram46", "sdxl", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
+                      "ideogram46", "sdxl", "zimage", "anima", "ostris_mgit", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
 # Families whose bf16 file is quantized for the card too (h3_recommendations: "a bf16 source is quantized for the GPUs")
 QUANTIZED_FROM_BF16 = H3_PLAN_FAMILIES + ("pan2",)
 
@@ -308,7 +317,8 @@ def measured_quant(fam: str, model_source: str, model_file_quant: str, vram: flo
     it must not be taken for the same model. Unknown: auto on a repo of a family with no rule by card size, and
     auto on a bf16 file of a family that quantizes it for the card."""
     if quant == "auto":
-        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
+        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "ostris_mgit", "wan22_5b", *WAN22_14B_FAMILIES,
+                                                *LTX_ARCHS)
         if from_file and model_file_quant == "bf16" and fam in QUANTIZED_FROM_BF16:
             return None
         if not from_file and fam not in AUTO_QUANT_BY_CARD:
@@ -522,6 +532,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                             cfg.transformer_file if cfg.model_source == "files" and cfg.transformer_file
                                             else cfg.model_path) == "turbo"
     zi_note = " (Fizgig's measurement, not RulZ's)"
+    mgit = cfg.arch_name() == "ostris_mgit"
+    mg_note = " (ai-toolkit's Ostris MGIT default: it trained a face here, but other values were not measured against it)"
     anima = cfg.arch_name() == "anima"
     an_note = " (Fizgig's Anima preset: community values, not yet measured by him or by RulZ)"
     anima_big = anima and config_blocks(cfg) > 28  # the community's 2.9B: no Turbo exists, previews render on itself
@@ -554,6 +566,13 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["transformer_quant"] = ("auto", "SDXL's 2.6B UNet (about 5 GB) trains in bf16 as it is; int8 or int8_convrot "
                                           "would cut it to about 3 GB if a card is short (nvfp4 is not available)")
         r["text_encoder_quant"] = ("auto", "the two CLIP text encoders are about 1.6 GB together: no need to shrink them")
+    elif mgit:
+        r["transformer_quant"] = ("auto", "Ostris MGIT (the 17 GB file is bf16; its 36 blocks are 13.9 GB of that) picks "
+                                          "for the memory it runs in: bf16 from 22 GB, int8 from 14 GB, else nvfp4. "
+                                          "Measured peaks at 1 MP, rank 16: 19.2, 12.2 and 9.2 GB. Only the blocks' "
+                                          "linears are quantized")
+        r["text_encoder_quant"] = ("auto", "the text side is the model's own word table (1.2 GB), read from the file and "
+                                           "kept on the CPU: nothing to shrink")
     elif cfg.model_source == "files":
         r["transformer_quant"] = ("auto", "keeps the format of your file (a ComfyUI int8 or nvfp4 file stays quantized)")
         r["text_encoder_quant"] = ("auto", "keeps the format of your file")
@@ -718,7 +737,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                          "dataset but start at a lower loss weight" if n_out else
                             "no outliers in the saved look scans (scan on the Dataset tab, Look consistency filter)")
         subject = cfg.trigger_word or any(sp.trigger for sp in cfg.dataset_specs())
-        if subject and krea and cfg.network_type == "oft":
+        if mgit:
+            r["isolation"] = (False, "Isolation's trigger-free pass is held against the model by its noise levels, and "
+                                     "Ostris MGIT has none (it hides picture codes and guesses them), so it is refused "
+                                     "while DOP weight is above 0; off here to keep the defaults clean (set DOP weight "
+                                     "to 0 to use Isolation's pairs)")
+        elif subject and krea and cfg.network_type == "oft":
             r["isolation"] = (False, "with OFT on Krea 2 it added no likeness and went over the copy limit (one seed); "
                                      "turn it on if other people in your pictures pick up the subject's face")
         else:
@@ -831,6 +855,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             if klein:
                 rank = 32
                 r["lora_rank"] = (rank, "BFL's FLUX 3 Klein recipe: rank 32, alpha 32")
+            if mgit:
+                rank = 16
+                r["lora_rank"] = (rank, "ai-toolkit's template rank for Ostris MGIT is 16, alpha 16" + mg_note)
             if zimage:
                 rank = 16
                 r["lora_rank"] = (rank, "Fizgig's and OneTrainer's Z-Image rank 16 (ai-toolkit uses 32), alpha 16"
@@ -895,6 +922,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["timestep_sampling"] = ("reference", "logit-normal timesteps, unshifted: what diffusion-pipe, sd-scripts and "
                                                "Fizgig train Anima on (the shift of 3 is the sampler's only)")
         r["timestep_shift"] = (1.0, "leave it at 1: this setting would be applied on top of the reference draw")
+    elif mgit:
+        r["timestep_sampling"] = ("reference", "ostris' own recipe for Ostris MGIT: the share of picture codes hidden is "
+                                               "drawn evenly, and now and then (First-step chance, 10%) every code is "
+                                               "hidden, as in generation's first step" + mg_note)
+        r["timestep_shift"] = (1.0, "leave it at 1: the reference draw is the model's own (ai-toolkit trains it with "
+                                    "shift 1)")
     elif ideo46:
         r["timestep_sampling"] = ("reference", "Ideogram's official 4.6 recipe (diffusers' trainer): logit-normal, mean 1 "
                                                "shifted by the picture's size, std 1. Not compared with other "
@@ -1012,6 +1045,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["sample_steps"] = (20, "the community finds 16-20 steps enough on Anima (the card: 30-50)")
         r["sample_cfg"] = (4.5, "about 4.5: below 2 washes out, above about 7 oversaturates (Fizgig); the card says 4-5, "
                                 "with its negative prompt")
+    elif mgit:
+        steps, guidance = ARCH_FULL_SAMPLE["ostris_mgit"]
+        r["sample_steps"] = (steps, "ai-toolkit's Ostris MGIT preview setting: 30 steps (it fills in the picture's "
+                                    "codes over the steps)")
+        r["sample_cfg"] = (guidance, "ai-toolkit's Ostris MGIT guidance 3.5 (CFG 1 would be guidance off)")
     elif zimage and zi_turbo:
         r["sample_steps"] = (8, "Z-Image Turbo is an 8-step distill (shift 3)")
         r["sample_cfg"] = (1.0, "Turbo samples without guidance")
@@ -1090,6 +1128,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     elif anima_big:
         r["sample_model_path"] = ("", "Anima 2.9B has no Turbo: previews render on 2.9B itself (a 28-block Turbo cannot "
                                       "carry a 40-block LoRA)")
+    if mgit:
+        r["turbo_mode"] = ("none", "Ostris MGIT has no turbo LoRA: previews and probes render on the model itself, 30 "
+                                   "steps at CFG 3.5")
     if ideo:
         r["turbo_mode"] = ("none", "community reports: Ideogram 4's turbo LoRA at CFG 1 wrecks character LoRAs, so "
                                    "previews and probes render the full 20 steps at guidance 7. The guidance pass "
@@ -1392,7 +1433,11 @@ MODEL_WIZARD_AUTO = {"moss_image": ("timestep_sampling", "timestep_shift", "weig
                      # official reference timesteps, AdamW8bit at 1e-4 (listed even though it is the wizard's basics: a
                      # goal recipe or the previous family may have put another optimizer in the form)
                      "ideogram46": ("lora_rank", "lora_alpha", "optimizer", "learning_rate", "timestep_sampling",
-                                    "timestep_shift")}
+                                    "timestep_shift"),
+                     # Ostris MGIT (ai-toolkit's values): rank 16 / alpha 16, AdamW8bit at 1e-4 and the
+                     # ostris timestep recipe (a draw of the share of hidden codes: "reference"), no turbo LoRA
+                     "ostris_mgit": ("lora_rank", "lora_alpha", "optimizer", "learning_rate", "timestep_sampling",
+                                     "timestep_shift")}
 MODEL_AUTO_OFF = {"timestep_sampling": "logit_normal",  # the identity recipe's, back after leaving the family
                   "timestep_shift": TrainConfig.timestep_shift, "weight_decay": TrainConfig.weight_decay,
                   "sample_skip_layer": TrainConfig.sample_skip_layer,

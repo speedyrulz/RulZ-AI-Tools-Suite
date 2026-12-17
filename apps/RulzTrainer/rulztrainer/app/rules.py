@@ -239,6 +239,7 @@ N_BLOCKS["ideogram4"] = 34
 N_BLOCKS["ideogram46"] = 34  # Ideogram 4.6: the same backbone
 N_BLOCKS["zimage"] = 30  # Z-Image: 30 main blocks (the 2 noise-refiner and 2 context-refiner blocks stay resident)
 N_BLOCKS["anima"] = 28  # Anima Base and Turbo: 28 blocks (the community's Anima 2.9B has 40: family_blocks)
+N_BLOCKS["ostris_mgit"] = 36  # Ostris MGIT: 36 Qwen3 blocks (read from the file's shapes; the preview's weights will change)
 for _t in ("adaln", "text_in", "embed"):
     EXTRA_TARGETS[_t] = (EXTRA_TARGETS[_t][0] + ("ideogram4", "ideogram46"), EXTRA_TARGETS[_t][1])
 N_BLOCKS["minimax_h3"] = 50
@@ -746,6 +747,8 @@ VISIBLE: dict[str, dict] = {
     "zimage_variant": {"family": ["zimage"]},
     "sdxl_prediction": {"family": ["sdxl"]},
     "sdxl_zero_terminal_snr": {"family": ["sdxl"]},
+    **{k: {"family": ["ostris_mgit"]} for k in ("mgit_first_step_chance", "mgit_feature_weight", "mgit_feature_cutoff",
+                                                "mgit_temperature", "mgit_temperature_end")},
     "wan_experts": _WAN14,
     "expert_switch_every": _ALL(_WAN14, _IN("wan_experts", "both")),
     # ---- GPUs and memory

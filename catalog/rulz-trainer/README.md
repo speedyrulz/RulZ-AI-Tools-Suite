@@ -27,6 +27,8 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 - **Anima** (2B anime and illustration model, CircleStone Labs, non-commercial licence, not gated) and the community's
   **Anima 2.9B**: LoRAs from 8 GB cards, previews on Anima Turbo, saved in kohya's format for ComfyUI; not yet run on
   the real model ([details](#anima)).
+- **Ostris MGIT** (Ostris' MaskGIT picture model, Apache-2.0, not gated): LoRAs on a preview whose weights will change; one
+  17 GB file, ComfyUI nodes needed; experimental ([details](#ostris-mgit-experimental-preview)).
 - **Ideogram 4** (9.3B): LoRAs on one 16 GB card from the fp8 release, plain captions (wrapped into JSON) or
   structured JSON ones, with a character setup taken from community reports; non-commercial license
   ([details](#ideogram-4)).
@@ -34,7 +36,8 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
   card), plain captions as written or JSON ones, 12-step previews without guidance, and Fizgig-style starting values
   that are not tested here yet; non-commercial licence ([details](#ideogram-46)).
 - **MiniMax H3** (33B video + audio): experimental LoRAs for H3 video generation from pictures (one-frame, as
-  musubi-tuner trains them) and video clips, with clip samples and probes; two 16 GB cards or one with block swap
+  musubi-tuner trains them) and video clips, with clip samples and probes; clips with sound and plain sound recordings
+  can teach a voice (experimental, not tested on the real weights); two 16 GB cards or one with block swap
   ([details](#minimax-h3), [video clips](#video-clip-training-pan-2-minimax-h3)).
 - **P-H3-Image** (33B, PrunaAI): experimental text-to-image LoRAs for PrunaAI's 8-step, guidance-free H3 image model,
   with ostris' P-H3-Image training adapter; two 16 GB cards or one with block swap ([details](#p-h3-image)).
@@ -1067,6 +1070,7 @@ the file was there):
 | FLUX.2 Klein 4B Base / distilled | [Comfy-Org/Flux-2-Klein-4B](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B) (Apache 2.0, not gated) | bf16 7.75 GB (the only format; quantized for your GPU on load) | Qwen3-4B bf16 8.0 GB (its fp4 file is not read) | `flux2-vae` (the 9B's) |
 | Z-Image Base / Turbo | [Comfy-Org/z_image](https://huggingface.co/Comfy-Org/z_image) (`z_image_bf16`) and [Comfy-Org/z_image_turbo](https://huggingface.co/Comfy-Org/z_image_turbo) (`z_image_turbo_bf16`), Apache 2.0, not gated | bf16 12.3 GB (quantized for your GPU on load) | Qwen3-4B bf16 8 GB (`qwen_3_4b`, from Comfy-Org/z_image_turbo) | `ae` (the FLUX.1 VAE, not the FLUX.2 one) |
 | Anima Base (and Turbo for previews) | [circlestone-labs/Anima](https://huggingface.co/circlestone-labs/Anima) (`split_files/`, CircleStone Labs Non-Commercial License, not gated); Anima 2.9B: [Gazingstars123/Anima-2.9B](https://huggingface.co/Gazingstars123/Anima-2.9B) | bf16 only: Base 3.99 GB (`anima-base-v1.0`), Turbo 3.99 GB (`anima-turbo-v1.2`, previews), 2.9B 5.57 GB (quantized for your GPU on load; fp8 files are refused) | Qwen3 0.6B bf16 1.14 GB (`qwen_3_06b_base`; it runs in fp32) | `qwen_image_vae` (the Krea 2 one) |
+| Ostris MGIT (preview) | [ostris/ostris_mgit_preview](https://huggingface.co/ostris/ostris_mgit_preview) (Apache-2.0, not gated) | bf16 17 GB (the one file holds the blocks, the word table and the image tokenizer; quantized for your GPU on load) | inside the file (a Qwen3 word table, on the CPU) | inside the file |
 | FLUX 3 Klein Base / distilled | [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy) (BFL's own, gated) | int8_convrot 5.8 GB, nvfp4 5.3 GB, bf16 11.1 GB (files; 5.1 / 4.8 / 9.7 GB loaded) | Qwen3-VL-4B int8_convrot 4.9 GB, bf16 8.9 GB | `flux2-vae` |
 | Ideogram 4 | [Comfy-Org/Ideogram-4](https://huggingface.co/Comfy-Org/Ideogram-4) | int8_convrot 9.6 GB, fp8_scaled 9.3 GB, nvfp4_mixed 5.5 GB (no bf16 release) | Qwen3-VL-8B: int8_convrot 9.4 GB and bf16 17.5 GB from Comfy-Org/Qwen-Image-2.1 (the same model), fp8_scaled 10.6 GB and nvfp4 6.3 GB from Comfy-Org/Ideogram-4 | `flux2-vae` |
 | Ideogram 4.6 | [ideogram-ai/Ideogram-4.6-dev-Comfy](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) (gated: accept the licence, token needed) | int8_convrot 9.59 GB, bf16 18.56 GB (no fp8 or nvfp4 file) | the same Qwen3-VL-8B as Ideogram 4 (int8_convrot 9.4 GB, bf16 17.5 GB, Comfy-Org/Qwen-Image-2.1) | `flux2-vae` from Comfy-Org/Ideogram-4 (ungated) |
@@ -1540,7 +1544,8 @@ and a run cannot disagree. There are two kinds:
   needs one model, since its two experts swap through the GPU, such as block swap, compile, a full fine-tune, two
   GPUs, races, the async helpers, seed soups and probe noise checks); and clip frames above 1 on a model that is
   not a video model (the video models are PAN 2, MiniMax H3, Wan 2.2 TI2V-5B, Wan 2.2 A14B text-to-video and
-  image-to-video, LTX-2.3 and LTX-2.5).
+  image-to-video, LTX-2.3 and LTX-2.5); and Ostris MGIT's (see [Ostris MGIT](#ostris-mgit-experimental-preview): it
+  has no noise, so the settings that read it are refused).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
@@ -2630,7 +2635,19 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   original ceiling (a full fine-tune's next layer window starts from the configured ceiling again). No pull while the score rose since the previous probe, so a slow climb is never pulled and an
   oscillating run is damped to its best. One fp32 copy of the LoRA; needs probes with face references. With
   `probe_async` the anchor is the copy that was sent to the probe GPU, and the decision lands up to `probe_every` steps
-  later, on the weights of that moment.
+  later, on the weights of that moment. Three opt-in extras (all off by default, bit for bit as before):
+  `keel_lookahead_holdout` makes the lookahead follow the held-out photos' subject score from the region sweeps (needs
+  `holdout_images` above 0; the sweeps read a fourth noise level, 0.9, so held-out scores are not comparable with runs
+  on three levels), and `keel_lookahead_switch1` / `keel_lookahead_switch2` (with `keel_lookahead_switch1_lr` /
+  `keel_lookahead_switch2_lr`) change the timestep sampling at the first and second pull, for example style, then
+  logit_normal, then identity with a falling learning rate. The early stops wait for the last type; only a resume from
+  a training state keeps the stage. `keel_lookahead_stage1_min` / `_max` and `keel_lookahead_stage2_min` / `_max` (0 =
+  no limit) bound the steps each timestep type runs: before its minimum nothing is pulled, and at its maximum the
+  switch happens even while the score improves (with a pull back first), which is also the only way the timesteps
+  switch when there are no probes or held-out sweeps to follow. At each switch a LoRA is saved as
+  `<job>_switch1_<type that finished>_<step>.safetensors` (`switch2` for the second): the weights after the pull, the
+  weight average when that is on, so a new run started from it starts from the average. `keep_checkpoints` and trimming
+  never delete these files.
 - **Face-token gain** (`keel_face_gain` off, `keel_face_gain_max` 2, `keel_face_gain_beta` 0.9): weights whose
   gradient mostly flows through the face's tokens take a larger step, weights serving the background a smaller one.
   A tap in every LoRA layer (armed per micro-batch with each sample's face box from its region map, so it needs
@@ -5380,6 +5397,70 @@ adapters, a render on Turbo, and a trained LoRA in ComfyUI.** The unit tests (CP
 real tensor names and shapes) cover the port against reference values, the loaders' refusals, the adapter fingerprint,
 the two text caches, the LoRA keys and the form's recommendations.
 
+## Ostris MGIT (experimental preview)
+
+Ostris MGIT is **Ostris'** (the maker of ai-toolkit) picture model that is not a diffusion model: a MaskGIT with 36 Qwen3
+blocks of width 4096. A picture is written as a grid of 8 codes for each 16 px square (64000 possible codes), and the
+model is trained by hiding some of the codes and guessing them. Pick **Ostris-MGIT-Preview**
+([ostris/ostris_mgit_preview](https://huggingface.co/ostris/ostris_mgit_preview), Apache-2.0, not gated). Experimental: it
+trained a person's face in short tests here; the defaults are ai-toolkit's, not tuned.
+
+**It is a preview whose weights will change.** A LoRA belongs to the weights it was trained on: when Ostris updates the
+file, train again, and keep the file's name or date with the LoRA.
+
+- **Files.** One file, `ostris_mgit_preview.safetensors` (about 17 GB), and a `tokenizer/` folder next to it. The text
+  side (a Qwen3 word table, read from the file and kept on the CPU) and the image tokenizer are inside the file, so the
+  `files` source takes only the one file, and the `hf` source downloads it with `config.json` and `tokenizer/`. The start
+  check lists the file under "Downloads on start"; make sure the disk has room for it before the first run. The decoded-picture loss
+  downloads `google/siglip2-base-patch16-naflex` once.
+- **What a step is.** There is no noise and no timestep. A step hides a share of the codes (the "sigma") and the model
+  guesses them; hidden codes go into the model as -1. `timestep_sampling: reference` is ostris' recipe: the share is drawn
+  evenly (through the run's shift settings), and `mgit_first_step_chance` (0.1) of the steps hide every code, as the first
+  step of generation does. The Wizard sets it, with the shift at 1.
+- **The extra loss.** The guesses are decoded to a picture and compared with the real one in a SigLIP 2 model's features
+  (`mgit_feature_weight` 1.0, only for pictures with at least `mgit_feature_cutoff` 0.2 of their codes known). It costs about
+  1.5 GB of GPU memory at 1 MP, and the steps that use it (about 7 in 10) take 70 to 80% longer; set the weight to 0 to
+  turn it off.
+- **Previews.** 30 steps at CFG 3.5, 1024 px, on the model itself (no turbo LoRA, no sampling LoRA). Each step picks the
+  hidden codes at random at a temperature that goes in a line from `mgit_temperature` (1.0) to `mgit_temperature_end`
+  (0.2). Remote renders keep both in their recipe, so a render on another machine is not mixed with another temperature.
+- **Text and sizes.** Prompts are cut at 256 tokens (`max_token_length` may lower this, never raise it). Picture sizes are
+  multiples of 32.
+- **LoRA.** On the attention (q, k, v, o) and the feed-forward (gate, up, down) of the 36 blocks, 252 layers, written as
+  ai-toolkit does (`diffusion_model.language_model.layers.N.self_attn.q_proj.lora_A.weight`). Rank 16, alpha 16 and
+  AdamW8bit at 1e-4 are the Wizard's picks (ai-toolkit's values; 4e-4 scored the same in one run). Precision: bf16 linears;
+  quantization (int8 ConvRot, nvfp4) is for the blocks' linears only. `auto` picks bf16 from 22 GB of GPU memory, int8
+  from 14 GB, else nvfp4.
+- **Switched off, with the reason shown** (see [Settings a model cannot use](#settings-a-model-cannot-use)): LoRA
+  Isolation's trigger-free pass (`dop_weight`), the region prior, the identity and body losses, reward steps, the
+  attention and alignment boosters, training maps, `keel_fb` / `keel3_fb` / `hull` and Keel's face gain, Band loss and the
+  min-SNR and sigma-sqrt weightings, turbo, sampling and training adapters, a full fine-tune, edit pairs, video frames,
+  parallel races, region watch and steering, region class weights, element boost, region sweeps, held-out photos, EVA
+  start and a trained text projection. Resolution shift and text-encoder quantization are ignored. Left on: region weights
+  (face and person), the loss watch, per-photo learning rates, a regularisation dataset, caption dropout, flips, batch and
+  accumulation, the timestep modes, the weight average, weight noise, races one after another, probes, samples and resume.
+- **ComfyUI.** The LoRA needs Ostris' custom nodes, [ComfyUI-Ostris-MGIT](https://github.com/ostris/ComfyUI-Ostris-MGIT)
+  (*MGIT Checkpoint Loader* and *MGIT Sampler*) and goes in with ComfyUI's normal LoRA loader (model only). Tested with
+  LoRAs trained in bf16 and in int8: all 252 layers load, and the pictures show the trained face.
+- **Credits and licences.** The model is Apache-2.0. The training method (masked code loss, decoded-picture loss, timestep
+  recipe, sampler) follows Ostris' ai-toolkit (`ostris_mgit.py`, MIT); the SigLIP 2 model is Google's.
+
+**Measured (2026-12-16, RTX 5090, rank 16, 1 MP, batch 1, previews and probes included).**
+
+| Precision | Peak, every block checkpointed | Seconds a step | Peak with memory to spare | Seconds a step |
+| --- | --- | --- | --- | --- |
+| bf16 | 19.2 GB | 0.70 | 25.0 GB | 0.55 |
+| int8 | 12.2 GB | 0.55 | 19.3 GB | 0.50 |
+| nvfp4 | 9.2 GB | 0.63 | 16.3 GB | 0.54 |
+
+With block swap: int8 with 18 blocks swapped 8.6 GB (0.57 s), nvfp4 with 14 blocks swapped 7.5 GB (0.61 s),
+measured with previews but without probes.
+
+On a small set of portraits of one person, face likeness (the probes' raw score) rose from 18% on the untrained model to about 40% after
+200 to 600 steps and 45% at step 2000 in bf16; a photo's best match among the
+other photos is typically 84%. int8 reached 45% at step 600. nvfp4 scored lower: 28% at step 200, against 37% in bf16 and
+42% in int8. These are single runs on one set. Not run yet: a card smaller than 32 GB, two GPUs, self-training, styles and objects, LoRA types other than plain LoRA.
+
 ## FLUX 3 Klein
 
 RulZ AI Trainer trains text-to-image LoRAs for Black Forest Labs' FLUX 3 Image Klein
@@ -6398,12 +6479,18 @@ training clip* (`train_frames`, on the Training tab next to the flip switch, sho
 Pictures in the same folder still train as stills, so one dataset can mix both. With `train_frames: 1` (the default)
 video files are left out, and the log says how many. The Dataset tab's upload and folder copy take video files too.
 
+**Voices on MiniMax H3 (experimental, not tested on the real weights).** Clips in real time train with their own sound.
+Plain sound recordings (`.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`) train a voice with no video: one spoken
+line per file, with a `.txt` of the same name holding the exact words, up to 15.083 s. The Dataset tab takes and counts
+them. Train only your own voice or a voice you have permission to use. The MiniMax H3 help topic (Voices and sound) has
+the rules.
+
 | Setting | What it does |
 |---|---|
 | `train_frames` | Frames per clip at 24 frames per second. PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 s), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 s), MiniMax H3 up to 17n + 5 (22, 39, 56, ...: the H3 VAE encodes 17 frames into 5 latent frames). 1 = pictures only |
 | `train_video_mode` | `fps` (default): the clip is the start of the video in real time at 24 fps, so motion keeps its speed and the rest of a longer video is left out; a video too short for that is spread instead. `spread`: the whole video squeezed onto the clip's frames, evenly spaced, which speeds motion up (on LTX-2.3 and LTX-2.5, `spread` clips train video only without sound). These are ai-toolkit's two modes (`auto_frame_count` + `trim_auto_frame_count_tail`, which it recommends for MiniMax H3, and `shrink_video_to_frames`). Trim your videos to the part you want |
 | `video_resolution` | A clip's size as a square-equivalent side in px, the video's aspect ratio kept (default 512; 0 = the run's first training resolution). A clip costs about one picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 frames, LTX-2.3 and LTX-2.5: one per 8 frames, H3: 5 per 17), so a 39-frame H3 clip at 512 holds 12 latent frames |
-| `audio_loss_weight` | LTX-2.3 and LTX-2.5 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only) |
+| `audio_loss_weight` | LTX-2.3, LTX-2.5 and MiniMax H3 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only). On MiniMax H3 it also weights sound recordings (0 leaves them out); H3 sound is experimental and not tested on the real weights |
 
 **Training data presets.** For a video model the Train tab has a *Training data* menu beside the model:
 

@@ -164,6 +164,11 @@ def check_expert_pair_settings(cfg) -> None:
 
 # Klein 4B is the 9B's class at its own size (3072 wide, 24 heads, 5 double + 20 single blocks, 7680 text features)
 KLEIN_4B_CONFIG = dict(context_in_dim=7680, hidden_size=3072, num_heads=24, depth=5, depth_single_blocks=20)
+# Ostris MGIT's preview: 36 Qwen3 blocks (4096 wide, 32 query and 8 key/value heads of 128, feed-forward 12288). Its code
+# layers only matter to the constructor: 64000 codes as digits of 8, 8, 8, 5, 5, 5 (their sum plus "hidden" is the 40
+# features of a code, 32 codes per image token), read from the checkpoint's header; the LoRA targets are the blocks'.
+MGIT_CONFIG = dict(dim=4096, n_layers=36, n_heads=32, n_kv_heads=8, head_dim=128, hidden_dim=12288, token_features=1280,
+                   state_features=32768, state_dim=1024, codebook_size=64000, code_levels=(8, 8, 8, 5, 5, 5), code_groups=8)
 # LTX-2.5 is the same blocks with a bias-free video feed-forward (and the keyframe embedding, which holds no Linear)
 LTX25_CONFIG = dict(ff_bias=False, use_keyframes_abs_pos_embedding=True, perturbed_attn=True)
 # each Wan 2.2 A14B expert: 40 blocks, 40 heads x 128 (5120 wide), feed-forward 13824, 16 latent channels
@@ -207,6 +212,7 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
                 "pan2": ("pan2", "PAN2Transformer"), "sdxl": ("sdxl", "SdxlUNet"),
                 "zimage": ("zimage", "ZImageTransformer"), "wan22_5b": ("wan22", "Wan22Transformer"),
                 "anima": ("anima", "AnimaTransformer"),  # (the 28-block model; the 2.9B's 40 blocks count as 28: the flat allowance)
+                "ostris_mgit": ("mgit", "MGITTransformer", MGIT_CONFIG),  # (the preview's own sizes: its 36 blocks)
                 "ltx2": ("ltx2", "LtxTransformer"),
                 "ltx25": ("ltx2", "LtxTransformer", LTX25_CONFIG),
                 # Wan 2.2 A14B: one expert's class (an adapter per trained expert: expert_count)

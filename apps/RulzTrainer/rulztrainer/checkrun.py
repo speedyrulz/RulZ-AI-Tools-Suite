@@ -505,7 +505,7 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
     from PIL import Image
 
     from . import lora as lora_mod
-    from .archs import detect_arch, get_arch
+    from .archs import detect_arch, get_arch, refuse_without_velocity
     from .comfy_files import resolve_downloads
     from .config import TrainConfig
     from .dataset import load_image_fit
@@ -522,6 +522,7 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
     arch = get_arch(cfg)
     model_dir = arch.resolve_for_config(cfg)
     arch = detect_arch(cfg, model_dir)
+    refuse_without_velocity(arch, "The edit check")
     side = EDIT_SIDE
 
     def pixels(path):
