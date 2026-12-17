@@ -214,6 +214,11 @@ Document folders (RAG) and the other features still to come are planned (see [do
     `fetch_url` reads a page as text, in parts for long pages. It refuses addresses on this PC or the local network
     (also when a name resolves to one, or a page redirects there) unless you allow them. Like every tool, each call asks
     first unless you marked the tool "always allow"; RE auto-approve never covers them, and practice runs never get them.
+  - **Python tool** (0.78.0): `run_python`, off until you switch it on in **Settings ▸ Python tool**. The model's code
+    runs in Pyodide (Python compiled to WebAssembly, standard library only) inside a separate, locked-down process: it
+    sees no files of this PC (only its own in-memory ones, gone after the call), cannot start programs and has no
+    network. Each call starts fresh and is stopped at the time limit you set (30 s by default). It asks first like any
+    tool; RE auto-approve never covers it, and practice runs never get it.
   - **Tool-result compaction**: once you send a new message, tool results from earlier turns are sent to the
     model as their beginning and end only (the chat still shows them in full); the latest results of the turn in
     progress stay complete.
