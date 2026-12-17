@@ -14,9 +14,15 @@
 // 'none'), executed, executing(null) and execution_success. The result is written under the SaveImage node's
 // filename_prefix (`RulZ Studio/abc` -> subfolder `RulZ Studio`, file `abc_00001_.png`). It also broadcasts a
 // `crystools.monitor` message now and then, which clients must ignore.
+// A prompt that extends a clip (a LoadVideo and a ConcatenateVideo) writes the joined clip: the frames of the uploaded
+// file plus the render length minus the 39 that are cut, read at 24.003 fps like a clip joined on a real server, and
+// its history lists the LoadVideo's own input file as an output of that node with type 'input', as ComfyUI does.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { EXTEND_OVERLAP } from '@shared/video'
+import { readMp4Facts } from '../src/main/workflows/mp4'
+import { makeFactsMp4 } from './helpers/mp4'
 
 /** A 1x1 PNG. */
 export const TINY_PNG = Uint8Array.from(
@@ -232,11 +238,17 @@ export async function startFakeComfy(opts: FakeComfyOptions = {}): Promise<FakeC
       } else if (node.class_type === 'SaveImage' || node.class_type === 'SaveVideo' || node.class_type === 'VHS_VideoCombine') {
         const prefix = typeof node.inputs.filename_prefix === 'string' ? node.inputs.filename_prefix : 'ComfyUI'
         const video = node.class_type !== 'SaveImage'
+        const joined = node.class_type === 'SaveVideo' ? joinedVideo(job) : undefined
         const { subfolder, filename } = outputName(prefix, video ? 'mp4' : 'png')
-        state.files.set(`output/${subfolder}/${filename}`, video ? (opts.videoBytes ?? VIDEO_BYTES) : TINY_PNG)
+        state.files.set(`output/${subfolder}/${filename}`, video ? (joined?.bytes ?? opts.videoBytes ?? VIDEO_BYTES) : TINY_PNG)
         const list = node.class_type === 'SaveImage' ? 'images' : node.class_type === 'SaveVideo' ? 'videos' : 'gifs'
         const out = { [list]: [{ filename, subfolder, type: 'output' }] }
         outputs[nodeId] = out
+        if (joined) {
+          // what the server says of the clip it was given
+          const slash = joined.load.file.lastIndexOf('/')
+          outputs[joined.load.node] = { videos: [{ filename: joined.load.file.slice(slash + 1), subfolder: joined.load.file.slice(0, Math.max(0, slash)), type: 'input' }] }
+        }
         event(cid, 'executed', { node: nodeId, display_node: nodeId, output: out, prompt_id: job.promptId })
       } else {
         await sleep(1)
@@ -251,6 +263,20 @@ export async function startFakeComfy(opts: FakeComfyOptions = {}): Promise<FakeC
       outputs,
       status: { status_str: 'success', completed: true, messages }
     }
+  }
+
+  /** The joined clip of an extension prompt, or undefined for any other prompt. */
+  function joinedVideo(job: FakeJob): { bytes: Uint8Array; load: { node: string; file: string } } | undefined {
+    const nodes = Object.entries(job.prompt)
+    const load = nodes.find(([, n]) => n.class_type === 'LoadVideo')
+    const render = nodes.find(([, n]) => n.class_type === 'MiniMaxH3ReferenceToVideo')
+    if (!load || !render || !nodes.some(([, n]) => n.class_type === 'ConcatenateVideo')) return undefined
+    const file = String(load[1].inputs.file)
+    const old = state.files.get(`input/${file}`)
+    const facts = old ? readMp4Facts(old) : undefined
+    if (!facts?.frames || !facts.width || !facts.height) return undefined
+    const frames = facts.frames + Number(render[1].inputs.length) - EXTEND_OVERLAP
+    return { bytes: makeFactsMp4({ width: facts.width, height: facts.height, frames, fps: 24.003, marker: 9 }), load: { node: load[0], file } }
   }
 
   function notifyIdle(): void {

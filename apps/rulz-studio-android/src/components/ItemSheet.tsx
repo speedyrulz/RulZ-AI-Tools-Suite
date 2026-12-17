@@ -4,7 +4,7 @@ import { isVideoTask } from '@shared/video'
 import type { PhoneItem } from '@shared/phone'
 import { downloadOriginal, shareFile, type Downloaded } from '../lib/files'
 import { cn, errorMessage, formatBytes, splitFile } from '../lib/format'
-import { detailRows, shareFileName } from '../lib/gallery'
+import { EXTENDED_CLIP_NOTE, detailRows, isExtendedClip, shareFileName } from '../lib/gallery'
 import { link } from '../lib/remote'
 import { useCatalog } from '../stores/catalog'
 import { useCreate } from '../stores/create'
@@ -65,6 +65,8 @@ function Detail({ id, close }: { id: string; close: () => void }) {
   const item = load.item
   const isVideo = item.kind === 'video'
   const recipe = recipes.find((r) => r.id === item.settings.recipeId)
+  // An extended clip is made on the computer: the phone has no extend recipe and cannot redo it.
+  const extended = isExtendedClip(item)
 
   const download = async (): Promise<Downloaded> => {
     setProgress(0)
@@ -178,7 +180,7 @@ function Detail({ id, close }: { id: string; close: () => void }) {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={useSettings} disabled={busy !== '' || !recipe}>
+          <Button variant="outline" onClick={useSettings} disabled={busy !== '' || !recipe || extended}>
             <Wand2 size={16} />
             Use these settings
           </Button>
@@ -189,7 +191,11 @@ function Detail({ id, close }: { id: string; close: () => void }) {
             </Button>
           )}
         </div>
-        {!recipe && <p className="text-[12px] text-faint">The recipe of this picture is not on the computer any more, so its settings can't be used.</p>}
+        {extended ? (
+          <p className="text-[12px] text-faint">{EXTENDED_CLIP_NOTE}</p>
+        ) : (
+          !recipe && <p className="text-[12px] text-faint">The recipe of this picture is not on the computer any more, so its settings can't be used.</p>
+        )}
 
         <dl className="space-y-2.5 rounded-2xl border border-border bg-panel p-4 text-[14px]">
           {rows.map((r) => (

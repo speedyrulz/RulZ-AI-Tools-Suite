@@ -2,7 +2,8 @@
 // checked here (types, ranges, ids) before it reaches a module; a path is never taken from the renderer.
 import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings } from '@shared/types'
 import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
-import { isVideoFile } from '@shared/video'
+import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
+import { extendProblem, isVideoFile, isVideoTask } from '@shared/video'
 import { isAllowedExternal } from './trust'
 import type { LikenessGate } from './likeness/service'
 import type { ModelService } from './models'
@@ -185,6 +186,27 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       if (isVideoFile(p)) throw new Error('A video cannot be used as a picture. Pick a picture.')
       return d.inputs.addFile(p, 'image')
     },
+    // Only a clip Studio's own video recipes made can be extended: the model, the sound and the sizes are theirs.
+    'inputs.clipFromItem': async (itemId) => {
+      const item = d.library.get(id(itemId, 'The picture id'))
+      if (!item) throw new Error('That clip is not in the library.')
+      if (item.kind !== 'video') throw new Error('Only a clip can be extended.')
+      if (item.settings.recipeId === WORKFLOW_RECIPE_ID || !isVideoTask(d.recipes.get(item.settings.recipeId)?.task)) {
+        throw new Error("Only a clip made with Studio's own MiniMax H3 video settings can be extended, not one made with a workflow or another model.")
+      }
+      const frames = item.video?.frames
+      if (!frames) throw new Error('The length of this clip is not known, so it cannot be extended.')
+      const problem = extendProblem(frames)
+      if (problem) throw new Error(problem)
+      const p = d.library.filePath(item.id)
+      if (!p) throw new Error('That clip is not in the library.')
+      const info = await d.inputs.addClip(p, item.clip?.joins ?? [])
+      // the file's own length counts: the library's figure may be off
+      const fileProblem = extendProblem(info.frames)
+      if (fileProblem) throw new Error(fileProblem)
+      return info
+    },
+    'inputs.clipInfo': (ref) => d.inputs.clipInfo(text(ref, 'The clip reference', 100)),
     'inputs.add': (png, kind) => d.inputs.add(pngBytes(png), inputKind(kind)),
     'inputs.pickFile': async () => {
       const file = await d.chooseInputFile()

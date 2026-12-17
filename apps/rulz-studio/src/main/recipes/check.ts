@@ -19,11 +19,13 @@ const CLASS_MODEL_FOLDERS: Record<string, string> = {
   'UpscaleModelLoader.model_name': 'upscale_models'
 }
 
-/** Picture inputs of the edit recipes. The file is uploaded to the server's input folder just before the job is
- *  sent (as 'rulz-studio/<sha>.png'), so a server's file list cannot be checked against it; an empty value (the
- *  recipe as it stands, before the page fills it) is skipped too. Anything else still has to be in the list. */
+/** Picture and clip inputs of the edit and extend recipes. The file is uploaded to the server's input folder just
+ *  before the job is sent (as 'rulz-studio/<sha>.png' or '.mp4'), so a server's file list cannot be checked against
+ *  it; an empty value (the recipe as it stands, before the page fills it) is skipped too. Anything else still has to
+ *  be in the list. */
 function isUploadedInput(classType: string, input: string, value: unknown): boolean {
-  if (input !== 'image' || (classType !== 'LoadImage' && classType !== 'LoadImageMask')) return false
+  const picture = input === 'image' && (classType === 'LoadImage' || classType === 'LoadImageMask')
+  if (!picture && !(input === 'file' && classType === 'LoadVideo')) return false
   return value === '' || (typeof value === 'string' && value.startsWith('rulz-studio/'))
 }
 

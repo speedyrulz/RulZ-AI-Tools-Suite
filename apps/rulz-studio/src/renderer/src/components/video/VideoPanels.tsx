@@ -1,7 +1,7 @@
 import type { LoraInfo } from '@shared/types'
 import { MAX_SEED } from '@shared/types'
-import { VIDEO_MAX_SECONDS, VIDEO_MIN_SECONDS } from '@shared/video'
-import { AlertTriangle, ChevronDown, Clapperboard, Dices, FolderOpen, Loader2, Plus, Search, X } from 'lucide-react'
+import { EXTEND_MIN_FRAMES, EXTEND_OVERLAP, VIDEO_FRAME_STEP, VIDEO_MAX_FRAMES, VIDEO_MAX_SECONDS, VIDEO_MIN_SECONDS, extendMaxLength, extendProblem } from '@shared/video'
+import { AlertTriangle, ChevronDown, Clapperboard, Dices, FolderOpen, Loader2, Plus, Search, StretchHorizontal, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import {
@@ -29,10 +29,14 @@ import {
   DEFAULT_VIDEO_SIZES,
   VIDEO_MODE_LABELS,
   VIDEO_RAM_NOTE_BASE_GIB,
+  VIDEO_MODE_TASKS,
   VIDEO_SEED_LABELS,
+  addsText,
+  clipLengthText,
   clipSeconds,
   lengthText,
   shownSeconds,
+  totalText,
   videoLoras,
   videoTimeLeft,
   type VideoMode,
@@ -44,7 +48,7 @@ import { useCatalog } from '../../stores/catalog'
 import { batchResults, useCreate } from '../../stores/create'
 import { openPicture } from '../../stores/events'
 import { useServers } from '../../stores/servers'
-import { useVideo } from '../../stores/video'
+import { effectiveExtendLength, useVideo } from '../../stores/video'
 import { usePromptHelperBusy } from '../../stores/promptHelper'
 import { PromptHelperBar } from '../PromptHelperBar'
 import { RentalCardLine } from '../rental/CardLine'
@@ -54,12 +58,12 @@ export function ModeSwitch() {
   const mode = useVideo((s) => s.mode)
   const setMode = useVideo((s) => s.setMode)
   const recipes = useCatalog((s) => s.recipes)
-  const have = (m: VideoMode): boolean => recipes.some((r) => r.task === (m === 'text' ? 'text-to-video' : 'reference-to-video'))
+  const have = (m: VideoMode): boolean => recipes.some((r) => r.task === VIDEO_MODE_TASKS[m])
   return (
     <Segmented
       label="Video mode"
       value={mode}
-      options={(['text', 'reference'] as const).filter(have).map((m) => ({ value: m, label: VIDEO_MODE_LABELS[m] }))}
+      options={(['text', 'reference', 'extend'] as const).filter(have).map((m) => ({ value: m, label: VIDEO_MODE_LABELS[m] }))}
       onChange={setMode}
     />
   )
@@ -97,6 +101,45 @@ export function ReferenceCard() {
   )
 }
 
+/** Extend mode: the clip that an extension goes on from, in a player that starts shortly before its end (where the new part picks up). */
+export function ClipCard() {
+  const mode = useVideo((s) => s.mode)
+  const clip = useVideo((s) => s.clip)
+  if (mode !== 'extend') return null
+  return (
+    <Card title="Clip">
+      <div className="space-y-3">
+        {clip ? (
+          <>
+            <div className="flex max-h-48 items-center justify-center overflow-hidden rounded-lg border border-border bg-media">
+              <video
+                key={clip.ref}
+                src={api().inputs.mediaUrl(clip.ref)}
+                controls
+                aria-label="The clip to extend"
+                className="max-h-48 object-contain"
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget
+                  if (Number.isFinite(v.duration)) v.currentTime = Math.max(0, v.duration - 2)
+                }}
+              />
+            </div>
+            <p className="text-[13px] text-muted">
+              <span className="tabular-nums text-text">{clipLengthText(clip.frames)}</span>,{' '}
+              <span className="tabular-nums text-text">
+                {clip.width} x {clip.height}
+              </span>
+            </p>
+            <p className="text-xs text-faint">The new part starts from the last 1.6 seconds of this clip. Extending makes a new clip. The original stays in the gallery.</p>
+          </>
+        ) : (
+          <p className="text-[13px] text-muted">No clip yet. Open a clip in the Gallery and choose Extend.</p>
+        )}
+      </div>
+    </Card>
+  )
+}
+
 export function PromptCard() {
   const prompt = useVideo((s) => s.prompt)
   const setPrompt = useVideo((s) => s.setPrompt)
@@ -107,14 +150,23 @@ export function PromptCard() {
   return (
     <Card title="Prompt">
       <div className="space-y-4">
-        <Textarea
-          aria-label="Prompt"
-          rows={5}
-          placeholder={mode === 'reference' ? 'Say what happens to the person or thing in the picture' : 'Describe the clip: who, where, what moves'}
-          value={prompt}
-          readOnly={helperBusy}
-          onChange={(e) => setPrompt(e.target.value)}
-        />
+        <div className="space-y-1.5">
+          <Textarea
+            aria-label="Prompt"
+            rows={5}
+            placeholder={
+              mode === 'reference'
+                ? 'Say what happens to the person or thing in the picture'
+                : mode === 'extend'
+                  ? 'Say what happens next in the clip'
+                  : 'Describe the clip: who, where, what moves'
+            }
+            value={prompt}
+            readOnly={helperBusy}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
+          {mode === 'extend' && <p className="text-xs text-faint">Describe what happens next. Name sounds too: without them the new part tends to get quieter.</p>}
+        </div>
         <PromptHelperBar
           prompt={prompt}
           setPrompt={setPrompt}
@@ -128,7 +180,58 @@ export function PromptCard() {
   )
 }
 
+/** Extend mode: how long a part to render, in the steps the model can make; the size is the clip's. */
+function ExtendLengthCard() {
+  const clip = useVideo((s) => s.clip)
+  const length = useVideo(effectiveExtendLength)
+  const setLength = useVideo((s) => s.setExtendFrames)
+  const max = clip ? extendMaxLength(clip.frames) : VIDEO_MAX_FRAMES
+  const problem = clip ? extendProblem(clip.frames) : null
+  const off = !clip || max === 0
+  return (
+    <Card title="Length of the new part">
+      <div className="space-y-4">
+        <Field
+          label="Added length"
+          hint={
+            problem ?? (clip ? totalText(clip.frames, length) : 'Open a clip first to see how long it gets.')
+          }
+        >
+          <div className="flex items-center gap-3">
+            <input
+              type="range"
+              aria-label="Length of the new part in frames"
+              className="min-w-0 flex-1"
+              min={EXTEND_MIN_FRAMES}
+              max={Math.max(EXTEND_MIN_FRAMES, max)}
+              step={VIDEO_FRAME_STEP}
+              value={length}
+              disabled={off}
+              onChange={(e) => setLength(Number(e.target.value))}
+            />
+            <span className="w-24 text-right text-[13px] font-medium tabular-nums" aria-label="Added seconds">
+              {addsText(length)}
+            </span>
+          </div>
+          <p className="text-xs text-faint tabular-nums" aria-label="Frames">
+            {length} frames are rendered. The first {EXTEND_OVERLAP} are the end of the clip again and are cut.
+          </p>
+        </Field>
+        <Field label="Size">
+          <p className="text-[13px] text-muted tabular-nums">{clip ? `${clip.width} x ${clip.height}, the size of the clip.` : 'The size of the clip is used.'}</p>
+        </Field>
+      </div>
+    </Card>
+  )
+}
+
 export function LengthSizeCard() {
+  const mode = useVideo((s) => s.mode)
+  if (mode === 'extend') return <ExtendLengthCard />
+  return <PlainLengthSizeCard />
+}
+
+function PlainLengthSizeCard() {
   const seconds = useVideo((s) => s.seconds)
   const setSeconds = useVideo((s) => s.setSeconds)
   const width = useVideo((s) => s.width)
@@ -400,15 +503,23 @@ export function AdvancedCard() {
 
 export function NeedsNote() {
   const margin = useApp((s) => s.settings?.ramMarginGiB ?? 12)
+  const mode = useVideo((s) => s.mode)
+  // The time follows the render length (the part that is made, with the 39 frames it starts from), not the clip's length.
+  const rendered = useVideo(effectiveExtendLength)
   return (
     <p className="rounded-lg border border-border bg-panel-2 p-3 text-xs text-muted">
       Video needs an RTX 50 card and about {VIDEO_RAM_NOTE_BASE_GIB + margin} GiB of free WSL RAM ({VIDEO_RAM_NOTE_BASE_GIB} GiB plus the RAM
-      margin in Settings). A 5 second clip takes about four minutes. The clip has sound.
+      margin in Settings).{' '}
+      {mode === 'extend'
+        ? `${rendered} frames are rendered. Adding 4.3 s to a 1024 x 1024 clip took six to seven minutes on an RTX 5060 Ti.`
+        : 'A 5 second clip takes about four minutes.'}{' '}
+      The clip has sound.
     </p>
   )
 }
 
 export function VideoBar() {
+  const mode = useVideo((s) => s.mode)
   const reference = useVideo((s) => s.reference)
   const checks = useVideo((s) => s.checks)
   const gpu = useVideo((s) => s.gpu)
@@ -451,8 +562,8 @@ export function VideoBar() {
       )}
       {blocker && <p className="text-center text-xs text-faint">{blocker}</p>}
       <Button variant="primary" size="lg" className="w-full" disabled={!allowed || submitting} onClick={() => void generate()}>
-        {submitting ? <Loader2 size={16} className="animate-spin" /> : <Clapperboard size={16} />}
-        Generate
+        {submitting ? <Loader2 size={16} className="animate-spin" /> : mode === 'extend' ? <StretchHorizontal size={16} /> : <Clapperboard size={16} />}
+        {mode === 'extend' ? 'Extend' : 'Generate'}
       </Button>
       <p className="text-center text-xs text-faint">Ctrl+Enter</p>
     </div>
@@ -461,6 +572,7 @@ export function VideoBar() {
 
 /** Live preview, progress and time left of the batch; the finished clip plays here. */
 export function VideoPreview() {
+  const mode = useVideo((s) => s.mode)
   const batchId = useVideo((s) => s.batchId)
   const recent = useCreate((s) => s.recent)
   const servers = useServers((s) => s.servers)
@@ -480,7 +592,7 @@ export function VideoPreview() {
   if (!batchId) {
     return (
       <EmptyState icon={<Clapperboard size={28} />} title="Nothing rendering yet">
-        Press Generate. The live preview and the finished clip appear here.
+        Press {mode === 'extend' ? 'Extend' : 'Generate'}. The live preview and the finished clip appear here.
       </EmptyState>
     )
   }

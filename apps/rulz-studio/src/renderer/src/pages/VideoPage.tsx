@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import {
   AdvancedCard,
+  ClipCard,
   LengthSizeCard,
   ModeSwitch,
   NeedsNote,
@@ -63,6 +64,7 @@ export function VideoPage() {
                 <NeedsNote />
                 {note && <p className="text-xs text-warn-text">{note}</p>}
                 <ReferenceCard />
+                <ClipCard />
                 <PromptCard />
                 <LengthSizeCard />
                 <VideoLoraStack />

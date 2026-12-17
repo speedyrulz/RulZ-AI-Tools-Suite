@@ -54,8 +54,10 @@ const api: StudioApi = {
     add: call('inputs.add'),
     pickFile: call('inputs.pickFile'),
     info: call('inputs.info'),
-    // No IPC: the main process serves studio-media://input/<sha256> (see index.ts).
-    mediaUrl: (ref) => `studio-media://input/${ref.replace(/^input:/, '')}`
+    clipFromItem: call('inputs.clipFromItem'),
+    clipInfo: call('inputs.clipInfo'),
+    // No IPC: the main process serves studio-media://input/<sha256> and studio-media://clip/<sha256> (see index.ts).
+    mediaUrl: (ref) => (ref.startsWith('clip:') ? `studio-media://clip/${ref.slice('clip:'.length)}` : `studio-media://input/${ref.replace(/^input:/, '')}`)
   },
   handoff: {
     targets: call('handoff.targets'),

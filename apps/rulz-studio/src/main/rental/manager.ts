@@ -777,6 +777,9 @@ export class RentalManager implements RentalService, RentalDirectory {
   async choices(): Promise<RentalChoiceInfo[]> {
     const out: RentalChoiceInfo[] = []
     for (const recipe of this.deps.recipes()) {
+      // An extension loads the very files of the other two video recipes: a rental holding them runs it, so it is not
+      // a choice of its own (the same files would be listed, and counted, twice).
+      if (recipe.task === 'extend-video') continue
       for (const v of recipe.variants) {
         const { files, missing } = filesFor(this.deps.manifest, recipeFileRefs(recipe, v.id))
         out.push({

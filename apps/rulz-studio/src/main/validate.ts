@@ -1,6 +1,7 @@
 // Checks for values that come from the renderer (or from files the user can edit). Each function returns a clean copy
 // or throws an Error with a plain message; nothing here trusts a type, a range or a path.
 import {
+  CLIP_REF_RE,
   INPUT_REF_RE,
   MAX_SEED,
   PROMPT_STYLE_MAX,
@@ -30,7 +31,9 @@ export const PARAM_KEYS: ParamKey[] = [
   // M3 edits
   'image', 'mask', 'denoise', 'maskGrow', 'maskBlend',
   // M4 video
-  'length', 'knots'
+  'length', 'knots',
+  // extending a clip
+  'clip'
 ]
 export const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'checkpoints', 'loras', 'upscale_models']
 const SEED_MODES: SeedMode[] = ['random', 'fixed', 'increment']
@@ -107,6 +110,9 @@ export function parseJobSettings(v: unknown): JobSettings {
     if (!PARAM_KEYS.includes(k as ParamKey)) throw new Error(`Unknown setting "${k}".`)
     if ((k === 'image' || k === 'mask') && !(val === '' || (typeof val === 'string' && INPUT_REF_RE.test(val)))) {
       throw new Error(`The ${k} must be a picture stored by Studio.`)
+    }
+    if (k === 'clip' && !(val === '' || (typeof val === 'string' && CLIP_REF_RE.test(val)))) {
+      throw new Error('The clip must be a clip stored by Studio.')
     }
     if (typeof val === 'string') values[k as ParamKey] = text(val, k, MAX_TEXT, true)
     else if (typeof val === 'number' && Number.isFinite(val)) values[k as ParamKey] = val
@@ -333,14 +339,14 @@ export function parsePromptBatch(v: unknown): {
   }
 }
 
-/** A look from the window: the settings without seed, prompt, image and mask (those belong to the page, not to a look). */
+/** A look from the window: the settings without seed, prompt, image, mask and clip (those belong to the page, not to a look). */
 export function parseLook(v: unknown): LookInput {
   if (!isRecord(v)) throw new Error('The look is missing.')
   const name = text(v.name, 'The look name', 400).trim()
   if (name === '') throw new Error('Give the look a name.')
   if (Array.from(name).length > LOOK_NAME_MAX) throw new Error(`A look name is at most ${LOOK_NAME_MAX} characters.`)
   const settings = parseJobSettings(v.settings)
-  for (const k of ['seed', 'prompt', 'image', 'mask'] as const) delete settings.values[k]
+  for (const k of ['seed', 'prompt', 'image', 'mask', 'clip'] as const) delete settings.values[k]
   return {
     ...(v.id !== undefined && v.id !== null ? { id: id(v.id, 'The look id') } : {}),
     name,

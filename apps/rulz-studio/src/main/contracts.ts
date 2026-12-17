@@ -6,6 +6,8 @@ import type {
   ApiGraph,
   BatchRequest,
   CheckpointGroup,
+  ClipInfo,
+  ClipRef,
   HandoffTargets,
   Job,
   JobListRequest,
@@ -145,8 +147,9 @@ export interface BuiltJob {
    *  files counts as the same loaded models; upscale models and LoRAs are left out (small, they do not reload). A recipe with no base model (family
    *  'upscale-model') uses 'upscale_models/<file>'. */
   modelKey: string
-  /** M3: the input refs the job reads (image and mask params), for the scheduler to upload before sending. */
-  inputs: InputRef[]
+  /** M3: the input refs the job reads (image and mask params; clip refs for an extension), for the scheduler to
+   *  upload before sending. */
+  inputs: (InputRef | ClipRef)[]
 }
 
 export interface RecipeService {
@@ -176,6 +179,9 @@ export interface NewResult {
   ext: 'png' | 'jpg' | 'webp' | 'mp4' | 'webm'
   /** M4: for a video, the facts the server gave (history metadata); the library fills the rest from the job. */
   video?: { width?: number; height?: number; fps?: number; frames?: number; durationS?: number }
+  /** An extended clip (LibraryItem.clip). Its frames are never filled from the job's length setting: the library
+   *  refuses a result with no frames here. */
+  clip?: { joins: number[] }
   apiPrompt: ApiGraph
   server: { id: string; name: string; url: string; gpuName?: string }
   recipeLabel: string
@@ -238,10 +244,17 @@ export interface InputStore {
   add(png: Uint8Array, kind: InputInfo['kind']): Promise<InputInfo>
   /** Converts (PNG or JPEG) to PNG with toPng, then add(). */
   addFile(path: string, kind: InputInfo['kind']): Promise<InputInfo>
+  /** Stores an .mp4 clip (kept as '<sha256>.mp4' + '<sha256>.json' beside the pictures) for an extension to go on
+   *  from; `joins` as in LibraryItem.clip. Width, height and frames come from the file itself (never its frame rate:
+   *  a joined clip reads 24.003). Throws on a file that is not an mp4 or lacks those facts, or over 256 MiB. */
+  addClip(path: string, joins: number[]): Promise<ClipInfo>
+  /** Facts of a stored clip; null when missing or ref is not a ClipRef (a picture ref never opens a clip). */
+  clipInfo(ref: ClipRef): ClipInfo | null
+  /** Facts of a stored picture; null for a clip ref. */
   info(ref: InputRef): InputInfo | null
-  /** Absolute path of the stored PNG, or null when missing or ref is not an InputRef. */
-  path(ref: InputRef): string | null
-  read(ref: InputRef): Promise<Uint8Array | null>
+  /** Absolute path of the stored PNG (or, for a clip ref, the .mp4), or null when missing or the ref is neither. */
+  path(ref: InputRef | ClipRef): string | null
+  read(ref: InputRef | ClipRef): Promise<Uint8Array | null>
 }
 
 export interface ServerHandle {

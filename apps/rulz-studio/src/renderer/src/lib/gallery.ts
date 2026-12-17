@@ -136,6 +136,17 @@ export interface DetailRow {
   value: string
 }
 
+/** An extended clip's parts as "0.0 to 5.2 s": the clip it started from, then each added part (item.clip.joins are the frames
+ *  the added parts start at). null for a clip that was never extended or whose numbers do not add up. */
+export function clipParts(item: LibraryItem): string[] | null {
+  const joins = item.clip?.joins
+  if (!joins || joins.length === 0 || !item.video) return null
+  const edges = [0, ...joins, item.video.frames]
+  if (edges.some((e, i) => !Number.isFinite(e) || (i > 0 && e <= edges[i - 1]))) return null
+  const fps = item.video.fps > 0 ? item.video.fps : 24
+  return edges.slice(0, -1).map((from, i) => `${(from / fps).toFixed(1)} to ${(edges[i + 1] / fps).toFixed(1)} s`)
+}
+
 /** The plain settings of a picture, in reading order; models and LoRAs are listed separately by the view. */
 export function detailRows(item: LibraryItem): DetailRow[] {
   const v = item.settings.values
@@ -152,6 +163,8 @@ export function detailRows(item: LibraryItem): DetailRow[] {
   add('Seed', v.seed)
   if (v.width !== undefined && v.height !== undefined) add('Size', `${v.width} x ${v.height}`)
   if (item.kind === 'video' && item.video) add('Length', `${item.video.durationS.toFixed(1)} s, ${item.video.frames} frames at ${item.video.fps} fps`)
+  const parts = clipParts(item)
+  if (parts) add('Parts', `${parts.length}: ${parts.join(', ')}`)
   add('Steps', v.steps)
   add('Guidance', v.guidance)
   add('Sampler', v.sampler)

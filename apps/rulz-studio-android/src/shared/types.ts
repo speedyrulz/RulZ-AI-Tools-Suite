@@ -73,6 +73,7 @@ export type ParamKey =
   // M3 edits
   | 'image' // the source picture: an InputRef
   | 'mask' // inpaint mask: an InputRef (white = change, black = keep; read from the red channel)
+  | 'clip' // the clip an extension goes on from: a ClipRef
   | 'denoise' // 0..1, how much of the source is redrawn (image-to-image, inpaint, upscale second pass)
   | 'maskGrow' // pixels the mask is grown by before inpainting
   | 'maskBlend' // pixels the inpainted area is blended into the original over (soft edge)
@@ -84,8 +85,9 @@ export interface RecipeParam {
   key: ParamKey
   label: string
   /** 'image' and 'mask' hold an InputRef; the builder writes inputUploadName(ref) into a LoadImage / LoadImageMask
-   *  literal, and the scheduler uploads the file to the chosen server just before sending (M3). */
-  kind: 'text' | 'int' | 'float' | 'choice' | 'seed' | 'image' | 'mask'
+   *  literal, and the scheduler uploads the file to the chosen server just before sending (M3). 'video' holds a
+   *  ClipRef and works the same way: clipUploadName(ref) goes into a LoadVideo literal. */
+  kind: 'text' | 'int' | 'float' | 'choice' | 'seed' | 'image' | 'mask' | 'video'
   /** Every place the value is written. Each target must be a literal input in `graph` (never a link). */
   targets: NodeInputRef[]
   default: string | number
@@ -167,7 +169,7 @@ export interface Recipe {
 export const PROMPT_STYLE_MAX = 800
 
 /** M3: edits are recipes too, one per family and task. The Create and Test pages list only 'text-to-image'. */
-export type RecipeTask = 'text-to-image' | 'image-to-image' | 'inpaint' | 'upscale' | 'edit' | 'text-to-video' | 'reference-to-video'
+export type RecipeTask = 'text-to-image' | 'image-to-image' | 'inpaint' | 'upscale' | 'edit' | 'text-to-video' | 'reference-to-video' | 'extend-video'
 
 export type Family = 'krea2' | 'qwen-image-2.1' | 'minimax-h3-image' | 'minimax-h3-video' | (string & {})
 
@@ -338,6 +340,9 @@ export interface LibraryItem {
   kind: 'image' | 'grid' | 'video'
   /** M4: a video's own facts (kind 'video': `file` is the .mp4, width and height are its picture size). */
   video?: VideoInfo
+  /** An extended clip: the frame each added part starts at, oldest first ([124, 226] = a 124-frame clip extended
+   *  twice). `sourceItemId` is the clip it went on from. */
+  clip?: { joins: number[] }
   /** The LoRA test this picture belongs to (a cell or the grid itself). */
   testId?: string
   /** Grids only: the test as it was when the grid was saved (labels stay readable after the test is removed). */
@@ -552,6 +557,24 @@ export const INPUT_REF_RE = /^input:[0-9a-f]{64}$/
 export function inputUploadName(ref: InputRef): string {
   if (!INPUT_REF_RE.test(ref)) throw new Error(`Not an input reference: ${JSON.stringify(ref)}`)
   return `rulz-studio/${ref.slice('input:'.length)}.png`
+}
+/** A stored clip an extension goes on from: 'clip:<sha256 of the .mp4>', kept beside the pictures in
+ *  '<libraryDir>/Inputs/<sha256>.mp4' (+ '<sha256>.json'). */
+export type ClipRef = string
+export const CLIP_REF_RE = /^clip:[0-9a-f]{64}$/
+/** The name a server's LoadVideo reads: uploaded to its input folder under 'rulz-studio/'. */
+export function clipUploadName(ref: ClipRef): string {
+  if (!CLIP_REF_RE.test(ref)) throw new Error(`Not a clip reference: ${JSON.stringify(ref)}`)
+  return `rulz-studio/${ref.slice('clip:'.length)}.mp4`
+}
+/** Facts of a stored clip. `joins` as in LibraryItem.clip ([] for a clip that was never extended). */
+export interface ClipInfo {
+  ref: ClipRef
+  width: number
+  height: number
+  frames: number
+  joins: number[]
+  bytes: number
 }
 /** Largest width or height of a stored input, px. */
 export const INPUT_MAX_SIDE = 8192
