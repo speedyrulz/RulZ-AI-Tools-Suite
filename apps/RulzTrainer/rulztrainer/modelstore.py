@@ -102,11 +102,12 @@ NOT_MODEL_PREFIXES = ("tokenizer__", "strangers__", ".")
 #   Qwen/Qwen3-VL-4B-Instruct: the Krea 2 / FIBO 2.0 / FLUX.3 single-file tokenizer (krea2/single_file.py)
 #   google/umt5-xxl: Wan 2.2's tokenizer fallback (wan22/loading.py)
 #   circlestone-labs/Anima-Base-v1.0-Diffusers: Anima's tokenizer / config helper (anima/loading.py HELPER_REPO)
+#   google/siglip2-base-patch16-naflex: the SigLIP 2 features of Ostris MGIT's decoded-picture loss (mgit/losses.py)
 # InsightFace lives in ~/.insightface, outside every folder looked at here.
 HELPER_REPOS = frozenset(r.lower() for r in (
     "facebook/sam3", "facebook/dinov2-base", "google/siglip2-base-patch16-384",
     "minchul/cvlface_adaface_vit_base_webface4m", "Qwen/Qwen3-8B", "Qwen/Qwen3-4B", "Qwen/Qwen3-VL-4B-Instruct",
-    "google/umt5-xxl", "circlestone-labs/Anima-Base-v1.0-Diffusers"))
+    "google/umt5-xxl", "circlestone-labs/Anima-Base-v1.0-Diffusers", "google/siglip2-base-patch16-naflex"))
 # processes that may hold any model: while one runs, nothing is deleted (`python -m <module>`)
 MODEL_PROCESS_MODULES = ("rulztrainer.train", "rulztrainer.loratest", "rulztrainer.probeworker",
                          "rulztrainer.renderhelper", "rulztrainer.intruders")

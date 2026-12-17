@@ -2440,6 +2440,36 @@
    "noise-levels"
   ]
  },
+ "mgit_first_step_chance": {
+  "long": "**First-step chance** (`mgit_first_step_chance`) is how often a training step hides every code of the picture, as generation does on its first step. Default 0.1 (ostris' value); from 0 to 1.\n\nOstris MGIT learns by guessing hidden picture codes. Generation starts with every code hidden, so some training steps do the same. It acts only with the `reference` timesteps, and the draw is applied last. Only Ostris MGIT has this option. Experimental: not measured in RulZ AI Trainer.",
+  "topics": [
+   "ostris-mgit"
+  ]
+ },
+ "mgit_feature_weight": {
+  "long": "**Picture-feature loss weight** (`mgit_feature_weight`) is the weight of the decoded-picture loss: the guessed codes are decoded to a picture and compared with the real one in a SigLIP 2 model's features. Default 1.0 (ostris' value); 0 turns it off.\n\nIt costs about 1.5 GB of GPU memory at 1 MP, makes the steps that use it (about 7 in 10) 70 to 80% longer (measured on an RTX 5090) and downloads `google/siglip2-base-patch16-naflex` once. See [Picture-feature cutoff](setting:mgit_feature_cutoff) for the steps it counts on. Only Ostris MGIT has this option. Experimental: its effect on likeness is not measured.",
+  "topics": [
+   "ostris-mgit"
+  ]
+ },
+ "mgit_feature_cutoff": {
+  "long": "**Picture-feature cutoff** (`mgit_feature_cutoff`) limits the decoded-picture loss to pictures with at least this share of their codes known. Default 0.2 (ostris' value); from 0 to 1.\n\nWith nearly all of the picture hidden, the decoded guess says little about the picture, so those pictures use only the code loss. Only Ostris MGIT has this option, and it does nothing while [Picture-feature loss weight](setting:mgit_feature_weight) is 0. Experimental: not measured in RulZ AI Trainer.",
+  "topics": [
+   "ostris-mgit"
+  ]
+ },
+ "mgit_temperature": {
+  "long": "**Preview temperature (first step)** (`mgit_temperature`) is how sharply previews and probes pick a hidden code on the first step: lower is sharper. Default 1.0 (ostris' value); above 0.\n\nThe temperature goes in a line to [the last-step value](setting:mgit_temperature_end). Only Ostris MGIT has this option; it changes previews, probes and the pictures self-training renders, nothing else. Experimental: not measured in RulZ AI Trainer.",
+  "topics": [
+   "ostris-mgit"
+  ]
+ },
+ "mgit_temperature_end": {
+  "long": "**Preview temperature (last step)** (`mgit_temperature_end`) is the temperature on the last preview step. Default 0.2 (ostris' value); 0 or more, and 0 takes the most likely code each time.\n\nThe steps between go in a line from [the first-step value](setting:mgit_temperature). Only Ostris MGIT has this option; it changes previews, probes and the pictures self-training renders, nothing else. Experimental: not measured in RulZ AI Trainer.",
+  "topics": [
+   "ostris-mgit"
+  ]
+ },
  "seed": {
   "long": "The number that seeds the run's random draws: the LoRA's starting weights, the order of the pictures and the noise. Default: 42.\n\nTwo runs with the same settings and the same seed start the same way. Runs of the same settings with different seeds differ by several points of likeness, so one run cannot tell a better setting from luck. To compare settings fairly, repeat each configuration with several seeds and group the runs with **Experiment** and **Arm**.\n\nIn a race, all configurations start from the same LoRA initialisation and see the same images and noise, unless a row sets `seed=`. *Add seed racers* (seeds such as `1-4`) adds one `seed=` row per seed and turns on the relay.",
   "topics": [

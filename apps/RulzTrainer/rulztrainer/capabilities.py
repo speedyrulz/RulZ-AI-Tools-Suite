@@ -63,7 +63,7 @@ def trains_recordings(family: str) -> bool:
     """True when the model family trains on plain sound recordings (wav, mp3, ...) in the dataset folder."""
     return family in RECORDING_FAMILIES
 
-_NAMES = {"sdxl": "SDXL"}
+_NAMES = {"sdxl": "SDXL", "ostris_mgit": "Ostris MGIT"}
 
 
 def display_name(family: str) -> str:
@@ -326,12 +326,75 @@ _ANIMA = [
     _only("dora", "Anima's LoRA file is kohya's plain lora_down / lora_up layout; keep DoRA off", False),
 ]
 
+# Ostris MGIT (rulztrainer.mgit; experimental): a masked-decode model that writes a picture as a grid of discrete codes. It has
+# no noise and no velocity: a step hides a share of the codes ("sigma" is that share) and the model guesses them, so every
+# feature that mixes noise into a picture by hand, or reads a predicted noise or velocity, or decodes a predicted clean
+# picture, has nothing to read. It also has no turbo, sampling or training LoRA, trains a LoRA only (the full fine-tune's
+# windowed path was not built for it), and its attention layout is not the one the likeness boosters tap. Every refusal
+# names what to do instead; a fresh MGIT config trips none of them. What stays on, tested with a tiny model: region
+# weighting (face / person), the loss watch, per-image learning rates, a regularisation dataset, caption dropout, flips,
+# batches and accumulation, every timestep-sampling mode, the weight average, weight noise, races one after another,
+# probes, samples and resuming.
+_MGIT_NOISE = "Ostris MGIT has no noise or velocity: it hides image codes and guesses them"
+_MGIT_TAPS = "it reads the attention taps' token layout, which Ostris MGIT's model does not set"
+_MGIT_DECODE = "it needs a predicted clean picture from a noise prediction, which Ostris MGIT does not make"
+_MGIT_REGION = ("it works from the region maps the likeness features read inside the training step, which Ostris MGIT "
+                "does not build in this version")
+_MGIT_OFF = "is not built for Ostris MGIT in this version"
+_MGIT = [
+    # LoRA Isolation's trigger-free pass adds the noise by hand; its pairs and fused triggers need none of that, so only
+    # the pass is refused (the WebUI resets the weight to 0 whatever isolation is; a run refuses it while isolation is on)
+    _only("dop_weight", _MGIT_NOISE + ", and the trigger-free (DOP) pass holds a noised prediction to the model's own; "
+                        "set DOP weight to 0 (Isolation's pairs and fused triggers still work)", 0.0,
+          when=("isolation", (True,))),
+    _only("region_prior_weight", _MGIT_NOISE + ", so there is no prediction to hold the background to; set it to 0", 0.0),
+    _only("id_loss_weight", f"the identity loss {_MGIT_DECODE}", 0.0),
+    _only("reward_steps", "reward fine-tuning samples with a noise sampler and a stochastic step, which Ostris MGIT does not "
+                          "have", 0),
+    _only("attn_localize", _MGIT_TAPS, False),
+    _only("id_align", _MGIT_TAPS, False),
+    _only("body_align", _MGIT_TAPS, False),
+    _only("training_maps", _MGIT_TAPS, False),
+    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which Ostris MGIT does not "
+                         "have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
+            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _only("keel_face_gain", "the face-token gain needs the taps' token layout, which Ostris MGIT does not set", 0.0,
+          when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+    _only("loss_type", "the band loss splits the noise and the picture into frequency bands, and Ostris MGIT's loss is the "
+                       "cross-entropy on the hidden codes; use mse", "mse"),
+    _only("loss_weighting", "min_snr and sigma_sqrt weight a step by its noise level, which means nothing for a loss on "
+                            "hidden codes; use none", "none"),
+    # no such LoRA exists: auto and empty both mean none
+    _only("turbo_lora", "no turbo LoRA exists for Ostris MGIT (auto and empty both mean none)", "auto", ""),
+    _only("sample_lora", "no such LoRA exists for Ostris MGIT (auto and empty both mean none)", "auto", ""),
+    _only("training_adapter", "no training adapter exists for Ostris MGIT (auto and empty both mean none)", "auto", ""),
+    _only("finetune", "Ostris MGIT trains a LoRA only here: the full fine-tune path " + _MGIT_OFF, False),
+    _only("race_parallel", "a race with one configuration per GPU " + _MGIT_OFF + "; races one after another work", False),
+    _only("region_watch", _MGIT_REGION, False),
+    _only("region_steer", _MGIT_REGION, False),
+    _only("region_class_weights", _MGIT_REGION, ""),
+    _only("element_boost", _MGIT_REGION, False),
+    _only("region_sweep_every", f"the region sweeps mix noise into pictures by hand: {_MGIT_REGION}", 0),
+    _only("holdout_images", "held-out pictures are read by the region sweeps, which " + _MGIT_OFF, 0),
+    _only("keel_lookahead_holdout", "the lookahead's held-out score is read by the region sweeps, which " + _MGIT_OFF,
+          False, when=("keel_lookahead", (True,))),
+    _only("lora_init", "the EVA start runs the model on noised pictures to pick each LoRA's starting directions, which "
+                       "Ostris MGIT does not have; use default", "default"),
+    _only("resolution_shift", "Ostris MGIT's hidden share is not an image-size noise level, which no shift moves", False,
+          ignored=True),
+    _only("train_text_embedder", "Ostris MGIT has no text projection inside its transformer: its prompt is the model's "
+                                 "own word table, which stays frozen", False),
+    _only("text_encoder_quant", "Ostris MGIT's text side is the file's word table on the CPU, which is never quantized",
+          "auto", ignored=True),
+]
+
 # (a step-distilled model trains on its own exact noise levels, which no timestep sampling changes)
 _H3IMAGE_SWITCH = ("MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, so a timestep-sampling switch "
                    "would change nothing")
 
 _TABLES: dict[str, list[Rule]] = {
     "anima": _ANIMA,
+    "ostris_mgit": _MGIT,
     "sdxl": _SDXL,
     "minimax_h3_image": [_only("resolution_shift", "MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, "
                                                    "which no shift moves", False, ignored=True),
@@ -373,6 +436,13 @@ _ONLY_READ_BY: list[tuple[list[Rule], tuple]] = [
     ([_only("sdxl_prediction", "only SDXL has an epsilon / v-prediction choice", "auto", ignored=True),
       _only("sdxl_zero_terminal_snr", "only SDXL has a zero terminal SNR option", False, ignored=True)], ("sdxl",)),
     ([_only("zimage_variant", "only Z-Image has a Base / Turbo variant choice", "auto", ignored=True)], ("zimage",)),
+    ([_only("mgit_first_step_chance", "only Ostris MGIT hides image codes (the chance a picture hides all of them)", 0.1,
+            ignored=True),
+      _only("mgit_feature_weight", "only Ostris MGIT has the decoded-picture loss", 1.0, ignored=True),
+      _only("mgit_feature_cutoff", "only Ostris MGIT has the decoded-picture loss", 0.2, ignored=True),
+      _only("mgit_temperature", "only Ostris MGIT draws image codes with a temperature", 1.0, ignored=True),
+      _only("mgit_temperature_end", "only Ostris MGIT draws image codes with a temperature", 0.2, ignored=True)],
+     ("ostris_mgit",)),
     ([_only("train_video_mode", "only video models train on clips", "fps", ignored=True),
       _only("still_lora_targets", "only video models mix clips and stills (it picks what a batch of stills trains)",
             [], ignored=True),

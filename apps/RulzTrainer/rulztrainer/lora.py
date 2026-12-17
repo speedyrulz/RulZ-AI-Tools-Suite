@@ -1270,7 +1270,9 @@ def inject_lora(model: nn.Module, rank: int, alpha: float, targets: Iterable[str
 @torch.no_grad()
 def mirror_lora(src: dict, dst: dict) -> None:
     """Copy LoRA state from one model's wrappers onto another's with the same module names (a data-parallel replica,
-    the sampling model): weights (resized when the rank differs), alpha / scale / rank, on/off and dropout."""
+    the sampling model): weights (resized when the rank differs), alpha / scale / rank, on/off and dropout. A state read
+    straight from a LoRA file may carry that file's names (named_as_in_file)."""
+    dst = named_as_in_file(dst, src)
     for name, s in src.items():
         d = dst[name]
         dora, block = getattr(s, "dora", False), getattr(s, "block", d.block)
@@ -1937,6 +1939,21 @@ def read_folded_alpha(path) -> dict | None:
     return {k.removeprefix(COMFY_PREFIX): float(v) for k, v in json.loads(raw).items()}
 
 
+LM_PREFIX = "language_model."  # Ostris MGIT's blocks in a LoRA file (Arch.lora_file_view): language_model.layers.N...
+
+
+def named_as_in_file(injected: dict[str, LoRALinear], keys: Iterable[str]) -> dict[str, LoRALinear]:
+    """The modules under the names a LoRA file gives them. Only a file whose every key sits under language_model.
+    (Ostris MGIT's: the model itself calls those blocks layers.N...) is read through renamed keys, so whoever loads one
+    (the trainer, a check run, the LoRA test) needs to know nothing about it; any other file gets the modules as they
+    are."""
+    keys = list(keys)
+    if (not keys or not all(LM_PREFIX in k or "lora_unet_language_model_" in k for k in keys)
+            or any(LM_PREFIX in n for n in injected)):
+        return injected
+    return {LM_PREFIX + n: m for n, m in injected.items()}
+
+
 def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
     """Load a previously exported LoRA (either format) into injected modules. Returns number of modules loaded. A combined
     file (OFT + LoRA, OFT + LoKr, LoRA + LoKr or OFT + LoRA + LoKr: its keys under rz_ / rz2_ prefixes) goes only into
@@ -1949,6 +1966,7 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
                          "parameters. A run continues from a training state folder (resume_state), and a render builds "
                          "plain LoRA layers (lora.plain_kind)")
     state = load_file(str(path))
+    injected = named_as_in_file(injected, state)
     got = split_combined(state, path, read_metadata_or_none(path))
     name = Path(str(path)).name
     layer_kinds = sorted({m.kind for m in injected.values() if CB.is_combined(m.kind)})
@@ -2150,7 +2168,7 @@ def fit_ranks_to_file(injected: dict[str, LoRALinear], path) -> int:
         kohya = any(k.startswith("lora_unet_") and k.endswith((".lora_down.weight", ".lora_up.weight", ".alpha"))
                     for k in keys)
         unet = any(n.startswith("unet.") for n in injected)
-        for name, m in injected.items():
+        for name, m in named_as_in_file(injected, keys).items():
             if m.kind != "lora" or not getattr(m, "trainable", True):
                 continue
             stems = ["lora_unet_" + name.removeprefix("unet.").replace(".", "_")] if kohya and (
