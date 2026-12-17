@@ -42,10 +42,10 @@ def check_export_name(name: object) -> str:
 
 def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> dict:
     """Export a complete checkpoint and return its output paths and step, with a ComfyUI workflow next to the LoRA
-    ("workflow"; None when it could not be written: the LoRA files are what counts)."""
+    ("workflow", only when there is a LoRA; None when it could not be written: the LoRA files are what counts)."""
     result = _export_checkpoint(run, step, name)
-    result["workflow"] = None
     if result.get("lora"):
+        result["workflow"] = None
         try:
             from .comfy_workflow import write_workflow
 
