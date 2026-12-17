@@ -6,7 +6,8 @@ name: Auto tag
 #
 # A tag pushed with the workflow's GITHUB_TOKEN starts no push run (GitHub's rule), but a workflow_dispatch does, so
 # after pushing each tag this starts its release workflow on the tag (apps.yml for an app, release.yml for the
-# launcher). No personal token is needed.
+# launcher). No personal token is needed. A source app's tag also needs app-branches.yml, which makes the source tag the
+# launcher's "Other versions" installs from, so that is started too, once, after the last tag.
 #
 # Run it by hand (Actions > Auto tag > Run workflow) with a before and after commit to tag a bump that was merged
 # before this workflow existed, e.g. before = <merge commit>^1, after = <merge commit>.
@@ -59,6 +60,7 @@ jobs:
           [ -s "$RUNNER_TEMP/new.txt" ] || { echo "No version changed."; exit 0; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branches=no
           while read -r tag; do
             [ -n "$tag" ] || continue
             git tag "$tag" "$AFTER"
@@ -67,5 +69,12 @@ jobs:
             # The launcher's tags are v{version}; every other tag is an app's.
             if [[ "$tag" == v* ]]; then wf=release.yml; else wf=apps.yml; fi
             gh workflow run "$wf" --ref "$tag"
+            # A source app (its tag prefix is in app-branches.yml's APPS list): its source tag is made there.
+            if grep -qE ":${tag%-v*}-v\s*$" .github/workflows/app-branches.yml; then branches=yes; fi
             echo "- \`$tag\` on ${AFTER:0:7}, release started ($wf)" >> "$GITHUB_STEP_SUMMARY"
           done < "$RUNNER_TEMP/new.txt"
+          # On main: it splits main's latest commit and makes every source tag that is missing.
+          if [ "$branches" = yes ]; then
+            gh workflow run app-branches.yml --ref main
+            echo "- source tags started (app-branches.yml)" >> "$GITHUB_STEP_SUMMARY"
+          fi
