@@ -97,6 +97,12 @@ Document folders (RAG) and the other features still to come are planned (see [do
   that load. Samplers for fiction: DRY (stops the model repeating earlier passages, with sequence breakers such as
   character names), XTC (now and then skips the likeliest tokens for fresher wording) and an avoid-words list (sent as
   logit bias, so use distinctive words); DRY and XTC can also be set as a model's API defaults.
+- **Prompt library** (0.72.0) — save prompts you use often and call them up by typing `/` in the chat box (`/sum`
+  lists those whose title starts with or contains "sum"; arrow keys and Enter or Tab pick one). A prompt can have fields,
+  written `{{name}}` or `{{name|default}}`: picking it asks for them, then puts the finished text in the box, where you
+  can still change it before sending. `{{date}}`, `{{time}}` and `{{clipboard}}` fill themselves. The library (the book
+  button by the chat box, or **Save as prompt** on any message you wrote) adds, edits and deletes prompts, and imports or
+  exports them as JSON. The most used prompts come first. Kept in `%APPDATA%\RulZ LLM Suite\prompts.json`.
 - **Chat export and training data** (0.63.0) — **Export** in the chat header, a chat's menu or a folder's menu saves
   chats as Markdown (thinking in a collapsed block, attachments named, tool calls summarised) or JSON into a folder you
   pick, never over an existing file. Thumbs up or down rate a reply. **Export training data…** writes `train.jsonl` (SFT:

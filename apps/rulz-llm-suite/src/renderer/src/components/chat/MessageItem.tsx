@@ -1,4 +1,4 @@
-import { Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert } from 'lucide-react'
+import { BookMarked, Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type { ChatMessage, GenerationStats } from '@shared/types'
 import { costText } from '../../lib/cloud'
@@ -7,6 +7,7 @@ import { useApp } from '../../stores/app'
 import { toast } from 'sonner'
 import { chatBenchRefusal, isChatBusy, isPoolChat, useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
+import { usePrompts } from '../../stores/prompts'
 import { Button, IconButton, ProgressBar, Textarea, Tooltip } from '../ui'
 import { Markdown } from './Markdown'
 import { splitThink, ThinkingBlock } from './ThinkingBlock'
@@ -93,6 +94,11 @@ export const MessageItem = memo(function MessageItem({
       <IconButton size="sm" label={copied ? 'Copied' : 'Copy'} onClick={copy}>
         {copied ? <Check size={13} /> : <Copy size={13} />}
       </IconButton>
+      {isUser && content.trim() && (
+        <IconButton size="sm" label="Save as prompt" onClick={() => usePrompts.getState().openLibrary(content)}>
+          <BookMarked size={13} />
+        </IconButton>
+      )}
       <IconButton size="sm" label="Edit" onClick={() => setEditing(true)} disabled={streaming || poolOwned}>
         <Pencil size={13} />
       </IconButton>
