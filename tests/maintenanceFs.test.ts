@@ -952,7 +952,8 @@ describe('runPythonProbe', () => {
     expect(await killTreeAndWait(child.pid)).toBe(true)
     expect(() => process.kill(child.pid!, 0)).toThrow()
     expect(await killTreeAndWait(undefined)).toBe(true)
-  })
+    // killTreeAndWait itself may take a cold PowerShell start (up to 8 s) plus taskkill (up to 5 s) on a busy runner.
+  }, 20_000)
 })
 
 describe('guard and mapLimit', () => {
