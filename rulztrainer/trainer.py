@@ -2162,7 +2162,8 @@ class Trainer(RaceParallelMixin):
         self.status.update(stage="resolving model")
         Q.set_int8_defaults(cfg.int8_matmul, cfg.int8_backward)  # every QuantLinear built from here on
         Q.set_nvfp4_default(cfg.nvfp4_matmul, cfg.nvfp4_backward)
-        Q.set_nvfp4_stabilizer(cfg.nvfp4_stabilizer_rank)  # nvfp4 layers quantized on load keep their top-r part in bf16
+        # nvfp4 layers quantized on load keep their top-r part in bf16; only with nvfp4_matmul, as the UI shows it
+        Q.set_nvfp4_stabilizer(cfg.nvfp4_stabilizer_rank if cfg.nvfp4_matmul else 0)
         self.model_dir = self.arch.resolve_for_config(cfg)
         self.arch = detect_arch(cfg, self.model_dir)
         cfg.model_arch = self.arch.name

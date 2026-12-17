@@ -323,3 +323,11 @@ def test_finetune_copies_keep_the_stabilizer():
     assert slot.base.stabilized
     assert torch.equal(ft.base_weight(slot), layer.dequantized(torch.float32))
     assert ft._to_device(slot).stabilized
+
+
+def test_recipe_hash_counts_the_stabilizer_rank_only_when_set():
+    from rulztrainer import remoterender
+
+    base = {"model_arch": "krea2", "transformer_quant": "nvfp4"}
+    assert remoterender.recipe_hash(base, {}) == remoterender.recipe_hash({**base, "nvfp4_stabilizer_rank": 0}, {})
+    assert remoterender.recipe_hash(base, {}) != remoterender.recipe_hash({**base, "nvfp4_stabilizer_rank": 32}, {})
