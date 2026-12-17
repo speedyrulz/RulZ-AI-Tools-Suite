@@ -113,6 +113,17 @@ The **Compare** tab at the top of the Chat page (0.67.0) sends one prompt to two
 
 Compare runs on models on this PC. While it answers, nothing else (a chat, a batch, a phone job) uses the models. **Stop** ends both sides; if a model is still loading, Compare waits for the load to finish and unloads it again before anything else can start. Sessions are saved and can be reopened or deleted from the Compare list.
 
+### Judge model (0.76.0)
+
+**Judge…** in a compare (and in a [writing benchmark](LLM-Suite-Writing-Mode#writing-benchmark) run) lets a model of your choice, on this PC, a rental or OpenRouter, read both answers to each prompt and say which is better, with a one-line reason.
+
+- **Both orders** (on by default) asks twice with the answers swapped. A judge that changes its mind gives a tie.
+- You can say what to judge on; the default asks for the more helpful, correct and well-written answer.
+- Verdicts are kept beside your votes, never in place of them. In blind mode the judge's verdict shows after you vote, and the run shows how often the judge agreed with you.
+- The scoreboard switches between **Your votes** and **Judge's verdicts**.
+
+Judging runs in the background, one pair at a time, so chats can use the model between pairs. A stopped judging run carries on where it left off.
+
 ## Export and training data
 
 Since 0.63.0. **Export** in the chat header, in a chat's menu, or in a folder's menu:

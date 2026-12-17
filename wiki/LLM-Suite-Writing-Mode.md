@@ -305,6 +305,8 @@ When a project uses a LoRA adapter, the **Project** panel shows the base model i
 
 ## Writing benchmark
 
+**Judge…** on a finished run (new in 0.76.0) lets a model vote on the pairs too, beside your votes; see [Judge model](LLM-Suite-Chat#judge-model-0760).
+
 Compares 2 to 6 models or settings on the same prompts; you vote blind on pairs and a scoreboard ranks them.
 
 <details>
