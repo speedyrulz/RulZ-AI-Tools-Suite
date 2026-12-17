@@ -280,6 +280,12 @@ describe('script text', () => {
       { name: 'b.gguf', size: 5, sha256: '-', source: '-' }
     ])
   })
+
+  it('reads when the container started, and takes anything implausible as unknown', () => {
+    const b = '0b1c2d3e-0000-4000-8000-123456789abc'
+    expect(parseProbe(`@rz BOOT=${b}:4711|90`).boot).toEqual({ id: `${b}:4711`, ageSeconds: 90 })
+    for (const bad of ['', '@rz BOOT=', `@rz BOOT=${b}:|90`, `@rz BOOT=${b}:4711|-5`, `@rz BOOT=${b}:4711|`, '@rz BOOT=:4711|90', `@rz BOOT=${b}:4711|9e9x`]) expect(parseProbe(bad).boot, bad).toBeNull()
+  })
 })
 
 // ---------- Real bash ----------
@@ -613,6 +619,16 @@ describe.skipIf(!hasBash)('bash: foreign process check (probe)', () => {
       expect(p.watchdogRunning).toBe(false)
       expect(p.foreign).toBe(false)
       expect(p.root).toMatch(/\/root$/)
+    })
+  )
+
+  bashIt('tells when the container started, the same at every look', () =>
+    withBox((box) => {
+      const a = probe(box, {}).boot
+      const b = probe(box, {}, 'sleep 1.2').boot
+      expect(a).not.toBeNull()
+      expect(b!.id).toBe(a!.id)
+      expect(b!.ageSeconds).toBeGreaterThan(a!.ageSeconds)
     })
   )
 

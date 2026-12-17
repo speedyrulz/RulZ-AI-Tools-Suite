@@ -260,6 +260,16 @@ touch "$R/keepalive"
 
 // ---------- Probe ----------
 
+/**
+ * This start of the container: the host's boot id and the start time of process 1 (clock ticks), which change only when
+ * it starts again, then its age in seconds. Ages, not times: the instance's clock is not this PC's.
+ */
+const BOOT_LINES = bash`
+b=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); t=$(sed 's/^.*) //' /proc/1/stat 2>/dev/null | cut -d' ' -f20)
+u=$(cut -d. -f1 /proc/uptime 2>/dev/null); h=$(getconf CLK_TCK 2>/dev/null)
+emit BOOT "$b:$t|$(( @{u:-0} - @{t:-0} / @{h:-100} ))"
+`
+
 export function probeScript(): string {
   return bash`
 ${PRELUDE}
@@ -274,6 +284,7 @@ for d in "$R"/models/*/; do [ -s "$d.complete" ] && emit MODEL "$(basename "$d")
 if wd; then emit WATCHDOG_RUNNING 1; else emit WATCHDOG_RUNNING 0; fi
 emit WATCHDOG_STATE "$(head -c 300 "$R/watchdog.state" 2>/dev/null | tr '\n' ' ')"
 emit FOREIGN "$(rzf)"
+${BOOT_LINES}
 exit 0
 `
 }
@@ -300,10 +311,12 @@ export interface ProbeMarkers {
   watchdogRunning: boolean
   watchdogState: string
   foreign: boolean
+  boot: { id: string; ageSeconds: number } | null
 }
 
 export function parseProbe(out: string): ProbeMarkers {
   const disk = Number(marker(out, 'DISK_FREE'))
+  const boot = /^([0-9a-f-]{36}:\d+)\|(\d{1,10})$/.exec((marker(out, 'BOOT') ?? '').trim())
   return {
     root: marker(out, 'ROOT') ?? '',
     gpus: parseGpus(out),
@@ -313,7 +326,8 @@ export function parseProbe(out: string): ProbeMarkers {
     modelSlugs: markers(out, 'MODEL'),
     watchdogRunning: marker(out, 'WATCHDOG_RUNNING') === '1',
     watchdogState: (marker(out, 'WATCHDOG_STATE') ?? '').trim(),
-    foreign: marker(out, 'FOREIGN') === '1'
+    foreign: marker(out, 'FOREIGN') === '1',
+    boot: boot ? { id: boot[1], ageSeconds: Number(boot[2]) } : null
   }
 }
 
