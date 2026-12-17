@@ -385,7 +385,7 @@ CASES: tuple[Case, ...] = (
                     "race": False, "race_follow": False, "race_configs": [], "attn_localize": False,
                     "training_maps": False, "isolation": False, "reward_steps": 0, "selftrain": False,
                     "resolution_step_up": False, "region_sweep_every": 0, "holdout_images": 0,
-                    "finetune": False, "remote_render": "off"},
+                    "holdout_percent": 0, "finetune": False, "remote_render": "off"},
          families=("fibo2",), steps=200,
          expect={"log": [r"Edit training: likeness probes are off; judge the samples",
                          r"Edit samples: \d+ pair\(s\) rendered at every sample point"],
@@ -620,7 +620,7 @@ def plain_settings(base: dict, steps: int) -> dict:
         "race_drop_drift": 0.0, "resolution_step_up": False, "race": False, "race_configs": [],
         "reward_steps": 0, "selftrain": False, "soup_files": [], "noise_files": [], "resume_from": "",
         "resume_state": "", "finetune": False, "run_report": False, "recache": False, "oom_retries": 0,
-        "training_maps": False, "region_sweep_every": 0, "holdout_images": 0, "holdout_track_best": False,
+        "training_maps": False, "region_sweep_every": 0, "holdout_images": 0, "holdout_percent": 0, "holdout_track_best": False,
         "holdout_patience": 0, "region_steer": False, "reg_dir": "", "isolation": False,
     }
 
