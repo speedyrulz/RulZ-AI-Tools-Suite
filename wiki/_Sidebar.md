@@ -101,6 +101,7 @@
 - [Model Library](LLM-Suite-Model-Library)
 - [Loading Models](LLM-Suite-Loading-Models)
 - [Chat](LLM-Suite-Chat)
+- [Datasets](LLM-Suite-Datasets)
 - [MCP Tools](LLM-Suite-MCP-Tools)
 - [Writing Mode](LLM-Suite-Writing-Mode)
 - [Writer for Android](Writer-Android-App)

@@ -173,6 +173,17 @@ Document folders (RAG) and the other features still to come are planned (see [do
   goes to both sides, each keeping its own history. Votes feed an Elo **Scoreboard** across all your compares (the same rating
   as the writing benchmark's). **Continue with A / B** turns that side into a normal chat with its model, settings and
   replies. Compares are saved like chats (both columns and the votes), and can be reopened and deleted.
+- **Datasets** (0.74.0) — a dataset generator on its own page (the database icon). Give it inputs (one per line, or a
+  `.jsonl`, `.csv` or `.txt` file whose columns become fields), a prompt with `{{fields}}`, an optional system prompt, one to
+  four models (each with its temperature and reply length) and one to four outputs per input. The run writes them one at a
+  time in the background (model by model, so each loads once), and between outputs a chat or another job can use the
+  model; when something else holds it the run waits. Keep, reject or edit each output; filters show the undecided, kept,
+  rejected and failed or cut-off ones, and those can be written again. **Export training data…** writes `train.jsonl`
+  (kept outputs, your edited text where you edited), `pairs.jsonl` (each kept output over each rejected one for the same
+  input, and your edits over the model's text) and `manifest.json` into a new folder, in the format RulZ LLM Trainer reads;
+  the undecided outputs can be included as training rows. Cut-off outputs are left out and email addresses are replaced.
+  Runs are kept in `%APPDATA%\RulZ LLM Suite\datasets\`, and a run stopped (or cut short by closing the app) continues
+  where it left off.
 - **Chat handoff** — at 85% context (or any time via the header button) the model writes a handoff summary and
   a new chat with the same settings continues from it.
 - **MCP tools** — configure servers in `mcp.json` (same format as LM Studio / Cursor; stdio `command` or remote
