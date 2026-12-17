@@ -30,6 +30,13 @@ def _yue2(*args: Any, **kwargs: Any) -> Family:
 FAMILIES["yue2"] = _yue2
 
 
+def _heartmula(*args: Any, **kwargs: Any) -> Family:
+    return import_module(".heartmula.family", __name__).HeartMuLaFamily(*args, **kwargs)
+
+
+FAMILIES["heartmula"] = _heartmula
+
+
 def family_module(name: str):
     """Load a registered family's package on first use."""
     if name not in FAMILIES:

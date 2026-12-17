@@ -667,3 +667,32 @@ async def test_train_page_yue2_notice_cancel_and_accept(env):
         assert await wait_until(lambda: st.form["family"] == "acestep15")
         assert st.form["license_accepted"] is False
         assert st.form["variant"] == "base"
+
+
+def test_runconfig_heartmula_model_block(env):
+    form = dict(rc.form_defaults(), family="heartmula", dataset=str(env["ds"]), output_root=str(env["app"] / "out"),
+                name="heart-run", **rc.HEARTMULA_DEFAULTS)
+    cfg = rc.to_config(form)
+    assert cfg["family"] == "heartmula"
+    assert cfg["model"] == {"rank": 16, "alpha": 16.0, "max_seconds": 120.0,
+                            "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
+                            "audio_source": form.get("audio_source") or "mix"}
+    assert cfg["train"]["caption_dropout"] == 0.1
+    assert rc.validate_config(cfg) == []
+    assert any("parts" in e for e in rc.validate_config(dict(cfg, model=dict(cfg["model"], parts="all"))))
+
+
+async def test_train_page_heartmula_choice(env):
+    st = env["state"]
+    st.form.update(dataset=str(env["ds"]), output_root=str(env["app"] / "output"), name="heart-run")
+
+    async with simulate() as user:
+        await user.open("/train")
+        family_toggle = next(iter(user.find(marker="family").elements))
+        family_toggle.set_value("heartmula")
+        assert await wait_until(lambda: st.form["family"] == "heartmula")
+        assert st.form["variant"] == "3b" and st.form["adapter"] == "lora" and st.form["max_seconds"] == 120.0
+        await user.should_see(marker="heartmula-hint")
+        family_toggle.set_value("acestep15")
+        assert await wait_until(lambda: st.form["family"] == "acestep15")
+        assert st.form["variant"] == "base"
