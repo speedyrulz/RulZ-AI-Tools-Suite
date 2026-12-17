@@ -349,7 +349,8 @@ At every level it always asks before deleting, installing software for the whole
 touching anything outside the project folder, changing Windows settings, closing other programs, or sending
 anything to the internet (`git push`, publishing). A command with several of these risks names them all, and
 **Allow for this task** covers only those. Code that is hidden or put together while it runs (an encoded
-script that can't be decoded, `Invoke-Expression`, a downloaded program) is asked about every time; an encoded
+script that can't be decoded, `Invoke-Expression`, a downloaded program) is asked about every time, so those
+questions have no **Allow for this task** button; an encoded
 script that can be decoded is checked as what it really runs. It always refuses, with an explanation, to format
 or repartition disks, delete outside the project, edit the registry, turn off security software, shut down,
 restart or sign out of the PC, change its user accounts, or download and run scripts unchecked, however the

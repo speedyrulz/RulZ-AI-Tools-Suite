@@ -12,7 +12,8 @@ if you like) and race settings against each other, and exports a LoRA that loads
 GPU or on GPUs rented from vast.ai, and a Fleet tab queues runs and races over several of them.
 A run on vast.ai can render its sample and probe songs on this PC's GPUs while the rented GPU keeps training. It can
 send you a text message when work ends, watch numbers on rented GPUs, keep track of what vast.ai costs, and put this PC
-to sleep or shut it down once all work is done. More models (MiniMax-Music3, HeartMuLa, YuE2) are planned.
+to sleep or shut it down once all work is done. It also trains [YuE2](#yue2) and [HeartMuLa](#heartmula), so far
+checked on tiny test models only. MiniMax-Music3 is planned.
 
 | Monitor | Dataset |
 | --- | --- |

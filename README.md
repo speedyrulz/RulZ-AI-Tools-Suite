@@ -199,7 +199,7 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | App | Category | What it does | Guide |
 | --- | --- | --- | --- |
 | [RulZ AI Trainer](apps/RulzTrainer) | Training | Trains LoRAs for image and video models (Krea 2, Qwen-Image, FLUX, Z-Image, Wan 2.2, LTX and more) with a guided WebUI, on your GPU or on rented vast.ai GPUs | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulzTrainer) |
-| [RulZ Music Trainer](apps/rulz-music-trainer) | Training | Trains music LoRAs (ACE-Step 1.5 and Stable Audio 3) and plays every sample it makes | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Music-Trainer) |
+| [RulZ Music Trainer](apps/rulz-music-trainer) | Training | Trains music LoRAs (ACE-Step 1.5, Stable Audio 3, and experimental YuE2 and HeartMuLa) and plays every sample it makes | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Music-Trainer) |
 | [RulZ LLM Trainer](apps/rulz-llm-trainer) | Training | Trains LoRA adapters for local language models on one or two 16 GB cards, including long sessions from RulZ LLM Suite, and exports them as GGUF | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Trainer) |
 | [RulZ AI Trainer Optimizer](apps/RulZ-AI-Trainer-Optimizer) | Training | Suggests starting settings for a character LoRA, reads finished runs and suggests fixes. Needs no GPU | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Trainer-Optimizer) |
 | [Rulz Training Captioner](apps/Rulz-Training-Captioner) | Datasets | Writes captions for training images with a vision model on your GPUs or a rented one | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Training-Captioner) |
@@ -219,8 +219,9 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | [RulZ Studio](apps/rulz-studio) | ComfyUI | Renders pictures and clips on your ComfyUI servers from recipes, edits pictures, tests LoRAs in grids and helps write prompts | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulZ-Studio) |
 | [RulZ Workflow to Bucket Helper](apps/RulZ-Workflow-to-Bucket-Helper) | ComfyUI | Packs a ComfyUI workflow, its models and its custom nodes into a Hugging Face bucket you download onto a cloud GPU pod | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflow-to-Bucket) |
 
-Three phone apps go with them. They are not installed by the launcher: press **Coding Agent for Android**,
-**Writer for Android** or **ComfyUI Remote for Android** on its home page and scan the QR code with your phone.
+Four phone apps go with them. They are not installed by the launcher: press **Coding Agent for Android**,
+**Writer for Android**, **Studio for Android** or **ComfyUI Remote for Android** on its home page and scan the QR
+code with your phone.
 
 | Phone app | What it does | Guide |
 | --- | --- | --- |
