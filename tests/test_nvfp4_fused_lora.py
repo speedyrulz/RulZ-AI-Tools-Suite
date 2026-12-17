@@ -552,3 +552,46 @@ def test_triton_kernels_in_the_interpreter():
 
 if __name__ == "__main__":  # the interpreter test's child process
     print(json.dumps(_interp_checks()))
+
+
+def test_gemm_check_looks_at_the_fp4_product_alone_and_survives_a_failing_reference(monkeypatch, caplog):
+    """A small error in the FP4 product that a large bias would hide is still caught (the check also compares the
+    product without bias and low-rank term), and a reference that cannot run turns the triton GEMM off instead of
+    rerunning it on every call."""
+    monkeypatch.setattr(Q, "_lora_kernel_device", lambda t: True)
+    monkeypatch.setattr(Q, "USE_TRITON", True)
+    monkeypatch.setattr(Q, "USE_TRITON_NVFP4_GEMM", True)
+    monkeypatch.setattr(Q, "_NVFP4_GEMM_CHECKED", set())
+    monkeypatch.setattr(Q, "_nvfp4_scaled_mm", Q._nvfp4_mm_eager)
+    x = torch.randn(16, 256).bfloat16()
+    q, s, g = Q.quantize_act_nvfp4(x)
+    qw = Q.quantize_weight(torch.randn(64, 256) * 0.02, "nvfp4")
+    bias = torch.full((64,), 1e4).bfloat16()
+
+    def off_by_a_bit(a, a_s, a_g, b, b_s, b_g, n, dtype, bias=None, lr=None):
+        y = Q._nvfp4_gemm_unfused(a, a_s, a_g, b, b_s, b_g, n, dtype)
+        y = y + 0.05 * y.float().abs().max().to(dtype)  # 5% of the product: far under 2^-6 of a 1e4 bias
+        return y if bias is None else y + bias
+
+    monkeypatch.setattr(Q, "_nvfp4_gemm_triton", off_by_a_bit, raising=False)
+    ref = Q._nvfp4_gemm_unfused(q, s, g, qw.qdata, qw.scale, qw.scale2, 64, torch.bfloat16, bias)
+    with caplog.at_level("WARNING", logger="rulztrainer"):
+        out = Q.nvfp4_gemm(q, s, g, qw.qdata, qw.scale, qw.scale2, 64, torch.bfloat16, bias, check="forward")
+    assert torch.equal(out, ref) and not Q.USE_TRITON_NVFP4_GEMM and Q._NVFP4_GEMM_CHECKED == set()
+
+    monkeypatch.setattr(Q, "USE_TRITON_NVFP4_GEMM", True)
+    monkeypatch.setattr(Q, "_nvfp4_gemm_triton", lambda *a, **k: ref.clone(), raising=False)
+    real = Q._nvfp4_gemm_unfused
+    state = {"n": 0}
+
+    def flaky(*a, **k):  # the reference fails once (the check), then works (the fallback)
+        state["n"] += 1
+        if state["n"] == 1:
+            raise RuntimeError("scaled_mm not supported")
+        return real(*a, **k)
+
+    monkeypatch.setattr(Q, "_nvfp4_gemm_unfused", flaky)
+    with caplog.at_level("WARNING", logger="rulztrainer"):
+        out = Q.nvfp4_gemm(q, s, g, qw.qdata, qw.scale, qw.scale2, 64, torch.bfloat16, bias, check="forward")
+    assert torch.equal(out, ref) and not Q.USE_TRITON_NVFP4_GEMM
+    assert any("could not be checked" in r.message for r in caplog.records)
