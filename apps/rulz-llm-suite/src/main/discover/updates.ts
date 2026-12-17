@@ -6,6 +6,7 @@
 import { promises as fs } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import type { ModelSourceRecord, ModelUpdateFile, ModelUpdateReport, ModelUpdateState, ModelUpdateStatus } from '@shared/discover'
+import { isLocalModel } from '@shared/cloud'
 import type { ModelEntry } from '@shared/types'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { REPO_RE } from '../remote/models'
@@ -224,7 +225,7 @@ export class ModelUpdates {
   }
 
   private async runCheck(modelId?: string): Promise<ModelUpdateReport> {
-    const all = this.deps.models().filter((m) => !m.remote && !m.cloud && !m.error)
+    const all = this.deps.models().filter((m) => isLocalModel(m) && !m.error)
     const models = modelId ? all.filter((m) => m.id === modelId) : all
     if (modelId && !models.length) throw new Error('That model is not in the models folder.')
     const listings = new Map<string, Listing | { error: string }>()
