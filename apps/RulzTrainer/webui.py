@@ -18106,9 +18106,8 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         if maps_step.options != opts:
             maps_step.set_options(opts, value=maps_step.value if maps_step.value in opts else
                                   (steps[-1] if steps else None))
-        # the level names: a model whose levels are not noise names them; mixed runs keep the common names
-        shared = [dt.get("sigma_labels") for _, dt in entries]
-        labels = shared[0] if shared and all(x == shared[0] for x in shared) else None
+        # the level names: a model whose levels are not noise names them
+        labels = TM.shared_labels([dt.get("sigma_labels") for _, dt in entries])
         level_opts = TM.sigma_options(labels)
         if maps_level.options != level_opts:
             maps_level.set_options(level_opts)
