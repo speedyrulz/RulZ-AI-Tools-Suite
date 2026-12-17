@@ -4836,6 +4836,10 @@ your own) without first making a merged checkpoint.
   SDXL LoRAs made with kohya's sd-scripts) match no layer of the trainer's SDXL model and are refused. A file whose
   metadata does not name its model family is only checked against the model when the model loads, which on vast.ai is
   after the upload.
+- **Warnings on the Monitor** (since 4.123.2; before, only the log said so). The Monitor shows a warning when a LoRA fits
+  the model only in part, holds text encoder parts that are not merged, has strength 0, is listed twice, or names another
+  model family in its metadata. Training goes on. It covers the training model and a separate sampling model (not one
+  that a second GPU loads for itself: the log has those). Status key `merge_notice`.
 - **Status.** Never run on real weights yet.
 
 ## Dataset page

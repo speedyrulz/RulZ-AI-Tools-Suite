@@ -4052,17 +4052,26 @@ class Trainer(RaceParallelMixin):
         merged = lora_merge.describe(lora_merge.identity(cfg))
         log.info("Merged into the %s as it loads (before any quantization; in while training, sampling and probing, "
                  "never part of the saved LoRA, whose metadata names them): %s", self.arch.label, merged)
-        self.status.update(merged_loras=merged, **({"merge_notice": " ".join(notes)} if notes else {}))
+        self.status.update(merged_loras=merged)
+        self._merge_notice(notes)
+
+    def _merge_notice(self, notes: list[str]) -> None:
+        """Show the merge's warnings on the Monitor (status merge_notice), one sentence each and none twice. What comes
+        later goes first: those are the layers a file did not fit as a model loaded, worse than what its header alone
+        told, and the Monitor shows one line until it is clicked."""
+        if not notes:
+            return
+        old = str(self.status.data.get("merge_notice") or "")
+        new = [n.rstrip(".") + "." for n in notes if n.rstrip(".") not in old]
+        if new:
+            self.status.update(merge_notice=" ".join(new + [old] * bool(old)))
 
     def _merge_loaded(self, model, what: str) -> None:
         """After the training model loads: refuse one loaded without the config's merge (lora_merge.require_merged),
         and show the merge's own warnings (layers a file does not fit, text-encoder entries) in the status."""
         lora_merge.require_merged(model, self.cfg, what)
         self._merge_ident = lora_merge.stamp(model)  # what was merged, as it loaded: every save and later load uses it
-        notes = lora_merge.notes(model)
-        if notes:
-            old = self.status.data.get("merge_notice") or ""
-            self.status.update(merge_notice=" ".join([old] * bool(old) + [n for n in notes if n not in old]))
+        self._merge_notice(lora_merge.notes(model))
 
     def _merged_ident(self) -> list[dict]:
         """The training model's merge (its stamp, taken as it loaded: a merged file moved or replaced while the run
@@ -5922,6 +5931,7 @@ class Trainer(RaceParallelMixin):
             m = lora_merge.load_sample(self.arch, cfg, cfg.sample_model_path, "cpu", cfg.sample_model_quant,
                                        cfg.models_dir)
             lora_merge.require_merged(m, cfg, "the sampling model", self._merged_ident())
+            self._merge_notice(lora_merge.notes(m))
             blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(m.layers))
             inj = lora_mod.inject_lora(m, cfg.lora_rank, cfg.lora_alpha, cfg.lora_targets,
                                        include_text_embedder=cfg.train_text_embedder, blocks=blocks,

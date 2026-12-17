@@ -136,12 +136,13 @@ describe('banners', () => {
     expect(banners(base)).toEqual([])
   })
   it('lists the error first, then the notices the Monitor shows', () => {
-    const out = banners({ ...base, status: { error: 'boom', resume_notice: ' resumed ', likeness_notice: ' no face scores ', slowdown: { message: 'slow' }, likeness: { stopped: true } }, notes: { near_duplicates: 'dups' }, machine: machine('warning') })
-    expect(out.map((b) => b.id)).toEqual(['error', 'resume', 'likeness', 'slowdown', 'disk', 'earlystop', 'dup'])
+    const out = banners({ ...base, status: { error: 'boom', resume_notice: ' resumed ', likeness_notice: ' no face scores ', merge_notice: ' half a fit ', slowdown: { message: 'slow' }, likeness: { stopped: true } }, notes: { near_duplicates: 'dups' }, machine: machine('warning') })
+    expect(out.map((b) => b.id)).toEqual(['error', 'resume', 'likeness', 'merge', 'slowdown', 'disk', 'earlystop', 'dup'])
     expect(out[0].text).toBe('Error: boom')
     expect(out[1].text).toBe('resumed')
     expect(out[2].text).toBe('no face scores')
-    expect(out[4].text).toContain('40 GB free on runs (C:/runs)')
+    expect(out[3].text).toBe('half a fit')
+    expect(out[5].text).toContain('40 GB free on runs (C:/runs)')
   })
   it('says which timestep type a Keel run is in, and what its pulls follow', () => {
     expect(banners({ ...base, status: { timestep_stage: null } })).toEqual([])
