@@ -52,7 +52,7 @@ LENGTH_TOLERANCE = 0.10  # a returned song may be this much shorter or longer th
 MAX_SCORES_BYTES = 4 * 1024 * 1024
 MAX_LABEL = 100  # characters of a rendered_on label
 MAX_TRANSCRIPT = 400  # as probes.Scorer keeps it
-FAMILY_RATES = {"acestep15": 48000, "stableaudio3": 44100, "yue2": 48000}  # the rate each family's stage writes
+FAMILY_RATES = {"acestep15": 48000, "stableaudio3": 44100, "yue2": 48000, "heartmula": 48000}  # the rate each family's stage writes
 # config keys of the model section that name this machine's files or devices: never part of the recipe, never sent
 FILE_KEYS = ("dit_dir", "vae_dir", "text_encoder_dir", "hf_cache_dir", "device")
 # package-relative sources whose bytes decide what a render sounds like and how it is scored; the family's folder

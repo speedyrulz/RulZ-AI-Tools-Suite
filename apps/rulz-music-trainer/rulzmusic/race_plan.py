@@ -39,11 +39,11 @@ RACE_SETTINGS: dict[str, dict[str, str]] = {
 # ---------------------------------------------------------------------------------------------------- values
 
 def family_adapters(family: str = "acestep15") -> tuple[str, ...]:
-    """Allowed adapters for a model family (`acestep15`, `stableaudio3` or `yue2`)."""
+    """Allowed adapters for a model family (`acestep15`, `stableaudio3`, `yue2` or `heartmula`)."""
     fam = str(family or "acestep15").strip() or "acestep15"
     if fam == "acestep15":
         return ACESTEP_ADAPTERS
-    if fam == "yue2":
+    if fam in ("yue2", "heartmula"):
         return ("lora",)
     if fam == "stableaudio3":
         from .webui.runconfig import sa3_adapters  # pulls in the family stage: only when it is asked for
@@ -70,6 +70,10 @@ def _validate_family_model(cfg: dict) -> None:
         yue2_settings(model)
         if str((cfg.get("train") or {}).get("timestep_mode") or "") == "reference":
             raise ValueError("YuE2 has no reference timestep table: use logit_normal or uniform.")
+    elif family == "heartmula":
+        from .families.heartmula import settings_from_model as heartmula_settings
+
+        heartmula_settings(model)
     else:
         fields = {f.name for f in dataclasses.fields(AceStepSettings)}
         settings = AceStepSettings(**{k: v for k, v in model.items() if k in fields})
@@ -157,8 +161,9 @@ def validate(setting: str, values: Iterable, family: str = "acestep15") -> list:
     if setting not in RACE_SETTINGS:
         raise ValueError(f"Unknown race setting {setting!r}: use one of {', '.join(RACE_SETTINGS)}.")
     family = str(family or "acestep15")
-    if family == "yue2" and setting == "adapter":
-        raise ValueError("YuE2 trains a LoRA only: race another setting.")
+    if family in ("yue2", "heartmula") and setting == "adapter":
+        name = "YuE2" if family == "yue2" else "HeartMuLa"
+        raise ValueError(f"{name} trains a LoRA only: race another setting.")
     parsed: list = []
     for v in values:
         value = _parse_one(setting, v if isinstance(v, dict) else str(v), family=family)

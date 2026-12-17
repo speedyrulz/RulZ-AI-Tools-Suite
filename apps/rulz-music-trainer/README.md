@@ -250,6 +250,29 @@ and a second expert turns them into 48 kHz audio. One LoRA trains both (rank 16,
   weights, its LoRA has not been loaded in ComfyUI, and its memory use is not measured. Example:
   `configs/yue2-example.yaml`.
 
+## HeartMuLa
+
+Choose **HeartMuLa** at the top of the Train page. HeartMuLa-oss-3B makes songs with vocals from style tags and
+lyrics: a Llama backbone writes the song frame by frame (HeartCodec's 8 codebooks at 12.5 frames a second) and a
+small decoder fills in each frame's codebooks 1 to 7. One LoRA trains both (rank 16, alpha 16); `parts: backbone` or
+`parts: decoder` in the config trains one only.
+
+- **Licence:** weights and code are under Apache-2.0. The first run downloads about 24.5 GB: the 3B model (released
+  in float32, loaded in bf16), HeartCodec's decoder and encoder, and the tokenizer.
+- **Training:** HeartMuLa published no training code, so this follows what its generation code reads: the caption as
+  lower-case tags, the lyrics, then the song's HeartCodec tokens, with next-token cross entropy on every codebook.
+  Every crop starts at the song start (generation always does), 120 s by default and at most 600 s. 10% of steps
+  train without the prompt so classifier-free guidance keeps working. After a whole song the model learns to end it;
+  that rule is our guess. `decoder_frames` below 1 trains the decoder on fewer frames to save memory.
+- **Samples:** top-k 50, temperature 1 and guidance 1.5, as heartlib generates, then HeartCodec with 10 flow steps.
+- **Exports:** HeartMuLa has no LoRA format of its own and ComfyUI has no built-in HeartMuLa nodes, so two layouts are
+  written: `<name>.safetensors` (heartlib's parameter names, `.lora_A` / `.lora_B`, alpha folded in) and
+  `<name>_peft/` for `peft.PeftModel.from_pretrained` on heartlib's model. Keep this one and Try it work;
+  **Render on this PC** does not support HeartMuLa yet.
+- **Not checked yet:** the model code is a plain-PyTorch rewrite of heartlib's (which needs torchtune). The tests show
+  that training reads exactly what generation reads, on a tiny model; it has not been compared with heartlib's own
+  code, run on the real weights, or measured for memory. Example: `configs/heartmula-example.yaml`.
+
 ## Probes and scores
 
 With **Probes and scores** on (the default), every sample step renders a fixed set of probe songs at several seeds
@@ -570,6 +593,7 @@ behaviour.
 ## What has been checked
 
 - 0.20.0 adds YuE2, checked with tests on a tiny model only (see [YuE2](#yue2)).
+- 0.21.0 adds HeartMuLa, checked with tests on a tiny model only (see [HeartMuLa](#heartmula)).
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,
   Small sound effects and Medium, base; LoRA and DoRA). Stable Audio 3's measurements are in its section above; its
   ComfyUI files were checked with ComfyUI's own loader on tiny weights, not by generating in ComfyUI.

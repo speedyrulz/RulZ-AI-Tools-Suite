@@ -21,9 +21,11 @@ from ..families.acestep15.stage import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS
 from ..train import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
 from .jobs import job_name_error
 
-FAMILIES = ("acestep15", "stableaudio3", "yue2")
-FAMILY_LABELS = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3", "yue2": "YuE2"}
+FAMILIES = ("acestep15", "stableaudio3", "yue2", "heartmula")
+FAMILY_LABELS = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3", "yue2": "YuE2",
+                 "heartmula": "HeartMuLa"}
 YUE2_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 60.0, "caption_dropout": 0.0, "lr": 1e-4}
+HEARTMULA_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 120.0, "caption_dropout": 0.1, "lr": 1e-4}
 TRAIN_VARIANT_LABELS = {v: (f"XL {v[3:]}" if v.startswith("xl-") else v) for v in TRAIN_VARIANTS}
 ADAPTER_LABELS = {"lora": "LoRA", "lokr": "LoKr"}
 BASE_PRECISION_LABELS = {p: p for p in BASE_PRECISIONS}
@@ -363,6 +365,11 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
             "gradient_checkpointing": bool(form.get("gradient_checkpointing")), "audio_source": audio_source,
             "license_accepted": bool(raw_lic),
         }
+    elif family == "heartmula":
+        model = {
+            "rank": _int(form, "rank"), "alpha": _float(form, "alpha"), "max_seconds": _float(form, "max_seconds"),
+            "gradient_checkpointing": bool(form.get("gradient_checkpointing")), "audio_source": audio_source,
+        }
     elif family == "stableaudio3":
         variant = (str(form["variant"])
                    if "variant" in form and form["variant"] is not None else "small-music-base")
@@ -526,6 +533,10 @@ def validate_config(cfg: dict) -> list[str]:
             from ..families.yue2 import settings_from_model as yue2_settings
 
             yue2_settings(model)
+        elif family == "heartmula":
+            from ..families.heartmula import settings_from_model as heartmula_settings
+
+            heartmula_settings(model)
         else:
             fields = {f.name for f in dataclasses.fields(AceStepSettings)}
             unknown = sorted(set(model) - fields - set(FILE_KEYS))

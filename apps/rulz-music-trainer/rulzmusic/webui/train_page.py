@@ -16,7 +16,8 @@ from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_
                         FINETUNE_EXPLAIN, FINETUNE_OPTIMIZER_LABELS, PROBE_DEVICES, apply_finetune_switch,
                         form_defaults, list_deltas, race_refusal, ranks_of, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
                         TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, run_config_fields, sa3_adapters,
-                        sa3_max_seconds, sa3_variants, to_config, to_yaml, validate, YUE2_DEFAULTS)
+                        sa3_max_seconds, sa3_variants, to_config, to_yaml, validate, YUE2_DEFAULTS,
+                        HEARTMULA_DEFAULTS)
 from .theme import button
 from .widgets import bound_fields, card, folder_input, page_title, set_hint
 
@@ -163,11 +164,13 @@ def build() -> None:
                 return
             is_sa3 = str(form.get("family") or "acestep15") == "stableaudio3"
             is_yue2 = str(form.get("family") or "acestep15") == "yue2"
+            is_heart = str(form.get("family") or "acestep15") == "heartmula"
+            is_lm = is_yue2 or is_heart  # one variant, LoRA only
             syncing["busy"] = True
             try:
                 if family_toggle.value != (form.get("family") or "acestep15"):
                     family_toggle.set_value(str(form.get("family") or "acestep15"))
-                if is_yue2:
+                if is_lm:
                     variant_opts = {"3b": "3B"}
                     adapter_opts = {"lora": "LoRA"}
                 elif is_sa3:
@@ -198,8 +201,8 @@ def build() -> None:
             finally:
                 syncing["busy"] = False
             sync_deltas()
-            is_lokr = not is_sa3 and not is_yue2 and str(form.get("adapter") or "lora") == "lokr"
-            ace = not is_sa3 and not is_yue2
+            is_lokr = not is_sa3 and not is_lm and str(form.get("adapter") or "lora") == "lokr"
+            ace = not is_sa3 and not is_lm
             lora_row.set_visibility(not is_lokr)
             rank_num.set_visibility(not is_lokr)
             alpha_num.set_visibility(not is_lokr)
@@ -212,8 +215,9 @@ def build() -> None:
             int8_hint.set_visibility(ace)
             grad_ckpt_sw.set_visibility(not is_sa3)
             yue2_hint.set_visibility(is_yue2)
-            variant_sel.set_visibility(not is_yue2)
-            adapter_sel.set_visibility(not is_yue2)
+            heart_hint.set_visibility(is_heart)
+            variant_sel.set_visibility(not is_lm)
+            adapter_sel.set_visibility(not is_lm)
             section_sw.set_visibility(ace)
             section_hint.set_visibility(ace)
             lyrics_hint.set_visibility(ace)
@@ -283,6 +287,14 @@ def build() -> None:
                 form.update(YUE2_DEFAULTS)
                 if form.get("timestep_mode") == "reference":
                     form["timestep_mode"] = "logit_normal"
+                prompt_list.refresh()
+                refresh()
+                return
+            if chosen_family == "heartmula":
+                form["family"] = "heartmula"
+                form["license_accepted"] = False
+                form["variant"], form["adapter"], form["dora"] = "3b", "lora", False
+                form.update(HEARTMULA_DEFAULTS)
                 prompt_list.refresh()
                 refresh()
                 return
@@ -411,6 +423,11 @@ def build() -> None:
                                      "the one that renders them), as ai-toolkit trains it. 60 s crops; about 24 GB "
                                      "of GPU memory. Non-commercial weights. Not yet run on real weights.") \
                     .classes("rz-hint rz-faint").mark("yue2-hint")
+                heart_hint = ui.label("HeartMuLa: one LoRA on the backbone and the codebook decoder, trained on "
+                                      "HeartCodec tokens from the start of each song (120 s by default). Apache-2.0 "
+                                      "weights, about 24.5 GB to download. HeartMuLa published no training code, "
+                                      "and this has not yet been run on real weights.") \
+                    .classes("rz-hint rz-faint").mark("heartmula-hint")
                 section_sw = switch("Section crops (each crop with the lyrics sung in it)", "section_crops")
                 section_sw.mark("section-crops")
                 section_hint = ui.label("Needs lyric timings: run Prepare with Time lyric lines. Songs without them "
