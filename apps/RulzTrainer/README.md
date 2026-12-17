@@ -5480,17 +5480,17 @@ other photos is typically 84%. int8 reached 45% at step 600. nvfp4 scored lower:
 ### Measured readings (Ostris MGIT)
 
 Two runs of 1200 steps that differ only in the seed (2026-12-16, RTX 5090, int8, rank 16, 1 MP, 25 training photos and 4 held-out
-photos of one person, a sweep every 100 steps). "Learned" since the first sweep, first run / second run, and the likeness probes' face
-score on the averaged weights (the untrained model scored 21.5%):
+photos of one person, a sweep every 100 steps). "Learned" since the first sweep, first run / second run, and the likeness probes' raw
+face score (4 pictures a probe; the untrained model scored 21.5%):
 
 | Step | Face, training photos | Face, held-out photos | Subject, training photos | Subject, held-out photos | Likeness |
 | --- | --- | --- | --- | --- | --- |
-| 200 | 5.7 / 5.7% | 5.6 / 6.0% | 3.0 / 2.7% | 3.1 / 2.6% | 30.5 / 28.7% |
-| 400 | 8.2 / 8.5% | 6.7 / 7.3% | 4.1 / 4.0% | 3.6 / 3.5% | 34.9 / 35.1% |
-| 600 | 11.4 / 11.4% | 8.1 / 8.4% | 5.8 / 5.3% | 4.6 / 4.2% | 34.8 / 38.7% |
-| 800 | 14.3 / 14.1% | 8.9 / 8.7% | 7.1 / 6.9% | 5.2 / 4.7% | 36.3 / 40.9% |
-| 1000 | 16.9 / 16.7% | 9.2 / 9.2% | 8.2 / 8.3% | 5.4 / 5.4% | 39.4 / 39.0% |
-| 1200 | 19.2 / 18.9% | 9.3 / 9.6% | 9.5 / 9.5% | 5.9 / 6.0% | 39.1 / 38.6% |
+| 200 | 5.7 / 5.7% | 5.6 / 6.0% | 3.0 / 2.7% | 3.1 / 2.6% | 39.5 / 35.8% |
+| 400 | 8.2 / 8.5% | 6.7 / 7.3% | 4.1 / 4.0% | 3.6 / 3.5% | 39.3 / 41.6% |
+| 600 | 11.4 / 11.4% | 8.1 / 8.4% | 5.8 / 5.3% | 4.6 / 4.2% | 34.7 / 42.3% |
+| 800 | 14.3 / 14.1% | 8.9 / 8.7% | 7.1 / 6.9% | 5.2 / 4.7% | 37.7 / 43.1% |
+| 1000 | 16.9 / 16.7% | 9.2 / 9.2% | 8.2 / 8.3% | 5.4 / 5.4% | 42.5 / 37.1% |
+| 1200 | 19.2 / 18.9% | 9.3 / 9.6% | 9.5 / 9.5% | 5.9 / 6.0% | 38.9 / 38.3% |
 
 - **The order is as expected:** the face learns most, then hair and skin, then clothes; the background stays within about 1% of zero.
 - **The gap is the useful part.** From about step 700 the face on the held-out photos hardly moves while the training photos
@@ -5498,11 +5498,12 @@ score on the averaged weights (the untrained model scored 21.5%):
 - **How far to trust a number:** the two seeds were never more than 0.7 points apart on the face and 0.5 on the subject (clothes 1.6,
   background 1.1). Two starts with the same seed, one of them without face scoring, were up to 1.1 points apart on the
   face. Read a difference under about 1 point as noise.
-- **It does not pick the best checkpoint.** The held-out subject score was still creeping up at step 1200, after
-  likeness had stopped rising (step 1000 in one run, 800 in the other). That is why nothing acts on it.
+- **It does not pick the best checkpoint.** Likeness was at about 40% by step 200 to 400 and then only went up and down by a
+  few points, while the held-out subject score kept creeping up until step 1200. That is why nothing acts on it.
 - **Maps:** "Where the LoRA acts" was strongest on the eyes, nose and mouth, and the trigger word pointed at the person and
   their clothes. "Learned" was clear on the face and speckled elsewhere, where single codes go up and down by chance. Without the trigger
-  word the LoRA acted as strongly as with it, in both runs.
+  word in the caption the LoRA acted as strongly as with it (0.99 to 1.00 times), which says little here: 25 to 75% of the photo's codes
+  stay visible in this test, so the face itself already tells the LoRA who it is. It does not show what a prompt without the word gives.
 - **Cost:** 7.6 seconds a sweep of 29 photos, 5.5 seconds for the maps of 4 photos with the trigger-free pass, 19.4 GB peak for the
   whole run with every block kept in memory.
 

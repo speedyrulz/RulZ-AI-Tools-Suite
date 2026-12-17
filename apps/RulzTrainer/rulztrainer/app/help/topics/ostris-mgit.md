@@ -56,7 +56,7 @@ The training maps, the region sweeps and the held-out photos work, on the second
 
 A region's number is the part of the code list the model still hesitates between: 1 means no idea, a small number means it knows. "Learned" is how much shorter that list got since the first reading. The maps show one value per image token. Only hidden codes count. The numbers compare between MGIT runs only, not with another model.
 
-In two runs of 1200 steps on photos of one person, the face reached 19% learned on the training photos and 9 to 10% on the held-out ones, and the background stayed near 0. From about step 700 only the training photos kept climbing: from there the LoRA mostly learns those photos. Read a difference under about 1 point as noise. The held-out score does not pick the best checkpoint: it was still creeping up after likeness had stopped rising. Use the likeness probes for that.
+In two runs of 1200 steps on photos of one person, the face reached 19% learned on the training photos and 9 to 10% on the held-out ones, and the background stayed near 0. From about step 700 only the training photos kept climbing: from there the LoRA mostly learns those photos. Read a difference under about 1 point as noise. The held-out score does not pick the best checkpoint: it kept creeping up to the end, while likeness was flat from about step 400. Use the likeness probes for that.
 
 ## Switched off
 
