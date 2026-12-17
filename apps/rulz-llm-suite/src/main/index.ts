@@ -15,6 +15,7 @@ import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
 import { discoverHandlers } from './discover/ipc'
+import { PromptStore } from './prompts/store'
 import { DiscoverService } from './discover/service'
 import { exportChatDocuments, exportChatTraining } from './chat/export'
 import { CheckoutLock } from './engine/checkoutLock'
@@ -660,6 +661,21 @@ async function main(): Promise<void> {
   handle('dialog:pickFile', async ({ title, filters }) => {
     const r = await dialog.showOpenDialog(mainWindow!, { title, filters, properties: ['openFile'] })
     return r.canceled ? null : (r.filePaths[0] ?? null)
+  })
+  // Prompt library (0.72.0).
+  const prompts = new PromptStore(join(userData, 'prompts.json'))
+  handle('prompts:list', () => prompts.all())
+  handle('prompts:save', (p) => prompts.save(p))
+  handle('prompts:delete', (id) => prompts.remove(String(id)))
+  handle('prompts:used', (id) => prompts.used(String(id)))
+  handle('prompts:import', async () => {
+    const r = await dialog.showOpenDialog(mainWindow!, { title: 'Import prompts', filters: [{ name: 'Prompt list', extensions: ['json'] }], properties: ['openFile'] })
+    return r.canceled || !r.filePaths[0] ? null : prompts.importFile(r.filePaths[0])
+  })
+  handle('prompts:export', async () => {
+    const r = await dialog.showSaveDialog(mainWindow!, { title: 'Export prompts', defaultPath: 'rulz-prompts.json', filters: [{ name: 'Prompt list', extensions: ['json'] }] })
+    if (r.canceled || !r.filePath) return null
+    return { path: r.filePath, count: await prompts.exportFile(r.filePath) }
   })
   handle('shell:showItem', (path) => shell.showItemInFolder(path))
   handle('shell:openPath', async (path) => {
