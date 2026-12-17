@@ -6766,7 +6766,7 @@ class Trainer(RaceParallelMixin):
             self.status.update(reg_images=len({it.image for it in reg}), reg_per_epoch=n_reg)
         self.batch_iter = iter(self.batcher)
         self._refresh_batcher_weights()
-        self._every_to_steps(cfg)
+        Trainer._every_to_steps(self, cfg)  # (as a function: tests call _enter_stage on a stand-in)
         if self.balancer is not None and not initial:  # a new resolution changes the GPUs' speeds: measure again
             self.balancer.reset()
             self.status.update(dp_counts=self.balancer.counts)
