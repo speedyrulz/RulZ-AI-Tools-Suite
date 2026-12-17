@@ -284,6 +284,8 @@ def build_family(cfg: RunConfig):
 FAMILY_LOOP_DEFAULTS: dict[str, dict[str, Any]] = {
     "acestep15": {"timestep_mode": "reference"},
     "stableaudio3": {"timestep_mode": "reference", "caption_dropout": 0.1, "max_grad_norm": 0.0},
+    # YuE2: ai-toolkit's flow-matching default (sigmoid of a standard normal) and no caption dropout
+    "yue2": {"timestep_mode": "logit_normal", "caption_dropout": 0.0},
 }
 
 
@@ -295,6 +297,10 @@ def check_loop_for_family(family_name: str, loop: LoopConfig) -> None:
                          "would leak into each other); raise grad_accum instead")
     if family_name == "stableaudio3" and loop.batch_size != 1:
         raise ValueError("stableaudio3 trains with batch_size 1; raise grad_accum instead")
+    if family_name == "yue2" and loop.batch_size != 1:
+        raise ValueError("yue2 trains with batch_size 1; raise grad_accum instead")
+    if family_name == "yue2" and loop.timestep_mode == "reference":
+        raise ValueError("yue2 has no reference timestep distribution: use timestep_mode uniform or logit_normal")
 
 
 def _cache_name(audio: Path, dataset: Path) -> str:
@@ -1254,6 +1260,9 @@ def check_run_config(path: str | Path) -> dict[str, Any]:
         if cfg.family == "stableaudio3" and (cfg.model or {}).get("license_accepted") is not True:
             raise ValueError("Stable Audio 3 needs the Stability AI Community License and the Gemma Terms of Use "
                              "accepted in the WebUI first (model.license_accepted is not true)")
+        if cfg.family == "yue2" and (cfg.model or {}).get("license_accepted") is not True:
+            raise ValueError("YuE2's weights are non-commercial (CC BY-NC 4.0): accept that in the WebUI first "
+                             "(model.license_accepted is not true)")
         parts = PurePosixPath(str(cfg.output_dir).replace("\\", "/")).parts
         if len(parts) != 2 or parts[0] != "output" or parts[1] in ("", ".", ".."):
             raise ValueError(f"output_dir must be output/<job name> for a run on this machine, not {cfg.output_dir!r}")

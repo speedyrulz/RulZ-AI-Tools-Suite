@@ -16,7 +16,7 @@ from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_
                         FINETUNE_EXPLAIN, FINETUNE_OPTIMIZER_LABELS, PROBE_DEVICES, apply_finetune_switch,
                         form_defaults, list_deltas, race_refusal, ranks_of, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
                         TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, run_config_fields, sa3_adapters,
-                        sa3_max_seconds, sa3_variants, to_config, to_yaml, validate)
+                        sa3_max_seconds, sa3_variants, to_config, to_yaml, validate, YUE2_DEFAULTS)
 from .theme import button
 from .widgets import bound_fields, card, folder_input, page_title, set_hint
 
@@ -162,11 +162,15 @@ def build() -> None:
             if syncing["busy"]:
                 return
             is_sa3 = str(form.get("family") or "acestep15") == "stableaudio3"
+            is_yue2 = str(form.get("family") or "acestep15") == "yue2"
             syncing["busy"] = True
             try:
                 if family_toggle.value != (form.get("family") or "acestep15"):
                     family_toggle.set_value(str(form.get("family") or "acestep15"))
-                if is_sa3:
+                if is_yue2:
+                    variant_opts = {"3b": "3B"}
+                    adapter_opts = {"lora": "LoRA"}
+                elif is_sa3:
                     sa3_vars = sa3_variants()
                     variant_opts = {v: SA3_VARIANT_LABELS.get(v, v) for v in sa3_vars}
                     adapter_opts = {a: SA3_ADAPTER_LABELS.get(a, a) for a in sa3_adapters()}
@@ -194,21 +198,25 @@ def build() -> None:
             finally:
                 syncing["busy"] = False
             sync_deltas()
-            is_lokr = not is_sa3 and str(form.get("adapter") or "lora") == "lokr"
+            is_lokr = not is_sa3 and not is_yue2 and str(form.get("adapter") or "lora") == "lokr"
+            ace = not is_sa3 and not is_yue2
             lora_row.set_visibility(not is_lokr)
             rank_num.set_visibility(not is_lokr)
             alpha_num.set_visibility(not is_lokr)
             lokr_factor_num.set_visibility(is_lokr)
             lr_lokr_hint.set_visibility(is_lokr)
-            dora_chk.set_visibility(not is_sa3)
-            xl_hint.set_visibility(not is_sa3)
-            adapter_hint.set_visibility(not is_sa3)
-            base_prec_sel.set_visibility(not is_sa3)
-            int8_hint.set_visibility(not is_sa3)
+            dora_chk.set_visibility(ace)
+            xl_hint.set_visibility(ace)
+            adapter_hint.set_visibility(ace)
+            base_prec_sel.set_visibility(ace)
+            int8_hint.set_visibility(ace)
             grad_ckpt_sw.set_visibility(not is_sa3)
-            section_sw.set_visibility(not is_sa3)
-            section_hint.set_visibility(not is_sa3)
-            lyrics_hint.set_visibility(not is_sa3)
+            yue2_hint.set_visibility(is_yue2)
+            variant_sel.set_visibility(not is_yue2)
+            adapter_sel.set_visibility(not is_yue2)
+            section_sw.set_visibility(ace)
+            section_hint.set_visibility(ace)
+            lyrics_hint.set_visibility(ace)
             sa3_license_row.set_visibility(is_sa3)
             sa3_hint.set_visibility(is_sa3)
             if is_sa3:
@@ -261,6 +269,23 @@ def build() -> None:
             if syncing["busy"]:
                 return
             chosen_family = str(e.value or "acestep15")
+            if chosen_family == "yue2":
+                if form.get("family") != "yue2" and not await confirm_yue2_license():
+                    syncing["busy"] = True
+                    try:
+                        family_toggle.set_value(str(form.get("family") or "acestep15"))
+                    finally:
+                        syncing["busy"] = False
+                    return
+                form["family"] = "yue2"
+                form["license_accepted"] = True
+                form["variant"], form["adapter"], form["dora"] = "3b", "lora", False
+                form.update(YUE2_DEFAULTS)
+                if form.get("timestep_mode") == "reference":
+                    form["timestep_mode"] = "logit_normal"
+                prompt_list.refresh()
+                refresh()
+                return
             if chosen_family == "stableaudio3":
                 if not bool(st.settings.sa3_license_accepted):
                     accepted = await ensure_sa3_license(st)
@@ -297,12 +322,28 @@ def build() -> None:
                 refresh()
             else:
                 form["family"] = "acestep15"
+                form["license_accepted"] = False
                 if form.get("variant") not in TRAIN_VARIANTS:
                     form["variant"] = "base"
                 if form.get("adapter") not in ADAPTER_LABELS:
                     form["adapter"] = "lora"
                 prompt_list.refresh()
                 refresh()
+
+        async def confirm_yue2_license() -> bool:
+            with ui.dialog() as dialog, ui.card().classes("max-w-xl"):
+                ui.label("YuE2 is non-commercial").classes("text-lg")
+                ui.label("YuE2-3B's weights are under CC BY-NC 4.0: a LoRA trained on them, and the songs made with "
+                         "it, may not be used commercially. The first run downloads about 8 GB (the ComfyUI bf16 "
+                         "checkpoint, MERT-v2-FullSong and the community tokenizer head).").classes("rz-hint")
+                ui.link("YuE2-3B model page", "https://huggingface.co/m-a-p/YuE2-3B", new_tab=True).classes("rz-link")
+                with ui.row():
+                    button("I understand", kind="primary", on_click=lambda: dialog.submit(True)).mark("yue2-accept")
+                    button("Cancel", on_click=lambda: dialog.submit(False)).mark("yue2-cancel")
+            try:
+                return bool(await dialog)
+            finally:
+                dialog.delete()
 
         text, number, select, switch = bound_fields(form, lambda: refresh())
 
@@ -366,6 +407,10 @@ def build() -> None:
                            hint="Empty leaves loudness as it is; -14 is typical").props("placeholder=-14 stack-label") \
                         .mark("loudness-lufs")
                 grad_ckpt_sw = switch("Gradient checkpointing", "gradient_checkpointing")
+                yue2_hint = ui.label("YuE2: one LoRA on both experts (the one that writes the song's codec tokens and "
+                                     "the one that renders them), as ai-toolkit trains it. 60 s crops; about 24 GB "
+                                     "of GPU memory. Non-commercial weights. Not yet run on real weights.") \
+                    .classes("rz-hint rz-faint").mark("yue2-hint")
                 section_sw = switch("Section crops (each crop with the lyrics sung in it)", "section_crops")
                 section_sw.mark("section-crops")
                 section_hint = ui.label("Needs lyric timings: run Prepare with Time lyric lines. Songs without them "
