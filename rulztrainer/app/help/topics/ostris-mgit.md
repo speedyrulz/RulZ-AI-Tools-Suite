@@ -32,17 +32,17 @@ The model has 36 Qwen3 blocks of width 4096. The LoRA covers the attention (q, k
 | int8, 18 blocks swapped | 8.6 GB | 0.57 |
 | nvfp4, 14 blocks swapped | 7.5 GB | 0.61 |
 
-That is with every block checkpointed. A card with memory to spare keeps more and runs faster (0.50 to 0.55 seconds a step, up to 25 GB). Auto picks bf16 from 22 GB, int8 from 14 GB, and nvfp4 below that.
+That is with every block checkpointed; the block swap rows were measured without probes. A card with memory to spare keeps more and runs faster (0.50 to 0.55 seconds a step, up to 25 GB). Auto picks bf16 from 22 GB, int8 from 14 GB, and nvfp4 below that.
 
 ## How it trains
 
 There is no noise. A training step hides a share of the picture's codes (the "timestep") and the model guesses them. The **reference** timesteps are ostris' recipe: the share is drawn evenly, and **First-step chance** of the steps hide every code, as generation does on its first step.
 
-Besides the guess itself, the guessed codes are decoded to a picture and compared with the real one through a SigLIP 2 model (`google/siglip2-base-patch16-naflex`, downloaded once). That costs about 1.5 GB of GPU memory at 1 MP and makes an average step about 70% longer; set **Picture-feature loss weight** to 0 to turn it off. Steps vary in length because only some of them use it.
+Besides the guess itself, the guessed codes are decoded to a picture and compared with the real one through a SigLIP 2 model (`google/siglip2-base-patch16-naflex`, downloaded once). That costs about 1.5 GB of GPU memory at 1 MP, and the steps that use it (about 7 in 10) take 70 to 80% longer, so steps vary in length. Set **Picture-feature loss weight** to 0 to turn it off.
 
 ## What to expect
 
-On a small set of portraits of one person at the defaults, face likeness rose from 18% (the untrained model) to about 40% after 200 to 600 steps and 45% at step 2000, where a photo's best match among the other photos is typically 84%. Four times the learning rate scored the same. int8 learned as well as bf16; nvfp4 scored lower (28% at step 200, against 37% in bf16 and 42% in int8), so prefer int8 with block swap when the card allows it. A prompt without the person kept its picture. These are single runs on one set.
+On a small set of portraits of one person at the defaults, face likeness rose from 18% (the untrained model) to about 40% after 200 to 600 steps and 45% at step 2000, where a photo's best match among the other photos is typically 84%. Four times the learning rate scored the same. int8 learned as well as bf16; nvfp4 scored lower (28% at step 200, against 37% in bf16 and 42% in int8), but that was one short run, so compare int8 with block swap if your card is small. A prompt without the person kept its picture. These are single runs on one set.
 
 Prompts are cut at 256 tokens. Picture sizes are multiples of 32.
 

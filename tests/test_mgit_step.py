@@ -571,7 +571,7 @@ def test_a_picture_with_a_masked_part_takes_no_part_in_the_feature_loss(rig, mon
 
 
 def test_only_steps_with_the_feature_loss_are_compared_for_a_slowdown(rig, monkeypatch):
-    """The others are a third shorter: ten of the one kind after ten of the other read as a slowdown."""
+    """The others are about 40% shorter: ten of the one kind after ten of the other read as a slowdown."""
     cfg, _ = rig
     cfg.steps, cfg.batch_size = 14, 1
     fed = {}

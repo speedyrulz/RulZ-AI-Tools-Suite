@@ -189,13 +189,14 @@ def test_the_block_count_and_the_visibility_of_the_settings():
         assert rules.VISIBLE[key] == {"family": ["ostris_mgit"]}
 
 
-def test_the_memory_rows_are_computed_from_the_file():
+def test_the_memory_rows_and_what_auto_picks_fit_the_card():
     row = guide.MODEL_GB["ostris_mgit"]
     assert row["bf16"] > row["int8"] > row["nvfp4"] > 0
     assert 13.5 <= row["bf16"] <= 15 and 6.5 <= row["int8"] <= 8 and 3.5 <= row["nvfp4"] <= 5
     assert guide.model_gb_row(mgit()) == row
     assert "ostris_mgit" in guide.AUTO_QUANT_BY_CARD
-    for vram, want in ((24, "bf16"), (22, "bf16"), (16, "int8"), (12, "int8"), (8, "nvfp4")):
+    for vram, want in ((24, "bf16"), (22, "bf16"), (16, "int8"), (12, "nvfp4"), (10, "nvfp4")):
+        assert row[want] + guide.STEP_HEADROOM_GB <= vram, vram  # what auto picks fits (int8 peaked at 12.2 GB)
         assert guide.plan_quant_of("ostris_mgit", "hf", "int8_convrot", vram, "auto") == want, vram
         # a repackaged file does not exist: the single file is bf16 and quantized as it loads, from either source
         assert guide.plan_quant_of("ostris_mgit", "files", "int8_convrot", vram, "auto") == want, vram

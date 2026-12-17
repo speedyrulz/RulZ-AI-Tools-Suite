@@ -5419,7 +5419,8 @@ file, train again, and keep the file's name or date with the LoRA.
   step of generation does. The Wizard sets it, with the shift at 1.
 - **The extra loss.** The guesses are decoded to a picture and compared with the real one in a SigLIP 2 model's features
   (`mgit_feature_weight` 1.0, only for pictures with at least `mgit_feature_cutoff` 0.2 of their codes known). It costs about
-  1.5 GB of GPU memory at 1 MP and makes an average step about 70% longer; set the weight to 0 to turn it off.
+  1.5 GB of GPU memory at 1 MP, and the steps that use it (about 7 in 10) take 70 to 80% longer; set the weight to 0 to
+  turn it off.
 - **Previews.** 30 steps at CFG 3.5, 1024 px, on the model itself (no turbo LoRA, no sampling LoRA). Each step picks the
   hidden codes at random at a temperature that goes in a line from `mgit_temperature` (1.0) to `mgit_temperature_end`
   (0.2). Remote renders keep both in their recipe, so a render on another machine is not mixed with another temperature.
@@ -5452,7 +5453,8 @@ file, train again, and keep the file's name or date with the LoRA.
 | int8 | 12.2 GB | 0.55 | 19.3 GB | 0.50 |
 | nvfp4 | 9.2 GB | 0.63 | 16.3 GB | 0.54 |
 
-With block swap: int8 with 18 blocks swapped 8.6 GB (0.57 s), nvfp4 with 14 blocks swapped 7.5 GB (0.61 s).
+With block swap: int8 with 18 blocks swapped 8.6 GB (0.57 s), nvfp4 with 14 blocks swapped 7.5 GB (0.61 s),
+measured with previews but without probes.
 
 On a small set of portraits of one person, face likeness (the probes' raw score) rose from 18% on the untrained model to about 40% after
 200 to 600 steps and 45% at step 2000 in bf16; a photo's best match among the
