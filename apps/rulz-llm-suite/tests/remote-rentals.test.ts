@@ -1373,8 +1373,8 @@ describe('review fixes', () => {
     it('an instance that keeps reporting restarts is believed once, then stopped at its limit', async () => {
       const h = new Harness()
       const id = await started(h)
-      await h.m.setAutoStop(id, { enabled: false })
-      for (let i = 1; i <= 14 * 60 && !h.calls.includes('stop'); i++) {
+      await h.m.setAutoStop(id, { enabled: false, capHours: 1 })
+      for (let i = 1; i <= 3 * 60 && !h.calls.includes('stop'); i++) {
         h.probeResult = { ...h.probeResult, boot: boot(`x:${i}`, 0) }
         await h.step(MIN)
       }
