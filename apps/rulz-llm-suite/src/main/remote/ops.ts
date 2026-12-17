@@ -159,7 +159,8 @@ export class SshRentalOps implements RentalOps {
       foreignProcesses: p.foreign && p.nvidiaSmi,
       engines: p.engines,
       watchdog: { armed, ...(state.startsWith('error:') ? { error: state.slice(6).trim() } : !armed && state === 'ok' ? { error: 'The watchdog is not running.' } : {}) },
-      models: p.modelSlugs.map((s) => REMOTE_MODEL_PREFIX + s)
+      models: p.modelSlugs.map((s) => REMOTE_MODEL_PREFIX + s),
+      boot: p.boot
     }
   }
 

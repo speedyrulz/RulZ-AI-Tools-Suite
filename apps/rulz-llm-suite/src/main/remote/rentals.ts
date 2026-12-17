@@ -39,6 +39,10 @@ const NOT_STARTING_GRACE_MS = 60_000
 const STOP_IGNORED_MS = 2 * MINUTE
 const VETO_MS = 10 * MINUTE
 const FLAP_MS = 10 * MINUTE
+/** How much later a start must be than the recorded one to be another start. */
+const BOOT_SLACK_MS = 10_000
+/** How long a limit that is due waits for the first look at a rental that runs (again): it may have been restarted. */
+const FIRST_LOOK_MS = 5 * MINUTE
 const BUSY_PERCENT = 10
 const KEPT = 'it is to keep running.'
 const PROGRESS_EVERY_MS = 250
@@ -151,6 +155,14 @@ interface Rec {
   awaitingSince: number | null
   /** When it was last seen to leave a billing status; a short gap is not a new period. */
   leftBillingAt: number | null
+  /** The container start this period belongs to (`at` in this PC's time); null until a probe has told it. */
+  boot: { id: string; at: number } | null
+  /** Since when it runs without having been reached; null once a probe answered. */
+  unseenSince: number | null
+  /** Loaded from disk: when the app last saw it running. A container that started later was restarted. */
+  lastSeenRunning: number | null
+  /** A restart was taken on the instance's word alone; the next needs vast.ai to have shown it stop and run. */
+  restartTaken: boolean
   /** The price the rent was confirmed at, until the contract's own price has been compared with it. */
   agreedPrice: number | null
   /** Loaded from disk: the time the app was closed (ms), counted if the rental turns out to be still running. */
@@ -188,6 +200,7 @@ interface DiskRental {
   models: RentalModel[]
   agreedPrice: number | null
   destroySent: boolean
+  boot: Rec['boot']
 }
 
 interface DiskState {
@@ -254,6 +267,9 @@ function cleanDiskRental(raw: unknown): DiskRental | null {
       models.push({ modelId: x.modelId, state, bytesDone: 0, bytesTotal: 0, stage: '' })
     }
   }
+  const b = (r.boot && typeof r.boot === 'object' ? r.boot : {}) as Record<string, unknown>
+  const bootId = strOf(b.id, 80)
+  const bootAt = time(b.at)
   const pending = typeof r.pendingModelId === 'string' && r.pendingModelId.length <= 80 && isRemoteModelId(r.pendingModelId) ? r.pendingModelId : ''
   return {
     inst,
@@ -268,7 +284,8 @@ function cleanDiskRental(raw: unknown): DiskRental | null {
     agreedPrice: time(r.agreedPrice),
     destroySent: r.destroySent === true,
     pendingModelId: pending,
-    models
+    models,
+    boot: bootId && bootAt !== null ? { id: bootId, at: bootAt } : null
   }
 }
 
@@ -384,6 +401,9 @@ export class RentalManager implements RentalDirectory {
     rec.destroySent = r.destroySent
     rec.pendingModelId = r.pendingModelId
     rec.models = r.models
+    rec.boot = r.boot
+    rec.unseenSince = isBilling(r.rentalStatus) ? this.now() : null
+    rec.lastSeenRunning = r.rentalStatus === 'running' ? r.spentAt : null
     return rec
   }
 
@@ -416,6 +436,10 @@ export class RentalManager implements RentalDirectory {
       stopRequestedAt: null,
       awaitingSince: null,
       leftBillingAt: null,
+      boot: null,
+      unseenSince: null,
+      lastSeenRunning: null,
+      restartTaken: false,
       agreedPrice: null,
       gap: 0,
       destroySent: false,
@@ -449,7 +473,8 @@ export class RentalManager implements RentalDirectory {
         pendingModelId: r.pendingModelId,
         models: r.models.filter((m) => m.state !== 'none'),
         agreedPrice: r.agreedPrice,
-        destroySent: r.destroySent
+        destroySent: r.destroySent,
+        boot: r.boot
       }))
     }
   }
@@ -665,7 +690,38 @@ export class RentalManager implements RentalDirectory {
     r.spent = (r.inst.dollarsPerHour * Math.max(0, now - at)) / HOUR
     r.spentAt = now
     r.lastUsedAt = null
+    r.boot = null
+    r.lastSeenRunning = null
     r.capAt = r.autoStop.capHours !== null ? at + r.autoStop.capHours * HOUR : null
+  }
+
+  /**
+   * A restart the app did not see (it was closed, or the status changed back quickly) begins a new period too: the
+   * instance gave itself fresh limits at that start, and the old ones would stop it. Only the instance can tell this
+   * from a rental that simply ran past its limit, which must still be stopped. One such answer is believed until vast.ai
+   * shows it stop and run again, so an instance cannot put its limit off for ever. Returns whether it was a restart.
+   */
+  private noteBoot(r: Rec, boot: ProbeResult['boot']): boolean {
+    if (!boot || r.rentalStatus !== 'running' || r.boot?.id === boot.id) return false
+    const at = this.now() - boot.ageSeconds * 1000
+    // Nothing recorded (saved by an older version, or not reached before): only a start after the limit, or after the app
+    // last saw it running, is surely new.
+    const after = r.boot ? r.boot.at + BOOT_SLACK_MS : Math.min(r.capAt ?? Infinity, r.lastSeenRunning !== null ? r.lastSeenRunning + MINUTE : Infinity)
+    const restarted = at > after && !r.restartTaken
+    if (restarted) {
+      r.restartTaken = true
+      const old = r.capAt
+      this.beginPeriod(r, at)
+      // Hours added with Extend still count.
+      if (r.capAt !== null && old !== null) r.capAt = Math.max(r.capAt, old)
+      r.countdown = null
+      this.note(r.inst.id, 'It was restarted: the time limit and the cost count from that start.')
+    }
+    if (restarted || !r.boot) {
+      r.boot = { id: boot.id, at }
+      this.save()
+    }
+    return restarted
   }
 
   private applyInstance(rec: Rec, d: VastInstanceDetail | VastInstance): void {
@@ -679,9 +735,12 @@ export class RentalManager implements RentalDirectory {
     rec.inst = { id, label: rec.origin === 'app' && rec.inst.label ? rec.inst.label : label, status, statusMessage, gpuName, numGpus, gpuRamMiB, dollarsPerHour: price, storageDollarsPerHour, diskGb, startedAt, image, ...(machineId ? { machineId } : {}) }
     if ('routes' in d) rec.routes = d.routes
     const now = this.now()
+    let stopDone = false
     if (rec.stopRequestedAt !== null) {
-      if (status === 'exited' || status === 'stopped') rec.stopRequestedAt = null
-      else if (status === 'running' && now - rec.stopRequestedAt > STOP_IGNORED_MS) {
+      if (status === 'exited' || status === 'stopped') {
+        rec.stopRequestedAt = null
+        stopDone = true
+      } else if (status === 'running' && now - rec.stopRequestedAt > STOP_IGNORED_MS) {
         rec.stopRequestedAt = null
         rec.error = 'It is still running although a stop was sent.'
       }
@@ -700,16 +759,23 @@ export class RentalManager implements RentalDirectory {
     if (next === 'running' && prev !== 'running') {
       rec.ssh = { state: 'unknown' }
       rec.nextProbeAt = 0
+      // Kept over a status that flaps, so the wait for the first look ends.
+      rec.unseenSince ??= now
+      rec.restartTaken = false
       rec.watchdog = { state: 'unknown' }
       if (rec.error.startsWith('vast.ai reports') || rec.error.startsWith('It is still running')) rec.error = ''
     }
     if (next !== 'running' && prev === 'running') this.leftRunning(rec)
-    if (isBilling(prev) && !isBilling(next)) rec.leftBillingAt = now
+    // A stop the app sent is a real one: running again after it is never a status that flapped.
+    if (isBilling(prev) && !isBilling(next)) rec.leftBillingAt = stopDone ? null : now
     if (isBilling(next) && !isBilling(prev) && rec.periodStart !== null && prev !== 'unknown') {
       // Started again elsewhere: a new period from now (vast's start_date is the contract's). A short gap is a status
       // that flapped: the limits go on as they were, so it neither gets a fresh cap nor loses hours that were added.
       const flap = rec.leftBillingAt !== null && now - rec.leftBillingAt < FLAP_MS
-      if (!flap) this.beginPeriod(rec, now)
+      if (!flap) {
+        this.beginPeriod(rec, now)
+        rec.unseenSince = now
+      }
     }
     if (rec.gap > 0 && next !== 'unknown') {
       // It can only have cost money all along if it is still the same running period.
@@ -758,6 +824,9 @@ export class RentalManager implements RentalDirectory {
     rec.armedByProbe = p.watchdog.armed
     rec.ssh = { state: 'ok' }
     rec.lastProbeAt = this.now()
+    rec.unseenSince = null
+    // A bring-up arms by itself right after this.
+    if (this.noteBoot(rec, p.boot) && !rec.bringingUp) this.rearm(rec)
     if (!rec.setup) {
       rec.engine = { ...rec.engine, tag: this.tag(), state: p.engines.includes(this.tag()) ? 'ready' : 'none', stage: '' }
       const have = new Set(p.models)
@@ -1568,6 +1637,8 @@ export class RentalManager implements RentalDirectory {
       return
     }
     if (now < rec.suppressUntil) return
+    // Not reached yet: the limits may be those of a start before this one. Bounded, so one that stays unreachable stops too.
+    if (rec.unseenSince !== null && now - rec.unseenSince < FIRST_LOOK_MS) return
     const capDue = a.capHours !== null && rec.capAt !== null && now >= rec.capAt
     const idleDue = a.enabled && counted === 0 && now >= (rec.lastUsedAt ?? rec.periodStart ?? now) + a.idleMinutes * MINUTE
     const at = now + STOP_COUNTDOWN_SECONDS * 1000
