@@ -23,6 +23,13 @@ def _stableaudio3(*args: Any, **kwargs: Any) -> Family:
 FAMILIES["stableaudio3"] = _stableaudio3
 
 
+def _yue2(*args: Any, **kwargs: Any) -> Family:
+    return import_module(".yue2.family", __name__).YuE2Family(*args, **kwargs)
+
+
+FAMILIES["yue2"] = _yue2
+
+
 def family_module(name: str):
     """Load a registered family's package on first use."""
     if name not in FAMILIES:

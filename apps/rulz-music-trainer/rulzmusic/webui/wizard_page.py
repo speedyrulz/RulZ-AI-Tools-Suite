@@ -93,7 +93,10 @@ def build() -> None:
             initial_family = str(st.form.get("family") or "acestep15")
             if initial_family == "stableaudio3" and not bool(st.settings.sa3_license_accepted):
                 initial_family = "acestep15"
-            family_toggle = ui.toggle(dict(FAMILY_LABELS), value=initial_family) \
+            wizard_families = {k: v for k, v in FAMILY_LABELS.items() if k in ("acestep15", "stableaudio3")}
+            if initial_family not in wizard_families:  # YuE2 is set up on the Train page, not by the wizard
+                initial_family = "acestep15"
+            family_toggle = ui.toggle(wizard_families, value=initial_family) \
                 .props("no-caps unelevated").mark("wizard-family")
             with ui.row().classes("items-center gap-3") as ace_head:
                 ui.label("ACE-Step 1.5").classes("rz-title")
