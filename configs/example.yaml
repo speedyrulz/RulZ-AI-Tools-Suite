@@ -36,6 +36,7 @@ timestep_sampling: logit_normal
 timestep_shift: 1.0
 resolution_shift: false  # true: shift the noise levels by the image size, as the model's sampler does (not with reference)
 
+every_unit: steps  # steps | epochs: what save_every, sample_every, probe_every and save_state_every count
 save_every: 250
 sample_every: 250
 sample_prompts:

@@ -6712,6 +6712,26 @@ class Trainer(RaceParallelMixin):
         except Exception as e:  # noqa: BLE001
             log.debug("slowdown watch skipped: %s", e)
 
+    def _every_to_steps(self, cfg) -> None:
+        """every_unit epochs: save_every, save_state_every, sample_every and probe_every become steps, once, from the
+        first batcher this run builds (a later one, a resolution step-up's, keeps them). The values are changed on the
+        live config only (every_unit then reads steps, so nothing converts twice): config.yaml was written before and
+        keeps the user's epochs, so a resume or restart converts again from the same numbers."""
+        if cfg.every_unit != "epochs":
+            return
+        spe = self._maps_epoch_steps()[0]
+        notes = []
+        for key, label in (("save_every", "Saves"), ("save_state_every", "Training states"),
+                           ("sample_every", "Samples"), ("probe_every", "Likeness probes")):
+            n = int(getattr(cfg, key) or 0)
+            if n > 0:
+                setattr(cfg, key, cfg.every_in_steps(n, spe))
+                notes.append(f"{label.lower()} every {n} epoch{'s' if n != 1 else ''} = {getattr(cfg, key)} steps")
+        cfg.every_unit = "steps"
+        if notes:
+            log.info("%s (%d steps per epoch)", "; ".join(notes).capitalize(), spe)
+        self.status.update(steps_per_epoch=spe)
+
     def _enter_stage(self, stage: int, step: int, initial: bool = False, carry_reg: bool = True) -> None:
         """Build the batcher for a resolution stage (all resolutions at once unless resolution_step_up). carry_reg:
         the regularisation pictures go on with the pass the queue before this one was in (a rebuild of the same
@@ -6746,6 +6766,7 @@ class Trainer(RaceParallelMixin):
             self.status.update(reg_images=len({it.image for it in reg}), reg_per_epoch=n_reg)
         self.batch_iter = iter(self.batcher)
         self._refresh_batcher_weights()
+        self._every_to_steps(cfg)
         if self.balancer is not None and not initial:  # a new resolution changes the GPUs' speeds: measure again
             self.balancer.reset()
             self.status.update(dp_counts=self.balancer.counts)
@@ -7138,7 +7159,7 @@ class Trainer(RaceParallelMixin):
                     progress=lambda i, n: self.status.update(step=i, total=n), recache=cfg.recache)
                 nf, nb = classify_counts(self.item_face_frac)
                 log.info("Curriculum: %d face-heavy and %d body/other images in the dataset", nf, nb)
-        every = (f"probe every {cfg.probe_every} steps" if cfg.probe_every > 0
+        every = (f"probe every {cfg.probe_every} {cfg.every_unit}" if cfg.probe_every > 0
                  else "no probes during the steps but the last") \
             + (f", every {cfg.reward_probe_every} reward steps" if self._reward_probes() else "")
         log.info("Likeness controller on: %s (%s), best=%s patience=%d lr_control=%s curriculum=%s",
