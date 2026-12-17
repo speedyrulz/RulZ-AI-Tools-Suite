@@ -3,6 +3,7 @@
 // strengths); the replies show in two columns; votes feed an Elo scoreboard across sessions. Contract: change only with
 // both sides.
 import type { Conversation, ChatMessage, GenerationStats, LoadAdapter, SamplingParams } from './types'
+import { cleanVerdict, type JudgeVerdict } from './judge'
 import { applyEloVote, newEloStat, type BenchVote, type EloStat } from './writingBench'
 
 export const COMPARE_FORMAT = 1
@@ -51,6 +52,8 @@ export interface CompareTurn {
   /** The vote, in terms of the candidates (not the columns): 'a' = candidate a won. */
   vote: BenchVote | null
   votedAt: string | null
+  /** The judge model's verdict, in candidate terms (0.76.0); kept apart from your vote. */
+  judge?: JudgeVerdict | null
 }
 
 export interface CompareSession {
@@ -294,7 +297,7 @@ export interface CompareScore extends EloStat {
  * Elo ratings (writingBench's per-vote update) over the votes of every session, oldest vote first. A skip does not count; a
  * vote between two identical candidates does not count either.
  */
-export function compareScores(sessions: CompareSession[]): CompareScore[] {
+export function compareScores(sessions: CompareSession[], by: 'you' | 'judge' = 'you'): CompareScore[] {
   interface Acc { stat: EloStat; label: string; modelName: string; labelAt: string; tokens: number; seconds: number; sessionIds: Set<string> }
   const acc = new Map<string, Acc>()
   const of = (s: CompareSession, c: CompareCandidate): Acc => {
@@ -305,7 +308,7 @@ export function compareScores(sessions: CompareSession[]): CompareScore[] {
     a.sessionIds.add(s.id)
     return a
   }
-  const votes: { at: string; s: CompareSession; t: CompareTurn }[] = []
+  const votes: { at: string; s: CompareSession; t: CompareTurn; vote: 'a' | 'b' | 'tie' }[] = []
   for (const s of sessions) {
     // Speeds count for every candidate that ran, voted or not, but a blind turn counts for nothing (no speed, no row, no session)
     // until it is revealed: a named row's speed would tell which column was which.
@@ -318,12 +321,17 @@ export function compareScores(sessions: CompareSession[]): CompareScore[] {
         if (r.status === 'done' && r.tokens && r.tokensPerSecond && r.tokensPerSecond > 0) { a.tokens += r.tokens; a.seconds += r.tokens / r.tokensPerSecond }
       }
     }
-    for (const t of s.turns) if (t.vote && t.vote !== 'skip' && t.votedAt) votes.push({ at: t.votedAt, s, t })
+    for (const t of s.turns) {
+      if (by === 'judge') {
+        // A blind turn's verdict counts once you have voted on it, like its names.
+        if (t.judge && turnRevealed(s, t)) votes.push({ at: t.judge.at, s, t, vote: t.judge.winner })
+      } else if (t.vote && t.vote !== 'skip' && t.votedAt) votes.push({ at: t.votedAt, s, t, vote: t.vote })
+    }
   }
   votes.sort((x, y) => x.at.localeCompare(y.at))
-  for (const { s, t } of votes) {
+  for (const { s, vote } of votes) {
     if (candidateKey(s.a) === candidateKey(s.b)) continue
-    applyEloVote(of(s, s.a).stat, of(s, s.b).stat, t.vote as 'a' | 'b' | 'tie')
+    applyEloVote(of(s, s.a).stat, of(s, s.b).stat, vote)
   }
   return [...acc.entries()]
     // A candidate that only ran, with no vote, is listed too (rating 1000, no votes).
@@ -383,7 +391,8 @@ export function cleanSession(raw: unknown): { ok: true; session: CompareSession 
     const ra = replyOf(t.a), rb = replyOf(t.b)
     if (!ra || !rb) return bad()
     ids.add(t.id)
-    turns.push({ id: t.id, prompt: t.prompt, createdAt: t.createdAt, a: ra, b: rb, flip: t.flip, vote: t.vote as BenchVote | null, votedAt: t.votedAt as string | null })
+    const judge = cleanVerdict(t.judge)
+    turns.push({ id: t.id, prompt: t.prompt, createdAt: t.createdAt, a: ra, b: rb, flip: t.flip, vote: t.vote as BenchVote | null, votedAt: t.votedAt as string | null, ...(judge ? { judge } : {}) })
   }
   return { ok: true, session: { format: 1, id: raw.id, title: raw.title, createdAt: raw.createdAt, updatedAt: raw.updatedAt, blind: raw.blind, a, b, turns } }
 }

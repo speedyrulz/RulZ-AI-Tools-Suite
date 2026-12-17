@@ -1,6 +1,7 @@
 // Side-by-side chat compare: the saved sessions (and damaged files), the open session and the turn being answered. The
 // turn itself is lib/compareRunner.ts; this store gives it the model gate, the models, the chat stream and the saved files.
 import { create } from 'zustand'
+import type { JudgeVerdict } from '@shared/judge'
 import { toast } from 'sonner'
 import { adaptersLoaded, requestAdapters } from '../lib/wbenchRunner'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
@@ -80,6 +81,8 @@ interface CompareState {
   /** True when the turn ran; false when it was refused for any reason (the caller keeps the typed text). */
   send: (prompt: string) => Promise<boolean>
   stop: () => void
+  /** Keeps the judge's verdict on a turn (saved shortly after, several verdicts in one write). */
+  setJudge: (sessionId: string, turnId: string, verdict: JudgeVerdict) => void
   remove: (id: string) => Promise<void>
   /** `vote` is what the columns read ('a' = column A won); it is saved as the candidate that won. */
   vote: (turnId: string, vote: BenchVote) => void
@@ -346,6 +349,10 @@ export function mergeAdapters(first: LoadAdapter[], second: LoadAdapter[]): Load
 // Store
 // ---------------------------------------------------------------------------------------------
 
+/** Judge verdicts that come close together are saved in one write. */
+const JUDGE_SAVE_MS = 400
+const judgeSaves = new Map<string, ReturnType<typeof setTimeout>>()
+
 export const useCompare = create<CompareState>((set, get) => {
   let stopper: AbortController | null = null
   let saveFailed = false
@@ -559,6 +566,19 @@ export const useCompare = create<CompareState>((set, get) => {
     },
 
     stop: () => stopper?.abort(),
+
+    setJudge: (sessionId, turnId, verdict) => {
+      const next = patchSession(sessionId, (s) => (s.turns.some((t) => t.id === turnId) ? { ...s, turns: s.turns.map((t) => (t.id === turnId ? { ...t, judge: verdict } : t)) } : s))
+      if (!next || judgeSaves.has(sessionId)) return
+      judgeSaves.set(
+        sessionId,
+        setTimeout(() => {
+          judgeSaves.delete(sessionId)
+          const cur = sessionOf(sessionId)
+          if (cur) void save(cur)
+        }, JUDGE_SAVE_MS)
+      )
+    },
 
     remove: async (id) => {
       // The session being answered stays until its turn has ended.

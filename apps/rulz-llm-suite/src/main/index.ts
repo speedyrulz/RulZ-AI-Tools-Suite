@@ -17,6 +17,7 @@ import { ConversationStore } from './chat/conversations'
 import { discoverHandlers } from './discover/ipc'
 import { PromptStore } from './prompts/store'
 import { DatasetService } from './dataset/service'
+import { JudgeService } from './judge/service'
 import { exportDatasetRun } from './dataset/export'
 import { parseInputs } from '@shared/dataset'
 import { DiscoverService } from './discover/service'
@@ -914,6 +915,17 @@ async function main(): Promise<void> {
     onChange: (run) => broadcast('dataset:changed', run),
     onDelta: (d) => broadcast('dataset:delta', d)
   })
+  // Judge model (0.76.0).
+  const judge = new JudgeService({
+    chat: chatAdapter(chat, chatTap, 'window'),
+    models: modelsAdapter(catalog, instances, { by: 'window' }),
+    gate: modelGate,
+    onProgress: (p) => broadcast('judge:progress', p),
+    onVerdict: (v) => broadcast('judge:verdict', v)
+  })
+  handle('judge:start', (job) => judge.start(job))
+  handle('judge:stop', (id) => judge.stop(String(id)))
+  handle('judge:active', () => judge.active())
   handle('dataset:list', () => datasets.list())
   handle('dataset:get', (id) => datasets.read(String(id)))
   handle('dataset:create', (req) => datasets.create(req))

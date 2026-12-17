@@ -178,6 +178,12 @@ Document folders (RAG) and the other features still to come are planned (see [do
   goes to both sides, each keeping its own history. Votes feed an Elo **Scoreboard** across all your compares (the same rating
   as the writing benchmark's). **Continue with A / B** turns that side into a normal chat with its model, settings and
   replies. Compares are saved like chats (both columns and the votes), and can be reopened and deleted.
+- **Judge model** (0.76.0) — **Judge…** in a compare or a writing benchmark run lets a model of your choice (on this PC,
+  a rental or OpenRouter) read both answers to each prompt and say which is better, with a one-line reason. It can ask
+  in both orders (on by default): a judge that changes its mind when the answers are swapped gives a tie. You can say
+  what to judge on. Verdicts are kept beside your votes, never in place of them: a blind turn or pair shows the judge's
+  verdict after you vote, the run shows how often the judge agreed with you, and the scoreboards switch between **Your
+  votes** and **Judge's verdicts**. Judging runs in the background, one pair at a time, so chats get the model between pairs.
 - **Datasets** (0.74.0) — a dataset generator on its own page (the database icon). Give it inputs (one per line, or a
   `.jsonl`, `.csv` or `.txt` file whose columns become fields), a prompt with `{{fields}}`, an optional system prompt, one to
   four models (each with its temperature and reply length) and one to four outputs per input. The run writes them one at a
