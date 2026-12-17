@@ -18,6 +18,9 @@ import { discoverHandlers } from './discover/ipc'
 import { PromptStore } from './prompts/store'
 import { DatasetService } from './dataset/service'
 import { JudgeService } from './judge/service'
+import { CloudKeyStore } from './cloud/keyStore'
+import { searchWeb, type WebToolDeps } from './web/tools'
+import { WEB_TOOLS } from '@shared/web'
 import { exportDatasetRun } from './dataset/export'
 import { parseInputs } from '@shared/dataset'
 import { DiscoverService } from './discover/service'
@@ -414,6 +417,10 @@ async function main(): Promise<void> {
     userDir: () => settings.get().re.skillsDir ?? '',
     warn: (message) => console.warn(message)
   })
+  // Web tools (0.77.0): the Brave Search key, encrypted in its own file like the OpenRouter key.
+  const webKeys = new CloudKeyStore({ path: join(userData, 'web-secrets.json'), safeStorage })
+  void webKeys.load()
+  const webDeps: WebToolDeps = { settings: () => settings.get().web, braveKey: () => webKeys.get() }
   const mcp = new McpManager(
     mcpConfigPath,
     (s) => broadcast('mcp:changed', s),
@@ -422,7 +429,8 @@ async function main(): Promise<void> {
       python ? { calc: { command: python.command, args: [...python.args, '-I', calcScript] } } : {},
     () => broadcast('mcp:reaTaken', undefined),
     pdfReader,
-    skillLibrary
+    skillLibrary,
+    webDeps
   )
   void findPython()
     .then((p) => {
@@ -607,6 +615,8 @@ async function main(): Promise<void> {
     chatTap.push(e)
   }, (req) => {
     const disabled = new Set(settings.get().disabledTools)
+    // The web tools exist only once switched on in Settings.
+    if (!settings.get().web.enabled) for (const n of WEB_TOOLS) disabled.add(n)
     // The write/read file tools exist only in clone sessions.
     if (!req.files) for (const n of CLONE_FILE_TOOLS) disabled.add(n)
     // Practice sessions keep the tools and prompts their recorded data was made with.
@@ -922,6 +932,19 @@ async function main(): Promise<void> {
     gate: modelGate,
     onProgress: (p) => broadcast('judge:progress', p),
     onVerdict: (v) => broadcast('judge:verdict', v)
+  })
+  handle('web:hasBraveKey', () => !!webKeys.get())
+  handle('web:setBraveKey', async (key) => {
+    await webKeys.save(typeof key === 'string' ? key.slice(0, 500) : '')
+    return !!webKeys.get()
+  })
+  handle('web:test', async (query) => {
+    try {
+      const results = await searchWeb(String(query || 'llama.cpp').slice(0, 200), 5, webDeps)
+      return { ok: true as const, count: results.length, first: results[0]?.title ?? null }
+    } catch (e) {
+      return { ok: false as const, error: webKeys.scrub((e as Error).message) }
+    }
   })
   handle('judge:start', (job) => judge.start(job))
   handle('judge:stop', (id) => judge.stop(String(id)))

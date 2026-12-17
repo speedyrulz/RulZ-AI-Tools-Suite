@@ -209,6 +209,11 @@ Document folders (RAG) and the other features still to come are planned (see [do
     binaries; it asks before searching outside the target's folder and runs in a worker thread, so a slow
     regular expression is stopped after 20 s), and `read_pdf`, which reads or searches the text of a PDF
     (no OCR) in a separate thread.
+  - **Web tools** (0.77.0): `web_search` and `fetch_url`, off until you switch them on in **Settings ▸ Web tools**.
+    Search goes through DuckDuckGo (no key), the Brave Search API (your key, saved encrypted) or your own SearXNG;
+    `fetch_url` reads a page as text, in parts for long pages. It refuses addresses on this PC or the local network
+    (also when a name resolves to one, or a page redirects there) unless you allow them. Like every tool, each call asks
+    first unless you marked the tool "always allow"; RE auto-approve never covers them, and practice runs never get them.
   - **Tool-result compaction**: once you send a new message, tool results from earlier turns are sent to the
     model as their beginning and end only (the chat still shows them in full); the latest results of the turn in
     progress stay complete.

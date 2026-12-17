@@ -2,6 +2,7 @@
 import type { CloudModelTag } from './cloud'
 import type { EngineBuildRecord } from './engineUpdate'
 import type { RemoteHost } from './remote'
+import type { WebToolSettings } from './web'
 
 export type Theme = 'dark' | 'light' | 'system'
 
@@ -181,6 +182,8 @@ export interface AppSettings {
   unloadPreviousOnLoad: boolean
   /** Compare the models with their Hugging Face repositories once a day (0.71.0). Off by default: it tells the Hub which repositories you have. */
   checkModelUpdates: boolean
+  /** The built-in web_search and fetch_url tools (0.77.0). Off by default: they send text to the internet. */
+  web: WebToolSettings
   defaultLoadConfig: LoadConfig
   defaultSampling: SamplingParams
   defaultSystemPrompt: string

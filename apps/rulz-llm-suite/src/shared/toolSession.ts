@@ -2,11 +2,14 @@
 // functions over the connected servers and a few settings, so the chat store (window) and the
 // practice sessions (main process) behave the same.
 import { CLONE_FILE_TOOLS, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from './re'
+import { WEB_TOOLS } from './web'
 import { META_LOAD, META_SEARCH, resolveTool, searchTools, toolTokens } from './tools'
 import type { FileToolScope, McpServerStatus, McpToolInfo, ToolCall, ToolMode, ToolRequest, ToolResult } from './types'
 
 /** The settings the tool choice reads. */
 export interface ToolSettings {
+  /** The web tools' switch (absent = off). */
+  web?: { enabled: boolean }
   toolsEnabled: boolean
   toolMode: ToolMode
   toolBudgetTokens: number
@@ -26,8 +29,10 @@ export interface ToolOptions {
 }
 
 /** Connected, switched-on tools. The write/read file tools are included only for clone sessions, read_pdf never in practice sessions, load_skill only when skills are on. */
-export function availableToolsOf(servers: McpServerStatus[], settings: Pick<ToolSettings, 'disabledTools'> | null | undefined, opts: { clone?: boolean; practice?: boolean; skills?: boolean } = {}): McpToolInfo[] {
+export function availableToolsOf(servers: McpServerStatus[], settings: (Pick<ToolSettings, 'disabledTools'> & { web?: { enabled: boolean } }) | null | undefined, opts: { clone?: boolean; practice?: boolean; skills?: boolean } = {}): McpToolInfo[] {
   const disabled = new Set(settings?.disabledTools ?? [])
+  // The web tools exist only once switched on in Settings.
+  if (!settings?.web?.enabled) for (const n of WEB_TOOLS) disabled.add(n)
   if (!opts.clone) for (const n of CLONE_FILE_TOOLS) disabled.add(n)
   if (opts.practice) for (const n of PRACTICE_HIDDEN_TOOLS) disabled.add(n)
   if (!opts.skills) disabled.add(SKILL_TOOL)

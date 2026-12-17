@@ -13,7 +13,8 @@ const REPO = 'acme/model-GGUF'
 const REV = 'a'.repeat(40)
 const dirs: string[] = []
 afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  // Windows can still hold a file the manager just closed (ENOTEMPTY): retry the cleanup.
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 interface Env {

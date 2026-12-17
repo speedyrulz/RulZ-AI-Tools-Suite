@@ -35,6 +35,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.77.0** | **Web search and fetch tools.** Two built-in tools, `web_search` (DuckDuckGo, Brave Search with your key, or your own SearXNG) and `fetch_url` (a page as text), off until you switch them on in **Settings ▸ Web tools**. They refuse addresses on your PC or network unless you allow them ([MCP Tools](LLM-Suite-MCP-Tools#web-search-and-fetch-0770)). |
 | **0.76.0** | **Judge model.** **Judge…** in a compare or a writing benchmark run lets a model you choose say which of two answers is better, with a reason, asking in both orders. Its verdicts sit beside your votes, and the scoreboards switch between **Your votes** and **Judge's verdicts** ([Chat](LLM-Suite-Chat#judge-model-0760)). |
 | **0.75.0** | **Token probabilities.** Switch on **Token probabilities** in a chat's settings and each reply keeps how sure the model was of every token and its five likeliest other picks. The **%** button under a reply shows it; pick another token to branch the chat from there ([Chat](LLM-Suite-Chat#token-probabilities-0750)). |
 | **0.74.0** | **Dataset generator.** A **Datasets** page writes training data with your local models: inputs (typed, or a `.jsonl`, `.csv` or `.txt` file), a prompt with `{{fields}}`, one to four models and outputs. Keep, reject or edit each output, then **Export training data…** writes `train.jsonl` and `pairs.jsonl` for RulZ LLM Trainer ([Datasets](LLM-Suite-Datasets)). |

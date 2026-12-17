@@ -7,6 +7,7 @@ import { IgnoredMachinesSection } from '../components/remote/IgnoredMachines'
 import { EngineUpdateSection } from '../components/settings/EngineUpdateSection'
 import { FastResumeSection } from '../components/settings/FastResumeSection'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
+import { WebToolsSection } from '../components/settings/WebToolsSection'
 import { Button, Field, Input, Kbd, Select, Switch, Textarea } from '../components/ui'
 import { SHORTCUTS } from '../hooks/useShortcuts'
 import { invoke } from '../lib/api'
@@ -18,6 +19,7 @@ const SECTIONS = [
   ['models', 'Models'],
   ['load', 'Default load settings'],
   ['chats', 'New chats'],
+  ['web', 'Web tools'],
   ['writing', 'Writing'],
   ['resume', 'Fast resume'],
   ['phone', 'Phone access'],
@@ -218,6 +220,10 @@ export function SettingsPage() {
           <Field inline label="Keep reasoning open after the answer" hint="The reasoning stays open once the reply starts; you can still fold it away">
             <Switch checked={settings.keepThinkingOpen} onCheckedChange={(v) => void update({ keepThinkingOpen: v })} />
           </Field>
+        </Card>
+
+        <Card id="web" title="Web tools" description="Built-in tools that let a model search the web and read pages, for chats with tools on.">
+          <WebToolsSection />
         </Card>
 
         <Card id="writing" title="Writing" description="Folder that holds your novel projects, one folder per project. They are plain Markdown files you can also edit in other apps.">
