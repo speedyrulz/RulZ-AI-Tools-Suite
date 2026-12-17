@@ -2361,9 +2361,21 @@ def nvfp4_gemm(a, a_scales, a_g, b, b_scales, b_g, n: int, dtype, bias=None, lr=
         else:
             if check is None or check in _NVFP4_GEMM_CHECKED:
                 return out
-            ref = _nvfp4_gemm_unfused(a, a_scales, a_g, b, b_scales, b_g, n, dtype, bias, lr)
-            err = ((out.float() - ref.float()).abs().max() / ref.float().abs().max().clamp_min(1e-30)).item() \
-                if ref.numel() else 0.0
+            def rel(o, r):
+                return ((o.float() - r.float()).abs().max() / r.float().abs().max().clamp_min(1e-30)).item() \
+                    if r.numel() else 0.0
+
+            try:
+                ref = _nvfp4_gemm_unfused(a, a_scales, a_g, b, b_scales, b_g, n, dtype, bias, lr)
+                err = rel(out, ref)
+                if bias is not None or lr is not None:  # the FP4 product alone too: a bias or a large low-rank term
+                    err = max(err, rel(_nvfp4_gemm_triton(a, a_scales, a_g, b, b_scales, b_g, n, dtype, None, None),
+                                       _nvfp4_gemm_unfused(a, a_scales, a_g, b, b_scales, b_g, n, dtype)))  # could hide it
+            except torch.OutOfMemoryError:
+                raise
+            except Exception as e:  # noqa: BLE001  (no reference to compare with: use the reference path from now on)
+                _disable_nvfp4_gemm_triton(f"could not be checked against torch._scaled_mm ({type(e).__name__}: {e})")
+                return _nvfp4_gemm_unfused(a, a_scales, a_g, b, b_scales, b_g, n, dtype, bias, lr)
             if err <= NVFP4_GEMM_CHECK_TOL:  # (NaN fails it too)
                 _NVFP4_GEMM_CHECKED.add(check)
                 log.info("triton FP4 GEMM (%s) matches torch._scaled_mm (relative error %.2e)", check, err)
