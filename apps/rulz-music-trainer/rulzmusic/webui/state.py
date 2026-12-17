@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import settings as settings_mod
-from .jobs import EncodeJob, JobManager, PrepJob, RaceJob
+from .jobs import EncodeJob, JobManager, PrepJob, RaceJob, TryJob
 from .runconfig import form_defaults
 
 
@@ -79,6 +79,7 @@ class AppState:
     prep: PrepJob = field(default_factory=PrepJob)
     race: RaceJob = field(default_factory=RaceJob)
     encoder: EncodeJob = field(default_factory=EncodeJob)
+    tryit: TryJob = field(default_factory=TryJob)
     prep_form: dict[str, Any] = field(default_factory=dict)  # the Dataset page's Prepare card
     form: dict[str, Any] = field(default_factory=dict)
     dataset_dir: str = ""
@@ -100,10 +101,11 @@ class AppState:
 
     def link_jobs(self) -> None:
         """Training, preparation, races and encodes share the GPU: each refuses to start while another runs."""
-        self.jobs.siblings = [self.prep, self.race, self.encoder]
-        self.prep.siblings = [self.jobs, self.race, self.encoder]
-        self.race.siblings = [self.jobs, self.prep, self.encoder]
-        self.encoder.siblings = [self.jobs, self.prep, self.race]
+        self.jobs.siblings = [self.prep, self.race, self.encoder, self.tryit]
+        self.prep.siblings = [self.jobs, self.race, self.encoder, self.tryit]
+        self.race.siblings = [self.jobs, self.prep, self.encoder, self.tryit]
+        self.encoder.siblings = [self.jobs, self.prep, self.race, self.tryit]
+        self.tryit.siblings = [self.jobs, self.prep, self.race, self.encoder]
 
     def save_settings(self) -> None:
         settings_mod.save(self.settings)

@@ -623,6 +623,47 @@ class PrepJob(JobManager):
 
 
 # ----------------------------------------------------------------------------------------------------------------
+# Try it (rulzmusic.tryit)
+# ----------------------------------------------------------------------------------------------------------------
+
+TRYIT_RECORD_FILE = ".webui_tryit_job.json"
+TRYIT_LOG_FILE = "tryit.log"
+TRYIT_DIR = "tryit"
+
+
+def tryit_command(job_dir: str | Path) -> list[str]:
+    return [sys.executable, "-m", "rulzmusic.tryit", str(job_dir)]
+
+
+def tryit_job_dir(run_dir: str | Path, stamp: str) -> Path:
+    """`<run folder>/tryit/<UTC timestamp>`: the renders stay with the run they came from."""
+    return Path(run_dir) / TRYIT_DIR / stamp
+
+
+class TryJob(JobManager):
+    """`python -m rulzmusic.tryit <job dir>`: renders the request.json the Try it page wrote. Its own job record, the
+    same start lock, and one GPU job at a time with the others. `command(job_dir)` builds the command line."""
+
+    kind = "Try it render"
+    record_name = TRYIT_RECORD_FILE
+    log_name = TRYIT_LOG_FILE
+
+    def __init__(self, folder: Path | None = None, command: Callable[[Path], Sequence[str]] = tryit_command,
+                 cwd: Path | None = None, env: dict | None = None) -> None:
+        super().__init__(folder=folder, command=command, cwd=cwd, env=env)
+
+    def start(self, job_dir: str | Path, request: dict) -> dict:  # type: ignore[override]
+        job_dir = Path(job_dir)
+        text = json.dumps(request, indent=1)
+
+        def build(_config: Path, jd: Path) -> Sequence[str]:
+            (jd / "request.json").write_text(text, encoding="utf-8")
+            return self.command(jd)
+
+        return self._launch(job_dir, None, build)
+
+
+# ----------------------------------------------------------------------------------------------------------------
 # Races
 # ----------------------------------------------------------------------------------------------------------------
 
