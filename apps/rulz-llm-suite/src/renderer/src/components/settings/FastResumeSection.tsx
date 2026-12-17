@@ -29,9 +29,12 @@ export function FastResumeSection() {
   const [confirmClear, setConfirmClear] = useState(false)
 
   const refresh = (): Promise<void> => invoke('promptCache:status').then(setStatus, () => undefined)
-  useEffect(() => void refresh(), [cache?.maxGB, enginePath, engineVersion, loaded])
+  useEffect(() => void refresh(), [enginePath, engineVersion, loaded])
 
   if (!cache) return null
+
+  // A lower limit deletes files, so the numbers are read after it is saved.
+  const setLimit = (maxGB: number): Promise<void> => update({ promptCache: { ...cache, maxGB } }).then(refresh)
 
   const clear = async (): Promise<void> => {
     try {
@@ -48,7 +51,7 @@ export function FastResumeSection() {
       {cache.enabled && status?.engine === 'no' && (
         <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
           <CircleAlert size={14} className="mt-px shrink-0" />
-          This llama.cpp build is too old for fast resume. Update it to b13375 or newer in Settings, Engine.
+          This llama.cpp build is too old for fast resume. Update it to b13375 or newer under Engine, at the top of this page.
         </div>
       )}
       <Field
@@ -62,7 +65,7 @@ export function FastResumeSection() {
         The files hold the text of your chats, unencrypted. Prompts that other apps send through the API server are saved too. Deleting a chat or a Writing project also deletes every file that may hold its text. That can include the saved files of other chats that used the same model; those chats stay and are only processed again.
       </p>
       <Field inline label="Size limit (GB)" hint="The files used longest ago are deleted first. 10 GB of the drive are always left free.">
-        <NumberInput value={cache.maxGB} min={1} max={10000} step={1} onChange={(v) => v !== null && void update({ promptCache: { ...cache, maxGB: v } })} />
+        <NumberInput value={cache.maxGB} min={1} max={10000} step={1} onChange={(v) => v !== null && void setLimit(v)} />
       </Field>
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
