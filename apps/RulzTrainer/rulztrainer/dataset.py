@@ -85,6 +85,12 @@ class Item:
     # the sound's loss trains. frames / latent_frames are the clip length it was fitted to (h3/audio.recording_frames)
     audio_only: bool = False
     audio_seconds: float = 0.0  # a recording: the seconds of the file that train
+    # smaller latents on high-noise steps (high_noise.attach, only with high_noise_downscale): the same picture scaled
+    # down to small_width x small_height and cached beside its latent (and its flipped one); None: the item has none
+    small_latent_path: Path | None = None
+    small_latent_flip_path: Path | None = None
+    small_width: int = 0
+    small_height: int = 0
 
     def all_text_paths(self) -> set[str]:
         """Every cached text this picture can train on (caption dropout's aside)."""
@@ -1061,6 +1067,13 @@ def drop_other_latents(items: list[Item], tag: str, fingerprint: str) -> int:
     return removed
 
 
+def small_missing(it: Item) -> bool:
+    """An item whose small latent (or its flipped one; high_noise_downscale) is not cached yet."""
+    from .high_noise import small_missing as missing
+
+    return missing(it)
+
+
 def audio_missing(it: Item) -> bool:
     """A clip whose sound sits in a side file of its own (MiniMax H3) and that file is not there yet."""
     return it.audio_path is not None and it.audio_path != it.latent_path and not it.audio_path.exists()
@@ -1073,6 +1086,7 @@ def video_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
     return bool(cfg.recache or not it.latent_path.exists()
                 or (it.latent_flip_path and not it.latent_flip_path.exists())
                 or (it.ref_latent_path and not it.ref_latent_path.exists())
+                or small_missing(it)
                 or conditions_missing(it, cfg, arch if arch is not None else get_arch(cfg))
                 or features_missing(it, cfg, arch))
 
@@ -1081,7 +1095,7 @@ def latents_todo(items: list[Item], cfg: TrainConfig) -> list[Item]:
     arch = get_arch(cfg)
     return [it for it in items if cfg.recache or not it.latent_path.exists()
             or (it.latent_flip_path and not it.latent_flip_path.exists())
-            or (it.ref_latent_path and not it.ref_latent_path.exists())
+            or (it.ref_latent_path and not it.ref_latent_path.exists()) or small_missing(it)
             or conditions_missing(it, cfg, arch) or audio_missing(it) or features_missing(it, cfg, arch)]
 
 
@@ -1171,6 +1185,13 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
                     condition(v, t.flip(-1), it.latent_flip_path)
                 if feats and (cfg.recache or not arch.feature_path(it.latent_flip_path).exists()):
                     features(worker, t.flip(-1), it.latent_flip_path)
+            if it.small_latent_path is not None:  # high_noise_downscale: the picture scaled down in pixel space, encoded
+                from .high_noise import downscale_pixels  # (a missing flipped one alone is made too)
+
+                for path, flip in ((it.small_latent_path, False), (it.small_latent_flip_path, True)):
+                    if path is not None and (cfg.recache or not path.exists()):
+                        small = downscale_pixels(t.flip(-1) if flip else t, it.small_width, it.small_height)
+                        save_safetensors({"latent": enc(v, small).contiguous()}, path)
             if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
                 img = load_image_fit(it.ref, it.width, it.height)
                 ref_tensor = torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
@@ -1655,7 +1676,9 @@ class LoadedBatch(tuple):
     audio latents [B, t, 128] (LTX) or rows [B, 2 * A, 32] (MiniMax H3) (audio; None for a batch without sound) and an
     image-to-video family's first-frame conditions [B, 20, T, h, w] (pictures [B, 20, h, w]; condition, None for the
     others; Ostris MGIT's picture features [B, patches, dim] ride there too) as attributes. audio_only: the batch is
-    sound recordings (its latents are zeros, only the sound's loss trains)."""
+    sound recordings (its latents are zeros, only the sound's loss trains). small_latents: with load_batch(small=True),
+    the batch's small latents [B, C, h', w'] (high_noise_downscale; the same flip as the latents), None when any
+    picture of the batch has none."""
 
     def __new__(cls, values, ref_latents=None, audio=None, condition=None, audio_only=False):
         result = super().__new__(cls, values)
@@ -1663,16 +1686,18 @@ class LoadedBatch(tuple):
         result.audio = audio
         result.condition = condition
         result.audio_only = audio_only
+        result.small_latents = None
         result.loss_mask = None  # [B, 1, h, w] (load_batch: LoRA Isolation's pairs), None for a batch without one
         return result
 
 
-def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
+def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: bool = False):
     """Returns latents [B,128,h,w], embeds [B,S,4096], mask [B,S], regions (RegionBatch | None). A batch of video clips
     gives latents [B, C, T, h, w] and no regions (the face and region features read pictures).
 
     Only this function knows whether the flipped latent was picked, so it flips the region map (and mirrors
-    its landmarks) to match."""
+    its landmarks) to match. small (the training loop, with high_noise_downscale on): also loads each picture's small
+    latent, of the same flip, into .small_latents (None when any picture has none: a clip, an edit pair ...)."""
     if batch and any(it.ref is not None for it in batch) and not all(it.ref is not None for it in batch):
         raise ValueError("A batch cannot mix items with and without reference images")
     sound = [bool(getattr(it, "has_audio", False)) for it in batch]
@@ -1687,6 +1712,8 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
     pad_embeds = arch.pad_embeds
 
     latents, rows, maps, paths, audio, conds = [], [], [], [], [], []
+    smalls: list = []  # high_noise_downscale: the small latents (cleared below when a picture has none)
+    want_small = small and float(getattr(cfg, "high_noise_downscale", 0.0) or 0.0) > 0
     i2v = wants_condition(arch)
     feats = wants_features(arch, cfg)
     empty = dropout_text_path(cfg)
@@ -1704,6 +1731,15 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
                                        it.height // 16, it.width // 16))
         else:
             latents.append(cached["latent"])
+        if want_small:  # the small twin of the latent picked (the flipped picture has its own)
+            spath = (it.small_latent_flip_path if flipped else it.small_latent_path) if it.small_latent_path else None
+            if spath is None:
+                want_small = False
+            elif not spath.exists():
+                raise ValueError(f"The small latent of {it.image} is not cached ({spath.name}): start the run again "
+                                 "to cache it (high_noise_downscale)")
+            else:
+                smalls.append(load_file(str(spath))["latent"])
         if i2v:  # the start picture of the latent picked (a flipped latent has its flipped condition)
             cpath = condition_path(path)
             if not cpath.exists():
@@ -1758,4 +1794,6 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
     out = LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
                       torch.stack(conds) if conds else None, audio_only=bool(batch) and all(only))
     out.loss_mask = batch_loss_mask(batch)
+    if want_small and len(smalls) == len(batch):
+        out.small_latents = torch.stack(smalls)
     return out

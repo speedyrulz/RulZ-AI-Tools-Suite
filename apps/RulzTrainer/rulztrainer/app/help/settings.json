@@ -2822,5 +2822,35 @@
   "topics": [
    "turbo-lora"
   ]
+ },
+ "high_noise_downscale": {
+  "long": "Experimental (arXiv 2608.04448). Above `high_noise_sigma` the fine detail is buried in the noise, so a batch whose sigmas are all above it trains on a second cached latent of each picture whose edges are this share of its bucket's (0.5 to 0.95; 0 = off, the default), after the first `high_noise_from` share of the steps. The sigma draw, the loss and the optimizer are unchanged. The paper: 1024 to 896 (0.875) at sigma above 0.5 from 25% of the steps cut training time by 14.6% with the LoRA close to a full-size run, measured on Anima LoRAs only. Costs a second latent cache per picture (more caching time and disk). Batches that use face or identity losses, id or body alignment, attention localization, background_kept, element boost, LoRA Isolation pairs or DOP, edit references, clips or sound train at full size. Untested here on a GPU.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "high_noise_from": {
+  "long": "Needs `high_noise_downscale`. The share of the run's steps (0 to 0.9, default 0.25) trained at full size first; the smaller latents start after it. The paper's late schedule, 0.25, kept the LoRA closest to a full-size run. Experimental.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "high_noise_sigma": {
+  "long": "Needs `high_noise_downscale`. A batch trains on the smaller latents only when every sigma in it is above this (0.05 to 0.95, default 0.5, the paper's value). Lower means more steps train small: faster, with more risk to fine detail. Experimental.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "nvfp4_stabilizer_rank": {
+  "long": "Experimental (FourTune, arXiv 2607.05711). Keeps each nvfp4 layer's top-r SVD part in bf16 beside the 4-bit residual, so the outliers leave the 4-bit part and the FP4 matmuls and the FP4 backward round less. 0 (default) is off; 16 to 64 is typical. Only when the model is quantized to nvfp4 on load, not for an already-nvfp4 file; needs nvfp4 layers computed natively (`nvfp4_matmul`). Adds r x (in + out) x 2 bytes per layer and one SVD per layer at load. Untested on a GPU so far.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "nvfp4_fused_lora": {
+  "long": "Experimental (FourTune, arXiv 2607.05711). Runs a plain LoRA's projections (and the stabilizer's) inside the FP4 path, with a custom FP4 matmul whose output adds them before storing. The paper measured 2.27x faster steps than bf16 LoRA on an RTX 5090, 1.82x of it from the LoRA fusion. Blackwell (RTX 50 / B200) only, plain LoRA only (not DoRA, LoKr or OFT); elsewhere the normal path runs. Needs nvfp4 layers computed natively (`nvfp4_matmul`). Off by default; untested on a GPU so far.",
+  "topics": [
+   "memory-and-speed"
+  ]
  }
 }

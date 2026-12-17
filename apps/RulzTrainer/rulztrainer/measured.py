@@ -97,6 +97,9 @@ EXTRAS = {"id_loss": lambda get: float(get("id_loss_weight", 0) or 0) > 0,
           # its kept W^T copies (half a byte per nvfp4 weight) are in the step's measured memory; a run's own row takes
           # whether they were really kept from its status.json (measurement)
           "nvfp4_backward_cache": lambda get: bool(get("nvfp4_backward_cache", False)),
+          # nvfp4_stabilizer_rank: every nvfp4 layer quantized on load keeps 2 * rank * (in + out) bytes of bf16
+          # factors beside its codes (a few percent of the model), in the frozen weights block swap moves too
+          "nvfp4_stabilizer": lambda get: int(get("nvfp4_stabilizer_rank", 0) or 0) > 0,
           # background_kept: fewer tokens a step, but a changing count (Windows holds up to 1 GB more); one flag per
           # share, so a quarter run's row never plans a half run (more tokens) or the reverse; a row from before the
           # setting reads as all

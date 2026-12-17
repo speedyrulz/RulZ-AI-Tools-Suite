@@ -113,14 +113,15 @@ def _ceil_half(n: int) -> int:
     return -(-n // 2)
 
 
-def _swapped_rows(w, n: int, h: int, i: int, j: int) -> torch.Tensor:
-    """Rows i..j of [b; a] in fp32, where a = rows 0..h and b = rows h..n of the nvfp4 weight w."""
+def _swapped_rows(w, n: int, h: int, i: int, j: int, low_rank: bool = True) -> torch.Tensor:
+    """Rows i..j of [b; a] in fp32, where a = rows 0..h and b = rows h..n of the nvfp4 weight w (low_rank=False: of
+    its residual alone, without an nvfp4 stabilizer's part)."""
     nb = n - h
     parts = []
     if i < nb:
-        parts.append(w.dequantize_rows(h + i, h + min(j, nb)))
+        parts.append(w.dequantize_rows(h + i, h + min(j, nb), low_rank=low_rank))
     if j > nb:
-        parts.append(w.dequantize_rows(max(i, nb) - nb, j - nb))
+        parts.append(w.dequantize_rows(max(i, nb) - nb, j - nb, low_rank=low_rank))
     return parts[0] if len(parts) == 1 else torch.cat(parts)
 
 
@@ -130,6 +131,11 @@ def swap_halves(w):
     if isinstance(w, Q.QuantWeight):
         if w.fmt == "nvfp4":  # requantized from [b; a] a row chunk at a time (a: torch.chunk's first, larger half)
             n, h = w.orig_shape[0], _ceil_half(w.orig_shape[0])
+            if w.stabilized:  # the residual requantized swapped; the stabilizer's up factor swapped by rows as it is
+                out = Q.quantize_rows(lambda i, j: _swapped_rows(w, n, h, i, j, low_rank=False), n, w.orig_shape[1],
+                                      "nvfp4", device=w.qdata.device)
+                out.lr_up, out.lr_down = torch.cat([w.lr_up[h:], w.lr_up[:h]]), w.lr_down
+                return out
             return Q.quantize_rows(lambda i, j: _swapped_rows(w, n, h, i, j), n, w.orig_shape[1], "nvfp4",
                                    device=w.qdata.device)
         qa, qb = w.qdata.chunk(2, 0)
