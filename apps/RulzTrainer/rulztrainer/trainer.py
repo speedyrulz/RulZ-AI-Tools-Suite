@@ -51,6 +51,7 @@ from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCH
     keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
 from .config import side_to_mp, training_adapter_in_finetune
+from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
                       dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
                       batch_loss_mask,
@@ -1762,7 +1763,7 @@ class Trainer(RaceParallelMixin):
         if cfg.selftrain:
             prompts += list(cfg.selftrain_prompts) + [self.negative_prompt()]
         prompts += self._trigger_off_prompts(cfg, items)
-        from .dataset import audio_missing, conditions_missing, features_missing
+        from .dataset import audio_missing, conditions_missing, features_missing, small_missing
 
         stamp = getattr(self.arch, "latent_fingerprint", None)  # (a stand-in arch has none)
         stamp = stamp(cfg, self.model_dir) if stamp is not None else None
@@ -1770,7 +1771,7 @@ class Trainer(RaceParallelMixin):
             drop_other_latents(items, self.arch.latent_tag, stamp)
         need_latents = cfg.recache or any(
             not it.latent_path.exists() or (it.ref_latent_path and not it.ref_latent_path.exists())
-            or (it.latent_flip_path and not it.latent_flip_path.exists())
+            or (it.latent_flip_path and not it.latent_flip_path.exists()) or small_missing(it)
             or audio_missing(it) or features_missing(it, cfg, self.arch)
             or conditions_missing(it, cfg, self.arch) for it in items)  # (I2V: a T2V cache of the same latents)
         need_text = cfg.recache or not dropout_text_path(cfg).exists() or any(
@@ -2163,6 +2164,8 @@ class Trainer(RaceParallelMixin):
         self.status.update(stage="resolving model")
         Q.set_int8_defaults(cfg.int8_matmul, cfg.int8_backward)  # every QuantLinear built from here on
         Q.set_nvfp4_default(cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        # nvfp4 layers quantized on load keep their top-r part in bf16; only with nvfp4_matmul, as the UI shows it
+        Q.set_nvfp4_stabilizer(cfg.nvfp4_stabilizer_rank if cfg.nvfp4_matmul else 0)
         self.model_dir = self.arch.resolve_for_config(cfg)
         self.arch = detect_arch(cfg, self.model_dir)
         cfg.model_arch = self.arch.name
@@ -2244,6 +2247,15 @@ class Trainer(RaceParallelMixin):
             log.info("Edit samples: %d pair(s) rendered at every sample point beside the sample prompts (%s)",
                      len(self.edit_pairs), ", ".join(Path(str(it.image)).name for it in self.edit_pairs))
         # (the held-out photos need latents and texts for their sweeps)
+        if high_noise.enabled(cfg):  # smaller latents on high-noise steps: the pictures that get a small twin
+            why = high_noise.refusal(cfg, self.arch, items + self.reg_items)
+            if why:
+                raise ValueError(why)
+            n_small = high_noise.attach(items + self.reg_items, cfg, self.arch)
+            log.info(high_noise.announce(cfg, n_small))
+            if cfg.race_parallel:
+                log.warning("high_noise_downscale: parallel race lanes train at full size (the setting acts in the "
+                            "single-lane training loop)")
         self.prepare_cache(items + self.reg_items + self.holdout_items)
 
         self.status.update(stage="loading transformer", step=0, total=cfg.steps)
@@ -2370,6 +2382,13 @@ class Trainer(RaceParallelMixin):
         n_fused = lora_mod.configure_fused_lora(model, cfg.fused_lora)
         for m, _, _ in self.replicas[1:]:
             lora_mod.configure_fused_lora(m, cfg.fused_lora)
+        n_fused4 = lora_mod.configure_nvfp4_fused_lora(model, cfg.nvfp4_fused_lora)
+        for m, _, _ in self.replicas[1:]:
+            lora_mod.configure_nvfp4_fused_lora(m, cfg.nvfp4_fused_lora)
+        if cfg.nvfp4_fused_lora:
+            log.info("nvfp4_fused_lora: %d plain-LoRA nvfp4 layers can run their LoRA%s inside the FP4 path (GPUs with "
+                     "FP4 tensor cores only; elsewhere unfused)", n_fused4,
+                     " and stabilizer" if cfg.nvfp4_stabilizer_rank else "")
         if cfg.fused_lora:
             if n_fused:
                 log.info("fused_lora: the LoRA of %d int8 W8A8 layers runs inside their kernels (forward: rescale "
@@ -2651,6 +2670,7 @@ class Trainer(RaceParallelMixin):
         # background_kept (the families in capabilities.BACKGROUND_KEPT): None = all
         thin_frac = thinning.share(getattr(cfg, "background_kept", "all"))
         self.thin_stats = thinning.Stats(cfg.background_kept) if thin_frac is not None else None
+        self.hn_stats = high_noise.Stats()  # batches trained on small latents (high_noise_downscale) and full size
         self._clock_begin(step, start_step)
         profile_at = profiling.requested_step()
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
@@ -2980,7 +3000,7 @@ class Trainer(RaceParallelMixin):
                 for bk, r in enumerate(job_order(counts)):  # every batch and its noise drawn in the main thread (shared RNG), in
                     batch = next(self.batch_iter)  # lockstep order: copy 0, copy 1, copy 0, ...
                     step_images += len(batch)
-                    loaded = load_batch(batch, cfg, rng)
+                    loaded = load_batch(batch, cfg, rng, **({"small": True} if high_noise.past_start(cfg, step, cfg.steps) else {}))
                     latents, embeds, mask, regions = loaded
                     if cfg.element_boost and regions is not None:  # Fizgig counts batches: each has its own place
                         regions.batch_index = step * self.boost_per_step + bk
@@ -2998,6 +3018,27 @@ class Trainer(RaceParallelMixin):
                                                     self.ts_strata,
                                                     expert=(self.pair.active, self.pair.boundary)
                                                     if self.pair is not None else None)
+                    small = False
+                    if high_noise.enabled(cfg):
+                        # smaller latents on high-noise steps: the sigmas above were drawn with the native latent's
+                        # token count; a batch whose sigmas are all above the gate (late enough in the run, no feature
+                        # that reads the native grid) now trains on the small latents of the same pictures, and its
+                        # noise is drawn at their shape. That draws fewer values from `gen` than a full-size batch
+                        # would, so the noise of the later batches differs from a run without the setting (and from
+                        # one with another factor); for a given seed, config and step it is the same every time,
+                        # which a resume and an out-of-memory retry (the job keeps its latents and noise) rely on
+                        why = high_noise.native_reason(
+                            cfg, regions, id_loss_on=self.id_loss is not None,
+                            region_watch_on=self.region_watch is not None and not self.region_watch_off,
+                            face_gain_on=getattr(optimizer, "face_energy", None) is not None,
+                            thinning_on=thin_frac is not None, audio=getattr(loaded, "audio", None) is not None,
+                            refs=refs is not None)
+                        small = high_noise.trains_small(cfg, step, cfg.steps, sigma, loaded.small_latents, why)
+                        if small:
+                            latents = loaded.small_latents
+                            if regions is not None:  # region weights alone: the maps on the small grid
+                                regions = high_noise.resize_regions(regions, tuple(latents.shape[-2:]))
+                        self.hn_stats.add(small)
                     noise = self.arch.draw_noise(latents, gen)
                     if thin_frac is not None and regions is not None:  # background_kept: its own generator, so
                         self._draw_keep(regions, self.arch.thin_text_len(embeds, mask), thin_frac, step + 1, bk)
@@ -3260,6 +3301,8 @@ class Trainer(RaceParallelMixin):
                     id_s += f" | audio {step_audio:.4f}"
                 if step_feature is not None:  # Ostris MGIT's decoded-picture loss, beside the cross-entropy
                     id_s += f" | feature {step_feature:.4f}"
+                if high_noise.enabled(cfg):
+                    id_s += f" | {self.hn_stats.text()}"
                 log.info("%sstep %d/%d loss %.4f avg %.4f lr %s grad %s %.1fs/it (last %d steps %.2fs each)%s", who,
                          step, cfg.steps, accum_loss, avg, lr_s, format_grad_norm(grad_norm, cfg.clip_norm),
                          elapsed / done_steps, len(last), sum(last) / len(last), id_s)

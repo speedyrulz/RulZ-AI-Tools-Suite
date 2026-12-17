@@ -631,6 +631,8 @@ class LoRALinear(nn.Module):
         # gains skip it, whatever its token count (a count can equal the image tokens')
         self.rz_text_input = False
         self.fused_lora = False  # fold a plain LoRA into the frozen layer's int8 W8A8 kernels (configure_fused_lora)
+        # the same over a native-FP4 nvfp4 layer: its FP4 path, with the stabilizer (configure_nvfp4_fused_lora)
+        self.nvfp4_fused_lora = False
 
     # ---- the adapter API (both kinds)
     def adapter_params(self) -> dict[str, nn.Parameter]:
@@ -1053,18 +1055,31 @@ class LoRALinear(nn.Module):
                 and getattr(self.base, "fmt", None) in ("int8", "int8_convrot")
                 and bool(getattr(self.base, "int8_matmul", False)))
 
+    def fusable_nvfp4(self) -> bool:
+        """nvfp4_fused_lora can apply here: a plain LoRA (no DoRA) over an nvfp4 layer with native FP4 matmul on.
+        (Whether a call takes it also depends on its input and the GPU: see _fused.)"""
+        return (self.kind == "lora" and not self.dora and hasattr(self.base, "forward_lora_nvfp4")
+                and getattr(self.base, "fmt", None) == "nvfp4" and bool(getattr(self.base, "nvfp4_matmul", False)))
+
     def _fused(self, x, m: float | None = None):
-        """forward's base + LoRA sum with the LoRA folded into the frozen layer's W8A8 kernels (fused_lora), or None
-        where the plain path must run: anything but a plain LoRA, a layer not running W8A8 on this input (CPU,
-        nvfp4 / bf16 weights, int8 matmul off, a shape it refuses), an input that is not bf16 / fp16, and while
-        the sampling extras, Hull's gains or Keel's face tap read the LoRA's own tensors."""
-        if not (self.fusable() and self.lora_down.weight.shape[0] > 0 and x.dtype in (torch.bfloat16, torch.float16)
-                and not self.extras_enabled and self.hull_arm is None and self.face_sink is None
-                and self.base.uses_w8a8(x)):
+        """forward's base + LoRA sum with the LoRA folded into the frozen layer's W8A8 kernels (fused_lora) or its
+        native FP4 path (nvfp4_fused_lora), or None where the plain path must run: anything but a plain LoRA, a layer
+        not running W8A8 / native FP4 on this input (CPU, a GPU without FP4 tensor cores, bf16 weights, its matmul
+        off, a shape it refuses), an input that is not bf16 / fp16, and while the sampling extras, Hull's gains or
+        Keel's face tap read the LoRA's own tensors; for nvfp4 also LoRA dropout while it trains (only the int8
+        functions take the dropped input)."""
+        if not (self.lora_down.weight.shape[0] > 0 and x.dtype in (torch.bfloat16, torch.float16)
+                and not self.extras_enabled and self.hull_arm is None and self.face_sink is None):
             return None
-        h = self.dropout(x) if isinstance(self.dropout, nn.Dropout) and self.dropout.training else None
-        return self.base.forward_lora(x, h, self.lora_down.weight, self.lora_up.weight,
-                                      self.scale * (self.multiplier * self.drop_scale if m is None else m))
+        scale = self.scale * (self.multiplier * self.drop_scale if m is None else m)
+        dropping = isinstance(self.dropout, nn.Dropout) and self.dropout.training
+        if self.fused_lora and self.fusable() and self.base.uses_w8a8(x):
+            h = self.dropout(x) if dropping else None
+            return self.base.forward_lora(x, h, self.lora_down.weight, self.lora_up.weight, scale)
+        if (self.nvfp4_fused_lora and not (dropping and self.dropout.p > 0) and self.fusable_nvfp4()
+                and self.base.uses_native_fp4(x)):
+            return self.base.forward_lora_nvfp4(x, self.lora_down.weight, self.lora_up.weight, scale)
+        return None
 
     def forward(self, x):
         m = self.multiplier * self.drop_scale  # the strength of this forward (module dropout folds into it)
@@ -1095,7 +1110,7 @@ class LoRALinear(nn.Module):
                 plain = self.base(x)
                 out = plain + (out - plain) * m
         elif self.kind in ("lora", "lokr", "loha", "delora", "psoft"):  # (GLoRA without DoRA took its own branch above)
-            out = self._fused(x, m) if self.fused_lora else None
+            out = self._fused(x, m) if self.fused_lora or self.nvfp4_fused_lora else None
             if out is None:
                 out = self.base(x)
                 added = self._added(x)
@@ -1506,6 +1521,18 @@ def configure_fused_lora(model: nn.Module, on: bool) -> int:
         if isinstance(m, LoRALinear):
             m.fused_lora = bool(on)
             n += m.fusable()
+    return n
+
+
+def configure_nvfp4_fused_lora(model: nn.Module, on: bool) -> int:
+    """nvfp4_fused_lora on or off on every LoRALinear in `model`. Returns how many of them it can apply to (fusable:
+    a plain LoRA over an nvfp4 layer with native FP4 matmul on; on a GPU without FP4 tensor cores none takes it),
+    counted whether it is on or off."""
+    n = 0
+    for m in model.modules():
+        if isinstance(m, LoRALinear):
+            m.nvfp4_fused_lora = bool(on)
+            n += m.fusable_nvfp4()
     return n
 
 

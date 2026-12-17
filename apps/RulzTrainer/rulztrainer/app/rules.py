@@ -718,6 +718,7 @@ _VIDEO = {"family": list(VIDEO_ARCHS)}
 _RELAY = _T("race_follow")
 _NOT_RELAY = {"key": "race_follow", "truthy": False}
 _DRIFT = {"key": "race_drop_drift", "above": 0, "empty": 0}
+_HIGH_NOISE_ON = {"key": "high_noise_downscale", "above": 0, "empty": 0}  # the smaller-latents trio
 _PAIRED_ON = _ALL(_NOT_RELAY, _T("race_drop_lowest"))
 _MARGIN_ON = _ALL(_PAIRED_ON, {"key": "race_drop_margin", "above": 0,
                                "empty": TrainConfig.__dataclass_fields__["race_drop_margin"].default})
@@ -766,9 +767,13 @@ VISIBLE: dict[str, dict] = {
     "fused_lora": _T("int8_matmul"),
     "nvfp4_backward": _T("nvfp4_matmul"),
     "nvfp4_backward_cache": _IN("nvfp4_backward", "fp4"),
+    "nvfp4_stabilizer_rank": _T("nvfp4_matmul"),
+    "nvfp4_fused_lora": _T("nvfp4_matmul"),
     # ---- Data
     "step_up_patience": _T("resolution_step_up"),
     "step_up_stop_patience": _T("resolution_step_up"),
+    "high_noise_sigma": _HIGH_NOISE_ON,
+    "high_noise_from": _HIGH_NOISE_ON,
     "train_frames": _VIDEO,
     "train_video_mode": _VIDEO,
     "video_resolution": _VIDEO,

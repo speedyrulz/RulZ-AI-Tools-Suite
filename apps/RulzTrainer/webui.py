@@ -4097,6 +4097,7 @@ class Form:
             nvfp4_matmul=bool(v("nvfp4_matmul")), nvfp4_backward=v("nvfp4_backward"),
             # (a hidden switch keeps its value: only with the FP4 backward picked, where it shows)
             nvfp4_backward_cache=bool(v("nvfp4_backward_cache")) and v("nvfp4_backward") == "fp4",
+            nvfp4_stabilizer_rank=int(v("nvfp4_stabilizer_rank") or 0), nvfp4_fused_lora=bool(v("nvfp4_fused_lora")),
             attention_backend=v("attention_backend"), sample_int8_attention=bool(v("sample_int8_attention")),
             sample_speed_boost=bool(v("sample_speed_boost")),
             sample_sampler=v("sample_sampler") or "euler",
@@ -4198,6 +4199,9 @@ class Form:
             keel_face_gain_beta=float(v("keel_face_gain_beta")), keel_body_weight=float(v("keel_body_weight")),
             timestep_shift=float(v("timestep_shift")), resolution_shift=bool(v("resolution_shift")),
             timestep_buckets=int(v("timestep_buckets") or 0),
+            high_noise_downscale=float(v("high_noise_downscale") or 0.0),
+            high_noise_sigma=float(v("high_noise_sigma") or 0.5),
+            high_noise_from=float(v("high_noise_from") if v("high_noise_from") is not None else 0.25),
             sigmoid_scale=float(v("sigmoid_scale")),
             logsnr_mean=float(v("logsnr_mean")), logsnr_std=float(v("logsnr_std")),
             block_swap=int(v("block_swap") or 0), block_swap_compile=bool(v("block_swap_compile")),
@@ -22886,6 +22890,25 @@ def build_page(local: bool = True):
                                              "about half a byte more per weight (about 6.8 GB for Krea 2), built before "
                                              "the kept-block memory is measured. Not with full fine-tune or block "
                                              "swap; off for Wan 2.2 A14B expert pairs. Untested on a GPU so far.")
+                                w["nvfp4_stabilizer_rank"] = ui.number("nvfp4 stabilizer rank (0 = off)",
+                                                                       value=d.nvfp4_stabilizer_rank, min=0,
+                                                                       precision=0) \
+                                    .classes("w-56") \
+                                    .bind_visibility_from(w["nvfp4_matmul"], "value", lambda x: bool(x)) \
+                                    .tooltip("Experimental (FourTune, arXiv 2607.05711). Only for a model quantized "
+                                             "to nvfp4 on load, not an already-nvfp4 file. Keeps each nvfp4 layer's "
+                                             "top-r SVD part in bf16 beside the 4-bit residual, so the FP4 matmuls "
+                                             "and the FP4 backward round less. Costs r*(in+out)*2 bytes per layer "
+                                             "and one SVD per layer at load. 0 = off; 16 to 64 is typical. "
+                                             "Untested on a GPU so far.")
+                                w["nvfp4_fused_lora"] = ui.switch("Fused LoRA in FP4", value=d.nvfp4_fused_lora) \
+                                    .bind_visibility_from(w["nvfp4_matmul"], "value", lambda x: bool(x)) \
+                                    .tooltip("Experimental (FourTune, arXiv 2607.05711). Runs a plain LoRA's (and "
+                                             "the stabilizer's) projections inside the FP4 path, with a custom FP4 "
+                                             "matmul whose output adds them before storing. The paper measured steps "
+                                             "2.27x faster than bf16 LoRA on an RTX 5090, 1.82x of it from the LoRA "
+                                             "fusion. Blackwell (RTX 50 / B200) only; plain LoRA only (not DoRA, "
+                                             "LoKr, OFT); elsewhere the normal path runs. Untested on a GPU so far.")
                                 w["attention_backend"] = ui.select({"auto": "auto (cuDNN on RTX 40 and 50, else "
                                                                             "PyTorch's pick)",
                                                                     "torch": "PyTorch picks", "cudnn": "cuDNN",
@@ -24098,6 +24121,33 @@ def build_page(local: bool = True):
                                         "dataset covers the whole curve evenly instead of by luck. The curve's shape "
                                         "stays the same. 2 and more; 10 to 20 is a usual start (musubi-tuner's "
                                         "num_timestep_buckets). Not with the reference sampler.")
+                                w["high_noise_downscale"] = ui.number("Smaller latents on high-noise steps (0 = off)",
+                                                                      value=d.high_noise_downscale, min=0,
+                                                                      max=0.95, step=0.025) \
+                                    .classes("w-72").tooltip(
+                                        "Experimental (arXiv 2608.04448). A batch whose sigmas are all above the "
+                                        "high-noise sigma trains on a second cached latent of each picture, its "
+                                        "bucket's edges times this (0.5 to 0.95), after the first share of the "
+                                        "steps. The paper's 0.875 (1024 to 896) at sigma above 0.5 from 25% of the "
+                                        "steps cut training time by 14.6% with the LoRA close to a full-size run, "
+                                        "measured on Anima LoRAs only. Costs a second latent cache per picture "
+                                        "(more caching time and disk). Batches using face/identity losses, id/body "
+                                        "alignment, attention localization, background_kept, element boost, LoRA "
+                                        "Isolation, edit references, clips or sound train full size. Untested on a "
+                                        "GPU so far.")
+                            with fields().bind_visibility_from(w["high_noise_downscale"], "value",
+                                                               lambda x: bool(x)):
+                                w["high_noise_sigma"] = ui.number("High-noise sigma", value=d.high_noise_sigma,
+                                                                  min=0.05, max=0.95, step=0.05) \
+                                    .classes("w-40").tooltip(
+                                        "A batch trains on the smaller latents only when every sigma in it is above "
+                                        "this (0.05 to 0.95). The paper used 0.5.")
+                                w["high_noise_from"] = ui.number("Full-size share of steps", value=d.high_noise_from,
+                                                                 min=0, max=0.9, step=0.05) \
+                                    .classes("w-48").tooltip(
+                                        "The share of the run's steps (0 to 0.9) trained at full size first, before "
+                                        "the smaller latents start. The paper's late schedule, 0.25, kept the LoRA "
+                                        "closest to a full-size run.")
                             with fields():
                                 w["clean_share"] = ui.input("Clean-end share (%, by epoch)", value=d.clean_share,
                                                             placeholder="empty = the sampler's own") \

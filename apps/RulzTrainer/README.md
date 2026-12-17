@@ -909,6 +909,20 @@ section) and samples with its own turbo LoRA by default where it has one ([Turbo
     family's own way and is not bucketed (the run logs a warning).
   - **Resume and race:** a training state saves the deck, so a resume continues it. It is a race setting, so race
     `timestep_buckets: 10` against `0` on your own data; 16 buckets scored below plain on one seed of one set.
+- **Smaller latents on high-noise steps** (`high_noise_downscale`, 0 = off, 0.5 to 0.95; experimental, after arXiv
+  2608.04448; untested here on a GPU). Above a high noise level the fine detail is buried in the noise, so a batch
+  whose sigmas are all above `high_noise_sigma` (0.05 to 0.95, default 0.5) trains on a second cached latent of each
+  picture whose edges are `high_noise_downscale` of its bucket's (pixel downscale, then VAE encode), once the first
+  `high_noise_from` share of the run's steps (0 to 0.9, default 0.25) has trained at full size. The sigma draw, the
+  loss and the optimizer are unchanged. The paper's numbers, not measured here: 1024 to 896 (0.875) at sigma above
+  0.5 from 25% of the steps cut training time by 14.6% with the LoRA close to a full-size run, measured on Anima
+  LoRAs only.
+  - **Cost:** a second latent cache per picture, so more caching time and disk.
+  - **Full size regardless:** batches that use features needing the full-size grid (face or identity losses, id or
+    body alignment, attention localization, `background_kept`, element boost, LoRA Isolation pairs or DOP, edit
+    references, clips, sound) train at full size.
+  - **Where:** the Train tab's Timesteps and noise group; the sigma and the full-size share show once the downscale
+    is above 0.
 - **Clean-end share** (`clean_share`, after Fizgig's MOSS-Image "Slide"; off by default). It sets the share of
   training steps at the clean end, where sigma is below 0.5 and faces and fine detail are refined, and it can change
   by epoch.
@@ -1406,6 +1420,20 @@ fewer blocks keep their activations; the WebUI's out-of-memory restart also turn
 goes on without them. With `nvfp4_backward: bf16` the setting does nothing (in a race it applies to the fp4 rows only). A
 fine-tune (it trains the base weights) and block swap (the copies would stay on the GPU) refuse the setting; for a Wan
 2.2 A14B expert pair it is switched off with a warning. Not measured on a GPU yet: what it saves per step is open.
+
+**Stabilizer and fused LoRA (`nvfp4_stabilizer_rank`, `nvfp4_fused_lora`, experimental, both off by default).** After
+FourTune (arXiv 2607.05711). Neither has run on a GPU here; the speed figures below are the paper's.
+
+- `nvfp4_stabilizer_rank: r` (0 = off, 16 to 64 typical) keeps each nvfp4 layer's top-r SVD part in bf16 beside the
+  4-bit residual, so the outliers leave the 4-bit part and the FP4 matmuls and the fp4 backward round less. It only
+  applies when the model is quantized to nvfp4 on load, not for an already-nvfp4 file. It adds r x (in + out) x 2
+  bytes per layer and one SVD per layer at load.
+- `nvfp4_fused_lora: true` runs a plain LoRA's (and the stabilizer's) projections inside the FP4 path, with a custom
+  FP4 matmul whose output adds them before storing. The paper measured steps 2.27x faster than bf16 LoRA on an RTX
+  5090, 1.82x of it from the LoRA fusion. Blackwell (RTX 50 / B200) only and plain LoRA only (not DoRA, LoKr, OFT);
+  elsewhere the normal path runs.
+- Like `nvfp4_backward_cache` they only matter with nvfp4 weights and `nvfp4_matmul` on; the WebUI hides them
+  otherwise.
 
 ### Attention kernel (`attention_backend`)
 

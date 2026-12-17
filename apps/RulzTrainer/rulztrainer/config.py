@@ -1351,6 +1351,15 @@ class TrainConfig:
     nvfp4_backward_cache: bool = False  # fp4 backward: keep each layer's requantized W^T on the GPU instead of making it
     #                                     every backward (about half a byte more per nvfp4 weight; nothing with the bf16
     #                                     backward; not with finetune or block_swap; untested on a GPU)
+    nvfp4_stabilizer_rank: int = 0  # nvfp4 layers: keep the weight's top-r SVD part in bf16 beside the 4-bit residual
+    #                                 (FourTune / SVDQuant "stabilizer", arXiv 2607.05711): the outliers leave the 4-bit
+    #                                 part, so the FP4 matmul and the fp4 backward round less. 0 = off; 16-64 typical.
+    #                                 Made when the model loads (one SVD per layer); experimental, untested on a GPU
+    nvfp4_fused_lora: bool = False  # nvfp4 layers with native FP4 matmul: a plain LoRA's down projection (and the
+    #                                 stabilizer's) run in one pass with the activation quantization, and their up
+    #                                 projections in one matmul added to the FP4 output (FourTune's LoRA fusion);
+    #                                 same result up to rounding; nothing for DoRA / LoKr / OFT; experimental, untested
+    #                                 on a GPU
     # SDXL: what the UNet predicts: auto (the model's scheduler_config.json, or a single file's v_pred key, else epsilon) |
     # epsilon | v_prediction; and whether its schedule has zero terminal SNR (a single file's ztsnr key turns it on)
     sdxl_prediction: str = "auto"
@@ -1388,6 +1397,13 @@ class TrainConfig:
     resolution_step_up: bool = False  # train the lowest resolution first and step up when the probe score stalls
     step_up_patience: int = 1  # probes without improvement before moving to the next resolution
     step_up_stop_patience: int = 1  # probes without improvement at the highest resolution before stopping
+    # smaller latents on high-noise steps (arXiv 2608.04448): above high_noise_sigma the fine detail is buried in the
+    # noise, so a batch whose sigmas are all above it trains on a second cached latent of each picture, its bucket's
+    # edges x high_noise_downscale (pixel downscale, then VAE encode); the sigma draw, loss and optimizer are unchanged
+    high_noise_downscale: float = 0.0  # 0 = off; 0.5..0.95: the small latent's edge share (the paper: 0.875, 1024->896)
+    high_noise_sigma: float = 0.5  # 0.05..0.95: a batch trains small only when every sigma in it is above this
+    high_noise_from: float = 0.25  # 0..0.9: share of the run's steps trained at full size first (the paper's late
+    #                                schedule: 0.25 kept the LoRA closest to a full-size run)
     enable_buckets: bool = True
     min_bucket_side: int = 512
     max_bucket_side: int = 2048
@@ -2842,6 +2858,14 @@ class TrainConfig:
             raise ValueError("logsnr_std must be above 0")
         if self.timestep_buckets < 0 or self.timestep_buckets == 1:
             raise ValueError("timestep_buckets must be 0 (off) or 2 and more")
+        if self.high_noise_downscale and not 0.5 <= self.high_noise_downscale <= 0.95:
+            raise ValueError("high_noise_downscale must be 0 (off) or 0.5 to 0.95")
+        if not 0.05 <= self.high_noise_sigma <= 0.95:
+            raise ValueError("high_noise_sigma must be 0.05 to 0.95")
+        if not 0.0 <= self.high_noise_from <= 0.9:
+            raise ValueError("high_noise_from must be 0 to 0.9")
+        if self.nvfp4_stabilizer_rank < 0:
+            raise ValueError("nvfp4_stabilizer_rank must be 0 (off) or more")
         if self.isolation:
             if self.finetune:
                 raise ValueError("isolation and finetune cannot be combined (DOP holds the LoRA to the model without "

@@ -863,6 +863,7 @@ def configure_backward(cfg, models) -> None:
         Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
         Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
         L.configure_fused_lora(m, getattr(cfg, "fused_lora", False))
+        L.configure_nvfp4_fused_lora(m, getattr(cfg, "nvfp4_fused_lora", False))
 
 
 @torch.no_grad()

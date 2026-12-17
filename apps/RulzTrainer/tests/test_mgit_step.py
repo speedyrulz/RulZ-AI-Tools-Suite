@@ -780,7 +780,9 @@ SITES = {
 }
 NOISE = re.compile(r"\(1(?:\.0)? - \w+\) \* lat|noise - \(?lat|torch\.randn\((?!n\b|buf\.)|randn_like\(|"
                    r"noisy - sigma.* \* pred|- sigma\) \* pred")
-OTHER = ("lycoris_kinds.py",)  # (random starting weights of an adapter; weightnoise.py's noise is the LoRA's too)
+# (random starting weights of an adapter; weightnoise.py's noise is the LoRA's too; quant.py's is the random sketch of
+# the nvfp4 stabilizer's SVD, on weights)
+OTHER = ("lycoris_kinds.py", "quant.py")
 
 
 def test_every_place_that_noises_latents_is_accounted_for():

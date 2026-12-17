@@ -746,8 +746,7 @@ class _Plan:
                 w, b = self.merge(name, qw, module.bias)
                 if w is not qw:
                     new = Q.quantize_weight(w.to(module.qdata.device), qw.fmt, qw.group)
-                    module.qdata, module.scale = new.qdata, new.scale
-                    module.scale2 = new.scale2 if new.scale2 is not None else torch.zeros(0, device=new.scale.device)
+                    module.set_weight(new)  # (codes, scales and an nvfp4 stabilizer together)
                     self.requantized += 1
                 if b is not None and b is not module.bias:
                     module.bias = b.to(module.bias.device)

@@ -595,6 +595,12 @@ VISIBILITY_SITES = {
         ('nvfp4_backward',),
     "train tab | w['nvfp4_backward_cache'].bind_visibility_from(w['nvfp4_backward'], 'value', lambda x: x == 'fp4')":
         ('nvfp4_backward_cache',),
+    "train tab | w['nvfp4_stabilizer_rank'].bind_visibility_from(w['nvfp4_matmul'], 'value', lambda x: bool(x))":
+        ('nvfp4_stabilizer_rank',),
+    "train tab | w['nvfp4_fused_lora'].bind_visibility_from(w['nvfp4_matmul'], 'value', lambda x: bool(x))":
+        ('nvfp4_fused_lora',),
+    "train tab | fields().bind_visibility_from(w['high_noise_downscale'], 'value', lambda x: bool(x))":
+        ('high_noise_sigma', 'high_noise_from'),
     'train tab | edit_note.visible = False':
         (),
     'train tab.update_edit_note | edit_note.visible = bool(text)':
