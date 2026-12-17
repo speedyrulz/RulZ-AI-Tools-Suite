@@ -263,12 +263,12 @@ touch "$R/keepalive"
 /**
  * This start of the container: the host's boot id and the start time of process 1 (clock ticks), which change only when
  * it starts again, then its age in seconds. Ages, not times: the instance's clock is not this PC's. Where /proc/uptime is
- * the container's own (lxcfs), the start ticks still count from the host's boot: the uptime is the age then.
+ * the container's own (lxcfs mounts it), the start ticks still count from the host's boot: the uptime is the age then.
  */
 const BOOT_LINES = bash`
 b=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); t=$(sed 's/^.*) //' /proc/1/stat 2>/dev/null | cut -d' ' -f20)
 u=$(cut -d. -f1 /proc/uptime 2>/dev/null); h=$(getconf CLK_TCK 2>/dev/null)
-a=$(( @{u:-0} - @{t:-0} / @{h:-100} )); [ "$a" -ge 0 ] || a=$u
+a=$(( @{u:-0} - @{t:-0} / @{h:-100} )); if [ "$a" -lt 0 ] || grep -qs ' /proc/uptime ' /proc/self/mounts; then a=$u; fi
 emit BOOT "$b:$t|$a"
 `
 
