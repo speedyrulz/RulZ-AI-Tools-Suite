@@ -104,7 +104,7 @@ Document folders (RAG) and the other features still to come are planned (see [do
     **All experts on CPU**. It takes almost all free VRAM, so it works best with a set context length, batch and micro-batch left
     on default and GPU offload on Auto. The estimate counts the experts as being in RAM and the rest of the free VRAM as the cache.
   - **Free VRAM** / **Take VRAM back**: a button on the loaded model's chip in the top bar gives the cache back to the GPU (for a game or
-    another model) and takes it again later. Replies are slower while it is given back (and for the next few after, while the cache fills again), and a model that is running keeps running. If the
+    another model) and takes it again later. Replies are slower while it is given back (and for a while after, until new text has filled the cache again), and a model that is running keeps running. If the
     VRAM is taken by another program meanwhile, taking it back is refused and the model works without the cache until you try again.
   - **Faster repeated text**: a switch (off by default) next to the speculative decoding settings. It copies longer passages that
     already appeared in the chat, so repeating long text or code is faster; new writing gains nothing, short edits can be a little
