@@ -3,6 +3,7 @@ import type { CloudModelTag } from './cloud'
 import type { EngineBuildRecord } from './engineUpdate'
 import type { RemoteHost } from './remote'
 import type { WebToolSettings } from './web'
+import type { PythonToolSettings } from './python'
 
 export type Theme = 'dark' | 'light' | 'system'
 
@@ -184,6 +185,8 @@ export interface AppSettings {
   checkModelUpdates: boolean
   /** The built-in web_search and fetch_url tools (0.77.0). Off by default: they send text to the internet. */
   web: WebToolSettings
+  /** The built-in run_python tool (0.78.0): Python in a sandbox. Off by default. */
+  python: PythonToolSettings
   defaultLoadConfig: LoadConfig
   defaultSampling: SamplingParams
   defaultSystemPrompt: string

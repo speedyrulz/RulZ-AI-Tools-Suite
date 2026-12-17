@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { McpConfigState, McpServerConfig, McpServerStatus, McpToolInfo, ToolResult, WireToolCall } from '@shared/types'
 import { FILE_TOOL_DEFS, FILE_TOOLS_SERVER, runFileTool, type FileToolDeps } from '../files/fileTools'
 import { WEB_TOOL_DEFS } from '../web/tools'
+import { PYTHON_TOOL_DEF } from '../python/sandbox'
 import type { FileToolScope } from '@shared/types'
 import type { PdfReader } from '../pdf/reader'
 import { writeTextAtomic } from '../util/jsonFile'
@@ -44,7 +45,7 @@ export class McpManager {
       name: FILE_TOOLS_SERVER,
       transport: 'builtin',
       state: 'connected',
-      tools: [...FILE_TOOL_DEFS, ...WEB_TOOL_DEFS].map((t) => ({
+      tools: [...FILE_TOOL_DEFS, ...WEB_TOOL_DEFS, PYTHON_TOOL_DEF].map((t) => ({
         qualifiedName: qualifyToolName(FILE_TOOLS_SERVER, t.name),
         server: FILE_TOOLS_SERVER,
         name: t.name,
@@ -68,7 +69,9 @@ export class McpManager {
     /** Answers the built-in load_skill tool. */
     private readonly skills?: FileToolDeps['skills'],
     /** Runs the built-in web tools (0.77.0). */
-    private readonly web?: FileToolDeps['web']
+    private readonly web?: FileToolDeps['web'],
+    /** Runs the built-in run_python tool (0.78.0). */
+    private readonly python?: FileToolDeps['python']
   ) {}
 
   private withAppServers(servers: Record<string, McpServerConfig>): Record<string, McpServerConfig> {
@@ -426,7 +429,7 @@ export class McpManager {
       } catch {
         return { text: `The tool arguments were not valid JSON: ${call.arguments}`, isError: true }
       }
-      const res = await runFileTool(found.tool.name, args, signal, files, { pdf: this.pdf, skills: this.skills, web: this.web })
+      const res = await runFileTool(found.tool.name, args, signal, files, { pdf: this.pdf, skills: this.skills, web: this.web, python: this.python })
       if (signal?.aborted) return stopped
       return res.text.length > MAX_RESULT_CHARS
         ? { ...res, text: `${res.text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${res.text.length - MAX_RESULT_CHARS} characters]` }

@@ -8,6 +8,7 @@ import { EngineUpdateSection } from '../components/settings/EngineUpdateSection'
 import { FastResumeSection } from '../components/settings/FastResumeSection'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { WebToolsSection } from '../components/settings/WebToolsSection'
+import { PythonToolSection } from '../components/settings/PythonToolSection'
 import { Button, Field, Input, Kbd, Select, Switch, Textarea } from '../components/ui'
 import { SHORTCUTS } from '../hooks/useShortcuts'
 import { invoke } from '../lib/api'
@@ -20,6 +21,7 @@ const SECTIONS = [
   ['load', 'Default load settings'],
   ['chats', 'New chats'],
   ['web', 'Web tools'],
+  ['python', 'Python tool'],
   ['writing', 'Writing'],
   ['resume', 'Fast resume'],
   ['phone', 'Phone access'],
@@ -224,6 +226,10 @@ export function SettingsPage() {
 
         <Card id="web" title="Web tools" description="Built-in tools that let a model search the web and read pages, for chats with tools on.">
           <WebToolsSection />
+        </Card>
+
+        <Card id="python" title="Python tool" description="A built-in tool that lets a model run Python in a sandbox, for chats with tools on.">
+          <PythonToolSection />
         </Card>
 
         <Card id="writing" title="Writing" description="Folder that holds your novel projects, one folder per project. They are plain Markdown files you can also edit in other apps.">
