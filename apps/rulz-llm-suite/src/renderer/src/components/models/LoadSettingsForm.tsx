@@ -8,6 +8,8 @@ import { parseTensorSplit, rebalanceSplit, toPercents } from '@shared/split'
 import type { AppMode } from '@shared/modes'
 import { KV_CACHE_TYPES, REASONING_EFFORTS, type DraftKind, type KvCacheType, type LoadConfig, type MemoryEstimate, type ModelEntry, type ModelSampling, type ReasoningEffort, type SidecarFile } from '@shared/types'
 import { invoke } from '../../lib/api'
+import { moeCacheAdvice, moeCacheState, ngramSuffixState, NO_SUCH_OPTION } from '../../lib/engineOptions'
+import { useEngineOptions } from '../../lib/useEngineOptions'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
@@ -49,6 +51,9 @@ export function LoadSettingsForm({
   remote?: boolean
 }) {
   const engine = useApp((s) => s.engine)
+  const support = useEngineOptions()
+  const cache = moeCacheState(config, support)
+  const ngram = ngramSuffixState(config, support)
   const hardware = useModels((s) => s.hardware)
   const library = useModels((s) => s.models)
   const [advanced, setAdvanced] = useState(false)
@@ -71,6 +76,8 @@ export function LoadSettingsForm({
   // Shown for MoE models, and on the defaults page where there is no model yet.
   const isMoe = model === null || !!model.info?.expertCount
   const moeLayers = model?.info?.expertBytesByLayer?.length ?? layers
+  // On a rental the cache is never used, whatever the settings hold.
+  const cacheOn = config.moeCache && !remote
   const canDraft = model === null || !!model.draft || !!model.info?.mtpLayers || otherDrafts.length > 0
 
   return (
@@ -136,39 +143,64 @@ export function LoadSettingsForm({
         <Field
           label="MoE expert offload"
           hint={
-            config.cpuMoe === 'off'
-              ? 'Experts follow GPU offload'
-              : estimate?.cpuExpertBytes
-                ? `${formatBytes(estimate.cpuExpertBytes)} of experts in RAM`
-                : 'Expert weights stay in system RAM'
+            cacheOn
+              ? 'Experts in RAM, free VRAM caches them'
+              : config.cpuMoe === 'off'
+                ? 'Experts follow GPU offload'
+                : estimate?.cpuExpertBytes
+                  ? `${formatBytes(estimate.cpuExpertBytes)} of experts in RAM`
+                  : 'Expert weights stay in system RAM'
           }
         >
           <div className="flex items-center gap-2">
             <Select
-              className="w-40"
+              className="w-56"
               aria-label="MoE expert offload"
-              value={typeof config.cpuMoe === 'number' ? 'custom' : config.cpuMoe}
+              value={cacheOn ? 'cache' : typeof config.cpuMoe === 'number' ? 'custom' : config.cpuMoe}
               onChange={(e) => {
                 const v = e.target.value
-                set('cpuMoe', v === 'custom' ? Math.max(1, Math.round(moeLayers / 2)) : (v as 'off' | 'all'))
+                // The cache replaces the offload setting, so choosing it clears that one; any other choice turns the cache off.
+                if (v === 'cache') onChange({ ...config, moeCache: true, cpuMoe: 'off' })
+                else onChange({ ...config, moeCache: false, cpuMoe: v === 'custom' ? Math.max(1, Math.round(moeLayers / 2)) : (v as 'off' | 'all') })
               }}
             >
               <option value="off">Off</option>
+              {!remote && (
+                <option value="cache" disabled={cache.missing && !config.moeCache}>
+                  Automatic GPU cache
+                </option>
+              )}
               <option value="all">All experts on CPU</option>
               <option value="custom">Experts of first N layers</option>
             </Select>
-            {typeof config.cpuMoe === 'number' && (
+            {!cacheOn && typeof config.cpuMoe === 'number' && (
               <>
                 <Slider value={config.cpuMoe} min={1} max={Math.max(1, moeLayers)} onChange={(v) => set('cpuMoe', Math.max(1, v))} />
                 <NumberInput className="w-16" value={config.cpuMoe} min={1} onChange={(v) => set('cpuMoe', Math.max(1, Math.round(v ?? 1)))} />
               </>
             )}
           </div>
-          {config.cpuMoe !== 'off' && (
+          {!cacheOn && config.cpuMoe !== 'off' && (
             <p className="text-[11px] text-faint">
               Attention and shared weights stay on the GPU, so a big MoE runs far faster than with fewer GPU layers. Set GPU offload to
               All layers to use the freed VRAM.
             </p>
+          )}
+          {!remote && cache.missing && (
+            <p className={cn('text-[11px]', config.moeCache ? 'text-warn' : 'text-faint')}>
+              {NO_SUCH_OPTION}
+              {config.moeCache && ' The automatic GPU cache is ignored: the experts follow GPU offload.'}
+            </p>
+          )}
+          {cacheOn && (
+            <div className="space-y-1 text-[11px] text-faint">
+              <p>
+                When the whole model fits in VRAM nothing changes. Otherwise the experts stay in RAM and the free VRAM holds the ones used
+                most. It takes almost all free VRAM, which you can free from the top bar.
+              </p>
+              {cache.extraArg && <p className="text-warn">The extra argument {cache.extraArg} wins, so the automatic GPU cache is not used.</p>}
+              {moeCacheAdvice(config) && <p>{moeCacheAdvice(config)}</p>}
+            </div>
           )}
         </Field>
       )}
@@ -326,6 +358,27 @@ export function LoadSettingsForm({
                 </Field>
               </div>
             </div>
+          )}
+        </div>
+      )}
+
+      {!remote && (
+        <div className="space-y-1">
+          <Field
+            inline
+            label="Faster repeated text"
+            hint="Copies longer passages that already appeared in the chat, so repeating long text or code is faster. New writing gains nothing, and short edits can be a little slower. The output quality is unchanged."
+          >
+            <Switch checked={config.ngramSuffix} disabled={ngram.missing && !config.ngramSuffix} onCheckedChange={(v) => set('ngramSuffix', v)} />
+          </Field>
+          {ngram.missing && (
+            <p className={cn('text-[11px]', config.ngramSuffix ? 'text-warn' : 'text-faint')}>
+              {NO_SUCH_OPTION}
+              {config.ngramSuffix && ' It is ignored.'}
+            </p>
+          )}
+          {config.ngramSuffix && ngram.extraArg && (
+            <p className="text-[11px] text-warn">The extra argument {ngram.extraArg} wins, so faster repeated text is not used.</p>
           )}
         </div>
       )}

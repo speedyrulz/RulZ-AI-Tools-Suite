@@ -84,6 +84,11 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
           sub={estimate.contextLength ? `${estimate.contextLength.toLocaleString()} tokens` : 'sized by llama.cpp'}
         />
       </div>
+      {estimate.moeCache && (
+        <p className="mt-2 text-xs text-faint">
+          Automatic GPU cache: the experts stay in RAM and the rest of the free VRAM becomes their cache. The GPU numbers are for the other weights.
+        </p>
+      )}
       {estimate.calibration && (
         <p className="mt-2 text-xs text-faint tabular-nums">
           {calibrationNote(estimate, formatBytes)}
