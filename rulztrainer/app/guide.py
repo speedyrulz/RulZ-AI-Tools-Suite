@@ -426,7 +426,7 @@ def block_swap_fit(cfg: TrainConfig, vram: float, quant: str,
     and a step's memory over `vram`.
 
     Swapping n blocks frees n - INFLIGHT_BLOCKS blocks' weights on the GPU, not n: block swap streams the block that
-    runs and the next one into the GPU (blockswap.BlockSwap max_inflight), so the first two swapped free nothing at a
+    runs and the next one into the GPU (the copies blockswap.py holds), so the first two swapped free nothing at a
     step's peak (as rulztrainer.measured.fit counts them; Fizgig found its own planner making the same mistake). The
     GB returned is still what the n blocks hold in system RAM."""
     from rulztrainer.measured import INFLIGHT_BLOCKS
