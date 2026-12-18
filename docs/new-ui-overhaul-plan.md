@@ -166,8 +166,10 @@ Done in 4.130.0. What was decided while building it:
     adapter may wrap when the page is narrower than 1,200 px, and the row menu and queue buttons stay at the right
     edge when the table scrolls sideways. The table fits without scrolling from a 1,280 px window up; at 1,240 to
     1,279 px and below about 1,100 px it scrolls sideways a little. Phase 4 replaces the table.
-  - **Run Overview:** the pictures go under the charts when the page is narrower than 1,600 px (the six number tiles
-    broke their numbers in two beside the pictures). Phase 4 redraws the tiles.
+  - **Run Overview:** the pictures go under the charts when the page is narrower than 1,600 px, which is every window
+    below 1,856 px (it was 1,100 px). Beside the pictures the six number tiles broke their numbers in two. In a wider
+    window they stay side by side and a long learning rate still wraps ("9.10e-" / "05" at 1,920 px). Phase 4 redraws
+    the tiles.
 - Left as it is until its own phase: every page rule that names a size in pixels (the Runs table's 13 px text, the
   run page's tiles, most of Train's rows). Those pages now mix old small text with the new large controls.
 - The first-run guide, the GPUs page's note and two help topics said "top bar"; they now name the rail.
