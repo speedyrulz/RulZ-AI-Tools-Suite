@@ -57,7 +57,10 @@ export function RunAsCard() {
   const noteId = `${id}-note`
   return (
     <section className="gv-card ra" aria-label={LABEL} data-runas={serverMode}>
-      <h3 className="gv-card__h"><I.Layers className="rz-icon" aria-hidden />{LABEL}</h3>
+      <div className="gv-card__top">
+        <span className="rz-tint gv-card__i"><I.Layers className="rz-icon" aria-hidden /></span>
+        <div className="gv-card__tt"><h3 className="gv-card__h">{LABEL}</h3></div>
+      </div>
       <div className="gv-seg ra__seg" role="group" aria-label={LABEL}>
         {([['one', 'One run'], ['seeds', 'Several seeds']] as const).map(([m, label]) => (
           <button key={m} type="button" className="gv-seg__b" aria-pressed={mode === m} data-mode={m} onClick={() => { if (mode !== m) draftStore.set(MODE_KEY, m) }}>

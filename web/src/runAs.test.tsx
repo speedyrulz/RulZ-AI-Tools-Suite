@@ -146,7 +146,7 @@ async function mount(s: Server, where: 'experiment' | 'guided'): Promise<void> {
 }
 
 beforeEach(() => {
-  // a desktop window: beside the rail the Train page keeps its summary column from 1072 px up (happy-dom starts at 1024)
+  // a desktop window: beside the rail the Train page keeps its ticket column from 1240 px up (happy-dom starts at 1024)
   ;(window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1280, height: 800 })
   forgetFetched()
   forgetRecipes()

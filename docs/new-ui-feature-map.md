@@ -89,7 +89,7 @@ done and the owner has looked at them.
 | --- | --- | --- |
 | 0 | The design guide gains the comfortable density, section tints and state fills; copied to `web/src/guide/` | done (4.129.2) |
 | 1 | The frame: left rail in place of the top bar and the GPU strip, the comfortable density switched on | done (4.130.0) |
-| 2 | Train, Guided | |
+| 2 | Train, Guided: the path of steps, picture tiles, recommendation cards, the "Your run" ticket | done (4.131.0) |
 | 3 | Train, All settings | |
 | 4 | The run page and the Runs list | |
 | 5 | The other pages (Compare, Datasets, GPUs, Settings, Help, Search) | |
