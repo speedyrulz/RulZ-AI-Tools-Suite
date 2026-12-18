@@ -263,7 +263,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
           ? <RunLine m={band} meta={meta} queuedText={startsLine} />
           : <div className="rp-line"><span className="rp-note">{q.error ? `The run could not be read: ${q.error}` : 'Loading the run.'}</span></div>)}
       </div>
-      <div className={`rp-body${wholeOverview ? ' rp-body--ov' : ''}`} aria-label={VIEW_LABEL[view]}>
+      <div className="rp-body" aria-label={VIEW_LABEL[view]}>
         {!answer && <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>{q.error ? `The run could not be read: ${q.error}` : 'Loading the run.'}</span></div>}
         {answer && view === 'overview' && remote && !showsInstanceData(remote) && <RemoteSummary remote={remote} />}
         {answer && wholeOverview && state && band && (

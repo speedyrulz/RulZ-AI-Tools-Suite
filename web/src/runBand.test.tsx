@@ -26,6 +26,13 @@ describe('bandModel', () => {
     expect(bandModel(input({ live: live({ eta_seconds: null }), eta: 300 })).left).toBe('5 min left')
   })
 
+  it('at its last step a running run saves: no time left is given, and none is called unknown', () => {
+    expect(bandModel(input({ step: 3000, live: live({ step: 3000, frac: 1, eta_seconds: null }) })).left).toBe('')
+    expect(bandModel(input({ step: 3000, live: null })).left).toBe('')
+    expect(bandModel(input({ step: 3000, live: live({ step: 3000, frac: 1, eta_seconds: 20 }) })).left).toBe('under a minute left')
+    expect(bandModel(input({ step: 0, total: 0, live: live({ step: 0, total: 0, frac: null, eta_seconds: null }) })).left).toBe('Time left unknown')
+  })
+
   it('a run that is setting up: the stage as the headline, the setup\'s share when it has one, a turning ring when not', () => {
     const known = bandModel(input({ step: 0, live: live({ setup: true, setup_frac: 0.25, stage: 'Loading the model', step: 0, frac: 0 }) }))
     expect(known).toMatchObject({ kind: 'share', headline: 'Loading the model', pct: 25, label: 'Setup progress', setup: true })

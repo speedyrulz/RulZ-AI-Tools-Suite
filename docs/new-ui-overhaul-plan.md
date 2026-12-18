@@ -1,7 +1,7 @@
 # New UI overhaul plan: the "Rail" look
 
 Status: chosen by the owner on 2026-12-18. Phases 0 (4.129.2), 1 (4.130.0), 2 (4.131.0), 3 (4.132.0) and
-4 (4.133.0) are done; the other phases are not built yet.
+4 (4.133.0) are done, and the first of phase 5's three parts (4.134.0); the rest is not built yet.
 
 The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
 text, and confusing for someone new. It is not ready to become the default (5.0.0). Three looks were mocked up on a
@@ -408,6 +408,48 @@ acceptance rule.
 | Dialogs, toasts, help, search, first run, viewer | `RunDialogs`, `HfDialog`, `Toasts`, `HelpPanel`, `Search`, `FirstRun`, `Viewer` | First run gains the three picture tiles from Guided |
 
 This phase can ship as two or three pull requests if it grows.
+
+It ships as three:
+
+| Release | Pages | State |
+|---|---|---|
+| 4.134.0 | Compare, Blind compare, Your votes, Test LoRAs (panel and page), Average, Score sample folders, Pick this file | done |
+| 4.135.0 | Datasets, GPUs and vast.ai, Send | |
+| 4.136.0 | Settings, dialogs, toasts, help, search, first run, the viewer; the small icon button becomes 40 px everywhere | |
+
+Done in 4.134.0 (the Compare pages). What was decided while building it:
+
+- The fixed font sizes of `compare.css` (28) and `raceExtras.css` (4) are type tokens now: 11 to 12.5 px became the
+  caption (14), 13 px the UI size (15), 14 px the body (16). `tests.css`, `extras.css` and `intruder.css` had none
+  left. All five are in `typeScale.test.ts`'s list.
+- What the larger text needed: charts 260 px high (210 before; `CHART_H` and `.cp-plot` must stay the same number),
+  the tables beside them the same, the run chips 40 px high, the score-by-step chart 260 px.
+- The name at the end of a chart's line is the caption size. At 14 px sixteen characters would take 150 px of a
+  chart; the name is cut at 14 characters in 136 px of room. No test of the label rule changed.
+- The experiment's dot chart drew its own axes at 11 px; it takes the caption size like the other charts, with a
+  60 px band per arm (52 before).
+- A side panel's title was smaller (18 px) than its sections' headings (24 px). The title is the card title now and
+  a section's heading the label size.
+- Tick boxes and radio buttons in the panels are 20 px; the browser's own 13 px box was the smallest target on the
+  page.
+- A test's page takes the run page's header (back button, the name as the page title). Its grid's columns were a
+  fixed 164 px; they are at least 180 px and grow to 320 px, so a test of two files shows them large.
+- The blind view's X and Y marks and its vote buttons are larger: they are what that screen is for.
+- A run at its last step with no time estimate said "Time left unknown" while it saved; it says nothing now
+  (`runBandModel.ts`; the words are unchanged everywhere else).
+- Contrast: one place under 4.5:1, the small line under a file's name on the picked row of Pick this file in the
+  light theme (4.4:1); it is `--muted` now.
+- The check now looks inside dialogs and side panels too (the earlier one read only the page under them), and it
+  runs against `scripts/demo_runs.py serve`, which has runs, an experiment, votes, tests in every state and a
+  scoring.
+- Found and not changed: in the dark theme a primary button under the pointer (`--accent-hover`) carries its white
+  word at 3.8:1. It is the guide's colour for every primary button; it belongs to the design guide and to phase 6.
+- Not tried: a test on a real instance, a real scoring or averaging run (the demo's are made up), and a blind
+  session over real pictures (the demo's are 96 px squares, drawn at their own size in the blind view).
+- Left over from 4.133.0 and put right here: the rule of the small memory bar of a GPU chip was lost when the run
+  page's styles moved (it shows nowhere at present, the phone's bar hides it), and the view's box kept a class
+  with no rule.
+
 
 ## Phase 6: light theme and polish
 
