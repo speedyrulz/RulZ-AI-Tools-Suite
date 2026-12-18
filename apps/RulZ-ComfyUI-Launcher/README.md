@@ -296,6 +296,9 @@ install work: a folder with a virtual environment, and the official portable bui
   A Windows server always stops when the launcher closes or crashes.
 - **Stop.** Stop sends Ctrl+C to the server. After the waiting time from Preferences, the launcher ends it and every
   process it started, including the real Python behind a venv's `python.exe`.
+- **Restart from inside ComfyUI.** When ComfyUI restarts itself (for example **Restart** in ComfyUI-Manager), the
+  launcher follows the new process: the log says "ComfyUI restarted itself", the server stays **Running**, and Stop
+  still works.
 - **RAM.** The status bar shows WSL RAM while any WSL server runs, and otherwise Windows RAM, labelled "RAM". The
   low-RAM warning and refusal before a start use Windows RAM for a Windows configuration.
 - **Start with Windows.** The launcher waits for WSL at sign-in only when a ticked configuration runs in WSL.

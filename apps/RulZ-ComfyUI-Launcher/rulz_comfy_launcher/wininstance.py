@@ -105,8 +105,15 @@ class _Run:
                 return []
             members = self.job.members()
             main = self.main_pid
-        members.sort(key=lambda member: (member.pid != main, -member.created))
-        return [(member.pid, member) for member in members]
+        # Only the process the server runs as: a child of it may have a console of its own, and a Ctrl+C there
+        # would not stop ComfyUI. Without one, the stop timer ends the job.
+        targets = []
+        for member in members:
+            if member.pid == main:
+                targets.append((member.pid, member))
+            else:
+                member.close()
+        return targets
 
     def terminate(self) -> bool:
         """End the process and everything it started: the job. (Every run has a job; the process through its
@@ -372,7 +379,7 @@ class WindowsInstance(QObject):
         """Ctrl+C through the helper, on a thread (it takes a moment). Only to a process of this run that is
         still running, held by a handle (Popen's, or one opened for it) so its number cannot be given to
         another program meanwhile. After a restart that is the new process (same console); when the helper
-        cannot attach to one, the next process of the job is tried."""
+        cannot attach to it, the stop timer ends the job."""
         targets = run.ctrl_c_targets()
         if not targets:
             return
