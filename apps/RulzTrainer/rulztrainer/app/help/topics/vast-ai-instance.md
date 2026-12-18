@@ -20,7 +20,7 @@ When you open RulZ AI Trainer on a vast.ai instance, a few things work different
 
 A rental's disk has a fixed size. A save that does not fit ends the run.
 
-- The disk chip and the Disk tile show what is free.
+- The **Disk** line in the left rail (the disk chip in the classic UI) and the Disk tile show what is free.
 - A banner warns when less than 15 GB is free.
 - Download what you want to keep, then remove old runs. Download from the run's **Files**, or from the run list's saved files.
 

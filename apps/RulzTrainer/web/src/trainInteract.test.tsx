@@ -812,7 +812,8 @@ describe('round 5: the summary as a sheet', () => {
 describe('round 5: the width of the window', () => {
   const view = (w: number) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: w, height: 800 })
 
-  it('is a bar and a sheet below 1000 px with the outline still a column, and the three columns from 1000 px', async () => {
+  // the page is the window less the rail: 1000 px of page is a 1072 px window beside the 72 px rail
+  it('is a bar and a sheet below a 1072 px window with the outline still a column, and the three columns from 1072 px', async () => {
     view(800)
     const s = new Server(draftFixture({ id: 'r5u' }))
     install(s)
@@ -821,7 +822,12 @@ describe('round 5: the width of the window', () => {
     expect(document.querySelector('aside.tp-sum')).toBeNull()
     expect(document.querySelector('.tp-outline')).not.toBeNull()
     await unmount()
-    view(1000)
+    view(1071)
+    await mount(ADAPTER)
+    expect(document.querySelector('.tp-bar')).not.toBeNull()
+    expect(document.querySelector('aside.tp-sum')).toBeNull()
+    await unmount()
+    view(1072)
     await mount(ADAPTER)
     expect(document.querySelector('.tp-bar')).toBeNull()
     expect(document.querySelector('aside.tp-sum')).not.toBeNull()

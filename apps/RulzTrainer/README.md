@@ -139,8 +139,8 @@ python webui.py --port 7870
 Open http://127.0.0.1:7870.
 
 **The new UI (preview, since 4.72.0).** A new web UI is being built beside this one, at http://127.0.0.1:7870/app/
-(the **Try the new UI** button in the header opens it). It has the top bar with the five places (Train, Runs, Compare,
-Datasets, GPUs), the live run pill and the light/dark switch. Since 4.75.0 **Runs** works: one list of every run on
+(the **Try the new UI** button in the header opens it). It has the five places (Train, Runs, Compare,
+Datasets, GPUs), the live run and the light/dark switch, in a left rail since 4.130.0 (a top bar before). Since 4.75.0 **Runs** works: one list of every run on
 this PC and in Previous Runs, grouped by state, with the queue; and a page per run with its numbers, loss and likeness
 charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop, Kill, Drop
 and Continue from for a race, rename, remove and Keep newest N. A Settings page (gear menu) holds notifications, what
@@ -248,8 +248,8 @@ faces, Check body references, Preview region maps, Download / verify model, Down
 presets. Instance cards have **Open the instance's WebUI**.
 Every file and folder box has **Browse**, the block setting has one tick box per block with presets, the
 Training settings show the classic readouts and shortcuts (epochs, alpha, clean-end presets, sample size), Guided
-has **Suggest prompts** and the race editor has **Fill a grid** and the race-length line. A bar under the top bar
-shows the GPUs and memory on every page, and switching tabs keeps what each page showed (an open run or dataset,
+has **Suggest prompts** and the race editor has **Fill a grid** and the race-length line. The GPUs and memory
+show on every page (in the left rail since 4.130.0), and switching tabs keeps what each page showed (an open run or dataset,
 filters, the list) instead of loading it again.
 Since 4.109.0 a dataset warns when its `control` folder is not set as its control folder, Train shows the
 edit-training note under the datasets, and on a phone the GPU bar shows every GPU without scrolling sideways.

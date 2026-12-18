@@ -255,14 +255,14 @@ describe('GPUs page: no vast.ai key', () => {
       live.gpus = null
       let html = renderToStaticMarkup(createElement(GpusPage))
       expect(html).toContain('Reading the GPUs.')
-      expect(html).not.toContain('are in the bar')
+      expect(html).not.toContain('are in the left rail')
       live.gpus = { gpus: [] }
       html = renderToStaticMarkup(createElement(GpusPage))
       expect(html).toContain('No GPU was found.')
-      expect(html).not.toContain('are in the bar')
+      expect(html).not.toContain('are in the left rail')
       live.gpus = { gpus: [{ index: 0, name: 'RTX 5090', vram_used: 1024, vram_total: 32768, load: 5 }], ram: { used: 1, total: 32 } }
       html = renderToStaticMarkup(createElement(GpusPage))
-      expect(html).toContain('are in the bar under the top bar')
+      expect(html).toContain('are in the left rail (under the top bar on a phone)')
       expect(html).not.toContain('Reading the GPUs')
       expect(html).not.toContain('No GPU was found')
     } finally {

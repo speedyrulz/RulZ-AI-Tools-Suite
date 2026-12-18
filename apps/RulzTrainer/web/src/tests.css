@@ -71,7 +71,8 @@
 .tr-cell { padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
 .tr-scores tr[data-winner] th, .tr-scores tr[data-winner] td { background: var(--accent-soft); }
 
-@media (max-width: 767.98px) {
+/* a page below 768 px: the window less the 72 px rail (styles.css) */
+@media (max-width: 839.98px) {
   .tr-grid { --tr-label: 120px; --tr-col: 150px; }
   .tr-scroll { max-height: none; }
   .tr-title { flex: 1 1 100%; }

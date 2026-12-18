@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// The GPUs and memory bar under the top bar, on every page.
+// The GPUs and memory: the model the left rail's meters read, and the bar a phone shows under its top bar.
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'

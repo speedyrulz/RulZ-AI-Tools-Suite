@@ -56,7 +56,7 @@ export function useSearchKey(): void {
   }, [])
 }
 
-/** The top bar's search box: a field that opens the search (desktop), and a button for a phone. */
+/** The rail's search box: a field that opens the search (desktop), and a button for a phone's top bar. */
 export function SearchLauncher() {
   return (
     <>

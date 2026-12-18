@@ -20,8 +20,9 @@ import {
 } from './trainModel'
 
 const NAV_EVENT = 'rulz:navigate'
-/** Below this the summary is the bar and sheet (the settings column keeps at least 420 px beside the outline). */
-const COMPACT_QUERY = '(max-width: 999.98px)'
+/** Below this the summary is the bar and sheet (the settings column keeps at least 420 px beside the outline): a page
+ *  narrower than 1000 px, which is a window narrower than 1072 px beside the 72 px rail. train.css has the same width. */
+const COMPACT_QUERY = '(max-width: 1071.98px)'
 
 /** The address with its query: the open cards live in it (nav.ts's usePath sees the path only). */
 function useLocation(): { path: string; search: string } {

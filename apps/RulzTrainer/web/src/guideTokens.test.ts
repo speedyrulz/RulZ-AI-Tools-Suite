@@ -96,11 +96,18 @@ describe('the design guide copy', () => {
     for (const [name, target] of pairs) if (dark.has(name)) expect(light.has(target), target).toBe(true)
   })
 
-  it('nothing switches the comfortable density on yet', () => {
-    expect(read(WEB, 'index.html')).not.toContain('data-density')
+  it('the page switches the comfortable density on in one place: the attribute on <html>', () => {
+    expect(read(WEB, 'index.html')).toMatch(/<html lang="en" data-theme="dark" data-density="comfortable">/)
+    // no script sets or clears it, and no rule outside the guide's copy gives it a second meaning: the one the app adds is
+    // the phone's smaller titles in styles.css
     for (const f of files(SRC)) {
-      if (f.includes(`${join('src', 'guide')}`)) continue
-      expect(read(f).includes('data-density'), f).toBe(false)
+      if (f.includes(`${join('src', 'guide')}`) || /\.test\.tsx?$/.test(f)) continue
+      const text = read(f)
+      if (f.endsWith(join('src', 'styles.css'))) {
+        expect(text.match(/\[data-density[^\]]*\]/g)).toEqual(['[data-density="comfortable"]'])
+        continue
+      }
+      expect(text.includes('data-density') || text.includes('dataset.density'), f).toBe(false)
     }
   })
 })

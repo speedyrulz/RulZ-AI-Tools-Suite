@@ -111,8 +111,9 @@
 .cp-vname { overflow-wrap: anywhere; }
 .cp-vsentence { margin: 0; font-size: 13px; }
 
-@media (max-width: 1399.98px) { .cp-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 767.98px) {
+/* the widths are the window's; the page is the window less the rail (styles.css): a page below 1400 px, then below 768 px */
+@media (max-width: 1655.98px) { .cp-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 839.98px) {
   .cp-body { padding: var(--space-3); }
   .cp-charts, .cp-charts.cp-charts--two { grid-template-columns: minmax(0, 1fr); }
   .cp-bar { gap: var(--space-2); }

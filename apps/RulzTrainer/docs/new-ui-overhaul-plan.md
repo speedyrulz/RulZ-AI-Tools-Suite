@@ -1,6 +1,7 @@
 # New UI overhaul plan: the "Rail" look
 
-Status: chosen by the owner on 2026-12-18. Phase 0 is done (4.129.2); the other phases are not built yet.
+Status: chosen by the owner on 2026-12-18. Phase 0 is done (4.129.2) and phase 1 is done (4.130.0); the other
+phases are not built yet.
 
 The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
 text, and confusing for someone new. It is not ready to become the default (5.0.0). Three looks were mocked up on a
@@ -140,6 +141,46 @@ them; their layouts come in later phases.
 - Contract: rewrite "The frame (front end, release 1)" (top bar, run pill, narrower windows). The phone paragraph
   stays.
 - Wiki: the RulzTrainer page that describes the new UI's layout, with new screenshots.
+
+Done in 4.130.0. What was decided while building it:
+
+- One set of elements serves all three widths: `Rail.tsx` renders the brand, the places, the running card, the
+  meters, search and the foot once, and `styles.css` lays them out as the 256 px rail, the 72 px rail (700 to
+  1,239 px) and the phone's top bar. The phone's wrapped strip of GPUs and memory (`GpuBarView`) is kept as it was.
+- The running card and the meters are the part that scrolls in a short window; the places, search and the foot stay.
+  The free disk space is pinned at the foot of the meters, because with many GPUs it would otherwise scroll out of
+  sight and its warning matters most. On a vast.ai instance the drive icon that opens Downloaded models sits beside
+  Help.
+- The comfortable density is switched on by `data-density="comfortable"` in `web/index.html`. On a phone the page
+  title and card title use the next size down (a 24 px card title broke run names in the middle).
+- **Page rules name the window, and the page is now the window less the rail.** Each desktop-range rule was moved to
+  the window width at which the page is as wide as before (`T + 72` px beside the narrow rail, `T + 256` px beside the
+  wide one): Train's narrower columns (page below 1,200 px) and its summary bar and sheet (page below 1,000 px, also in
+  `TrainPage.tsx`), Compare's two chart columns (below 1,400 px) and single column (below 768 px, also in
+  `ComparePage.tsx`), the LoRA tools' control grid, and the test results grid. Container queries were not used: a
+  container would capture the fixed overlays inside the page.
+- Overlays that cover the page start at `--frame-top` / `--frame-left` (the Help panel, the Train summary sheet, the
+  dataset sheet, the GPUs filters).
+- Two pages needed more than a moved rule, because the larger controls no longer fit beside the rail:
+  - **Runs list:** the name column has a floor (it used to shrink to one letter a line), cells are tighter and the
+    adapter may wrap when the page is narrower than 1,200 px, and the row menu and queue buttons stay at the right
+    edge when the table scrolls sideways. The table fits without scrolling from a 1,280 px window up; at 1,240 to
+    1,279 px and below about 1,100 px it scrolls sideways a little. Phase 4 replaces the table.
+  - **Run Overview:** the pictures go under the charts when the page is narrower than 1,600 px, which is every window
+    below 1,856 px (it was 1,100 px). Beside the pictures the six number tiles broke their numbers in two. In a wider
+    window they stay side by side and a long learning rate still wraps ("9.10e-" / "05" at 1,920 px). Phase 4 redraws
+    the tiles.
+- Left as it is until its own phase: every page rule that names a size in pixels (the Runs table's 13 px text, the
+  run page's tiles, most of Train's rows). Those pages now mix old small text with the new large controls.
+- The first-run guide, the GPUs page's note and two help topics said "top bar"; they now name the rail.
+- Tests: `rail.test.tsx` (26 tests) holds the frame's markup and the width rules. The old frame had no markup tests
+  of its own; the assertions that named it moved one for one: `helpUi.test.tsx` reads `Rail.tsx` for the phone's
+  Help topics button, `parityB.test.tsx` expects the GPUs page's new sentence, `trainInteract.test.tsx` checks the
+  summary bar at a 1,071 px window and the three columns at 1,072 px (it was 1,000 px), and the three Train test
+  files that relied on the test browser's 1,024 px window now set a 1,280 px one. `guideTokens.test.ts` now checks
+  that `index.html` sets the density, and that nothing else does.
+- Screenshots: `docs/screenshots` held only classic UI pictures, so none had to be retaken; `08-new-ui-rail.png` is
+  new and shows the rail beside the Runs list (made-up runs from `web/dev/mock-server.mjs`).
 
 ## Phase 2: Train, Guided (board B1)
 

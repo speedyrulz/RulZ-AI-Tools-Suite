@@ -94,7 +94,7 @@ A rental's disk has a fixed size, and every model you try stays on it. On an ins
 - **Delete ticked** removes them and says how much space was freed. **Keep all** leaves everything as it is.
 - Never offered: what the new model needs (its sampling model, text encoder and VAE too), what a run waiting in the instance's queue needs, face and body scorers, tokenizers, the compile cache, and anything still downloading or uploading.
 - While a run, a LoRA test or a probe is going, nothing is deleted. When the trainer cannot tell what a model or a queued run needs, nothing can be ticked.
-- **Don't ask again** turns the question off. The same list, with **Ask when I change models** to turn it back on, is on the Monitor (**Downloaded models**) and in the new UI's Settings. The drive icon beside the disk chip opens it. There, the model set on the Train page is kept.
+- **Don't ask again** turns the question off. The same list, with **Ask when I change models** to turn it back on, is on the Monitor (**Downloaded models**) and in the new UI's Settings. The drive icon beside the disk chip opens it (since 4.130.0 the drive icon beside **Help**, at the foot of the left rail). There, the model set on the Train page is kept.
 - Hugging Face keeps large files in one shared folder, so two models can use the same file (a text encoder, say). Such a file stays until the last model that uses it is deleted, and the model's line says how much is shared. Versions 4.90.0 to 4.116.0 could leave Hugging Face models out of the list: update the instance to 4.116.1 or later.
 - On your home PC none of this appears.
 - Runs still waiting in your PC's Fleet queue are not known to the instance until they are sent, so their models are not kept for them.

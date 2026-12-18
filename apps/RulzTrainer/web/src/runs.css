@@ -51,7 +51,9 @@
 .rn-row { cursor: pointer; }
 .rn-row:hover td { background: var(--hover); }
 .rn-row[data-ticked="true"] td { background: var(--accent-soft); }
-.rn-name { display: block; font-weight: 600; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+/* the floor keeps a long name readable when the table is tight: without it `anywhere` lets the column shrink to one letter
+   a line, and the table scrolls sideways in .rn-scroll instead */
+.rn-name { display: block; min-width: 200px; font-weight: 600; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
 .rn-name:hover { text-decoration: underline; }
 .rn-sub { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; color: var(--faint); font-size: 12px; line-height: 16px; margin-top: 2px; }
 .rn-sub .rz-icon { width: 12px; height: 12px; }
@@ -208,7 +210,10 @@
 .rp-view__nav--r { right: var(--space-3); }
 
 /* ---------- narrower than the mock's side-by-side: stack, and let the body scroll ---------- */
-@media (max-width: 1099.98px) {
+/* The width is the window's; the page is the window less the rail (256 px from 1240 px up, 72 px below: styles.css). A page
+   narrower than 1600 px stacks, which is every window below 1856 px: beside the pictures the six number tiles need the room
+   (they broke their numbers in two below that). */
+@media (max-width: 1855.98px) {
   .rp-body--ov { overflow: auto; }
   .rp-ov { display: flex; flex-direction: column; height: auto; }
   .rp-left { min-height: auto; }
@@ -266,6 +271,20 @@
 .rz-menu__note { display: block; margin-top: 1px; font-size: 11.5px; color: var(--faint); font-weight: 400; max-width: 260px; overflow-wrap: anywhere; }
 .rz-menu a.rz-menu__item { text-decoration: none; }
 .rn-act { white-space: nowrap; width: 1%; }
+/* The table beside the rail. A row's menu and queue buttons stay at the right edge when the table is wider than the page and
+   scrolls sideways. An open menu's cell goes above the cells of the rows under it. */
+.rn-table th:last-child { right: 0; z-index: 3; }
+.rn-table td.rn-act { position: sticky; right: 0; z-index: 1; background: var(--bg); }
+.rn-table td.rn-act:has(.rz-popmenu) { z-index: 2; }
+.rn-row:hover td.rn-act { background: var(--hover); }
+.rn-row[data-ticked="true"] td.rn-act { background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg); }
+/* a page narrower than 1200 px (a window below 1456 px: styles.css): tighter cells, and the adapter may wrap */
+@media (max-width: 1455.98px) and (min-width: 700px) {
+  .rn-table th, .rn-table td { padding-left: var(--space-2); padding-right: var(--space-2); }
+  .rn-steps { min-width: 130px; }
+  .rn-table td.rn-adapter { white-space: normal; min-width: 84px; }
+  .rn-name { min-width: 160px; }
+}
 .rn-qops { display: inline-flex; align-items: center; gap: var(--space-1); }
 .rn-grip { display: inline-flex; color: var(--faint); cursor: grab; }
 .rn-row--drag td { opacity: .5; }
