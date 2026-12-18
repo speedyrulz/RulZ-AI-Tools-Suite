@@ -135,7 +135,8 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
   )
 }
 
-const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
+// a player with its controls is a Tab stop too (the picture viewer's video): left out, Tab would turn round before it
+const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, video[controls], audio[controls], [tabindex]:not([tabindex="-1"])'
 
 /** The open modals, the last one on top: only it handles Escape and Tab, and the page is inert for it alone. */
 const modalStack: { el: HTMLElement | null }[] = []

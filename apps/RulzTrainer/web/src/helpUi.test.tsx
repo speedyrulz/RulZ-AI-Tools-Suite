@@ -581,6 +581,26 @@ describe('the first-run guide', () => {
     await click(byText('button', 'Skip'))
     expect(localStorage.getItem(FIRST_RUN_KEY)).toBe('1')
   })
+
+  it('says where the places are, and draws Guided\'s three goals on the Guided step only', async () => {
+    localStorage.setItem('rulz.theme', 'dark')
+    await mount(fresh(), '/app/train', wrap(), '')
+    // the places are in the rail (a phone has them along the bottom), not in tabs along the top
+    expect(q('.fr__text').textContent).toContain('left rail')
+    expect(q('.fr__text').textContent).not.toContain('tabs')
+    expect(all('.fr__art')).toHaveLength(0)
+    await click(byText('button', 'Next'))
+    expect(q('.rz-dialog__title').textContent).toBe('Guided or All settings')
+    // each picture carries its own name, so a screen reader hears three pictures and not three blanks
+    const names = all('.fr__art svg[role="img"]').map((e) => e.getAttribute('aria-label'))
+    expect(names).toHaveLength(3)
+    expect(new Set(names).size).toBe(3)
+    expect(names.every((n) => !!n && n.length > 8)).toBe(true)
+    // and its name under it, for everyone
+    expect(all('.fr__goal figcaption').map((e) => e.textContent)).toEqual(['A character or person', 'A style', 'An object'])
+    await click(byText('button', 'Next'))
+    expect(all('.fr__art')).toHaveLength(0)
+  })
 })
 
 describe('Settings > Keys', () => {

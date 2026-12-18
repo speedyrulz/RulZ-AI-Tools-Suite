@@ -1,7 +1,7 @@
 # New UI overhaul plan: the "Rail" look
 
 Status: chosen by the owner on 2026-12-18. Phases 0 (4.129.2), 1 (4.130.0), 2 (4.131.0), 3 (4.132.0) and
-4 (4.133.0) are done, and the first two of phase 5's three parts (4.134.0, 4.135.0); the rest is not built yet.
+4 (4.133.0) and 5 (4.134.0, 4.135.0, 4.136.0) are done; phases 6 and 7 are not built yet.
 
 The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
 text, and confusing for someone new. It is not ready to become the default (5.0.0). Three looks were mocked up on a
@@ -415,7 +415,7 @@ It ships as three:
 |---|---|---|
 | 4.134.0 | Compare, Blind compare, Your votes, Test LoRAs (panel and page), Average, Score sample folders, Pick this file | done |
 | 4.135.0 | Datasets, GPUs and vast.ai, Send, the folder browser | done |
-| 4.136.0 | Settings, dialogs, toasts, help, search, first run, the viewer; the small icon button becomes 40 px everywhere | |
+| 4.136.0 | Settings, dialogs, toasts, help, search, first run, the viewer; the small icon button becomes 40 px everywhere |done |
 
 Done in 4.134.0 (the Compare pages). What was decided while building it:
 
@@ -491,6 +491,60 @@ Done in 4.135.0 (Datasets, GPUs and vast.ai, Send, the folder browser). What was
   (14 px now, in the same 18 px flag), and the label of a greyed-out setting (one that does not apply, 55% opacity)
   is 4.2:1 in the light theme. A greyed-out setting is an inactive control, so it stays; it is one to look at in
   phase 6 with the light theme.
+
+Done in 4.136.0 (Settings, dialogs, toasts, help, search, first run, the viewer). What was decided while building it:
+
+- The last fixed font sizes are type tokens, by the same rule as 4.134.0: the Settings page's and the dialogs'
+  (`st-`, `md-` in `runs.css`, 8), the Help panel's, the search's and the first-run guide's (`help.css`, 11), the
+  block picker's (`blockPicker.css`, 3) and four in `styles.css` (below). `typeScale.test.ts` no longer has a list:
+  it reads every style sheet in `web/src`, so a new one is checked too. It also catches a size written inside the
+  `font` shorthand; the two that exist are drawn "!" marks of 14 and 15 px and are named in it.
+- A fault of the check itself, found here: it measured the page's body (`#rz-main`) or the open dialog, and so
+  never the rail, the phone's bars, a menu or the Help panel. Three texts outside the body were under 14 px and
+  had passed the checks of every release before this one: the names of the phone's bottom bar (11 px, older than
+  the overhaul), and in the collapsed rail the count on Runs and the percent in the ring (12 px each, from the
+  rail's release, 4.130.0). All three are the caption size now, and the "Ctrl K" hint (13 px in the guide's sheet)
+  with them. The check measures the whole window from here on; the final sweep
+  of this release ran that way over every page of phases 3 to 5.
+- The bottom bar's names at 14 px: all five fit a 320 px phone on one line (the longest, "Compare", has 4 px to
+  spare), with the letters 0.01em closer. The collapsed rail's ring is 56 px (48 before) so "100%" fits at 14 px.
+- The plan's line for this part, "the small icon button becomes 40 px everywhere": `.rz-iconbtn--sm` is the small
+  control height (28 px before). It is the button of a setting's (i), an instance's menu, the chart and picture
+  tools, the toasts' close and the small buttons of Compare, Datasets and Test LoRAs. A setting's (i) reaches 6 px
+  over what is around it instead of taking 12 px more room, so no label line and no tile changed height; on the
+  desktop Train page the picture before and after differs only where a number changed. On a phone's Train page it
+  stays the large control height in its own room, as before (the reaching-over is switched off there). A test fails when a sheet sizes it with anything but a control token.
+- The plan's design note for this part, "First run gains the three picture tiles from Guided": the step "Guided or
+  All settings" draws Guided's three goals with Guided's own pictures (`GoalArt`), each with its name under it
+  (the pictures also say what they show to a screen reader). The dialog is 600 px wide for them (520 before). They
+  are not buttons: the guide explains, it does not start a draft.
+- A stale sentence, found while reading the guide: its first step still said "The tabs along the top are where
+  everything lives", which stopped being true with the rail in 4.130.0. It says the left rail, along the bottom on
+  a phone.
+- A keyboard fault older than the overhaul, found by the Tab walk: the picture viewer called itself a modal dialog
+  but only moved the focus in. From its last button, Tab went to the page hidden under it (the first stop was a
+  button of the Pictures view nobody could see). It uses the shared `useModal` now, like every dialog: Tab goes
+  round inside it, the page behind is inert, Escape closes it and the focus goes back to the picture that opened it.
+  It is the same viewer on a run's Overview and Pictures, in Compare, on a test's page and on a dataset's page.
+  A video's player counts as a stop in every modal from here on (`video[controls]` in the hook's list): without it
+  Tab would have turned round before the player on the last video of a set. The demo has no video that plays, so
+  that part is covered by a test and was not seen in a browser.
+- The search's typing box has had no focus ring since 4.102.0 (it fills its bar, and a ring there is a frame round
+  the whole top of the palette). The acceptance rule asks for a visible sign on every stop, so the bar draws a 2 px
+  accent line under itself while the typing box holds the focus. The Close button beside it keeps its ring.
+- One selector had to be written without the density attribute: a rule in `styles.css` that began
+  `[data-density="comfortable"]` (to outweigh the guide's own rule for the key hint) failed `guideTokens.test.ts`,
+  which keeps that attribute to one meaning in one place. The rule names the two boxes the hint sits in instead.
+- Not changed in the Help panel: the words. A topic still says Guided is "a wizard-like path" and one is titled
+  "Guided setup (the Wizard)". The manual's text is in no phase of this plan; it is one to raise for phase 6.
+- Left for phase 6, as before: the primary button's hover colour (`--accent-hover`, 3.8:1 under white text, the
+  guide's value), a run at step 399 of 400 reading "100%", and the label of a greyed-out setting in the light theme
+  (4.2:1).
+- Not tried: saving a real key, token or notification address (the dialogs were opened and the demo's "When the
+  queue ends" was saved, which shows the toast; no dialog's last button was pressed otherwise), a notification
+  that is sent, the Downloaded models list with real models, the picture viewer with a run's real pictures (the
+  demo's are flat colour squares), a toast that reports a failure, Windows, Firefox, Safari and a real phone or
+  touch screen (the 40 px button was measured, not pressed with a finger), and a screen reader.
 
 
 ## Phase 6: light theme and polish

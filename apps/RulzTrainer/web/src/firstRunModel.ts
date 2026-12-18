@@ -58,7 +58,7 @@ export const STEPS: Step[] = [
   {
     id: 'places',
     title: 'The five places',
-    text: 'The tabs along the top are where everything lives.',
+    text: 'The places in the left rail (along the bottom on a phone) are where everything lives.',
     points: [
       { name: 'Train', text: 'set up a run and start it' },
       { name: 'Runs', text: 'every run, its pictures, charts, log and files' },
