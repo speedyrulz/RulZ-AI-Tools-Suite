@@ -283,7 +283,8 @@ Done in 4.132.0. What was decided while building it:
 - The stepper's rule reads the settings list, not the control: the server's controls rarely give `min`, `max` or
   `step`. A whole-number setting whose own value is 1 to 12 gets it; Rank (16) and Steps do not, and neither does
   an "every N" whose own value is 0, where 0 means off. Where the control gives no `min`, the buttons stop at 1
-  (the server takes a batch size of 0 without a word), or at 0 where the setting's own text gives 0 a meaning.
+  (the server takes a batch size of 0 without a word), or at 0 where the setting's own text gives 0 a meaning or
+  the setting is on a short list of the page's own (Feather: 0 is hard edges, which its hint does not say).
   Typing in the box is not limited.
 - The learning-rate "usual range" bar is left out (open question 1: no ranges exist in the data).
 - Drawn controls are used in the tiles of All settings only. Guided's cards, the extras, the race editor and a
@@ -300,10 +301,12 @@ Done in 4.132.0. What was decided while building it:
   screen for an open group is not met by 15 of 26 groups at 1600 x 960.
 - Found on the way and fixed: a jump from search to a setting in another section put the focus on it and then
   scrolled the section back to its top, and on a phone moved the focus to the section's title. The section now
-  leaves the scroll and the focus alone when a setting was just found.
+  leaves the scroll and the focus alone when a setting was just found. And the screen-reader-only texts of the
+  settings were placed in the page, not in the settings column, which made the page taller than the window: a jump
+  could then scroll the whole frame up. The column is now their box (`.tp-main { position: relative }`).
 - New files: `allSettings.css` (the strip, tabs, tiles and drawn controls; the All settings rules moved out of
   `train.css`), `SettingArt.tsx` (the curves and the ramp; every stroke `currentColor` or a token).
-- Tests: `allSettings.test.tsx` (14 tests: the stepper's rule and floor, the drawings, where drawn controls are
+- Tests: `allSettings.test.tsx` (15 tests: the stepper's rule and floor, the drawings, where drawn controls are
   used, the width rules) and 11 more in `trainInteract.test.tsx` (strip, tabs, a jump that opens a second group, the scroll
   after a jump, the drawn controls' requests). One existing test changed one for one: a tile's hint is printed and
   describes the control, where a row's hint was read out only.
