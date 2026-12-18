@@ -532,6 +532,11 @@ class Draft:
         self.passes = 0  # the passes the last _by_value took (from-classic; a look in a test or a debugger)
         self._judging: dict | None = None  # a PATCH's bookkeeping while it applies (the preset switch's handler)
         self._values: dict = {}  # the last values served (snapshot keeps a value it cannot read right now)
+        # conflicts_for: one worker at a time, the last answer with the (id, rev) it was worked out for, and a fresh
+        # form's values (this machine's: never change while the process runs)
+        self._conflict_lock = threading.Lock()
+        self._conflict_kept: tuple | None = None
+        self._conflict_defaults: dict | None = None
         self._sink = self._on_error
         with self._request():
             self._load()
@@ -1042,7 +1047,7 @@ class Draft:
 
         _QUIET.threads.add(threading.get_ident())
         try:
-            runplan.first_checks(pending)
+            runplan.first_checks(pending, wait=False)  # (a page event waits: no model build is waited for)
         except (TypeError, ValueError) as e:
             return [cls._issue(pending, str(e))]
         except Exception as e:  # noqa: BLE001 - a check that broke is still a reason the run would not start
@@ -2299,6 +2304,57 @@ class Draft:
                                "app": json_safe(app.get(k))}
                               for k in owned if not same(json_safe(values.get(k)), json_safe(app.get(k)))]
             return out
+
+    def conflicts_for(self, ident: str, rev: int) -> dict | None:
+        """The controls and choices the draft cannot take now and why (conflicts.compute: {"conflicts", "option_conflicts"}),
+        for the draft as it is at (ident, rev): None when it is not that any more (the page asks again for the new
+        one). Worked out on scratch forms outside the draft's lock (it only reads a whole copy of the draft under it, so
+        nothing of the draft, its file, rev, undo or notices is touched), once per rev: the answer is kept, and a second
+        request for the same rev waits for the first. Never raises."""
+        from . import conflicts
+
+        with self._conflict_lock:
+            kept = self._conflict_kept
+            if kept is not None and kept[0] == (ident, rev):
+                return copy.deepcopy(kept[1])
+            with self._request():
+                if (self.id, self.rev) != (ident, rev):
+                    return None
+                state = self._state()
+            thread = threading.get_ident()
+
+            def swallow(error: BaseException) -> None:  # (a rule that raised on a scratch form: not the draft's error)
+                if threading.get_ident() != thread:
+                    print(f"[rules] a change handler raised {type(error).__name__}: {error}", file=sys.stderr,
+                          flush=True)
+
+            _QUIET.threads.add(thread)
+            rules.ERROR_SINKS.append(swallow)
+            try:
+                if self._conflict_defaults is None:
+                    self._conflict_defaults = self._make_form(lambda *a, **k: None).snapshot()
+                answer = conflicts.compute(state, lambda: self._make_form(lambda *a, **k: None),
+                                           self._conflict_defaults, spec_labels(), spec_order())
+            finally:
+                with contextlib.suppress(ValueError):
+                    rules.ERROR_SINKS.remove(swallow)
+                _QUIET.threads.discard(thread)
+            self._conflict_kept = ((ident, rev), answer)
+            return copy.deepcopy(answer)
+
+    def conflicts_checked(self, ident, rev) -> tuple[int, dict]:
+        """GET /train/conflicts: (200, {"id", "rev", "conflicts", "option_conflicts"}) when (ident, rev) is the draft's
+        (conflicts_for), else (409, the rev answer). A draft that moved on while it was worked out is the 409 too."""
+        status, out = self._checked(ident, rev, lambda: None, answer=False)
+        if status != 200:
+            return status, out
+        found = self.conflicts_for(ident, rev)
+        if found is None:
+            status, out = self._checked(ident, rev, lambda: None, answer=False)
+            if status != 200:
+                return status, out
+            found = {"conflicts": {}, "option_conflicts": {}}
+        return 200, {"id": ident, "rev": rev, **found}
 
     def state_checked(self, ident, rev) -> tuple[int, dict]:
         """A whole copy of the draft as its file keeps it (_state(): form, origins, base, base_source, engine, kept)

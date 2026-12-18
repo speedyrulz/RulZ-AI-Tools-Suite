@@ -553,6 +553,8 @@ VISIBILITY_SITES = {
     "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'ostris_mgit')":
         ('mgit_feature_cutoff', 'mgit_feature_weight', 'mgit_first_step_chance', 'mgit_temperature',
          'mgit_temperature_end'),
+    "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3_image')":
+        ('sample_int8_attention', 'sample_lcm_noise', 'sample_lcm_noise_end', 'sample_sampler', 'sample_speed_boost'),
     "train tab | hint('Ostris MGIT (experimental preview): a Ma...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ostris_mgit')":
         (),
     "train tab | hint('Ostris MGIT: samples render 30 steps at ...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ostris_mgit')":

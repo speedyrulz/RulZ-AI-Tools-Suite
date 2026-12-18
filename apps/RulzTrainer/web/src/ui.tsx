@@ -35,12 +35,14 @@ export interface MenuItem {
   disabled?: boolean
   /** A short line under the label (why it is off). */
   note?: string
+  /** The tooltip of the item (the path a name stands for). */
+  title?: string
   sep?: boolean
   download?: boolean
 }
 
 /** A button that opens a menu (ARIA menu pattern: arrows, Home/End, Escape returns focus to the button). */
-export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean; /** Called when the menu is opened. */ onOpen?: () => void }) {
+export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean; /** Called when the menu is opened. */ onOpen?: () => void; /** The button is off (it opens nothing). */ disabled?: boolean; /** The focus goes back to the button after an item was chosen. */ refocus?: boolean }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const btn = useRef<HTMLButtonElement>(null)
@@ -87,7 +89,7 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
       }}
     >
       {props.text ? (
-        <button ref={btn} type="button" className="rz-btn rz-btn--secondary" aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); if (!open) props.onOpen?.(); setOpen(!open) }}>
+        <button ref={btn} type="button" className={`rz-btn rz-btn--secondary${props.small ? ' rz-btn--sm' : ''}`} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} disabled={props.disabled} onClick={(e) => { e.stopPropagation(); if (!open) props.onOpen?.(); setOpen(!open) }}>
           <Icon className="rz-icon" aria-hidden />{props.text}
         </button>
       ) : (
@@ -119,10 +121,11 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
               )
             }
             return (
-              <button key={n} type="button" className={cls} role="menuitem" tabIndex={-1} aria-disabled={it.disabled || undefined} onClick={() => {
+              <button key={n} type="button" className={cls} role="menuitem" tabIndex={-1} title={it.title} aria-disabled={it.disabled || undefined} onClick={() => {
                 if (it.disabled) return
                 setOpen(false)
                 it.onClick?.()
+                if (props.refocus) btn.current?.focus()
               }}>{inner}</button>
             )
           })}
