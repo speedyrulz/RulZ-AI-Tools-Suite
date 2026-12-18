@@ -2,13 +2,15 @@ import { describe, expect, it } from 'vitest'
 import {
   COMPACT_MIN_CHARS,
   compactToolResult,
-  recentToolCallIds,
+  fullToolCallIds,
   resolveTool,
   searchTools,
   toolCatalogNote,
   toolSummary
 } from '@shared/tools'
-import type { McpToolInfo } from '@shared/types'
+import { chatRoomOf } from '@shared/toolSession'
+import type { ChatMessage, McpServerStatus, McpToolInfo } from '@shared/types'
+import { buildWire } from '@shared/wire'
 import { withSystemNote } from '../src/main/chat/service'
 
 const tool = (server: string, name: string, description: string): McpToolInfo => ({
@@ -87,23 +89,90 @@ describe('compactToolResult', () => {
   })
 })
 
-describe('recentToolCallIds', () => {
-  const call = (id: string, name = 'rea__x') => ({ id, name })
-  it('keeps only the most recent calls of the current turn', () => {
-    const msgs = [
-      { role: 'user' },
-      { role: 'assistant', toolCalls: [call('old1'), call('old2')] },
-      { role: 'assistant' },
-      { role: 'user' },
-      { role: 'assistant', toolCalls: [call('a'), call('meta', 'rulz_load_tools')] },
-      { role: 'assistant', toolCalls: [call('b'), call('c')] }
-    ]
-    expect([...recentToolCallIds(msgs, 2)]).toEqual(['b', 'c'])
-    expect([...recentToolCallIds(msgs, 10)]).toEqual(['a', 'b', 'c'])
-    expect(recentToolCallIds(msgs, 0).size).toBe(0)
+describe('fullToolCallIds', () => {
+  const call = (id: string, size = 4000, name = 'rea__x') => ({ id, name, arguments: '{}', result: 'r'.repeat(size) })
+  /** A turn of one call per step, as the history stands when request number `steps` + 1 goes out. */
+  const turn = (steps: number, size = 4000) => [
+    { role: 'user', content: 'go' },
+    ...Array.from({ length: steps }, (_, i) => ({ role: 'assistant', content: '', toolCalls: [call(`c${i}`, size)] }))
+  ]
+  const shortened = (steps: number, keep: number, ctx: number, size?: number): number => steps - fullToolCallIds(turn(steps, size), keep, ctx).size
+
+  it('keeps old results of the current turn until shortening them frees a fair share of the context', () => {
+    // 20% of 32,768 tokens is about 19,660 characters: six results of about 3,200 saved characters each.
+    expect(shortened(8, 3, 32_768)).toBe(0)
+    expect(shortened(9, 3, 32_768)).toBe(0)
+    expect(shortened(10, 3, 32_768)).toBe(7)
   })
-  it('compacts everything once the user has replied', () => {
-    expect(recentToolCallIds([{ role: 'assistant', toolCalls: [call('a')] }, { role: 'user' }], 3).size).toBe(0)
+
+  it('sends the same text again on most steps, and never un-shortens a result', () => {
+    let changes = 0
+    let before = 0
+    for (let n = 1; n <= 60; n++) {
+      const now = shortened(n, 3, 131_072)
+      expect(now).toBeGreaterThanOrEqual(before)
+      if (now !== before) changes++
+      before = now
+    }
+    expect(changes).toBe(2)
+  })
+
+  it('keeps the newest results whole, whatever their size', () => {
+    const full = fullToolCallIds(turn(12, 24_000), 3, 8192)
+    expect([...full]).toEqual(['c9', 'c10', 'c11'])
+  })
+
+  it('shortens smaller batches once the chat fills most of the context', () => {
+    const long = [{ role: 'user', content: 'x'.repeat(80_000) }, ...turn(6).slice(1)]
+    expect(6 - fullToolCallIds(long, 3, 32_768).size).toBe(2)
+    // So do attached files.
+    const attached = [{ role: 'user', content: 'go', attachments: [{ kind: 'text', text: 'x'.repeat(80_000) }] }, ...turn(6).slice(1)]
+    expect(6 - fullToolCallIds(attached, 3, 32_768).size).toBe(2)
+    // The system prompt counts too.
+    expect(6 - fullToolCallIds(turn(6), 3, 32_768, 80_000).size).toBe(2)
+    expect(shortened(6, 3, 32_768)).toBe(0)
+  })
+
+  it('shortens everything from earlier turns, and the loader tools\' results at once', () => {
+    const msgs = [...turn(2), { role: 'user', content: 'next' }, { role: 'assistant', content: '', toolCalls: [call('a'), call('meta', 4000, 'rulz_load_tools')] }]
+    expect([...fullToolCallIds(msgs, 3, 32_768)]).toEqual(['a'])
+    expect(fullToolCallIds([...turn(2), { role: 'user', content: 'next' }], 3, 32_768).size).toBe(0)
+  })
+
+  it('works without a known context size or finished results', () => {
+    expect(fullToolCallIds(turn(10), 3).size).toBe(3)
+    expect(fullToolCallIds([{ role: 'user' }, { role: 'assistant', toolCalls: [{ id: 'p', name: 'rea__x' }] }], 0, null).size).toBe(1)
+  })
+})
+
+describe('chatRoomOf', () => {
+  const server = (chars: number): McpServerStatus[] => [{ id: 's', name: 's', state: 'connected', tools: [tool('s', 'x', 'd'.repeat(chars))] }] as unknown as McpServerStatus[]
+  const set = (toolMode: 'all' | 'dynamic', toolsEnabled = true) => ({ toolsEnabled, toolMode, toolBudgetTokens: 6000, disabledTools: [], re: { toolBudgetTokens: 10_000 } })
+  it('takes off the tool descriptions and the reply', () => {
+    expect(chatRoomOf(server(40), set('dynamic'), 32_000, null)).toBe(32_000 - 6000 - 2048)
+    expect(chatRoomOf(server(40), set('dynamic'), 32_000, 4000, { re: true })).toBe(32_000 - 10_000 - 4000)
+    expect(chatRoomOf(server(40), set('all', false), 32_000, null)).toBe(32_000 - 2048)
+    expect(chatRoomOf(server(30_000), set('all'), 32_000, null)).toBeLessThan(26_000)
+  })
+  it('never falls below a fifth of the context, and is unknown without one', () => {
+    expect(chatRoomOf(server(40), set('dynamic'), 8000, 100_000)).toBe(1600)
+    expect(chatRoomOf(server(40), set('dynamic'), null, null)).toBeUndefined()
+  })
+})
+
+describe('buildWire with shortened results', () => {
+  it('keeps the text already sent the same from one step to the next', () => {
+    const history: ChatMessage[] = [{ id: 'u', role: 'user', content: 'go', createdAt: 0 }]
+    let before: string[] = []
+    let changed = 0
+    for (let n = 0; n < 40; n++) {
+      const wire = buildWire(history, 'sys', false, 3, true, 131_072).map((m) => JSON.stringify(m))
+      if (before.some((m, i) => m !== wire[i])) changed++
+      before = wire
+      const id = `c${n}`
+      history.push({ id: `a${n}`, role: 'assistant', content: '', reasoning: 'hm', createdAt: 0, toolCalls: [{ id, name: 'rea__x', arguments: '{}', status: 'done', result: 'r'.repeat(4000) }] })
+    }
+    expect(changed).toBe(1)
   })
 })
 

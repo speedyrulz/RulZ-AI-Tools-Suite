@@ -22,6 +22,7 @@ import {
   effectiveToolModeOf,
   loadToolNames,
   runLoaderTool,
+  chatRoomOf,
   tokensOfNames,
   toolBudgetOf,
   toolRequestOf
@@ -70,7 +71,7 @@ export interface SessionDeps {
   /** The shared MCP connections' status (tools by server). */
   servers(): McpServerStatus[]
   /** The instance the session is pinned to, if it still exists. */
-  instance(instanceId: string): { hasVision: boolean } | undefined
+  instance(instanceId: string): { hasVision: boolean; contextLength?: number | null } | undefined
   instanceState(instanceId: string): InstanceState
   chat: SessionChat
   /** Runs a tool call on the lane's MCP scope. */
@@ -315,17 +316,20 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
     streamingId = messageId
     live(true)
 
-    const hasVision = deps.instance(spec.instanceId)?.hasVision ?? false
+    const inst = deps.instance(spec.instanceId)
+    const hasVision = inst?.hasVision ?? false
+    const toolOpts = { re: true, practice: true, skills }
+    const room = chatRoomOf(servers, s, inst?.contextLength, conv.sampling.maxTokens, toolOpts)
     const req: ChatRequest = {
       requestId,
       modelId: spec.modelId ?? '',
       instanceId: spec.instanceId,
       resumeKey: `chat:${conv.id}`,
-      messages: buildWire(history, conv.systemPrompt, hasVision, s.compactToolResults ? s.keepFullToolResults : null, true),
+      messages: buildWire(history, conv.systemPrompt, hasVision, s.compactToolResults ? s.keepFullToolResults : null, true, room),
       sampling: conv.sampling,
       adapters: conv.adapters ?? null,
       overflow: s.contextOverflow ?? 'truncateMiddle',
-      tools: toolRequestOf(servers, s, conv.activeTools, { re: true, practice: true, skills }),
+      tools: toolRequestOf(servers, s, conv.activeTools, toolOpts),
       record: conv.re?.collect ? { conversationId: conv.id } : undefined
     }
     currentRequest = requestId

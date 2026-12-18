@@ -157,7 +157,7 @@ export function McpPage() {
             <Field
               inline
               label="Shorten older tool results"
-              hint="Sends older results as their beginning and end only; the chat still shows them in full"
+              hint="Sends older results as their beginning and end only, many at once when they take up much of the context; the chat still shows them in full"
             >
               <Switch checked={settings.compactToolResults} onCheckedChange={(v) => void update({ compactToolResults: v })} />
             </Field>
@@ -165,7 +165,7 @@ export function McpPage() {
               <Field
                 inline
                 label="Keep recent results in full"
-                hint="How many of the latest results in the current turn stay complete; earlier turns are always shortened"
+                hint="At least this many of the latest results in the current turn stay complete; earlier turns are always shortened"
               >
                 <NumberInput
                   className="w-20"

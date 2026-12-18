@@ -35,7 +35,7 @@ import { buildWire } from '../lib/wire'
 import { isCloudModelId } from '@shared/cloud'
 import { isRemoteModelId } from '@shared/remote'
 import { useApp } from './app'
-import { availableTools, effectiveToolMode, tokensOf, toolBudget, toolRequestFor } from './mcp'
+import { availableTools, chatRoomFor, effectiveToolMode, tokensOf, toolBudget, toolRequestFor } from './mcp'
 import {
   CLONE_STARTER_TOOLS,
   cloneFirstMessage,
@@ -230,15 +230,21 @@ function keepFullToolResults(): number | null {
   return s?.compactToolResults ? s.keepFullToolResults : null
 }
 
+/** Tokens of the context the chat itself may take; see chatRoomOf. */
+function roomFor(conv: Conversation, contextLength: number | null): number | undefined {
+  return chatRoomFor(contextLength, conv.sampling.maxTokens, toolOpts(conv))
+}
+
 /** Converts chat history to the wire format, compacting old tool results as the settings say. */
 export function toWire(
   messages: ChatMessage[],
   systemPrompt: string,
   vision: boolean,
   keepFull: number | null = keepFullToolResults(),
-  keepReasoning = false
+  keepReasoning = false,
+  contextTokens?: number
 ): WireMessage[] {
-  return buildWire(messages, systemPrompt, vision, keepFull, keepReasoning)
+  return buildWire(messages, systemPrompt, vision, keepFull, keepReasoning, contextTokens)
 }
 
 /** Where a clone session's write/read file tools may work; undefined for other chats. */
@@ -876,7 +882,7 @@ export const useChat = create<ChatState>((set, get) => {
         modelId,
         sessionKey: conv.id,
         resumeKey: `chat:${conv.id}`,
-        messages: toWire(history, conv.systemPrompt, inst.hasVision, undefined, !!conv.re),
+        messages: toWire(history, conv.systemPrompt, inst.hasVision, undefined, !!conv.re, roomFor(conv, inst.contextLength)),
         sampling: conv.sampling,
         adapters: conv.adapters ?? null,
         overflow: settings?.contextOverflow ?? 'truncateMiddle',
@@ -1543,7 +1549,7 @@ export const useChat = create<ChatState>((set, get) => {
           requestId,
           modelId,
           resumeKey: `chat:${conv.id}`,
-          messages: [...toWire(conv.messages, conv.systemPrompt, inst.hasVision), { role: 'user', content: HANDOFF_PROMPT }],
+          messages: [...toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, false, roomFor(conv, inst.contextLength)), { role: 'user', content: HANDOFF_PROMPT }],
           sampling: { ...conv.sampling, temperature: Math.min(conv.sampling.temperature, 0.5), maxTokens: null, jsonSchema: '' },
           adapters: conv.adapters ?? null,
           // The chat is near the limit by definition, so always make room rather than refuse.
@@ -1665,7 +1671,7 @@ export const useChat = create<ChatState>((set, get) => {
         const inst = readyInstance(modelId)
         if (!conv || !inst) return set({ tokenCount: null })
         const tools = toolRequestFor(conv.activeTools, toolOpts(conv)) ?? null
-        const wire = toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, !!conv.re)
+        const wire = toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, !!conv.re, roomFor(conv, inst.contextLength))
         const n = await invoke('chat:countTokens', inst.modelId, wire, tools).catch(
           () => null
         )

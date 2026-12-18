@@ -73,6 +73,30 @@ export function effectiveToolModeOf(servers: McpServerStatus[], settings: ToolSe
   return tools.reduce((sum, t) => sum + toolTokens(t), 0) > toolBudgetOf(s, opts) ? 'dynamic' : 'all'
 }
 
+/**
+ * Tokens of the model's context left for the chat itself, after the tool descriptions and the reply: what decides when old
+ * tool results are shortened. With on-demand loading the whole budget counts, whatever is loaded, so the size stays the
+ * same through a turn. Undefined when the context is not known.
+ */
+export function chatRoomOf(
+  servers: McpServerStatus[],
+  settings: ToolSettings | null | undefined,
+  contextLength: number | null | undefined,
+  maxTokens: number | null | undefined,
+  opts: ToolOptions = {}
+): number | undefined {
+  if (!contextLength) return undefined
+  const mode = effectiveToolModeOf(servers, settings, opts)
+  const tools = !mode
+    ? 0
+    : mode === 'dynamic'
+      ? toolBudgetOf(settings, opts)
+      : availableToolsOf(servers, settings, { clone: !!opts.files, practice: opts.practice, skills: opts.skills }).reduce((sum, t) => sum + toolTokens(t), 0)
+  // The chat service keeps the same room for the reply.
+  const reply = Math.min(maxTokens ?? Math.min(2048, contextLength / 4), contextLength / 3)
+  return Math.floor(Math.max(contextLength - tools - reply, contextLength / 5))
+}
+
 /** The tool selection to send with a chat request. */
 export function toolRequestOf(
   servers: McpServerStatus[],

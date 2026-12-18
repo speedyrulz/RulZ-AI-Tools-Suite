@@ -171,7 +171,9 @@ If the enabled tools alone would take more than **60% of the model's context**, 
 
 Tool results can be large. With **Shorten older tool results** (on by default), once you send a new message, results from **earlier turns** are sent to the model as just their beginning and end, with a note saying how much was left out and that it can run the tool again. The chat itself still shows every result in full.
 
-**Keep recent results in full** (default 3) sets how many of the latest results in the turn still in progress stay complete, so a multi-step task isn't cut short. Results under 800 characters are never shortened.
+In the turn still in progress, old results are shortened **in batches** (since 0.82.0): they stay complete until shortening them would free about a fifth of the space the chat has in the model's context (a smaller share once the chat fills most of it), and then they are shortened together. Changing text the model has already read makes it process the chat again from there, which on some models, such as Qwen4, is almost the whole chat; shortening one more result at every step, as earlier versions did, caused that wait at nearly every step. The chat's token count is therefore higher between batches than before.
+
+**Keep recent results in full** (default 3) sets how many of the latest results in the turn still in progress always stay complete, so a multi-step task isn't cut short. Results under 800 characters are never shortened.
 
 ## Limits
 

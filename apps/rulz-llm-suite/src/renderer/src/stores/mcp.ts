@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import {
   availableToolsOf,
   effectiveToolModeOf,
+  chatRoomOf,
   tokensOfNames,
   toolBudgetOf,
   toolRequestOf,
@@ -57,6 +58,11 @@ export function toolBudget(opts: ToolOptions = {}): number {
 /** 'all' or 'dynamic' after resolving 'auto' against the budget; null when tools are off or none exist. */
 export function effectiveToolMode(opts: ToolOptions = {}): 'all' | 'dynamic' | null {
   return effectiveToolModeOf(useMcp.getState().servers, useApp.getState().settings, opts)
+}
+
+/** Tokens of the context left for the chat after the tool descriptions and the reply. */
+export function chatRoomFor(contextLength: number | null, maxTokens: number | null | undefined, opts: ToolOptions = {}): number | undefined {
+  return chatRoomOf(useMcp.getState().servers, useApp.getState().settings, contextLength, maxTokens, opts)
 }
 
 /** The tool selection to send with a chat request. */
