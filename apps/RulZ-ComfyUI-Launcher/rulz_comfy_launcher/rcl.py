@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import pipename
+from . import ctrlc, pipename
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -272,6 +272,11 @@ def wait_until_running(path: str, profile_id: str, seconds: float) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args_in = sys.argv[1:] if argv is None else list(argv)
+    if args_in[:1] == [ctrlc.OPTION]:
+        # Not a command for the launcher: the helper the launcher uses for a clean stop of a ComfyUI that runs
+        # on Windows (ctrlc.py). Not in --help.
+        return ctrlc.main(args_in)
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
             try:

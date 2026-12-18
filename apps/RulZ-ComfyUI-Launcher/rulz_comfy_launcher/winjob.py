@@ -8,8 +8,10 @@ reading their output.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import sys
+import threading
 from ctypes import wintypes
 
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -101,3 +103,82 @@ class JobObject:
             return bool(k32.AssignProcessToJobObject(self._handle, process))
         finally:
             k32.CloseHandle(process)
+
+
+class ServerJob(JobObject):
+    """The job of one ComfyUI that runs on Windows (wininstance.py): the process the launcher starts and
+    everything it starts (a venv's python.exe starts the real interpreter as its child) end together, with
+    ``terminate`` (a forced stop), or when the job is closed (``close``, or the launcher ending in any way)."""
+
+    def __init__(self):
+        super().__init__()
+        if self._handle is not None:
+            k32 = self._k32
+            k32.TerminateJobObject.restype = wintypes.BOOL
+            k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+
+    def assign_handle(self, process_handle) -> bool:
+        """Put a process into the job through a handle the caller holds (Popen's), never by its number."""
+        if not self._handle or not process_handle:
+            return False
+        return bool(self._k32.AssignProcessToJobObject(self._handle, wintypes.HANDLE(int(process_handle))))
+
+    def terminate(self, exit_code: int = 1) -> bool:
+        """End every process in the job now."""
+        if not self._handle:
+            return False
+        return bool(self._k32.TerminateJobObject(self._handle, exit_code))
+
+    def close(self) -> None:
+        """Close the job; anything still in it is ended (kill on job close)."""
+        handle, self._handle = self._handle, None
+        if handle:
+            self._k32.CloseHandle(handle)
+
+
+def resume_process(process_handle) -> bool:
+    """Resume a process started with CREATE_SUSPENDED (every thread), through its handle."""
+    if sys.platform != "win32" or not process_handle:
+        return False
+    try:
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.NtResumeProcess.restype = ctypes.c_long
+        ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+        return ntdll.NtResumeProcess(wintypes.HANDLE(int(process_handle))) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+_DLL_DIRECTORY_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def bundle_dlls_cleared():
+    """While a Windows program is started from the frozen launcher. PyInstaller's bootloader points the DLL
+    search at the launcher's own folder (SetDllDirectoryW), and every child inherits that, so a ComfyUI's Python
+    would look for DLLs among the launcher's first. This clears it while the child is created and then puts the
+    exact earlier value back. Does nothing when run from source or off Windows."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        yield
+        return
+    with _DLL_DIRECTORY_LOCK:
+        k32 = None
+        previous = ""
+        try:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.GetDllDirectoryW.argtypes = [wintypes.DWORD, wintypes.LPWSTR]
+            k32.GetDllDirectoryW.restype = wintypes.DWORD
+            k32.SetDllDirectoryW.argtypes = [wintypes.LPCWSTR]
+            k32.SetDllDirectoryW.restype = wintypes.BOOL
+            buffer = ctypes.create_unicode_buffer(32768)
+            if k32.GetDllDirectoryW(len(buffer), buffer):
+                previous = buffer.value
+            if previous:
+                k32.SetDllDirectoryW(None)
+        except (OSError, AttributeError):
+            k32 = None
+        try:
+            yield
+        finally:
+            if k32 is not None and previous:
+                k32.SetDllDirectoryW(previous)

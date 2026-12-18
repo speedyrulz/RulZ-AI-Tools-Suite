@@ -79,14 +79,18 @@ class Command(QObject):
     ended = Signal()
 
     def __init__(self, program: str, args: list[str], stdin_text: str | None = None,
-                 timeout_ms: int = 20000, parent: QObject | None = None):
+                 timeout_ms: int = 20000, parent: QObject | None = None,
+                 environment: QProcessEnvironment | None = None, working_dir: str = ""):
         super().__init__(parent)
         self._done = False
         self._ended = False
         self.no_answer = False
         self._stdin = stdin_text
         self._proc = QProcess(self)
-        self._proc.setProcessEnvironment(process_environment())
+        # ``environment`` and ``working_dir``: for a program that is not wsl.exe (a Windows ComfyUI's Python).
+        self._proc.setProcessEnvironment(environment if environment is not None else process_environment())
+        if working_dir:
+            self._proc.setWorkingDirectory(working_dir)
         self._proc.started.connect(self._on_started)
         self._proc.finished.connect(self._on_finished)
         self._proc.errorOccurred.connect(self._on_error)
@@ -96,7 +100,16 @@ class Command(QObject):
         self._timer.start(timeout_ms)
         # Started from the event loop, so the caller can connect to "finished"
         # first. A program that cannot be started reports that at once.
-        QTimer.singleShot(0, self, lambda: self._proc.start(program, args))
+        if environment is not None:
+            # A Windows program (not wsl.exe): started without the frozen launcher's DLL folder.
+            QTimer.singleShot(0, self, lambda: self._start_clean(program, args))
+        else:
+            QTimer.singleShot(0, self, lambda: self._proc.start(program, args))
+
+    def _start_clean(self, program: str, args: list[str]):
+        from .winjob import bundle_dlls_cleared
+        with bundle_dlls_cleared():
+            self._proc.start(program, args)   # on Windows the child is created inside start()
 
     def _on_started(self):
         if self._stdin is not None:
