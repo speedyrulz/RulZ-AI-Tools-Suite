@@ -24,7 +24,7 @@ Block swap and activation offloading free GPU memory by moving data to system RA
 
 **Block swap** (`block_swap`, 0 = off) keeps the frozen weights of that many DiT blocks in system RAM. Each block's weights stream to the GPU just before it runs, and the next block is copied in while the current one computes. The VRAM saved is about the swapped blocks' share of the model, for some speed, depending on the PCIe link.
 
-Measured on Krea 2 int8 with 14 of 28 blocks swapped: the training step's peak went from 10.8 to 7.7 GB at about the same step time.
+Measured on Krea 2 int8 with 14 of 28 blocks swapped: the training step's peak went from 10.8 to 7.7 GB at about the same step time. How much time swapping costs depends on how fast the machine copies from system RAM to the card: on four rented RTX 5090s the same 14 blocks made a step from under 1% to 2.7 times slower. Since 4.128.0 the card holds about what the trainer reports (before, it held up to about 2.5 GB more at 14 swapped blocks).
 
 Limits:
 
