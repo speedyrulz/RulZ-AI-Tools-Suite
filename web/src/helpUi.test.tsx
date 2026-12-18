@@ -375,6 +375,16 @@ describe('the Help panel', () => {
     expect(document.body.textContent).toContain('hint of lora_rank')
   })
 
+  it('shows the setting\'s short hint at the top, above the full text, where the Train page no longer prints it', async () => {
+    const s = fresh({ set_up: true })
+    await mount(s, '/app/train', createElement(Shell, { train: false }), '')
+    await act(async () => { openSetting('lora_rank') })
+    await until(() => document.body.textContent!.includes('Rank is the size of the adapter.'), 'the text')
+    expect(q('.hp-hint').textContent).toBe('hint of lora_rank')
+    expect(q('.hp-hint').compareDocumentPosition(q('.hp-md')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(document.querySelectorAll('.hp-hint')).toHaveLength(1)
+  })
+
   it('survives a reload (the hash) and a page change, but a plain address leaves it closed', async () => {
     history.replaceState(null, '', '/app/runs#help=lora')
     await mount(fresh(), '/app/runs#help=lora', createElement(Shell, { train: false }), '')

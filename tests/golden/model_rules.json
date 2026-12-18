@@ -938,7 +938,6 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_arch": "wan22_5b",
-     "model_file_quant": null,
      "model_path": "me/my-finetune",
      "optimizer": "adamw",
      "probe_frames": 9,
@@ -953,6 +952,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Custom path / repo id",
      "video_data_preset": "video",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -970,7 +970,6 @@
      "lora_plus_ratio": 4.0,
      "loss_watch": true,
      "model_arch": "wan22_5b",
-     "model_file_quant": null,
      "model_path": "me/my-finetune",
      "per_image_lr": true,
      "preset": "identity",
@@ -991,6 +990,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Custom path / repo id",
      "preset_toggle": true,
      "video_data_preset": "video",
@@ -1003,7 +1003,6 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_arch": "wan22_5b",
-     "model_file_quant": null,
      "model_path": "me/my-finetune",
      "optimizer": "adamw",
      "probe_frames": 9,
@@ -1018,6 +1017,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Custom path / repo id",
      "video_data_preset": "video",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1029,7 +1029,6 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_arch": "wan22_5b",
-     "model_file_quant": null,
      "model_path": "me/my-finetune",
      "probe_frames": 9,
      "sample_frames": 17,
@@ -1043,6 +1042,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Custom path / repo id",
      "video_data_preset": "video",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1124,7 +1124,6 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_arch": "wan22_5b",
-     "model_file_quant": null,
      "model_path": "me/my-finetune",
      "optimizer": "adamw",
      "probe_frames": 9,
@@ -1139,6 +1138,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Custom path / repo id",
      "video_data_preset": "video",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1150,7 +1150,6 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_arch": "wan22_5b",
-     "model_file_quant": null,
      "model_path": "me/my-finetune",
      "probe_frames": 9,
      "sample_frames": 17,
@@ -1164,6 +1163,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Custom path / repo id",
      "video_data_preset": "video",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1224,7 +1224,6 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_arch": "wan22_5b",
-     "model_file_quant": null,
      "model_path": "me/my-finetune",
      "optimizer": "adamw",
      "probe_frames": 9,
@@ -1239,6 +1238,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Custom path / repo id",
      "video_data_preset": "video",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1250,7 +1250,6 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_arch": "wan22_5b",
-     "model_file_quant": null,
      "model_path": "me/my-finetune",
      "optimizer": "adamw",
      "probe_frames": 9,
@@ -1265,6 +1264,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Custom path / repo id",
      "video_data_preset": "video",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1276,7 +1276,6 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_arch": "wan22_5b",
-     "model_file_quant": null,
      "model_path": "me/my-finetune",
      "optimizer": "adamw",
      "probe_frames": 9,
@@ -1291,6 +1290,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Custom path / repo id",
      "video_data_preset": "video",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -2398,10 +2398,8 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "learning_rate": 1.0,
-     "model_file_quant": null,
      "model_path": "black-forest-labs/FLUX.2-klein-base-9B",
-     "optimizer": "prodigyplus",
-     "text_encoder_file_quant": null
+     "optimizer": "prodigyplus"
     },
     "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps"],
     "family_limited": ["mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
@@ -2410,7 +2408,9 @@
      "text_encoder_file_quant": ["fp8_scaled", "bf16"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "FLUX-2-Klein-9B-Base",
+     "text_encoder_file_quant": null,
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
     "step": "load model_path=black-forest-labs/FLUX.2-klein-base-9B, optimizer=prodigyplus"
@@ -2442,10 +2442,8 @@
     "cfg": {
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
-     "model_file_quant": null,
      "model_path": "black-forest-labs/FLUX.2-klein-base-4B",
-     "optimizer": "keel",
-     "text_encoder_file_quant": null
+     "optimizer": "keel"
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
     "family_limited": ["mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
@@ -2454,7 +2452,9 @@
      "text_encoder_file_quant": ["bf16"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "FLUX-2-Klein-4B-Base",
+     "text_encoder_file_quant": null,
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
     "step": "load model_path=black-forest-labs/FLUX.2-klein-base-4B, optimizer=keel"
@@ -2487,7 +2487,6 @@
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_path": "Tongyi-MAI/Z-Image-Turbo",
      "optimizer": "adamw",
-     "text_encoder_file_quant": null,
      "zimage_variant": "turbo"
     },
     "enabled": ["zimage_variant"],
@@ -2498,6 +2497,7 @@
     },
     "snapshot": {
      "model_preset": "Z-Image-Turbo",
+     "text_encoder_file_quant": null,
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
     "step": "load model_path=Tongyi-MAI/Z-Image-Turbo, zimage_variant=turbo"
@@ -2531,11 +2531,9 @@
     "cfg": {
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
-     "model_file_quant": null,
      "model_path": "circlestone-labs/Anima",
      "model_source": "hf",
-     "optimizer": "adamw",
-     "text_encoder_file_quant": null
+     "optimizer": "adamw"
     },
     "family_limited": ["dora", "finetune", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "network_type", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "zimage_variant"],
     "limited_enabled": ["network_type", "text_encoder_quant"],
@@ -2546,8 +2544,10 @@
      "text_encoder_quant": ["auto", "none"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Anima",
      "model_source": "Hugging Face repo / diffusers folder",
+     "text_encoder_file_quant": null,
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
     "step": "load model_path=circlestone-labs/Anima, model_source=hf"
@@ -2786,7 +2786,6 @@
     "cfg": {
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
-     "model_file_quant": null,
      "model_path": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
      "optimizer": "adamw"
     },
@@ -2798,6 +2797,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Wan 2.2 TI2V-5B",
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
@@ -2833,7 +2833,6 @@
     "cfg": {
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
-     "model_file_quant": null,
      "model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
      "optimizer": "adamw"
     },
@@ -2850,6 +2849,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Wan 2.2 T2V-A14B",
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
@@ -2885,7 +2885,6 @@
     "cfg": {
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
-     "model_file_quant": null,
      "model_path": "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
      "optimizer": "adamw",
      "turbo_lora": "",
@@ -2903,6 +2902,7 @@
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "Wan 2.2 I2V-A14B",
      "turbo_mode": "file",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -2943,10 +2943,8 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "lora_targets": ["q", "k", "v", "o", "audio_q", "audio_k", "audio_v", "audio_o", "av_q", "av_k", "av_v", "av_o"],
-     "model_file_quant": null,
      "model_path": "Lightricks/LTX-2.3",
-     "optimizer": "adamw",
-     "text_encoder_file_quant": null
+     "optimizer": "adamw"
     },
     "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "holdout_percent", "id_align", "id_loss_weight", "max_token_length", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
@@ -2958,6 +2956,7 @@
      "text_encoder_file_quant": ["fp8_scaled", "bf16", "fp4_mixed"]
     },
     "snapshot": {
+     "model_file_quant": null,
      "model_preset": "LTX-2.3",
      "target_audio_k": true,
      "target_audio_o": true,
@@ -2969,6 +2968,7 @@
      "target_av_v": true,
      "target_ffn_down": false,
      "target_ffn_up_gate": false,
+     "text_encoder_file_quant": null,
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
     "step": "load model_path=Lightricks/LTX-2.3"

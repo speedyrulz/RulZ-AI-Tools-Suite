@@ -6,6 +6,7 @@ import { DraftStore } from './draftStore'
 import { onTopic } from './liveBus'
 import { currentState, useLiveTopics } from './store'
 import { toast } from './toast'
+import { parseConflicts, type Conflicts } from './conflictsModel'
 import { buildLayout, draftKey, holdText, summaryWait, type Layout } from './trainModel'
 import type { DatasetInfo, Draft, Estimates, Notice, Schema, Summary, TrainOptions } from './trainTypes'
 
@@ -319,6 +320,79 @@ export function useEstimates(draft: Draft | null): EstimatesState {
   }, [key, ask])
   return st
 }
+// ---------------------------------------------------------------- the settings that do not go together
+
+/**
+ * GET /api/v1/train/conflicts?id=&rev= once per rev, after the summary for that rev is in (the summary already waits 300 ms
+ * after the last change, which is the debounce; the request itself takes up to a second). One request is out at a time: a
+ * change that comes meanwhile asks for the latest rev when it ends. An answer counts only for the id:rev it was asked for
+ * and while the next rev's answer loads (same draft id); a setting that is on now is never blocked by it.
+ * A 409 (the draft moved on), any other failure and a server without the route (404) drop it and leave everything open. Never blocks
+ * typing or Start: the summary's issues and the server's checks stay the authority.
+ */
+export function useConflicts(draft: Draft | null, sum: Pick<SummaryState, 'forKey' | 'loading' | 'waiting'>): Conflicts | null {
+  // (the last answer stays for the same draft while the next rev's answer loads, so blocked rows do not flash open after
+  // every edit; a failed ask for the current rev drops it, and what is on now is never blocked: conflictsModel.ts)
+  const [st, setSt] = useState<{ key: string; id: string; data: Conflicts } | null>(null)
+  const key = draftKey(draft)
+  const keyRef = useRef(key)
+  keyRef.current = key
+  const cur = useRef<{ id: string; rev: number } | null>(null)
+  cur.current = draft && key ? { id: draft.id, rev: draft.rev } : null
+  const ready = !!key && sum.forKey === key && !sum.loading && !sum.waiting
+  const readyRef = useRef(ready)
+  readyRef.current = ready
+  const run = useRef({ inflight: false, stale: false, missing: false, alive: true, asked: '', abort: null as AbortController | null })
+  const ask = useCallback(() => {
+    const r = run.current
+    if (!r.alive || r.missing || r.inflight) return
+    const want = cur.current
+    if (!want) return
+    const k = `${want.id}:${want.rev}`
+    r.inflight = true
+    r.stale = false
+    r.asked = k
+    const ac = new AbortController()
+    r.abort = ac
+    getJson<unknown>(`/api/v1/train/conflicts?id=${encodeURIComponent(want.id)}&rev=${want.rev}`, ac.signal)
+      .then((raw) => {
+        if (!r.alive || k !== keyRef.current) return
+        const data = parseConflicts(raw, want.id, want.rev)
+        setSt(data ? { key: k, id: want.id, data } : null)
+      })
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 404) r.missing = true
+        if (r.alive && k === keyRef.current) setSt(null)
+        // (a 409 `rev` and every other failure: nothing is blocked for this rev, the next rev asks again)
+      })
+      .finally(() => {
+        r.inflight = false
+        r.abort = null
+        if (!r.alive || !r.stale) return
+        r.stale = false
+        if (readyRef.current && r.asked !== keyRef.current) ask()
+      })
+  }, [])
+  useEffect(() => {
+    const r = run.current
+    r.alive = true
+    return () => {
+      r.alive = false
+      r.abort?.abort()
+    }
+  }, [])
+  useEffect(() => {
+    const r = run.current
+    if (!ready || r.missing || r.asked === key) return
+    if (r.inflight) {
+      r.stale = true
+      return
+    }
+    ask()
+  }, [ready, key, ask])
+  return st && (st.key === key || (!!draft && st.id === draft.id)) ? st.data : null
+}
+
 // ---------------------------------------------------------------- Start and Add to queue
 
 export interface ActionResult {

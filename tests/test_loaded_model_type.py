@@ -364,10 +364,10 @@ def test_known_limit_a_neutral_single_file_name_hides_the_paths_family_and_auto_
     assert differ == KNOWN_LIMIT_DIFFER[family], sorted(differ)
 
 
-KNOWN_LIMIT_DIFFER = {"zimage": {"text_encoder_file_quant"}, "anima": {"model_file_quant", "text_encoder_file_quant"},
-                      "ltx25": {"lora_targets"}, "ltx2": {"model_file_quant", "text_encoder_file_quant", "lora_targets"},
-                      "wan22_5b": {"model_file_quant"}, "wan22_14b": {"model_file_quant"},
-                      "wan22_14b_i2v": {"model_file_quant"}, "flux2_klein4b": set()}
+# (the download format selects the family has no default file in stay empty on the page, but to_config now saves their
+# default, not null: they no longer differ between the typed and the plain config)
+KNOWN_LIMIT_DIFFER = {"zimage": set(), "anima": set(), "ltx25": {"lora_targets"}, "ltx2": {"lora_targets"},
+                      "wan22_5b": set(), "wan22_14b": set(), "wan22_14b_i2v": set(), "flux2_klein4b": set()}
 
 
 def test_the_load_scope_runs_its_end_listeners_once_and_reports_errors():
