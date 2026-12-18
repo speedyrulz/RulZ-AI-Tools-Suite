@@ -3,8 +3,12 @@
 import { useRef, useState } from 'react'
 import * as I from './icons'
 import { closeFirstRun, lookWasChosen, LOOK_STEP, markFirstRunSeen, STEPS } from './firstRunModel'
+import { GoalArt } from './GuidedArt'
 import type { Theme } from './theme'
 import { useModal } from './ui'
+
+/** The three goals Guided starts with, as it draws them (its own pictures; each also says what it shows to a screen reader). */
+const GOALS = [['character', 'A character or person'], ['style', 'A style'], ['object', 'An object']] as const
 
 export function FirstRun({ theme, onTheme }: { theme: Theme; onTheme: (t: Theme) => void }) {
   const box = useRef<HTMLDivElement>(null)
@@ -53,6 +57,16 @@ export function FirstRun({ theme, onTheme }: { theme: Theme; onTheme: (t: Theme)
           {step && (
             <>
               <p className="fr__text">{step.text}</p>
+              {step.id === 'views' && (
+                <div className="fr__arts" role="group" aria-label="What Guided asks first: what you are making">
+                  {GOALS.map(([g, name]) => (
+                    <figure key={g} className="fr__goal">
+                      <span className="gv-goal__pic fr__art" data-goal={g}><GoalArt goal={g} /></span>
+                      <figcaption>{name}</figcaption>
+                    </figure>
+                  ))}
+                </div>
+              )}
               {step.points && (
                 <ul className="fr__points">
                   {step.points.map((p) => <li key={p.name}><b>{p.name}</b> <span className="rz-muted">{p.text}</span></li>)}
