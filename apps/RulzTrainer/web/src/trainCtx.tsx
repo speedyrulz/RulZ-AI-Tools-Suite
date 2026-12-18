@@ -27,6 +27,8 @@ export interface TrainCtx {
   estimates?: EstimatesState
   /** The settings that cannot be picked now (GET /train/conflicts, for this draft's rev only); a page that does not ask leaves it out: nothing is blocked. */
   conflicts?: Conflicts | null
+  /** Changes and issues per section (the page counts them once); a page that does not count leaves it out. */
+  counts?: Record<string, { changed: number; issues: number }>
 }
 
 export const Ctx = createContext<TrainCtx | null>(null)

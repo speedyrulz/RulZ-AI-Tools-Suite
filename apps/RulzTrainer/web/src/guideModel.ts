@@ -1,6 +1,6 @@
 // The Guided view's rules, without a screen: which view opens, which offers and extras show, the evidence colours, the
 // icons, the scan and GPU lines, and when the noise check button shows (docs/new-ui-contract.md, "Phase 3, release 3a").
-import { itemLabel, itemState, valueText, type Item, type Layout } from './trainModel'
+import { itemLabel, itemState, valueText, type Item, type Layout, type SectionId } from './trainModel'
 import type { Draft, GuideCatalog, GuideExtra, GuideGpu, GuideScan, Offer, Schema } from './trainTypes'
 
 // ---------------------------------------------------------------- Guided or All settings
@@ -120,7 +120,7 @@ export function subItems(ex: GuideExtra, layout: Layout, draft: Draft): Item[] {
 // ---------------------------------------------------------------- the basics
 
 export interface GuidedStep {
-  id: string
+  id: SectionId
   name: string
   items: Item[]
 }

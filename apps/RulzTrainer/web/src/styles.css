@@ -3,6 +3,7 @@
 @import "./guide/components.css";
 @import "./runs.css";
 @import "./train.css";
+@import "./guided.css";
 @import "./compare.css";
 @import "./tests.css";
 @import "./extras.css";

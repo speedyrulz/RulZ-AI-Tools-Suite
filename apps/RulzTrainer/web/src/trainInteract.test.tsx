@@ -716,12 +716,13 @@ describe('round 5: keyboard and screen reader', () => {
     expect(live().textContent).toContain('The change could not be applied')
   })
 
-  it('has an h1 and the summary h2, and ties the hint to the control', async () => {
+  it('has an h1 and the ticket\'s h2, and ties the hint to the control', async () => {
     const s = new Server(draftFixture({ id: 'r5r' }))
     install(s)
     await mount(ADAPTER)
-    expect(q('h1').textContent).toBe('Train')
-    expect(q('aside h2').textContent).toBe('Summary')
+    expect(q('h1').textContent).toBe('Train a LoRA')
+    expect(q('aside h2').textContent).toBe('Your run')
+    expect(q('aside').getAttribute('aria-label')).toBe('Summary')
     const rank = byLabel('Rank')
     const hint = document.getElementById(rank.getAttribute('aria-describedby') ?? 'none')
     expect(hint?.textContent).toBe('hint of lora_rank')
@@ -812,8 +813,8 @@ describe('round 5: the summary as a sheet', () => {
 describe('round 5: the width of the window', () => {
   const view = (w: number) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: w, height: 800 })
 
-  // the page is the window less the rail: 1000 px of page is a 1072 px window beside the 72 px rail
-  it('is a bar and a sheet below a 1072 px window with the outline still a column, and the three columns from 1072 px', async () => {
+  // the ticket stands beside the page only where the rail is wide (a window of 1240 px or more, a page of 984 px or more)
+  it('is a bar and a sheet below a 1240 px window with the outline still a column, and the three columns from 1240 px', async () => {
     view(800)
     const s = new Server(draftFixture({ id: 'r5u' }))
     install(s)
@@ -822,12 +823,12 @@ describe('round 5: the width of the window', () => {
     expect(document.querySelector('aside.tp-sum')).toBeNull()
     expect(document.querySelector('.tp-outline')).not.toBeNull()
     await unmount()
-    view(1071)
+    view(1239)
     await mount(ADAPTER)
     expect(document.querySelector('.tp-bar')).not.toBeNull()
     expect(document.querySelector('aside.tp-sum')).toBeNull()
     await unmount()
-    view(1072)
+    view(1240)
     await mount(ADAPTER)
     expect(document.querySelector('.tp-bar')).toBeNull()
     expect(document.querySelector('aside.tp-sum')).not.toBeNull()

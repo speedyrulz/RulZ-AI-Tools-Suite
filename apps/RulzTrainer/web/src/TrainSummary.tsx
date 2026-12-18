@@ -1,5 +1,7 @@
-// The summary of the Train page: the run's name, what will run, notes, issues, your changes, and the Start / Add to
-// queue buttons. On a desktop it is the right-hand column; on a phone a bar above the bottom bar opens it as a sheet.
+// The summary of the Train page, drawn as the "Your run" ticket (board B1 of docs/new-ui-overhaul-plan.md): the run's
+// name, its output folder (folded under the name), a row per part of the run with a tick or an amber mark, everything
+// that will run (folded), the estimates, issues, your changes, one status line and the Start / Add to queue / Config /
+// Send to vast.ai buttons. Beside a wide page it is the right-hand column; below that a bar opens it as a sheet.
 import { useEffect, useRef, useState, type Ref } from 'react'
 import * as I from './icons'
 import { navigate } from './nav'
@@ -10,7 +12,8 @@ import { setCount } from './TrainRunAs'
 import { ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
 import { showNoiseCheck } from './guideModel'
-import { holdText, sortIssues, valueText } from './trainModel'
+import { holdText, sortIssues, valueText, type SectionId } from './trainModel'
+import { runParts } from './trainParts'
 import { useModal } from './ui'
 import { ConfigMenu } from './TrainConfigMenu'
 import { SendDialog } from './SendDialog'
@@ -141,9 +144,12 @@ const runsText = (word: string, n: number) => (n >= 2 ? `${word} ${n} runs` : wo
 const LEVEL_MARK = { ok: I.Check, warn: I.Warn, unknown: I.Help } as const
 /** The word a screen reader hears for a line's level: only the VRAM line is about fitting. */
 const levelSay = (k: 'vram' | 'time' | 'disk', level: string): string => (level === 'ok' ? (k === 'vram' ? 'Fits' : 'Estimated') : level === 'warn' ? 'Warning' : 'Unknown')
-const LINES = [['vram', 'VRAM'], ['time', 'Time'], ['disk', 'Disk']] as const
+const LINES = [['vram', 'VRAM', I.Cpu], ['time', 'Time', I.Clock], ['disk', 'Disk', I.HardDrive]] as const
 
-/** Rough VRAM / Time / Disk lines from GET /draft/estimates. They never block typing or Start. */
+/**
+ * Rough VRAM / Time / Disk tiles from GET /draft/estimates. They never block typing or Start. Each tile prints the
+ * server's own sentence: no number is read out of it.
+ */
 function Estimates({ st }: { st: EstimatesState | undefined }) {
   if (!st || (!st.data && !st.failed)) return null
   return (
@@ -154,18 +160,19 @@ function Estimates({ st }: { st: EstimatesState | undefined }) {
       ) : st.data && (
         <>
           <ul className="sp-est">
-            {LINES.map(([k, label]) => {
+            {LINES.map(([k, label, Icon]) => {
               const e = st.data![k]
               const Mark = LEVEL_MARK[e.level] ?? I.Help
               return (
                 <li key={k} className={`sp-est__l sp-est__l--${e.level}`} data-est={k} data-level={e.level}>
-                  <Mark className="rz-icon sp-est__m" aria-hidden />
+                  <span className="rz-tint sp-est__i"><Icon className="rz-icon" aria-hidden /></span>
                   <span className="sp-est__t">
                     <b>{label}</b>
                     <span className="rz-sr"> ({levelSay(k, e.level)})</span>
                     {' '}{e.text}
                     {e.basis && <small className="sp-issue__blocks sp-est__basis">{e.basis}</small>}
                   </span>
+                  <Mark className="rz-icon sp-est__m" aria-hidden />
                 </li>
               )
             })}
@@ -177,6 +184,31 @@ function Estimates({ st }: { st: EstimatesState | undefined }) {
   )
 }
 
+/** The ticket's rows: one per part of the run, with a tick or an amber mark. A row is a button where the page gives a way to its part. */
+function Parts({ onPart }: { onPart?: (id: SectionId) => void }) {
+  const ctx = useTrain()
+  const parts = runParts(ctx.draft, ctx.layout, ctx.counts ?? {}, ctx.schema?.guide)
+  if (!parts.length) return null
+  return (
+    <ul className="sp-parts" aria-label="The parts of this run">
+      {parts.map((p) => {
+        const body = (
+          <>
+            <span className={`sp-part__m sp-part__m--${p.state}`} aria-hidden>{p.state === 'ok' ? <I.Check className="rz-icon" /> : '!'}</span>
+            <span className="sp-part__n">{p.name}</span>
+            <span className="sp-part__v">{p.state === 'warn' && <span className="rz-sr">Needs attention: </span>}{p.value}</span>
+          </>
+        )
+        return (
+          <li key={p.id} className="sp-part" data-part={p.id} data-state={p.state}>
+            {onPart ? <button type="button" className="sp-part__b" onClick={() => onPart(p.id)}>{body}</button> : <span className="sp-part__b">{body}</span>}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
 /** Send to vast.ai does not depend on Start's gate (busy GPUs, a run on this PC, this PC's VRAM): it needs a loaded draft that is not a seeds run set; the preview shows the server's own blockers. */
 export function sendGate(draft: { id?: string; run_as?: { mode?: string } | null } | null | undefined, hold: string | null = null): { can: boolean; why: string } {
   if (!draft || !draft.id) return { can: false, why: 'The settings are still loading.' }
@@ -185,26 +217,31 @@ export function sendGate(draft: { id?: string; run_as?: { mode?: string } | null
   return { can: true, why: '' }
 }
 
-export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why: '' } }: { g: Gate; a: Actions; later?: string; noise?: boolean; runs?: number; send?: { can: boolean; why: string } }) {
+export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why: '' }, checking = false }: { g: Gate; a: Actions; later?: string; noise?: boolean; runs?: number; send?: { can: boolean; why: string }; checking?: boolean }) {
   const sameWhy = g.startWhy === g.queueWhy
+  const listed = g.issues.some((i) => i.message === g.queueWhy)
   const [sending, setSending] = useState(false)
   return (
     <div className="sp-btns">
       {a.refusal && <p className="sp-refusal" role="alert"><I.Error className="rz-icon" aria-hidden />{a.refusal}</p>}
+      {/* the one status line: ready, or what holds Start back (the server's own words) */}
+      {g.startCan
+        ? <p className="sp-status sp-status--ok"><I.Check className="rz-icon" aria-hidden />Ready to start</p>
+        : g.startWhy && <p className={`sp-status sp-why${checking ? ' sp-status--wait' : ''}`}>{checking ? <I.Clock className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}<span>{g.startWhy}</span></p>}
       <button type="button" className="rz-btn rz-btn--primary rz-btn--lg sp-start" disabled={!g.startCan || a.busy != null} onClick={a.start}>
         <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting...' : runsText('Start', runs)}
       </button>
-      {!g.startCan && g.startWhy && <p className="sp-why">{g.startWhy}</p>}
       <div className="sp-pair">
-        <button type="button" className="rz-btn rz-btn--secondary sp-queue" disabled={!g.queueCan || a.busy != null} onClick={a.queue}>
+        <button type="button" className="rz-btn rz-btn--secondary sp-queue" disabled={!g.queueCan || a.busy != null} title={!g.queueCan ? g.queueWhy || undefined : undefined} onClick={a.queue}>
           <I.ListPlus className="rz-icon" aria-hidden />{a.busy === 'queue' ? 'Adding...' : runs >= 2 ? `Queue ${runs} runs` : 'Add to queue'}
         </button>
         <ConfigMenu />
+        <button type="button" className="rz-btn rz-btn--secondary sp-send" disabled={!send.can || a.busy != null} title={!send.can ? send.why || undefined : 'Run these settings on a vast.ai instance'} onClick={() => setSending(true)}>
+          <I.Send className="rz-icon" aria-hidden />Send to vast.ai
+        </button>
       </div>
-      {!g.queueCan && g.queueWhy && !sameWhy && <p className="sp-why">{g.queueWhy}</p>}
-      <button type="button" className="rz-btn rz-btn--secondary sp-send" disabled={!send.can || a.busy != null} title={!send.can ? send.why || undefined : 'Run these settings on a vast.ai instance'} onClick={() => setSending(true)}>
-        <I.Send className="rz-icon" aria-hidden />Send to vast.ai
-      </button>
+      {/* why Add to queue is off, where the status line and the issue list above do not say it already */}
+      {!g.queueCan && g.queueWhy && !sameWhy && !listed && <p className="sp-why sp-why--queue">{g.queueWhy}</p>}
       {sending && <SendDialog onClose={() => setSending(false)} />}
       {/* its own rule: LoRA files listed (the caller's `noise`) and nothing running; it needs no datasets and no steps, so the
           normal Start's gate does not apply, and the server's 409 `refused` text explains anything else */}
@@ -219,38 +256,63 @@ export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why:
   )
 }
 
-/** The whole summary: scrolls in its column; the buttons stay at the bottom. */
-export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
+/** True while the output folder must show: a change to it waits, was refused, or it holds an issue. */
+function folderNeedsEye(ctx: ReturnType<typeof useTrain>, keys: string[]): boolean {
+  return keys.some((k) => k in ctx.unsent || (ctx.marks[k]?.length ?? 0) > 0 || ctx.draft.issues.some((i) => (i.key ?? i.field) === k))
+}
+
+/** The whole summary: scrolls in its column; the status line and the buttons stay at the bottom. `onPart` goes to a part of the run. */
+export function SummaryPanel({ st, a, onPart }: { st: SummaryState; a: Actions; onPart?: (id: SectionId) => void }) {
   const ctx = useTrain()
   const s = st.summary
-  const g = gate(s, st.unsupported, ctx.draft.issues, holdText(ctx.unsent) ?? st.wait ?? null)
+  const hold = holdText(ctx.unsent)
+  const g = gate(s, st.unsupported, ctx.draft.issues, hold ?? st.wait ?? null)
+  // the name stays in view; every other "Summary panel" setting (the output folder) folds under it
+  const [name, ...rest] = ctx.layout.summaryItems
+  const restKeys = rest.flatMap((it) => it.controls)
+  const forced = folderNeedsEye(ctx, restKeys)
+  const [folder, setFolder] = useState(false)
+  const out = restKeys.map((k) => ctx.shown[k] ?? ctx.draft.values[k]).filter((v) => typeof v === 'string' && v !== '').join(', ')
+  const extra = s ? [s.notes.race, s.notes.noise].filter(Boolean) : []
   return (
     <div className="sp">
       <div className="sp-scroll">
-        {ctx.layout.summaryItems.length > 0 && (
+        {name && (
           <section className="sp-sec sp-name" aria-label="Run name">
-            {ctx.layout.summaryItems.map((it) => <ItemView key={it.id} item={it} />)}
+            <ItemView item={name} />
+            {rest.length > 0 && (
+              <details className="sp-fold sp-out" open={forced || folder} onToggle={(e) => setFolder((e.currentTarget as HTMLDetailsElement).open)}>
+                <summary><I.Folder className="rz-icon" aria-hidden /><span className="sp-fold__t">Saved in <b>{out || 'the output folder'}</b></span><span className="sp-fold__do">Change</span></summary>
+                <div className="sp-fold__body">{rest.map((it) => <ItemView key={it.id} item={it} />)}</div>
+              </details>
+            )}
           </section>
         )}
-        {s && s.rows.length > 0 && (
-          <section className="sp-sec" aria-label="What will run">
-            <h3 className="sp-h">What will run</h3>
-            <dl className="sp-rows">
-              {s.rows.map((r, i) => (
-                <div key={i} className="sp-row">
-                  <dt>{r.label}</dt>
-                  <dd>{r.text}</dd>
-                </div>
-              ))}
-            </dl>
+        <section className="sp-sec" aria-label="What will run">
+          <Parts onPart={onPart} />
+          {s && s.notes.steps && <p className="sp-note sp-steps">{s.notes.steps}</p>}
+          {s && s.rows.length > 0 && (
+            <details className="sp-fold sp-all">
+              <summary><span className="sp-fold__t">Show everything that will run</span><I.ChevronRight className="rz-icon sp-fold__chev" aria-hidden /></summary>
+              <div className="sp-fold__body">
+                <dl className="sp-rows">
+                  {s.rows.map((r, i) => (
+                    <div key={i} className="sp-row">
+                      <dt>{r.label}</dt>
+                      <dd>{r.text}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            </details>
+          )}
+        </section>
+        {extra.length > 0 && (
+          <section className="sp-sec" aria-label="Notes">
+            {extra.map((n, i) => <p key={i} className="sp-note">{n}</p>)}
           </section>
         )}
         <Estimates st={ctx.estimates} />
-        {s && (s.notes.steps || s.notes.race || s.notes.noise) && (
-          <section className="sp-sec" aria-label="Notes">
-            {[s.notes.steps, s.notes.race, s.notes.noise].filter(Boolean).map((n, i) => <p key={i} className="sp-note">{n}</p>)}
-          </section>
-        )}
         {g.issues.length > 0 && (
           <section className="sp-sec" aria-label="Issues">
             <h3 className="sp-h">Issues</h3>
@@ -259,8 +321,9 @@ export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
         )}
         {s && <Changes s={s} />}
         {!s && st.unsupported && <p className="sp-note">This server has no summary yet; only the settings' own problems are listed.</p>}
+        {s?.later && <p className="sp-later">{s.later}</p>}
       </div>
-      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} noise={showNoiseCheck(ctx.draft)} runs={setCount(ctx.draft, ctx.shown)} send={sendGate(ctx.draft, holdText(ctx.unsent))} /></div>
+      <div className="sp-foot"><Buttons g={g} a={a} noise={showNoiseCheck(ctx.draft)} runs={setCount(ctx.draft, ctx.shown)} send={sendGate(ctx.draft, hold)} checking={!hold && (!s || st.wait != null) && !st.unsupported} /></div>
     </div>
   )
 }
@@ -269,7 +332,7 @@ export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
  * The phone's summary (and a narrow desktop's): the bar, or while the sheet is open the sheet alone, so only one Start is
  * drawn. The sheet is a modal dialog; closing it puts the focus back on the bar's button.
  */
-export function PhoneSummary({ st, a, open, onOpen, onClose }: { st: SummaryState; a: Actions; open: boolean; onOpen: () => void; onClose: () => void }) {
+export function PhoneSummary({ st, a, open, onOpen, onClose, onPart }: { st: SummaryState; a: Actions; open: boolean; onOpen: () => void; onClose: () => void; onPart?: (id: SectionId) => void }) {
   const barBtn = useRef<HTMLButtonElement>(null)
   const wasOpen = useRef(open)
   useEffect(() => {
@@ -277,19 +340,19 @@ export function PhoneSummary({ st, a, open, onOpen, onClose }: { st: SummaryStat
     wasOpen.current = open
   }, [open])
   if (!open) return <SummaryBar st={st} a={a} onOpen={onOpen} btn={barBtn} />
-  return <Sheet st={st} a={a} onClose={onClose} />
+  return <Sheet st={st} a={a} onClose={onClose} onPart={onPart} />
 }
 
-function Sheet({ st, a, onClose }: { st: SummaryState; a: Actions; onClose: () => void }) {
+function Sheet({ st, a, onClose, onPart }: { st: SummaryState; a: Actions; onClose: () => void; onPart?: (id: SectionId) => void }) {
   const box = useRef<HTMLDivElement>(null)
   useModal(box, onClose)
   return (
     <div className="tp-sheet" role="dialog" aria-modal="true" aria-label="Summary" ref={box}>
       <div className="tp-sheet__head">
-        <h2 className="tp-sheet__t">Summary</h2>
+        <h2 className="tp-sheet__t">Your run</h2>
         <button type="button" className="rz-iconbtn" aria-label="Close the summary" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
       </div>
-      <SummaryPanel st={st} a={a} />
+      <SummaryPanel st={st} a={a} onPart={onPart ? (id) => { onClose(); onPart(id) } : undefined} />
     </div>
   )
 }
@@ -300,11 +363,13 @@ export function SummaryBar({ st, a, onOpen, btn }: { st: SummaryState; a: Action
   const hold = holdText(ctx.unsent)
   const g = gate(st.summary, st.unsupported, ctx.draft.issues, hold ?? st.wait ?? null)
   // what blocks Start comes first: the hold's "Fix <setting> first", then the first issue
-  const first = hold ? undefined : g.issues[0]
+  // a run that can start with only notes to read says "Ready", not the first note cut short
+  const notes = !hold && g.startCan && g.issues.length > 0 && g.issues.every((i) => i.level === 'info')
+  const first = hold || notes ? undefined : g.issues[0]
   const text = hold ?? (first ? first.message : g.startCan ? 'Ready' : g.startWhy)
   const Icon = hold ? I.Warn : first ? LEVEL_ICON[first.level] : g.startCan ? I.Check : I.Info
   const rest = hold ? g.issues.length : g.issues.length - 1
-  const more = rest > 0 ? `and ${rest} more` : ''
+  const more = notes ? (g.issues.length === 1 ? 'and 1 note' : `and ${g.issues.length} notes`) : rest > 0 ? `and ${rest} more` : ''
   const level = hold ? 'warning' : first?.level
   return (
     <div className="tp-bar">

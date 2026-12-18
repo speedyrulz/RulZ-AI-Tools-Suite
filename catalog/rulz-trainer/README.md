@@ -154,7 +154,12 @@ the Trainer itself, so a second tab or your phone sees the same ones. Since 4.94
 (the switch at the top: Guided / All settings), the new UI's version of the setup Wizard and run by the same code: pick
 what you train (character, style or object) and, for a character, what the likeness covers; the app sets the
 recommended values and lists every other recommendation with its reason and a **Use** button (**Apply recommended**
-takes them all as one Undo). A value you set yourself is never changed unless you ask. The experimental extras each show
+takes them all as one Undo). A value you set yourself is never changed unless you ask. Since 4.131.0 Guided is drawn
+as a **path of steps** across the top (each step shows its value now, an amber mark where something is missing, and a
+Start flag at the end; press a step to go to it), with a picture for each goal and each likeness cover, the
+recommendations as cards, and the summary as a **Your run** ticket: a tick or an amber mark for each part of the run,
+the estimates, one line that says whether the run is ready, then Start, Add to queue, Config and Send to vast.ai. In a
+window narrower than 1,240 px the ticket is a bar at the bottom that opens as a sheet. The experimental extras each show
 how well they were tested (a badge) and a **What is this?** panel. **Recipes** start you from a saved set of settings:
 the three built-in ones (the goals) and your own (**Save as recipe** in the config menu; one file each in the Trainer's
 settings folder, without your folders, files, datasets, trigger word or any token). **Check probe noise** beside Start
