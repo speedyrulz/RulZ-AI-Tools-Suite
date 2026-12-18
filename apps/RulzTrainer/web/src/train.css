@@ -1,5 +1,6 @@
-/* The Train page: the frame, All settings (outline, sections as cards, settings, composite controls), the page's note
-   and the Send to vast.ai dialog. The page's title, the Guided view and the "Your run" ticket are in guided.css.
+/* The Train page: the frame, one setting and its controls, the composite controls, the page's note and the Send to
+   vast.ai dialog. The page's title, the Guided view and the "Your run" ticket are in guided.css; the layout of All
+   settings (the section strip, the group tabs, the setting tiles, the drawn controls) is in allSettings.css.
    Colours, radii, spacing and type come from the guide's tokens only: no raw colour values in this file (a test
    checks it). The phone layout is below 700 px (the guide's control-lg for every tap target). Every rule that names a
    shared .rz- class sits under a Train class (a test checks it), so the other pages look as they did; the switch below
@@ -18,43 +19,19 @@
 
 /* ---------- frame of the page ---------- */
 .tp { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.tp-cols { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr) 392px; }
+.tp-cols { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .tp-live { white-space: normal; }
 .tp-outline, .tp-main, .tp-sum { min-height: 0; overflow: auto; }
-.tp-outline { border-right: 1px solid var(--border); padding: var(--space-4) var(--space-3); display: flex; flex-direction: column; gap: var(--space-1); }
-.tp-outline__h { margin: 0; padding: 0 var(--space-2) var(--space-2); font: var(--text-card-title); }
-.tp-sec { display: flex; align-items: center; gap: var(--space-2\.5); min-height: 44px; padding: var(--space-2) var(--space-2\.5); border-radius: var(--radius-lg); border: 1px solid transparent; color: var(--muted); text-decoration: none; }
-.tp-sec:hover { background: var(--hover); color: var(--text); }
-.tp-sec[aria-current="true"] { background: var(--panel); border-color: var(--border); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
-.tp-sec__n { font: var(--text-caption); width: 20px; flex: none; text-align: center; color: var(--faint); font-variant-numeric: tabular-nums; }
-.tp-sec__t { font: var(--text-ui); flex: 1 1 auto; min-width: 0; font-weight: 500; }
-.tp-sec__go { display: none; color: var(--faint); }
+/* the box the screen-reader-only texts of its settings are placed in: without it they are placed in the page, make the
+   page taller than the window, and a jump to a setting scrolls the whole frame up */
+.tp-main { position: relative; }
 .tp-mark { font: var(--text-caption); display: inline-flex; align-items: center; gap: 4px; font-weight: 500; white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
 .tp-mark--warn { color: var(--warn-text); }
 .tp-mark--warn .rz-icon { color: var(--warn); width: var(--icon-sm); height: var(--icon-sm); }
 .tp-mark--changed { color: var(--accent-text); padding: 0 var(--space-1\.5); border-radius: var(--radius-full); background: var(--accent-soft); }
 
-.tp-main__in { padding: var(--space-5) var(--space-6) var(--space-6); max-width: 1240px; margin: 0 auto; }
-.tp-main__head { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
-.tp-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-md); }
-.tp-title { margin: 0; flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--space-2\.5); font: var(--text-dialog-title); }
-.tp-title__n { font: var(--text-caption); display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--radius-md); background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); font-variant-numeric: tabular-nums; }
 .tp-back { margin: calc(-1 * var(--space-1)) 0 var(--space-2) calc(-1 * var(--space-3)); }
 .tp-sum { border-left: 1px solid var(--border); background: var(--bg); display: flex; flex-direction: column; }
-
-/* ---------- sub-group cards ---------- */
-.tc-list { display: flex; flex-direction: column; gap: var(--space-2\.5); }
-.tc { border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--panel); }
-.tc__h { margin: 0; }
-.tc__btn { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 48px; padding: var(--space-2) var(--space-3\.5); background: transparent; border: 0; border-radius: var(--radius-xl); text-align: left; cursor: pointer; color: var(--text); }
-.tc__btn:hover { background: var(--panel-2); }
-.tc__chev { color: var(--muted); transition: transform .15s; }
-.tc[data-open="true"] .tc__chev { transform: rotate(90deg); }
-.tc[data-open="true"] .tc__btn { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: 1px solid var(--border); }
-.tc__t { font: var(--text-card-title); flex: none; overflow-wrap: anywhere; }
-.tc__s { font: var(--text-caption); flex: 1 1 auto; min-width: 0; text-align: right; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tc__n { font: var(--text-caption); flex: none; min-width: 20px; text-align: right; color: var(--faint); font-variant-numeric: tabular-nums; }
-.tc__body { padding: var(--space-4) var(--space-3\.5); }
 
 /* ---------- one setting ---------- */
 .tf-grid { display: grid; gap: var(--space-4) var(--space-6); grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); align-items: start; }
@@ -185,32 +162,11 @@
 .tc-dlg__err .rz-icon { flex: none; margin-top: 1px; }
 .tc-dlg__where { margin: -8px 0 0; font: var(--text-caption); color: var(--faint); overflow-wrap: anywhere; }
 
-/* ---------- narrower windows ---------- */
-/* The widths here are the window's, and the page is the window less the rail (256 px from 1240 px up, 72 px below that:
-   styles.css), so each rule names the window width at which the PAGE is as wide as the rule's comment says. */
-/* Page narrower than 1200 px (any window below 1456 px): the outline and the ticket are narrower; the settings keep at
-   least 420 px */
-@media (max-width: 1455.98px) and (min-width: 700px) {
-  .tp-cols { grid-template-columns: 208px minmax(0, 1fr) 340px; }
-  .tp-main__in { padding: var(--space-4); }
-}
-/* A window below 1240 px has the 72 px rail and no ticket column (the ticket is the bar and the sheet: guided.css) */
-@media (max-width: 1239.98px) and (min-width: 700px) {
-  .tp-cols { grid-template-columns: 208px minmax(0, 1fr); }
-}
-
 /* ---------- phone: below 700 px ---------- */
 @media (max-width: 699.98px) {
   .tp-cols { display: block; overflow: auto; }
-  .tp-outline { border-right: 0; padding: var(--space-3); }
-  .tp-sec { min-height: 52px; }
-  .tp-sec__go { display: inline-block; }
   .tp-main { overflow: visible; }
-  .tp-main__in { padding: var(--space-4) var(--space-3) calc(var(--control-lg) + var(--space-6)); }
   .tp-back { height: var(--control-lg); }
-  .tc__btn { min-height: 52px; }
-  .tc__s { display: none; }
-  .tc__t { flex: 1 1 auto; min-width: 0; }
   .tf-grid { grid-template-columns: minmax(0, 1fr); }
   .tf__hint { display: block; -webkit-line-clamp: unset; }
   .tp .rz-input, .tp .rz-select, .tf-in { height: var(--control-lg); }
@@ -289,47 +245,6 @@
   body .rz-dialog:has(.sd-dlg) { width: min(680px, 96vw); max-width: 96vw; }
 }
 
-/* ---------- All settings: calm rows and folding blocks (TrainBlocks.tsx) ----------
-   One column, at most 760 px wide: a setting's name on the left, its control on the right (320 px); a wide control takes the
-   row under its name. A card narrower than 520 px (and a phone) stacks every row. The hint is not printed here: it is the
-   (i)'s tooltip and the first line of the help. Hairlines split the rows; nothing slides. */
-.tf-rows, .tbk-list { max-width: 760px; }
-.tf-rows { container-type: inline-size; display: flex; flex-direction: column; }
-.tf-rows > .th, .tf-rows > .se, .tf-rows > .tf-preset { margin: var(--space-2) 0; }
-.tf--row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 320px); column-gap: var(--space-4); row-gap: var(--space-1); align-items: center; padding: var(--space-2) 0; border-top: 1px solid var(--border); }
-.tf-rows > .tf--row:first-child { border-top: 0; padding-top: 0; }
-.tf--row .tf__head { margin-bottom: 0; min-height: var(--control-sm); }
-.tf--row .tf__ctl { min-width: 0; }
-.tf--row.tf--wide { grid-template-columns: minmax(0, 1fr); }
-.tf--row.tf--wide .tf__ctl { margin-top: var(--space-1); }
-.tf--row.tf--inline { grid-template-columns: minmax(0, 1fr) auto; }
-.tf--row .tf__ctl--inline { display: flex; justify-content: flex-end; }
-.tf--row > .tf__note, .tf--row > .tf__mark { grid-column: 1 / -1; margin-top: 0; }
-.tf--row > .tf__whys { grid-column: 1 / -1; }
-@container (max-width: 519.98px) {
-  .tf--row:not(.tf--inline) { grid-template-columns: minmax(0, 1fr); }
-  .tf--row:not(.tf--inline) .tf__ctl { margin-top: var(--space-1); }
-}
-
-.tbk-list { display: flex; flex-direction: column; }
-.tbk { border-top: 1px solid var(--border); }
-.tbk:last-child { border-bottom: 1px solid var(--border); }
-.tbk-list > .tf-rows { padding-bottom: var(--space-3); }
-.tbk__head { display: flex; align-items: center; gap: var(--space-2); }
-.tbk__h { margin: 0; flex: 1 1 auto; min-width: 0; }
-.tbk__btn { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: var(--control-md); padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-lg); background: transparent; color: var(--text); text-align: left; cursor: pointer; transition: background-color 200ms; }
-.tbk__btn:hover { background: var(--hover); }
-.tbk__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.tbk__chev { flex: none; color: var(--muted); }
-.tbk[data-open="true"] .tbk__chev { transform: rotate(90deg); }
-.tbk__t { font: var(--text-ui); flex: none; font-weight: 600; overflow-wrap: anywhere; }
-.tbk__s { font: var(--text-caption); flex: 1 1 auto; min-width: 0; text-align: right; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tbk__sw { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); }
-.tbk__notes { padding: 0 var(--space-2) var(--space-2); }
-.tbk[data-blocked] .tbk__t, .tbk[data-blocked] .tbk__s { opacity: .55; }
-.tbk__body { padding: var(--space-1) var(--space-2) var(--space-3) var(--space-8); }
-.tbk__empty { font: var(--text-caption); margin: 0; padding: var(--space-2) 0; color: var(--muted); }
-
 /* the reference boxes' buttons */
 .tf-refsbox { display: flex; flex-direction: column; gap: var(--space-2); }
 .tf-refs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
@@ -337,10 +252,5 @@
 .tf-refs__why { font: var(--text-caption); }
 
 @media (max-width: 699.98px) {
-  .tbk__btn { min-height: var(--control-lg); }
-  .tbk__body { padding-left: var(--space-2); }
-  .tf-rows > .tf--row:not(.tf--inline) { grid-template-columns: minmax(0, 1fr); }
-  .tf-rows > .tf--row:not(.tf--inline) .tf__ctl { margin-top: var(--space-1); }
-  .tf--row.tf--inline { min-height: var(--control-lg); }
   .tf-refs .rz-btn { min-height: var(--control-lg); }
 }

@@ -3,8 +3,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-// train.css (the frame, All settings) and guided.css (the title, the Guided view, the ticket) are both the Train page's
-const css = ['./train.css', './guided.css'].map((f) => readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '')
+// train.css (the frame, one setting), guided.css (the title, the Guided view, the ticket) and allSettings.css are the Train page's
+const css = ['./train.css', './guided.css', './allSettings.css'].map((f) => readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '')
 
 /** Every selector of every rule (a list is split at its top-level commas), with the at-rule headers left out. */
 function selectors(text: string): string[] {
@@ -27,7 +27,7 @@ function selectors(text: string): string[] {
   return out
 }
 
-describe('train.css and guided.css', () => {
+describe('train.css, guided.css and allSettings.css', () => {
   it('has no rule that starts at a shared .rz- class without a Train class before it (the switch is the one new shared look)', () => {
     const loose = selectors(css).filter((s) => /^\.rz-/.test(s) && !s.startsWith('.rz-switch'))
     expect(loose).toEqual([])

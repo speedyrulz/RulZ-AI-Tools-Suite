@@ -9,16 +9,16 @@ import type { Draft, GuideCatalog } from './trainTypes'
 export type IconName = keyof typeof Icons
 export type Tint = 'blue' | 'amber' | 'orange' | 'violet' | 'teal' | 'pink' | 'neutral'
 
-/** A section's icon, its tint (the guide's section tints: the icon tile only) and its short name. */
-export const SECTION_LOOK: Record<SectionId, { icon: IconName; tint: Tint; short: string }> = {
-  goal: { icon: 'Layers', tint: 'blue', short: 'Model' },
-  dataset: { icon: 'Image', tint: 'amber', short: 'Dataset' },
-  training: { icon: 'Zap', tint: 'orange', short: 'Training' },
-  adapter: { icon: 'SlidersHorizontal', tint: 'violet', short: 'Adapter' },
-  likeness: { icon: 'Target', tint: 'teal', short: 'Likeness' },
-  previews: { icon: 'Save', tint: 'pink', short: 'Saving' },
-  experiment: { icon: 'FlaskConical', tint: 'neutral', short: 'Experiment' },
-  where: { icon: 'Cpu', tint: 'neutral', short: 'Where to run' }
+/** A section's icon, its tint (the guide's section tints: the icon tile only), its short name and one line on what it holds. */
+export const SECTION_LOOK: Record<SectionId, { icon: IconName; tint: Tint; short: string; about: string }> = {
+  goal: { icon: 'Layers', tint: 'blue', short: 'Model', about: 'The model to train on and the files it needs.' },
+  dataset: { icon: 'Image', tint: 'amber', short: 'Dataset', about: 'Your pictures, their sizes, crops and captions.' },
+  training: { icon: 'Zap', tint: 'orange', short: 'Training', about: 'How long the run is, how fast it learns and how it fits in memory.' },
+  adapter: { icon: 'SlidersHorizontal', tint: 'violet', short: 'Adapter', about: 'The kind of LoRA, its size and the layers it trains.' },
+  likeness: { icon: 'Target', tint: 'teal', short: 'Likeness', about: 'References, regions and the probes that score the likeness.' },
+  previews: { icon: 'Save', tint: 'pink', short: 'Saving', about: 'What is saved, how often, and the sample pictures.' },
+  experiment: { icon: 'FlaskConical', tint: 'neutral', short: 'Experiment', about: 'Seeds, several runs as one set, and races between configurations.' },
+  where: { icon: 'Cpu', tint: 'neutral', short: 'Where to run', about: 'The GPUs that do the work.' }
 }
 
 /** The parts the ticket always lists; Experiment and Where to run join them only while they hold an issue. */

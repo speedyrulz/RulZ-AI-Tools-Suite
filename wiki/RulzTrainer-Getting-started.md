@@ -77,6 +77,10 @@ Make a dataset of 20 to 60 varied pictures, let the Wizard pick the settings, pr
 
    ![The new UI's Guided page since 4.131.0: the path of steps, the three goal tiles and the Your run ticket](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/09-new-ui-guided.png)
 
+   Since 4.132.0 **All settings** (the switch at the top right of Train) shows the eight sections as a strip of tiles, each section's groups as tabs, and every setting as a tile with its hint under the control. **Find a setting** at the top opens the search.
+
+   ![The new UI's All settings page since 4.132.0: the section strip, the groups as tabs and the setting tiles beside the Your run ticket](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/10-new-ui-all-settings.png)
+
 3. **Pick the model.** The default is single safetensors files from Comfy-Org, downloaded on the first run (about
    10 to 20 GB depending on the model and the quantization; about 32 GB for P-H3-Image, about 50 GB for MiniMax-H3-Image and over 50 GB for MiniMax H3).
    *Download now* fetches them ahead of time. PAN 2 has no published single files: make them once with the included

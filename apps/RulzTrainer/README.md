@@ -159,7 +159,11 @@ as a **path of steps** across the top (each step shows its value now, an amber m
 Start flag at the end; press a step to go to it), with a picture for each goal and each likeness cover, the
 recommendations as cards, and the summary as a **Your run** ticket: a tick or an amber mark for each part of the run,
 the estimates, one line that says whether the run is ready, then Start, Add to queue, Config and Send to vast.ai. In a
-window narrower than 1,240 px the ticket is a bar at the bottom that opens as a sheet. The experimental extras each show
+window narrower than 1,240 px the ticket is a bar at the bottom that opens as a sheet. Since 4.132.0 **All settings**
+has the eight sections as a **strip of tiles** across the top (icon, name, how many settings and how many are yours),
+each section's groups as **tabs**, and every setting as a **tile** with its hint printed under the control, two or
+three to a row. **Find a setting** at the top opens the search. Small whole numbers have a minus and a plus button,
+the learning-rate schedule is five small curves to pick from, and warm-up steps shows its ramp. The experimental extras each show
 how well they were tested (a badge) and a **What is this?** panel. **Recipes** start you from a saved set of settings:
 the three built-in ones (the goals) and your own (**Save as recipe** in the config menu; one file each in the Trainer's
 settings folder, without your folders, files, datasets, trigger word or any token). **Check probe noise** beside Start

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgetBlocks, setBlockOpen } from './blockOpen'
 import { VIEW_KEY } from './guideModel'
 import { emitTopic } from './liveBus'
+import { navigate } from './nav'
 import { performJump } from './settingJump'
 import { TrainPage } from './TrainPage'
 import { PhoneSummary } from './TrainSummary'
@@ -14,7 +15,7 @@ import { Dialog } from './ui'
 import { Ctx, useKeepRows, type TrainCtx } from './trainCtx'
 import { draftStore, forgetFetched, runAction } from './trainData'
 import { draftFixture, optionsFixture, schemaFixture, setting, summaryFixture } from './trainFixtures'
-import { buildLayout } from './trainModel'
+import { buildLayout, shownItems } from './trainModel'
 import { useToasts } from './toast'
 import type { Draft, Schema, Summary } from './trainTypes'
 
@@ -759,7 +760,7 @@ describe('round 5: keyboard and screen reader', () => {
     }
   })
 
-  it('an outline link with a modifier key or a prevented click is left to the browser', async () => {
+  it('a section tile clicked with a modifier key or a prevented click is left to the browser', async () => {
     const s = new Server(draftFixture({ id: 'r5t' }))
     install(s)
     await mount(ADAPTER)
@@ -814,7 +815,7 @@ describe('round 5: the width of the window', () => {
   const view = (w: number) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: w, height: 800 })
 
   // the ticket stands beside the page only where the rail is wide (a window of 1240 px or more, a page of 984 px or more)
-  it('is a bar and a sheet below a 1240 px window with the outline still a column, and the three columns from 1240 px', async () => {
+  it('is a bar and a sheet below a 1240 px window with the section strip still on the page, and a column beside the settings from 1240 px', async () => {
     view(800)
     const s = new Server(draftFixture({ id: 'r5u' }))
     install(s)
@@ -873,7 +874,7 @@ describe('round 6: text that could not be sent outlives its editor', () => {
     await act(async () => { typeInto(rowText(2), 'bogus') })
     await until(() => startBtn().disabled, 'Start off')
     await act(async () => { rowText(2).blur() })
-    // the card and its warn mark: the head and the outline's count say that something there needs fixing
+    // the card and its warn mark: the head and the strip's count say that something there needs fixing
     expect(raceCard().querySelector('.tc__fix')).not.toBeNull()
     expect(document.querySelector('.tp-sec[data-id="experiment"] .tp-mark--warn')).not.toBeNull()
     // close the card: the editor is gone
@@ -1787,17 +1788,18 @@ describe('going to a setting in a folded block', () => {
   })
 })
 
-describe('the hint of a setting on a card of All settings', () => {
-  it('is the (i) button\'s tooltip and a description for a screen reader, and is not printed under the row', async () => {
+describe('the hint of a setting on a tile of All settings', () => {
+  // board B2 (4.132.0): a tile prints its hint under the control; before, a row kept it for the (i) and screen readers
+  it('is printed under the control, describes the control, and is still the (i) button\'s tooltip', async () => {
     const s = new Server(draftFixture({ id: 'h1' }))
     install(s)
     await mount(ADAPTER)
     const row = q('[data-key="lora_rank"]')
-    expect(row.querySelector('.tf__hint')).toBeNull()
+    expect(row.querySelector('.tf__hint')?.textContent).toBe('hint of lora_rank')
     expect(row.querySelector<HTMLButtonElement>('.hp-info')!.title).toBe('hint of lora_rank')
     const desc = document.getElementById(byLabel('Rank').getAttribute('aria-describedby') ?? 'none')
     expect(desc?.textContent).toBe('hint of lora_rank')
-    expect(desc?.className).toContain('rz-sr')
+    expect(desc).toBe(row.querySelector('.tf__hint'))
   })
 
   it('leaves the closing "(experimental)" of a label to the Experimental badge', async () => {
@@ -1939,5 +1941,258 @@ describe('reference boxes with Add a training dataset', () => {
     expect(document.querySelector('[role="menu"]')).toBeNull()
     expect(active()).toBe(addBtn('body_refs'))
     expect(s.patches).toHaveLength(0)
+  })
+})
+
+// ================================================================ All settings as board B2 (4.132.0)
+
+describe('All settings: the strip of sections', () => {
+  it('is a nav of links, one tile per section: its tinted icon, both names, how many settings it shows, and its marks', async () => {
+    const s = new Server(draftFixture({ id: 'b2a' }))
+    install(s)
+    await mount(ADAPTER)
+    await summaryIn(s)
+    const nav = q('nav.tp-outline')
+    expect(nav.getAttribute('aria-label')).toBe('Sections')
+    const tiles = [...nav.querySelectorAll<HTMLAnchorElement>('a.tp-sec')]
+    expect(tiles.map((t) => t.dataset.id)).toEqual(buildLayout(s.schema).sections.map((x) => x.id))
+    expect(tiles.every((t) => t.querySelector('.rz-tint.tp-sec__i svg') != null)).toBe(true)
+    const adapter = q<HTMLAnchorElement>('.tp-sec[data-id="adapter"]')
+    expect(adapter.getAttribute('aria-current')).toBe('true')
+    expect(adapter.getAttribute('href')).toBe('/app/train/adapter')
+    const layout = buildLayout(s.schema)
+    const shown = (id: string) => layout.sections.find((x) => x.id === id)!.groups.reduce((n, g) => n + shownItems(g, s.draft, layout).length, 0)
+    expect(shown('adapter')).toBeGreaterThan(1)
+    expect(adapter.querySelector('.tp-sec__c')!.textContent).toBe(`${shown('adapter')} settings`)
+    // the summary lists Rank as the owner's change: the tile says so
+    expect(adapter.querySelector('.tp-mark--changed')!.textContent).toBe('1 yours')
+    const goal = q('.tp-sec[data-id="goal"]')
+    expect(goal.getAttribute('aria-current')).toBeNull()
+    expect(goal.querySelector('.tp-sec__t')!.textContent).toBe('Goal and model')
+    expect(goal.querySelector('.tp-sec__short')!.textContent).toBe('Model')
+    expect(shown('goal')).toBe(1)
+    expect(goal.querySelector('.tp-sec__c')!.textContent).toBe('1 setting')
+  })
+
+  it('the open section has its icon, its name as the heading and one line on what it holds', async () => {
+    const s = new Server(draftFixture({ id: 'b2b' }))
+    install(s)
+    await mount(ADAPTER)
+    expect(q('h2.tp-title').textContent).toBe('Adapter')
+    expect(q('.tp-main__head .rz-tint svg')).toBeTruthy()
+    expect(q('.tp-title__sub').textContent).toBe('The kind of LoRA, its size and the layers it trains.')
+  })
+
+  it('the page\'s head has the big Find a setting button, which opens the search', async () => {
+    const s = new Server(draftFixture({ id: 'b2c' }))
+    install(s)
+    await mount(ADAPTER)
+    const find = q<HTMLButtonElement>('button.tp-find')
+    expect(find.textContent).toContain('Find a setting')
+    expect(find.getAttribute('aria-haspopup')).toBe('dialog')
+  })
+})
+
+describe('All settings: the sub-groups as tabs', () => {
+  const tabs = () => [...document.querySelectorAll<HTMLButtonElement>('.tc-tabs .tc__btn')]
+  const tab = (name: string) => tabs().find((b) => b.querySelector('.tc__t')?.textContent === name)!
+  const panels = () => [...document.querySelectorAll<HTMLElement>('section.tc')].map((p) => p.getAttribute('aria-label'))
+
+  it('are buttons that show one group at a time; the first is open when the address names none', async () => {
+    const s = new Server(boosted('b2d'))
+    install(s)
+    await mount('/app/train/likeness', createElement(TrainPage), '.tc__btn')
+    expect(q('.tc-tabs').getAttribute('role')).toBe('group')
+    expect(q('.tc-tabs').getAttribute('aria-label')).toBe('Groups in Likeness')
+    expect(tabs().map((b) => b.querySelector('.tc__t')!.textContent)).toEqual(['Regions and loss watch', 'Controller'])
+    expect(tabs().map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
+    expect(panels()).toEqual(['Regions and loss watch'])
+    // one panel: the tab names it, so the panel has no heading of its own
+    expect(document.querySelector('.tc__h')).toBeNull()
+    expect(tab('Regions and loss watch').getAttribute('aria-controls')).toBe(q('section.tc').id)
+    await click(tab('Controller'))
+    expect(location.search).toBe('?open=controller')
+    expect(tabs().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'true'])
+    expect(panels()).toEqual(['Controller'])
+  })
+
+  it('the open tab folds its group, Open all shows every group under its name, Close all folds them', async () => {
+    const s = new Server(boosted('b2e'))
+    install(s)
+    await mount(CONTROLLER, createElement(TrainPage), '.tc__btn')
+    await click(tab('Controller'))
+    expect(panels()).toEqual([])
+    expect(q('.tc-none').textContent).toBe('Pick a group above to see its settings.')
+    await click(q('.tp-openall'))
+    expect(tabs().map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'true'])
+    expect(panels()).toEqual(['Regions and loss watch', 'Controller'])
+    expect([...document.querySelectorAll('h3.tc__h')].map((h) => h.textContent)).toEqual(['Regions and loss watch', 'Controller'])
+    expect(q('.tp-openall').textContent).toBe('Close all')
+    await click(q('.tp-openall'))
+    expect(panels()).toEqual([])
+  })
+
+  it('a section with one group has no tabs: its settings are there under the group\'s name', async () => {
+    const s = new Server(draftFixture({ id: 'b2f' }))
+    install(s)
+    await mount('/app/train/where')
+    expect(document.querySelector('.tc-tabs')).toBeNull()
+    expect(document.querySelector('.tp-openall')).toBeNull()
+    expect(q('h3.tc__h').textContent).toBe('GPUs')
+    expect(document.querySelector('[data-key="device"]')).not.toBeNull()
+  })
+
+  it('a jump to a setting of a group that is not open opens that group beside the open one', async () => {
+    localStorage.setItem(VIEW_KEY, 'all')
+    const s = new Server(boosted('b2g'))
+    install(s)
+    await mount(CONTROLLER, createElement(TrainPage), '.tc__btn')
+    expect(panels()).toEqual(['Controller'])
+    await act(async () => { void performJump(buildLayout(s.schema), s.schema, s.draft, 'element_boost') })
+    await until(() => panels().length === 2, 'both groups')
+    expect(panels()).toEqual(['Regions and loss watch', 'Controller'])
+    expect(location.search).toBe('?open=controller,regions-and-loss-watch')
+    await until(() => q('[data-key="element_boost"]').contains(active()), 'the focus on the setting')
+    localStorage.removeItem(VIEW_KEY)
+  })
+})
+
+describe('All settings: a jump to a setting of another section', () => {
+  it('leaves the page scrolled to the setting: the new section does not go back to its top', async () => {
+    localStorage.setItem(VIEW_KEY, 'all')
+    const calls: string[] = []
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>
+    const was = { to: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo'), into: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView') }
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value(this: HTMLElement) { calls.push(`top of ${this.className.split(' ')[0]}`) } })
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value(this: HTMLElement) { calls.push(`to ${this.getAttribute('data-key') ?? this.className}`) } })
+    try {
+      const s = new Server(boosted('b2j'))
+      install(s)
+      await mount('/app/train/adapter', createElement(TrainPage), '.tp-title')
+      calls.length = 0
+      await act(async () => { void performJump(buildLayout(s.schema), s.schema, s.draft, 'element_boost') })
+      await until(() => document.querySelector('[data-key="element_boost"]')?.contains(active()) === true, 'the focus on the setting')
+      await advance(20)
+      expect(q('.tp-sec[aria-current]').getAttribute('data-id')).toBe('likeness')
+      expect(calls.length).toBeGreaterThan(0)
+      expect(calls[calls.length - 1]).toBe('to element_boost')
+      q('.tf--found').classList.remove('tf--found') // (the mark goes by itself after a moment)
+      // in a browser the setting is found before the section's own scroll runs (here it is the other way round), so the
+      // rule is checked with a found setting that is already on the page when the section changes
+      const mark = document.createElement('div')
+      mark.className = 'tf--found'
+      mark.setAttribute('data-key', 'found_before')
+      q('.tp-main').append(mark)
+      calls.length = 0
+      await click(q('.tp-sec[data-id="adapter"]'))
+      await until(() => q('.tp-title').textContent === 'Adapter', 'the section')
+      expect(calls).toEqual(['to found_before'])
+      mark.remove()
+      await unmount()
+      // on a phone the opened section would also take the focus to its title: not over a setting that was just found
+      view6(390)
+      await mount('/app/train/adapter', createElement(TrainPage), '.tp-title')
+      const kept = document.createElement('button')
+      kept.className = 'tf--found'
+      kept.setAttribute('data-key', 'found_on_a_phone')
+      document.body.append(kept)
+      kept.focus()
+      calls.length = 0
+      await act(async () => { navigate('/app/train/likeness') })
+      await until(() => q('.tp-title').textContent === 'Likeness', 'the section on a phone')
+      expect(calls).toEqual(['to found_on_a_phone'])
+      expect(active()).toBe(kept)
+      kept.remove()
+      await unmount()
+      view6(1280)
+      await mount('/app/train/adapter', createElement(TrainPage), '.tp-title')
+      // a section opened by hand still starts at its top
+      calls.length = 0
+      await click(q('.tp-sec[data-id="likeness"]'))
+      await until(() => q('.tp-title').textContent === 'Likeness', 'the next section')
+      expect(calls).toEqual(['top of tp-main'])
+    } finally {
+      for (const [name, d] of [['scrollTo', was.to], ['scrollIntoView', was.into]] as const) {
+        if (d) Object.defineProperty(HTMLElement.prototype, name, d)
+        else delete proto[name]
+      }
+      localStorage.removeItem(VIEW_KEY)
+    }
+  })
+})
+
+describe('All settings: drawn controls in a tile', () => {
+  const LENGTH = '/app/train/training?open=length-and-learning-rate'
+  const SCHEDULES: [string, string][] = [['constant', 'constant'], ['cosine', 'cosine'], ['linear', 'linear'], ['rex', 'rex'], ['cosine_restarts', 'cosine_restarts']]
+  /** A server whose Length and learning rate group has a batch size, a schedule and warm-up steps. */
+  const drawn = (id: string, schedules = SCHEDULES) => {
+    const s = new Server(draftFixture({ id }))
+    const at = { section: 'Training', section_order: 3, subgroup: 'Length and learning rate' }
+    s.schema = {
+      ...s.schema,
+      settings: [
+        ...s.schema.settings,
+        setting({ key: 'steps', type: 'int', label: 'Steps', default: 3000, ...at }),
+        setting({ key: 'batch_size', type: 'int', label: 'Batch size', default: 1, ...at }),
+        setting({ key: 'lr_scheduler', type: 'str', label: 'LR schedule', ...at }),
+        setting({ key: 'warmup_steps', type: 'int', label: 'Warmup steps', default: 50, ...at })
+      ],
+      controls: { ...s.schema.controls, steps: { kind: 'number', label: 'Steps' }, batch_size: { kind: 'number', label: 'Batch size' }, lr_scheduler: { kind: 'select', label: 'LR schedule' }, warmup_steps: { kind: 'number', label: 'Warmup steps' } }
+    }
+    s.draft = { ...s.draft, values: { ...s.draft.values, steps: 3000, batch_size: 1, lr_scheduler: 'constant', warmup_steps: 300 }, fields: { ...s.draft.fields, lr_scheduler: { options: schedules } } }
+    return s
+  }
+
+  it('a small whole number has one less and one more beside its box, and a step is sent at once', async () => {
+    const s = drawn('b2h')
+    install(s)
+    await mount(LENGTH)
+    await ready(s)
+    const tile = q('[data-key="batch_size"]')
+    expect(tile.querySelector('.tf-step input[aria-label="Batch size"]')).not.toBeNull()
+    await click(byLabel('One more: Batch size'))
+    await until(() => s.patches.length === 1, 'the PATCH')
+    expect(s.patches[0].set).toEqual({ batch_size: 2 })
+    await until(() => byLabel('Batch size').value === '2', 'the box')
+    await click(byLabel('One less: Batch size'))
+    await until(() => byLabel('Batch size').value === '1', 'down to the lowest')
+    // a batch size of 0 means nothing: the button stops at 1 (the control gives no lowest value of its own)
+    expect(q<HTMLButtonElement>('[aria-label="One less: Batch size"]').disabled).toBe(true)
+    expect(s.patches.map((p) => p.set)).toEqual([{ batch_size: 2 }, { batch_size: 1 }])
+    // Steps is a count, not a small number: a plain box
+    expect(q('[data-key="steps"]').querySelector('.tf-step')).toBeNull()
+  })
+
+  it('the schedules are one radio group of curves; picking one sends it', async () => {
+    const s = drawn('b2i')
+    install(s)
+    await mount(LENGTH)
+    await ready(s)
+    const tile = q('[data-key="lr_scheduler"]')
+    expect(tile.classList.contains('tf--wide')).toBe(true)
+    const group = tile.querySelector('[role="radiogroup"]')!
+    expect(group.getAttribute('aria-label')).toBe('LR schedule')
+    const opts = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    expect(opts.map((o) => o.textContent)).toEqual(['Constant', 'Cosine', 'Linear', 'Rex', 'Restarts'])
+    expect(opts.every((o) => o.querySelector('svg.tf-curve[aria-hidden="true"]') != null)).toBe(true)
+    expect(opts.map((o) => o.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false', 'false', 'false'])
+    expect(tile.querySelector('select')).toBeNull()
+    await click(opts[1])
+    await until(() => s.patches.length === 1, 'the PATCH')
+    expect(s.patches[0].set).toEqual({ lr_scheduler: 'cosine' })
+  })
+
+  it('a schedule the page has no curve for keeps the plain list, and warm-up steps has its ramp', async () => {
+    const s = drawn('b2j', [...SCHEDULES, ['polynomial', 'polynomial']])
+    install(s)
+    setBlockOpen('length-and-learning-rate/warm-up-and-schedule', true) // warm-up steps is in that folded block
+    await mount(LENGTH)
+    const tile = q('[data-key="lr_scheduler"]')
+    expect(tile.querySelector('[role="radiogroup"]')).toBeNull()
+    expect(tile.querySelector('select')!.getAttribute('aria-label')).toBe('LR schedule')
+    expect(tile.classList.contains('tf--wide')).toBe(false)
+    const warm = q('[data-key="warmup_steps"]')
+    expect(warm.querySelector('.tf-warm input[aria-label="Warmup steps"]')).not.toBeNull()
+    expect(warm.querySelector('svg.tf-ramp[aria-hidden="true"]')).not.toBeNull()
   })
 })
