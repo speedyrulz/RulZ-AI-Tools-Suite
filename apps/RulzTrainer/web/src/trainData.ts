@@ -379,8 +379,9 @@ export function useConflicts(draft: Draft | null, sum: Pick<SummaryState, 'forKe
           r.timerKey = k
           r.timer = setTimeout(() => {
             r.timer = null
-            if (!r.alive || keyRef.current !== k || !readyRef.current) return
-            r.asked = ''
+            if (!r.alive || keyRef.current !== k) return
+            r.asked = ''  // (not ready yet: the ready effect asks then)
+            if (!readyRef.current) return
             askRef.current()
           }, wait)
           return
