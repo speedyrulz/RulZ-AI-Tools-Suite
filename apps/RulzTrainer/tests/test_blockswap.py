@@ -1,6 +1,7 @@
 """Block swap: a checkpointed tiny DiT gives the same outputs and LoRA gradients with its first blocks' frozen weights
 streamed from RAM (CPU here; on a GPU too when one is free, with the side-stream prefetch), the frozen weights stay
 in RAM between passes, and the logsnr timestep mode."""
+import gc
 import sys
 from pathlib import Path
 
@@ -135,6 +136,202 @@ def test_same_outputs_and_grads_on_gpu_with_prefetch():
     bs.reoffload()
     assert not bs.installed
     assert m.layers[3].ffn.weight.device.type == "cuda" and m.layers[1].ffn.weight.device.type == "cpu"
+
+
+STRESS_SLEEP_CYCLES = 5_000_000  # GPU clock cycles each swapped block's start is held back (a few ms)
+SENTINEL = 0xA5
+
+
+def _wide_model(quant, width, blocks):
+    """Tiny at `width` with `blocks` blocks: int8 (QuantLinear, int8 data and scales as buffers) or bf16 weights."""
+    m = Tiny(width, blocks)
+    if quant == "int8":
+        Q.quantize_module_linears(m.layers, "int8", min_dim=64)
+        for mod in m.modules():
+            if isinstance(mod, Q.QuantLinear):
+                mod.int8_matmul = False
+    elif quant == "bf16":
+        m.to(torch.bfloat16)
+    else:
+        raise ValueError(quant)
+    inj = L.inject_lora(m, 4, 4.0, [], names=[f"layers.{i}.q" for i in range(blocks)])
+    torch.manual_seed(1)
+    for w in inj.values():
+        nn.init.normal_(w.lora_up.weight, std=0.02)
+    return m, inj
+
+
+class StressSkipped(Exception):
+    """blockswap_stress cannot run its check here (the swapped weights were not all pinned)."""
+
+
+def _watch_addresses(swap, info, starts):
+    """Counts new copies (of 1 MiB or more) that landed at the device address of a copy let go before the GPU had
+    even started the pass of the block that used it: starts[i] is an event recorded on the compute stream at the
+    start of block i's latest pass (before its hold-back), taken when the copy is let go. Not yet complete when the
+    new copy is made, every read of the old weights in that pass is still pending, so a copy that did not wait for
+    them would overwrite those weights. Wraps the instance's _copy and _release, so the class's wait methods stay
+    patchable."""
+    released = {}  # data_ptr -> the start event of the pass that used the copy let go there
+    copy, release = swap._copy, swap._release
+
+    def watched_release(i):
+        ev = starts.get(i)
+        for mod, name, is_buf, _ in swap.entries[i]:
+            t = mod._buffers[name] if is_buf else getattr(mod, name)
+            if ev is not None and t.is_cuda and t.untyped_storage().nbytes() >= 2 ** 20:
+                released[t.data_ptr()] = ev
+        release(i)
+
+    def watched_copy(i):
+        out = copy(i)
+        info["copies"] += 1
+        info["reused"] += sum(1 for t in out[0] if t.data_ptr() in released and not released[t.data_ptr()].query())
+        return out
+
+    swap._copy, swap._release = watched_copy, watched_release
+
+
+def blockswap_stress(device, quant="int8", width=2048, tokens=2048, blocks=8, swapped=6, steps=2, reset_mid=False,
+                     sleep_cycles=STRESS_SLEEP_CYCLES) -> dict:
+    """The block swap stress check (GPU). Each swapped block's start is held back on the GPU (torch.cuda._sleep), so
+    the CPU runs blocks ahead and copies are let go while the GPU has not yet run the kernels that read them; weights
+    of several MB make the allocator hand their memory to the next copies. Passes when every step's output and the
+    LoRA gradients match the unswapped model's within 1e-5, some copy took the address of a copy let go before the GPU
+    had even started the pass that read it (_watch_addresses), and (without reset_mid) the peak allocated memory holds
+    at most 3 swapped blocks' copies.
+
+    reset_mid: reset() from a hook on the middle swapped block (mid) in every forward, right after the swap's own hook,
+    which has just queued the prefetch of block mid + 1 that reset() then drops. Same-size tensors are then allocated
+    on the compute stream until one takes a dropped copy's address, and only that one is filled (a sentinel). Each step
+    checks the sentinels. The order is forced: a hook right before the swap's hook of block mid queues a sleep of ten
+    hold-backs on the side stream, so the dropped copy (queued behind it) cannot start before that sleep ends. The
+    compute stream is at most a few hold-backs behind in the forward (the max_inflight limit), so it reaches the
+    sentinel's fill well before: without the CPU wait in reset() (_wait_unused) the copy lands after the fill and
+    overwrites the sentinel; with it the CPU waits out the sleep and the copy, and only then allocates and fills.
+
+    Raises AssertionError with the reason, StressSkipped when the weights could not all be pinned; returns the counts.
+    A script can import it and call it after replacing BlockSwap._wait_after_alloc or BlockSwap._wait_unused with a
+    no-op: it must fail then."""
+    dt = torch.bfloat16 if quant == "bf16" else torch.float32
+    x = torch.randn(tokens, width, generator=torch.Generator().manual_seed(2)).to(device, dt)
+    mid = swapped // 2
+
+    def run(swap_on):
+        m, inj = _wide_model(quant, width, blocks)
+        info = {"copies": 0, "reused": 0, "ready_at_reset": [], "sentinel_hits": 0, "sentinels": 0}
+        state = {"forward": False}
+        sentinels = []
+        starts = {}  # swapped block -> an event at the start of its latest pass (_watch_addresses)
+        swap = None
+        if swap_on:
+            def hold_back(mod, args):
+                with torch.cuda.device(device):  # (_sleep runs on the current device)
+                    ev = torch.cuda.Event()
+                    ev.record(torch.cuda.current_stream(device))
+                    starts[mod._rz_swap_index] = ev
+                    torch.cuda._sleep(sleep_cycles)
+
+            def delay_side(mod, args):
+                if state["forward"]:  # the prefetch the swap's hook queues next waits behind this on the side stream
+                    with torch.cuda.stream(swap.stream):
+                        torch.cuda._sleep(10 * sleep_cycles)
+
+            for i in range(swapped):  # registered first: the sleep is queued before the swap's own hook's work
+                m.layers[i].register_forward_pre_hook(hold_back)
+            if reset_mid:
+                m.layers[mid].register_forward_pre_hook(delay_side)
+            swap = BlockSwap(m, range(swapped), device)
+            if swap.pinned_blocks != set(range(swapped)):
+                raise StressSkipped("the stress check needs every swapped weight pinned (not enough free RAM?)")
+            _watch_addresses(swap, info, starts)
+            if reset_mid:
+                def reset_hook(mod, args):
+                    if not state["forward"]:  # (not in the backward's recomputation)
+                        return
+                    dropped = {t.data_ptr(): t.untyped_storage().nbytes()
+                               for tensors, _, _ in swap.ready.values() for t in tensors}
+                    info["ready_at_reset"].append(len(dropped))
+                    swap.reset()
+                    for ptr, nbytes in dropped.items():
+                        if nbytes < 2 ** 20:  # small tensors share the allocator's small pool: not tracked
+                            continue
+                        held = []  # same-size blocks the allocator hands out first, until the dropped one
+                        for _ in range(64):
+                            s = torch.empty(nbytes, dtype=torch.uint8, device=device)
+                            if s.data_ptr() == ptr:  # filled alone: the first compute kernel on that memory
+                                sentinels.append(s.fill_(SENTINEL))
+                                info["sentinel_hits"] += 1
+                                break
+                            held.append(s)
+                        held = None
+
+                m.layers[mid].register_forward_pre_hook(reset_hook)
+        else:
+            m.to(device)
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        outs = []
+        for _ in range(steps):
+            state["forward"] = True
+            out = m(x)
+            state["forward"] = False
+            out.float().pow(2).mean().backward()
+            outs.append(out.detach().float().cpu())
+            torch.cuda.synchronize(device)
+            bad = sum(not bool((s == SENTINEL).all()) for s in sentinels)
+            assert not bad, f"{bad} of {len(sentinels)} sentinels overwritten: a dropped copy was still copying in"
+            info["sentinels"] += len(sentinels)
+            sentinels.clear()
+        torch.cuda.synchronize(device)
+        info["peak"] = torch.cuda.max_memory_allocated(device)
+        if swap is not None:
+            info["block_bytes"] = swap.bytes / swapped
+        grads = {n: w.lora_up.weight.grad.detach().float().cpu() for n, w in inj.items()}
+        m = inj = swap = None
+        gc.collect()  # (the hooks make reference cycles: the next run's peak must not hold this model)
+        torch.cuda.empty_cache()
+        return outs, grads, info
+
+    ref_outs, ref_grads, ref = run(False)
+    outs, grads, info = run(True)
+    for k, (a, b) in enumerate(zip(ref_outs, outs)):
+        assert torch.allclose(a, b, atol=1e-5), f"step {k + 1}: output differs by {float((a - b).abs().max()):.3g}"
+    for n in ref_grads:
+        assert torch.allclose(ref_grads[n], grads[n], atol=1e-5), \
+            f"{n}: gradient differs by {float((ref_grads[n] - grads[n]).abs().max()):.3g}"
+    assert info["reused"] > 0, \
+        f"no copy took the address of a copy the GPU was still behind on ({info['copies']} copies): not exercised"
+    if reset_mid:
+        assert info["ready_at_reset"] and all(info["ready_at_reset"]), \
+            f"reset found no prefetched copy to drop {info['ready_at_reset']}: not exercised"
+        assert info["sentinel_hits"] > 0, "no sentinel took a dropped copy's address: not exercised"
+    else:
+        limit = ref["peak"] - (swapped - 3) * info["block_bytes"]
+        assert info["peak"] <= limit, \
+            f"peak {info['peak'] / 2**20:.0f} MiB with swapping, more than 3 blocks' copies (limit {limit / 2**20:.0f})"
+    info["ref_peak"] = ref["peak"]
+    return info
+
+
+def _stress_device(min_free_gb=4):
+    dev = "cuda:1" if torch.cuda.device_count() > 1 else "cuda:0"
+    if torch.cuda.mem_get_info(torch.device(dev))[0] < min_free_gb * 2**30:
+        pytest.skip("GPU busy")
+    return dev
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="no GPU")
+@pytest.mark.parametrize("reset_mid", [False, True])
+@pytest.mark.parametrize("quant", ["int8", "bf16"])
+def test_block_swap_stress_on_gpu(quant, reset_mid):
+    """Copies whose memory is reused while the CPU runs ahead of a held-back GPU still give the unswapped outputs and
+    gradients (blockswap_stress). Breaking either wait (BlockSwap._wait_after_alloc, BlockSwap._wait_unused) is meant
+    to fail it: to be shown on a GPU by patching each to a no-op."""
+    try:
+        blockswap_stress(_stress_device(), quant=quant, reset_mid=reset_mid)
+    except StressSkipped as e:
+        pytest.skip(str(e))
 
 
 def test_block_swap_validation():

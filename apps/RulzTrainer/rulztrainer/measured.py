@@ -82,7 +82,7 @@ CLOSE_GB = 4.0  # a row adjusted by more than this (blocks and adapter together)
 # rounded): the run's peak is allocated memory, so what it took beyond the calibration can hide under the difference
 UNSEEN_GB = 0.5
 RECENT_ROWS = 5  # of equally comparable runs the newest few are weighed, so one old heavy run does not hold the plan
-INFLIGHT_BLOCKS = 2  # swapped blocks whose weights are on the GPU at a time (blockswap.BlockSwap max_inflight)
+INFLIGHT_BLOCKS = 2  # swapped blocks whose weights are on the GPU at a time (the running one, the next: blockswap.py)
 GIB_PER_GB = 1e9 / 2 ** 30  # peak_mem is in GB of 10^9 bytes; a card's memory and the calibration are in GiB
 LOCK_WAIT, LOCK_STALE = 10.0, 30.0  # seconds a writer waits for the record's lock; the age a left-over lock is taken at
 
