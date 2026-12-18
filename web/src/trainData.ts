@@ -330,9 +330,21 @@ export function useEstimates(draft: Draft | null): EstimatesState {
  * A 409 (the draft moved on), any other failure and a server without the route (404) drop it and leave everything open. Never blocks
  * typing or Start: the summary's issues and the server's checks stay the authority.
  */
+/** Re-asks after a `pending` answer (a model layout still being built): these waits, then every RETRY_EVERY_MS, at most
+ * RETRY_MORE more times (about 2 minutes in all). */
+export const CONFLICTS_RETRY_MS = [500, 1000, 2000, 4000]
+const CONFLICTS_RETRY_EVERY_MS = 5000
+const CONFLICTS_RETRY_MORE = 22
+const isPending = (raw: unknown): boolean =>
+  !!raw && typeof raw === 'object' && (raw as { pending?: unknown }).pending === true
+
+/** How long the last answer keeps blocking after the draft moved on, when no answer for the new rev comes. */
+export const CONFLICTS_HOLD_MS = 3000
+
 export function useConflicts(draft: Draft | null, sum: Pick<SummaryState, 'forKey' | 'loading' | 'waiting'>): Conflicts | null {
   // (the last answer stays for the same draft while the next rev's answer loads, so blocked rows do not flash open after
-  // every edit; a failed ask for the current rev drops it, and what is on now is never blocked: conflictsModel.ts)
+  // every edit; a failed ask for the current rev drops it, so does HOLD_MS without a new answer, and what is on now is
+  // never blocked: conflictsModel.ts)
   const [st, setSt] = useState<{ key: string; id: string; data: Conflicts } | null>(null)
   const key = draftKey(draft)
   const keyRef = useRef(key)
@@ -342,7 +354,9 @@ export function useConflicts(draft: Draft | null, sum: Pick<SummaryState, 'forKe
   const ready = !!key && sum.forKey === key && !sum.loading && !sum.waiting
   const readyRef = useRef(ready)
   readyRef.current = ready
-  const run = useRef({ inflight: false, stale: false, missing: false, alive: true, asked: '', abort: null as AbortController | null })
+  const run = useRef({ inflight: false, stale: false, missing: false, alive: true, asked: '', abort: null as AbortController | null,
+    tries: 0, timer: null as ReturnType<typeof setTimeout> | null, timerKey: '' })
+  const askRef = useRef<() => void>(() => {})
   const ask = useCallback(() => {
     const r = run.current
     if (!r.alive || r.missing || r.inflight) return
@@ -357,6 +371,20 @@ export function useConflicts(draft: Draft | null, sum: Pick<SummaryState, 'forKe
     getJson<unknown>(`/api/v1/train/conflicts?id=${encodeURIComponent(want.id)}&rev=${want.rev}`, ac.signal)
       .then((raw) => {
         if (!r.alive || k !== keyRef.current) return
+        if (isPending(raw)) {
+          // (a model layout the checks need is still being built: no answer yet, the last one stays; ask again soon)
+          if (r.tries >= CONFLICTS_RETRY_MS.length + CONFLICTS_RETRY_MORE) return
+          const wait = CONFLICTS_RETRY_MS[r.tries] ?? CONFLICTS_RETRY_EVERY_MS
+          r.tries += 1
+          r.timerKey = k
+          r.timer = setTimeout(() => {
+            r.timer = null
+            if (!r.alive || keyRef.current !== k || !readyRef.current) return
+            r.asked = ''
+            askRef.current()
+          }, wait)
+          return
+        }
         const data = parseConflicts(raw, want.id, want.rev)
         setSt(data ? { key: k, id: want.id, data } : null)
       })
@@ -373,16 +401,24 @@ export function useConflicts(draft: Draft | null, sum: Pick<SummaryState, 'forKe
         if (readyRef.current && r.asked !== keyRef.current) ask()
       })
   }, [])
+  askRef.current = ask
   useEffect(() => {
     const r = run.current
     r.alive = true
     return () => {
       r.alive = false
       r.abort?.abort()
+      if (r.timer) clearTimeout(r.timer)
     }
   }, [])
   useEffect(() => {
     const r = run.current
+    if (r.timerKey !== key) {  // (another rev: its own re-asks)
+      if (r.timer) clearTimeout(r.timer)
+      r.timer = null
+      r.tries = 0
+      r.timerKey = key
+    }
     if (!ready || r.missing || r.asked === key) return
     if (r.inflight) {
       r.stale = true
@@ -390,6 +426,12 @@ export function useConflicts(draft: Draft | null, sum: Pick<SummaryState, 'forKe
     }
     ask()
   }, [ready, key, ask])
+  const heldKey = st && st.key !== key ? st.key : ''
+  useEffect(() => {
+    if (!heldKey) return
+    const t = setTimeout(() => setSt((prev) => (prev && prev.key === heldKey ? null : prev)), CONFLICTS_HOLD_MS)
+    return () => clearTimeout(t)
+  }, [heldKey])
   return st && (st.key === key || (!!draft && st.id === draft.id)) ? st.data : null
 }
 

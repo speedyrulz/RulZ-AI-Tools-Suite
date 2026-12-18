@@ -10,7 +10,7 @@ import { VIEW_KEY } from './guideModel'
 import { blockedOptions, parseConflicts, splitReason, switchConflict } from './conflictsModel'
 import { emitTopic } from './liveBus'
 import { TrainPage } from './TrainPage'
-import { draftStore, forgetFetched } from './trainData'
+import { CONFLICTS_HOLD_MS, CONFLICTS_RETRY_MS, draftStore, forgetFetched } from './trainData'
 import { draftFixture, optionsFixture, schemaFixture, summaryFixture } from './trainFixtures'
 import type { Draft, Schema } from './trainTypes'
 
@@ -206,6 +206,42 @@ describe('what the page asks', () => {
     await act(async () => { emitTopic('draft', { id: 'c4', rev: 14 }) })
     await settled(s, 3)
     await until(() => dora().disabled, 'the block for rev 14')
+  })
+
+  it('asks again after a pending answer (a model layout still being built) and blocks once it is settled', async () => {
+    const s = new Server(draftFixture({ id: 'c4p' }))
+    let asks = 0
+    s.onConflicts = (id, rev) => {
+      asks += 1
+      return asks === 1
+        ? { status: 200, body: { id, rev, conflicts: {}, option_conflicts: {}, pending: true } }
+        : { status: 200, body: doraBlocked(id, rev) }
+    }
+    install(s)
+    await mount(ADAPTER)
+    await settled(s, 1)
+    await flush()
+    expect(dora().disabled).toBe(false) // (nothing blocked while pending)
+    await advance(CONFLICTS_RETRY_MS[0] + 50)
+    await until(() => dora().disabled, 'the settled block')
+    expect(asks).toBe(2)
+  })
+
+  it('drops the last answer after CONFLICTS_HOLD_MS when the next rev never gets one', async () => {
+    const s = new Server(draftFixture({ id: 'c4h' }))
+    s.onConflicts = (id, rev) => ({ status: 200, body: doraBlocked(id, rev) })
+    install(s)
+    await mount(ADAPTER)
+    await settled(s, 1)
+    await until(() => dora().disabled, 'the block')
+    s.onConflicts = () => new Promise<Reply>(() => {}) // (rev 21's answer never comes)
+    s.draft = { ...s.draft, rev: 21 }
+    await act(async () => { emitTopic('draft', { id: 'c4h', rev: 21 }) })
+    await until(() => draftStore.current()?.rev === 21, 'the newer draft')
+    expect(dora().disabled).toBe(true) // (held while it loads)
+    await advance(CONFLICTS_HOLD_MS + 100)
+    await flush()
+    expect(dora().disabled).toBe(false)
   })
 
   it('blocks nothing when the answer is empty, when the request fails, or when the server has no such route', async () => {

@@ -357,8 +357,9 @@ def test_first_checks_stays_fast_after_the_first_call(ds):
 
 def test_pages_never_wait_for_a_model_build(ds, monkeypatch):
     """Every call of first_checks that a page request or a page event waits on (the new UI's draft issues and conflicts,
-    the classic and new UI's blocking, the model link's some_family_passes) returns at once while the meta build it
-    needs is still running; only the trainer's own call waits for it."""
+    the classic and new UI's blocking, the model link's some_family_passes) returns while the meta build it needs is
+    still running (the conflicts one after the 0.3 s it gives a build, conflicts.WAIT); only the trainer's own call
+    waits for it."""
     import webui
     from rulztrainer.app import conflicts
     from rulztrainer.app.draft import Draft
@@ -399,6 +400,94 @@ def test_pages_never_wait_for_a_model_build(ds, monkeypatch):
     finally:
         state["gate"].set()
     assert refusal(cfg) is not None  # (the trainer's own call waits for the build, and then refuses)
+
+
+def test_watch_counts_the_rules_skipped_for_want_of_a_build(ds, monkeypatch):
+    gate = threading.Event()
+    real = latechecks._model
+
+    def slow(family):
+        gate.wait(20)
+        return real(family)
+
+    monkeypatch.setattr(latechecks, "_model", slow)
+    monkeypatch.setattr(latechecks, "_jobs", OrderedDict())  # (nothing built by the tests before this one)
+    monkeypatch.setattr(latechecks, "_models", OrderedDict())
+    monkeypatch.setattr(latechecks, "_failed_at", {})
+    cfg = make(ds, network_type="boft", lora_blocks="0-5", **KREA)
+    try:
+        with latechecks.watch() as outer:
+            with latechecks.watch() as seen:
+                assert refusal(cfg, wait=False) is None
+            assert seen.pending and seen.later >= 1
+            assert outer.later == seen.later  # (scopes nest: the outer counts the inner's)
+        with latechecks.watch() as plain:  # (a config no rule of which needs a build: nothing is skipped)
+            assert refusal(make(ds), wait=False) is None
+        assert not plain.pending and plain.later == 0
+        assert refusal(cfg, wait=False) is None  # (no scope open: nothing to count, nothing raised)
+    finally:
+        gate.set()
+    assert refusal(cfg) is not None  # (the trainer's own call waits for the build, and then refuses)
+    with latechecks.watch() as done:  # (built: the same ask is final)
+        assert refusal(cfg, wait=False) is not None
+    assert not done.pending
+
+
+def pass_time():
+    """RETRY_AFTER has gone by for every job that raised (no sleeping: the failures are dated earlier)."""
+    for key in list(latechecks._failed_at):
+        latechecks._failed_at[key] -= latechecks.RETRY_AFTER + 1
+
+
+def test_a_build_that_raised_is_tried_again_after_a_while_and_never_refuses(ds, monkeypatch):
+    calls = []
+    real = latechecks._model
+
+    def flaky(family):
+        calls.append(family)
+        if len(calls) == 1:
+            raise RuntimeError("the first build broke")
+        return real(family)
+
+    monkeypatch.setattr(latechecks, "_model", flaky)
+    monkeypatch.setattr(latechecks, "_jobs", OrderedDict())
+    monkeypatch.setattr(latechecks, "_models", OrderedDict())
+    monkeypatch.setattr(latechecks, "_failed_at", {})
+    monkeypatch.setattr(latechecks, "RETRY_AFTER", 600.0)
+    cfg = make(ds, network_type="boft", lora_blocks="0-5", **KREA)
+    assert refusal(cfg) is None  # (the build raised: no refusal, even for the trainer's own call)
+    assert len(calls) == 1
+    with latechecks.watch() as seen:  # (a failure is not "not ready yet": nothing for a caller to wait for)
+        assert refusal(cfg, wait=False) is None
+        assert refusal(cfg) is None
+    assert len(calls) == 1 and not seen.pending  # (and not built again at every ask)
+    pass_time()
+    assert refusal(cfg) is not None  # (built again: it works now)
+    assert len(calls) == 2
+    assert refusal(cfg) is not None and len(calls) == 2  # (and kept)
+    assert not latechecks._failed_at
+
+
+def test_a_job_that_keeps_failing_is_retried_at_most_once_per_window(ds, monkeypatch):
+    calls = []
+
+    def broken(family):
+        calls.append(family)
+        raise RuntimeError("always")
+
+    monkeypatch.setattr(latechecks, "_model", broken)
+    monkeypatch.setattr(latechecks, "_jobs", OrderedDict())
+    monkeypatch.setattr(latechecks, "_models", OrderedDict())
+    monkeypatch.setattr(latechecks, "_failed_at", {})
+    monkeypatch.setattr(latechecks, "RETRY_AFTER", 600.0)
+    cfg = make(ds, network_type="boft", lora_blocks="0-5", **KREA)
+    for _ in range(20):
+        assert refusal(cfg) is None
+    assert len(calls) == 1
+    pass_time()
+    for _ in range(20):
+        assert refusal(cfg) is None
+    assert len(calls) == 2
 
 
 # ---------------------------------------------------------------- an empty quant select (null in a saved config)
