@@ -576,6 +576,39 @@ def test_modelspec_and_file_checks(tmp_path):
     assert M.preflight(SimpleNamespace(merge_loras=[]), FakeArch()) == []
 
 
+class H3ImageArch(FakeArch):
+    label = "MiniMax-H3-Image"
+    modelspec = "minimax-h3-image"
+
+
+class H3Arch(FakeArch):
+    label = "MiniMax H3"
+    modelspec = "minimax-h3"
+
+
+def test_a_family_spelled_another_way_matches(tmp_path):
+    # ai-toolkit (Civitai's trainer) writes "minimaxh3image/lora" for MiniMax-H3-Image: the same family, no warning
+    state = base_state()
+    ait, _, _ = adapter_file(tmp_path, state, name="a.safetensors",
+                             meta={"modelspec.architecture": "minimaxh3image/lora"})
+    cfg = cfg_of(row(ait))
+    assert not _errors(cfg, H3ImageArch()) and not _warnings(cfg, H3ImageArch())
+    # still another family for MiniMax H3 (the video model), refused as the trainer's own spelling is
+    assert any("made for MiniMax-H3-Image" in e for e in _errors(cfg, H3Arch()))
+    assert M._spec_base("Wan2.2_14B/lora") == M._spec_base("wan22_14b") == "wan2214b"
+    assert M._spec_base(None) == M._spec_base("") == ""
+
+
+def test_no_two_known_families_differ_only_in_punctuation():
+    from rulztrainer.archs import _ARCHS
+
+    seen: dict[str, str] = {}
+    for cls in _ARCHS.values():
+        if cls.modelspec:
+            raw = cls.modelspec.split("/")[0].strip().lower()
+            assert seen.setdefault(M._spec_base(cls.modelspec), raw) == raw, (cls.modelspec, seen)
+
+
 def test_the_family_check_runs(tmp_path):
     state = base_state()
     path, _, _ = adapter_file(tmp_path, state)
