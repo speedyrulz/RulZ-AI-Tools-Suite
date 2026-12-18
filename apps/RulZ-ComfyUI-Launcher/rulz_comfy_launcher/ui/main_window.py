@@ -510,6 +510,7 @@ class MainWindow(QMainWindow):
         self._autostart_waiter: _WslWaiter | None = None
         self._pending_tray: list[str] = []             # tray messages made before the tray icon existed
         self._load_error_pending = bool(store.load_error)
+        self._distros_asked = False                    # wsl.exe -l was started (once per launch)
         self._load_error_deferred = False              # the box waits for the first time the window shows
         self.notifier: Notifier | None = None
         self._ram_low = False                     # the last RAM reading was below the limit
@@ -618,7 +619,11 @@ class MainWindow(QMainWindow):
         self.gpu_monitor.start()
         self._sync_watched_ports()
         self.watcher.start()
-        wsl.list_distros(self).finished.connect(self._on_distros)
+        # The distro list (wsl.exe) only when a configuration runs in WSL: now if one does, otherwise the
+        # first time the editor shows one (a new one, "Runs in" switched to WSL).
+        self.editor.distros_wanted.connect(self._ensure_distros)
+        if any(not p.is_windows for p in self.store.profiles):
+            self._ensure_distros()
         if self.store.settings.control_http_enabled:
             self._apply_control_http()
         if self._load_error_pending:
@@ -2105,6 +2110,13 @@ class MainWindow(QMainWindow):
     def _on_ram_unavailable(self, _reason: str):
         self._ram_low = False
         self.ram_bar.set_info(None, self.store.settings.ram_warn_percent)
+
+    def _ensure_distros(self):
+        """Start ``wsl -l -q`` for the editor's distro list, once per launch."""
+        if self._distros_asked:
+            return
+        self._distros_asked = True
+        wsl.list_distros(self).finished.connect(self._on_distros)
 
     def _on_distros(self, code: int, out: str, _err: str):
         if code == 0:

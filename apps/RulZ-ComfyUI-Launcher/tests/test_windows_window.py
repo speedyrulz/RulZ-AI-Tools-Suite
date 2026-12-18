@@ -321,3 +321,63 @@ def test_options_are_read_from_the_install_python(make, tmp_path, monkeypatch, q
     catalog = window.catalogs[window._catalog_key(profile)]
     assert catalog.version == "9.9.9" and "--fake-only-option" in [o.name for o in catalog.options]
     assert make.bash_calls == []
+
+
+# ---------------------------------------------------------------- wsl.exe -l only for WSL configurations
+@pytest.fixture
+def distro_lists(monkeypatch):
+    """Every ``wsl -l -q`` the window starts (make_window's stub makes a ui_support._NeverFinishes for it)."""
+    made = []
+
+    class Counted(QObject):
+        finished = Signal(int, str, str)
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            if parent is not None:
+                made.append(self)
+
+    monkeypatch.setattr(ui_support, "_NeverFinishes", Counted)
+    return made
+
+
+def test_no_wsl_exe_at_start_when_every_configuration_runs_on_windows(make, tmp_path, distro_lists):
+    window = make([win_profile(fake_install(tmp_path))])
+    assert distro_lists == []
+    window._new_profile()                  # a copy of a Windows configuration: still Windows
+    window._select_profile(window.store.profiles[0])
+    assert distro_lists == []
+    # Switching "Runs in" to WSL asks once; later WSL configurations do not ask again.
+    ed = window.editor
+    ed.backend.setCurrentIndex(ed.backend.findData(BACKEND_WSL))
+    assert [c.parent() for c in distro_lists] == [window]
+    distro_lists[0].finished.emit(0, "Ubuntu-24.04\nDebian\n", "")
+    assert [ed.distro.itemData(i) for i in range(ed.distro.count())] == ["", "Ubuntu-24.04", "Debian"]
+    window._new_profile()
+    window._select_profile(window.store.profiles[1])
+    assert len(distro_lists) == 1
+
+
+def test_selecting_a_wsl_configuration_asks_for_the_distros_once(make, tmp_path, distro_lists):
+    win = win_profile(fake_install(tmp_path))
+    wsl_profile = Profile(name="Wsl", port=8188)
+    window = make([win])
+    window.store.profiles.append(wsl_profile)   # as if added since: the start did not ask
+    assert distro_lists == []
+    window._select_profile(wsl_profile)
+    assert len(distro_lists) == 1
+    window._select_profile(win)
+    window._select_profile(wsl_profile)
+    assert len(distro_lists) == 1
+
+
+def test_a_wsl_configuration_lists_the_distros_at_start_as_before(make, tmp_path, distro_lists):
+    win = win_profile(fake_install(tmp_path))
+    window = make([win, Profile(name="Wsl", port=8188)], settings={"last_profile": win.id})
+    assert window.editor.profile() is win          # a Windows one is shown; the list is read anyway
+    assert [c.parent() for c in distro_lists] == [window]
+    distro_lists[0].finished.emit(0, "Ubuntu-24.04\n", "")
+    window._select_profile(window.store.profiles[1])
+    ed = window.editor
+    assert [ed.distro.itemData(i) for i in range(ed.distro.count())] == ["", "Ubuntu-24.04"]
+    assert len(distro_lists) == 1

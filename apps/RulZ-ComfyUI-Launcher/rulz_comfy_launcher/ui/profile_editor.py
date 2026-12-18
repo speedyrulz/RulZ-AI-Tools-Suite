@@ -54,6 +54,7 @@ class ProfileEditor(QWidget):
     changed = Signal()
     refresh_catalog_requested = Signal()
     import_env_requested = Signal()
+    distros_wanted = Signal()   # a WSL configuration is shown and the distro list was never set
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -501,6 +502,8 @@ class ProfileEditor(QWidget):
         self.keep_running.setToolTip(KEEP_RUNNING_WSL_ONLY if windows else KEEP_RUNNING_HELP)
         self.keep_running_hint.setVisible(not windows)
         self._show_python_found()
+        if not windows and self._profile is not None and self._distros is None:
+            self.distros_wanted.emit()
 
     def _show_python_found(self):
         """Under the python field of a Windows configuration: the interpreter a start would use."""

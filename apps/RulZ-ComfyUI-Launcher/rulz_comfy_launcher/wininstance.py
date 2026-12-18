@@ -9,7 +9,9 @@
 - ComfyUI's Python is started suspended with ``subprocess.Popen`` in a hidden console, put into its own job
   object (winjob.ServerJob, kill on job close), then resumed: the real interpreter a venv's python.exe starts
   is inside the job too. The job is closed when the run ends and with the launcher, so a Windows server
-  never outlives the launcher.
+  never outlives the launcher. A process that could not be put into a job is never resumed.
+- ComfyUI restarting itself (os.execv: on Windows a new process, and the old one ends with 0) keeps the
+  run going with the new process, which is in the same job, console and output pipe.
 - A clean stop is Ctrl+C, sent by a helper process (ctrlc.py through rcl). A forced stop ends the job.
 - Output is read on a thread and handed to the GUI thread through queued signals, into the same text path
   the WSL instance uses.
@@ -23,12 +25,14 @@ import threading
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from . import ctrlc, winlaunch
+from . import gpus as _gpus  # noqa: F401 - loaded now: winlaunch imports it on a worker thread, and a module
+#                               first loaded there could miss its DLLs while bundle_dlls_cleared runs elsewhere
 from .command import EXIT_NO_PYTHON, LOG_PREFIX, READY_PATTERN, instance_url, launch_signature
 from .instance import ACTIVE_STATES, State
 from .model import Profile
 from .options import Catalog
 from .textstream import LineSplitter, TextStream
-from .winjob import ServerJob, bundle_dlls_cleared, resume_process
+from .winjob import MemberProcess, ServerJob, bundle_dlls_cleared, main_member, resume_process
 
 CREATE_NO_WINDOW = 0x08000000
 CREATE_SUSPENDED = 0x00000004
@@ -36,6 +40,9 @@ EXIT_NOT_STARTED = -1          # Stop was pressed before the process existed, or
 _DRAIN_SECONDS = 2.0           # after the process ended: time for the rest of its output
 _KILL_GRACE_MS = 2000
 _HELPER_TIMEOUT = 15.0
+_WATCH_MS = 1000               # after a restart: how often the job is looked at again
+NOT_TIED_TEXT = ("ERROR: ComfyUI was not started: the launcher could not put it in a Windows job object, so it "
+                 "could not be sure to stop it and every process it starts.")
 
 _clear_lock = threading.Lock()
 _cleared = [False]
@@ -50,6 +57,29 @@ def _clear_ignore_once() -> None:
             ctrlc.clear_inherited_ignore()
 
 
+def _signed(code: int) -> int:
+    """A Windows status such as 0xC000013A, as the signed number Qt can carry."""
+    code = int(code)
+    return code - (1 << 32) if code >= 1 << 31 else code
+
+
+def _discard(popen: subprocess.Popen, job: ServerJob | None) -> None:
+    """A start that cannot go on: end the (suspended) process and its job, and close its output pipe."""
+    if job is not None:
+        job.terminate()
+        job.close()
+    try:
+        popen.kill()
+    except OSError:
+        pass
+    popen.wait()
+    try:
+        if popen.stdout is not None:
+            popen.stdout.close()
+    except OSError:
+        pass
+
+
 class _Run:
     """One start, shared by the GUI thread and its worker threads. ``lock`` guards popen, job and cancelled,
     so a stop never meets a process that is still suspended or a job that is being closed."""
@@ -60,14 +90,27 @@ class _Run:
         self.cancelled = False
         self.popen: subprocess.Popen | None = None
         self.job: ServerJob | None = None
+        self.main_pid = 0   # the process the server runs as: the Popen's, or the one a restart of itself made
 
-    def running(self) -> bool:
+    def ctrl_c_targets(self) -> list[tuple[int, MemberProcess | None]]:
+        """Processes whose console gets Ctrl+C, the server's own first: (number, the handle held for it, which
+        the caller closes; None for the Popen's process, whose handle Popen holds). Held handles keep the
+        numbers from going to other programs while the helper runs."""
         with self.lock:
-            return self.popen is not None and self.popen.poll() is None
+            if self.popen is None:
+                return []
+            if self.popen.poll() is None:
+                return [(self.popen.pid, None)]
+            if self.job is None:
+                return []
+            members = self.job.members()
+            main = self.main_pid
+        members.sort(key=lambda member: (member.pid != main, -member.created))
+        return [(member.pid, member) for member in members]
 
     def terminate(self) -> bool:
-        """End the process and everything it started: the job, or (not tied to a job) the process through
-        its handle. Never by process number."""
+        """End the process and everything it started: the job. (Every run has a job; the process through its
+        handle is only a defence.) Never by process number."""
         with self.lock:
             if self.job is not None:
                 return self.job.terminate()
@@ -87,7 +130,8 @@ class WindowsInstance(QObject):
     # From the worker threads (queued to the GUI thread); the first value is the run number, so a late
     # signal of an earlier run is ignored.
     _data = Signal(int, object)          # raw output bytes
-    _started = Signal(int, int, bool)    # pid, tied to its own job
+    _started = Signal(int, int)          # pid
+    _restarted = Signal(int, int)        # the pid ComfyUI runs as after it restarted itself
     _exited = Signal(int, int)           # exit code
     _helper_done = Signal(int, int)      # Ctrl+C helper's exit code
 
@@ -116,6 +160,7 @@ class WindowsInstance(QObject):
         queued = Qt.ConnectionType.QueuedConnection
         self._data.connect(self._on_data, queued)
         self._started.connect(self._on_started, queued)
+        self._restarted.connect(self._on_restarted, queued)
         self._exited.connect(self._on_exited, queued)
         self._helper_done.connect(self._on_helper_done, queued)
 
@@ -212,7 +257,6 @@ class WindowsInstance(QObject):
         if plan.exit_code:
             self._emit(self._exited, number, plan.exit_code)
             return
-        tied = False
         with run.lock:
             if run.cancelled:
                 popen = None
@@ -232,46 +276,81 @@ class WindowsInstance(QObject):
                 job = ServerJob()
                 try:
                     tied = job.active and job.assign_handle(handle)
-                    if not tied:
-                        job.close()
-                        job = None
+                except Exception:   # noqa: BLE001 - treated as not tied
+                    tied = False
+                if not tied:
+                    # Without a job nothing makes sure it and what it starts ever end: never let it run.
+                    _discard(popen, job)
+                    self._emit(self._data, number, f"{LOG_PREFIX}{NOT_TIED_TEXT}\n".encode("utf-8"))
+                    self._emit(self._exited, number, EXIT_NOT_STARTED)
+                    return
+                try:
                     if not resume_process(handle):
                         raise OSError("the process could not be resumed")
                 except Exception as exc:   # noqa: BLE001 - never leave a suspended process behind
-                    if job is not None:
-                        job.terminate()
-                        job.close()
-                    try:
-                        popen.kill()
-                    except OSError:
-                        pass
-                    popen.wait()
+                    _discard(popen, job)
                     message = f"{LOG_PREFIX}ERROR: ComfyUI could not be started: {exc}\n"
                     self._emit(self._data, number, message.encode("utf-8"))
                     self._emit(self._exited, number, EXIT_NOT_STARTED)
                     return
                 run.popen = popen
                 run.job = job
+                run.main_pid = int(popen.pid)
         if popen is None:
             self._emit(self._exited, number, EXIT_NOT_STARTED)
             return
-        self._emit(self._started, number, int(popen.pid), bool(tied))
+        self._emit(self._started, number, int(popen.pid))
         reader = threading.Thread(target=self._read, args=(run, popen), name=f"rulz-win-read-{number}",
                                   daemon=True)
         reader.start()
         # The end of the run is the process ending (its handle), not the end of the pipe: a program it
         # started may hold the pipe open after it ended.
-        code = popen.wait()
+        code = _signed(popen.wait())
+        code = self._follow_restarts(run, code)
         reader.join(_DRAIN_SECONDS)
         with run.lock:
             job, run.job = run.job, None
             if job is not None:
                 job.close()   # anything it left behind ends now (kill on job close)
         reader.join(_DRAIN_SECONDS)
-        code = int(code)
-        if code >= 1 << 31:   # a Windows status such as 0xC000013A, as the signed number Qt can carry
-            code -= 1 << 32
         self._emit(self._exited, number, code)
+
+    def _follow_restarts(self, run: _Run, code: int) -> int:
+        """ComfyUI restarting itself (os.execv, as ComfyUI-Manager's Restart does) is, on Windows, a new
+        process started by the old one, which then ends with 0. While its process ended with 0, no stop was
+        asked for, and the job still has a process of the server, the run goes on with that process (the new
+        one inherits the console and the output pipe). Returns the exit code of the last process followed, or
+        ``code`` when that is not known. A process that ended with an error ends the run as before, even when
+        it left programs behind (they end with the job)."""
+        main: MemberProcess | None = None
+        try:
+            while code == 0:
+                with run.lock:
+                    job = run.job
+                    if job is None or run.cancelled:
+                        break
+                    members = job.members()
+                follow = main_member(members)
+                for member in members:
+                    if member is not follow:
+                        member.close()
+                if follow is None:
+                    break
+                if main is not None:
+                    main.close()
+                main = follow
+                with run.lock:
+                    run.main_pid = main.pid
+                self._emit(self._restarted, run.number, main.pid)
+                while not main.wait(_WATCH_MS):
+                    pass
+                ended = main.exit_code()
+                if ended is not None:
+                    code = _signed(ended)
+        finally:
+            if main is not None:
+                main.close()
+        return code
 
     def _read(self, run: _Run, popen: subprocess.Popen) -> None:
         stream = popen.stdout
@@ -290,20 +369,31 @@ class WindowsInstance(QObject):
                 pass
 
     def _send_ctrl_c(self, run: _Run) -> None:
-        """Ctrl+C through the helper, on a thread (it takes a moment). Only while this run's process is
-        still running: the handle Popen holds keeps its number from being given to another program."""
-        if not run.running():
+        """Ctrl+C through the helper, on a thread (it takes a moment). Only to a process of this run that is
+        still running, held by a handle (Popen's, or one opened for it) so its number cannot be given to
+        another program meanwhile. After a restart that is the new process (same console); when the helper
+        cannot attach to one, the next process of the job is tried."""
+        targets = run.ctrl_c_targets()
+        if not targets:
             return
-        command = ctrlc.helper_command(run.popen.pid)
 
         def work():
+            code = -1
             try:
-                done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW,
-                                      timeout=_HELPER_TIMEOUT)
-                code = int(done.returncode)
-            except (OSError, subprocess.SubprocessError, ValueError):
-                code = -1
+                for pid, _held in targets:
+                    try:
+                        done = subprocess.run(ctrlc.helper_command(pid), stdin=subprocess.DEVNULL,
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                              creationflags=CREATE_NO_WINDOW, timeout=_HELPER_TIMEOUT)
+                        code = int(done.returncode)
+                    except (OSError, subprocess.SubprocessError, ValueError):
+                        code = -1
+                    if code != ctrlc.EXIT_ATTACH_FAILED:
+                        break
+            finally:
+                for _pid, held in targets:
+                    if held is not None:
+                        held.close()
             self._emit(self._helper_done, run.number, code)
 
         threading.Thread(target=work, name=f"rulz-win-ctrlc-{run.number}", daemon=True).start()
@@ -324,22 +414,27 @@ class WindowsInstance(QObject):
                 self.mark_ready()
         self.output.emit(self.profile_id, text)
 
-    def _on_started(self, number: int, pid: int, tied: bool) -> None:
+    def _on_started(self, number: int, pid: int) -> None:
         if self._current(number) is None:
             return
         self.pid = pid
-        if not tied:
-            self._say("Note: this instance could not be tied to the launcher. If the launcher crashes, "
-                      "stop the instance by hand.")
+
+    def _on_restarted(self, number: int, pid: int) -> None:
+        """ComfyUI restarted itself: same run, same state (as in WSL, where the process number stays). A
+        ready line from the new process does not count as a new start."""
+        if self._current(number) is None:
+            return
+        self.pid = pid
+        self._say(f"ComfyUI restarted itself (new process {pid}); still running.")
 
     def _on_helper_done(self, number: int, code: int) -> None:
+        """A Ctrl+C that could not be sent: the stop timer already running ends the server after the stop
+        timeout, as when ComfyUI ignores Ctrl+C."""
         run = self._current(number)
-        if run is None or code == 0 or self.state != State.STOPPING or not run.running():
+        if run is None or code == 0 or self.state != State.STOPPING or self._stop_stage != 0:
             return
-        self._say(f"Ctrl+C could not be sent (code {code}); ending it now.")
-        self._stop_stage = 1
-        run.terminate()
-        self._stop_timer.start(_KILL_GRACE_MS)
+        self._say(f"Ctrl+C could not be sent (code {code}); it is ended if it has not stopped after "
+                  f"{self.stop_timeout} s.")
 
     def _advance_stop(self) -> None:
         run = self._run
