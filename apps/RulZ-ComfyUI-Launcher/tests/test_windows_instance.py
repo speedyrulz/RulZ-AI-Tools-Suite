@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows process
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from rulz_comfy_launcher import wininstance  # noqa: E402
+from rulz_comfy_launcher import wininstance, winjob  # noqa: E402
 from rulz_comfy_launcher.command import EXIT_NO_MAIN  # noqa: E402
 from rulz_comfy_launcher.instance import InstanceManager, State, is_crash  # noqa: E402
 from rulz_comfy_launcher.model import BACKEND_WINDOWS, GPU_CPU, Profile  # noqa: E402
@@ -218,12 +218,15 @@ def test_comfyui_restarting_itself_keeps_the_run_and_stops_cleanly(qapp, server,
                           and watch.text.count("To see the GUI go to:") == 2), watch.text
         second = all_pids(watch, "fake")[1]
         assert second != first and alive(second)
-        assert wait_until(qapp, lambda: f"ComfyUI restarted itself (new process {second}); still running."
-                          in watch.text), watch.text
+        assert wait_until(qapp, lambda: "ComfyUI restarted itself (new process " in watch.text), watch.text
+        followed = int(re.search(r"restarted itself \(new process (\d+)\); still running\.", watch.text).group(1))
+        # The followed process is the new server itself, or, when the tests run from a venv (as on CI), the venv's
+        # python.exe that started it (the fake prints the real interpreter's number).
+        assert followed == second or winjob.parent_ids().get(second) == followed, watch.text
         assert wait_until(qapp, lambda: not alive(first), 5)
         # The same run: still Running, the output still read (through the pipe the new process inherited),
         # and the second ready line is not a second start.
-        assert inst.state == State.RUNNING and inst.pid == second and watch.ready == 1
+        assert inst.state == State.RUNNING and inst.pid == followed and watch.ready == 1
         assert State.FAILED not in watch.states and State.STOPPED not in watch.states
         time.sleep(1.5)
         qapp.processEvents()
