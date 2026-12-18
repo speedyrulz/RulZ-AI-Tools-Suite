@@ -337,6 +337,35 @@ export function groupSummary(group: Group, draft: Draft, layout: Layout, schema:
   return itemsSummary(shownItems(group, draft, layout), draft, layout, schema)
 }
 
+/**
+ * A whole-number setting small enough to step through with a button: the settings list says `int`, the app's own value
+ * is a whole number from 1 to 12, and the control steps by 1 (or does not say). Steps and Rank keep their plain box,
+ * and so does a setting whose own value is 0: there 0 means "off" and what is typed is a count of steps or pictures.
+ */
+export function isStepper(setting: SchemaSetting | undefined, spec: ControlSpec | undefined): boolean {
+  if (!setting || setting.type !== 'int' || spec?.kind !== 'number') return false
+  if (spec.step != null && spec.step !== 1) return false
+  const d = setting.default
+  return typeof d === 'number' && Number.isInteger(d) && d >= 1 && d <= 12
+}
+
+/**
+ * The lowest value the stepper's buttons go to: the control's `min`, else 1, unless the setting's own words give 0 a
+ * meaning ("0 = all", "0 is off"). A batch size of 0 means nothing; the box can still be typed in.
+ */
+export function stepFloor(setting: SchemaSetting | undefined, spec: ControlSpec | undefined): number {
+  if (spec?.min != null) return spec.min
+  return /(^|[^\d.,])0([^\d.,]|$)/.test(`${setting?.label ?? ''} ${setting?.hint ?? ''}`) ? 0 : 1
+}
+
+/** One step down or up from `value` (an empty box starts from the lowest), kept from `floor` to the control's `max`. */
+export function stepValue(value: unknown, dir: 1 | -1, spec: ControlSpec | undefined, floor: number = spec?.min ?? 0): number {
+  const min = floor
+  const max = spec?.max ?? Number.POSITIVE_INFINITY
+  const from = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : min - (dir === 1 ? 1 : 0)
+  return Math.min(max, Math.max(min, from + dir))
+}
+
 /** The same for any shown settings (a folding block's line): experimental ones count only when asked for. */
 export function itemsSummary(shown: Item[], draft: Draft, layout: Layout, schema: Schema | null, withExperimental = false): string {
   const items = shown.filter((it) => (withExperimental || !it.experimental) && !it.composite)
@@ -386,7 +415,7 @@ export function changedKeys(changes: SummaryChange[] | undefined): Set<string> {
   return new Set((changes ?? []).map((c) => c.key))
 }
 
-/** Issues and changes per section for the outline. An issue with no key stays in the summary only. */
+/** Issues and changes per section for the section strip. An issue with no key stays in the summary only. */
 export function sectionCounts(draft: Draft | null, changes: SummaryChange[] | undefined, layout: Layout | null, skippedKeys: string[]): Record<string, { changed: number; issues: number }> {
   const out: Record<string, { changed: number; issues: number }> = {}
   if (!layout) return out

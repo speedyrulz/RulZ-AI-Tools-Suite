@@ -1,7 +1,7 @@
 # New UI overhaul plan: the "Rail" look
 
-Status: chosen by the owner on 2026-12-18. Phases 0 (4.129.2), 1 (4.130.0) and 2 (4.131.0) are done; the other
-phases are not built yet.
+Status: chosen by the owner on 2026-12-18. Phases 0 (4.129.2), 1 (4.130.0), 2 (4.131.0) and 3 (4.132.0) are done;
+the other phases are not built yet.
 
 The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
 text, and confusing for someone new. It is not ready to become the default (5.0.0). Three looks were mocked up on a
@@ -267,6 +267,48 @@ Done in 4.131.0. What was decided while building it:
   most two screens, an open sub-group at most one") are measured again at the new scale and the numbers in the
   contract updated to what is true.
 - Contract: the layout bullet of "The page (`/app/train`)" (outline becomes strip and tabs).
+
+Done in 4.132.0. What was decided while building it:
+
+- No "Show N more in this group". The settings list has no "basic" level (the levels are guided, all, experimental
+  and config), and the big groups are already cut into a main block and named folded blocks (`cardBlocks.ts`,
+  4.129.0). A second fold would hide the same settings twice, so the blocks stay as they are, drawn as cards.
+- The open section's tile has the chosen look (accent border and fill), never a border in the section's tint: red
+  stays the one colour that means "chosen" (decision 1).
+- The tabs are disclosure buttons (`aria-expanded`), not a tab list: more than one group can be open (Open all, or
+  a jump into a closed group), and pressing the open one folds it. A closed group's one-line summary, which the old
+  cards printed, is the button's tooltip.
+- The hint is printed in every tile (the rows had it for screen readers and in the (i) tooltip only). It is what
+  makes a tile readable without opening anything, and it is why an open group is longer than before.
+- The stepper's rule reads the settings list, not the control: the server's controls rarely give `min`, `max` or
+  `step`. A whole-number setting whose own value is 1 to 12 gets it; Rank (16) and Steps do not, and neither does
+  an "every N" whose own value is 0, where 0 means off. Where the control gives no `min`, the buttons stop at 1
+  (the server takes a batch size of 0 without a word), or at 0 where the setting's own text gives 0 a meaning.
+  Typing in the box is not limited.
+- The learning-rate "usual range" bar is left out (open question 1: no ranges exist in the data).
+- Drawn controls are used in the tiles of All settings only. Guided's cards, the extras, the race editor and a
+  run's Settings view keep the plain control.
+- A setting and what hangs under it are one cell of the grid, so a readout (the steps in epochs, the sample size,
+  the clean-end presets) is always under its own tile, and a helper that needs room (a probe prompt's presets, a
+  check button) takes the whole row with its setting. A first try put the readout in the next cell; in a
+  four-column window it ended up under another setting.
+- The strip is compact (icon and a short name, no counts) in a window lower than 900 px, so a laptop keeps its room
+  for settings; a full-HD screen with the browser's bars (about 950 px) shows the full tiles. On a phone the
+  sections stay a list and a section a screen of its own.
+- The targets were measured and the contract now holds the numbers: a section with its groups closed fits one
+  screen; an open group is at most about 2.6 screens at 1600 x 960 and 2.1 at 1920 x 1080. The old target of one
+  screen for an open group is not met by 15 of 26 groups at 1600 x 960.
+- Found on the way and fixed: a jump from search to a setting in another section put the focus on it and then
+  scrolled the section back to its top, and on a phone moved the focus to the section's title. The section now
+  leaves the scroll and the focus alone when a setting was just found.
+- New files: `allSettings.css` (the strip, tabs, tiles and drawn controls; the All settings rules moved out of
+  `train.css`), `SettingArt.tsx` (the curves and the ramp; every stroke `currentColor` or a token).
+- Tests: `allSettings.test.tsx` (14 tests: the stepper's rule and floor, the drawings, where drawn controls are
+  used, the width rules) and 11 more in `trainInteract.test.tsx` (strip, tabs, a jump that opens a second group, the scroll
+  after a jump, the drawn controls' requests). One existing test changed one for one: a tile's hint is printed and
+  describes the control, where a row's hint was read out only.
+- Left for later: the ticket's long sentences in the estimates and toasts over its foot (phase 6).
+- Screenshot: `docs/screenshots/10-new-ui-all-settings.png` (a scratch dataset of made-up pictures).
 
 ## Phase 4: the run page (board B3) and the Runs list
 

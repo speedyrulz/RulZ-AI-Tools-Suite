@@ -1,0 +1,180 @@
+/* Train > All settings: the strip of sections, the open section's head, its sub-groups as tabs, the settings as tiles
+   (two to a row where there is room), the folding blocks of the big groups, and the drawn controls (stepper, schedule
+   curves, warm-up ramp): board B2 of docs/new-ui-overhaul-plan.md. Colours, radii, spacing and type come from the
+   guide's tokens only (a test checks for raw colour values); every rule that names a shared .rz- class sits under a
+   Train class (trainCss.test.ts). A section's tint colours its icon tile only; red marks the section that is open. */
+
+/* ---------- the frame: the strip across the page, then the section beside the ticket ---------- */
+.tp > .tp-head { border-bottom: 0; padding-bottom: 0; }
+.tp-cols--all { grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: auto minmax(0, 1fr); gap: var(--space-5) var(--space-6); padding: var(--space-5) var(--space-8) var(--space-6); }
+.tp-cols--all > .tp-outline { grid-column: 1 / -1; }
+.tp-cols--all > .tp-main { min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+.tp-cols--all > .tp-sum { min-height: 0; border: 1px solid var(--border); border-radius: var(--radius-2xl); background: var(--panel); overflow: hidden; }
+.tp-main__in { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 var(--space-1) var(--space-6) 0; }
+
+/* the big "Find a setting" box in the page's head: it opens the search (Ctrl+K) */
+.tp-find { flex: 1 1 280px; max-width: 520px; display: flex; align-items: center; gap: var(--space-3); height: var(--control-lg); padding: 0 var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-xl); background: var(--panel); color: var(--muted); font: var(--text-body); text-align: left; cursor: pointer; min-width: 0; }
+.tp-find:hover { background: var(--panel-2); color: var(--text); }
+.tp-find:focus-visible, .tp-sec:focus-visible, .tc__btn:focus-visible, .tf-step__b:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tp-find > .rz-icon { flex: none; width: var(--icon-lg); height: var(--icon-lg); }
+.tp-find__t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-find .rz-kbd { position: static; transform: none; flex: none; }
+
+/* ---------- the strip of sections ---------- */
+.tp-outline { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: var(--space-2\.5); min-width: 0; }
+.tp-sec { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--panel); color: var(--body); text-decoration: none; }
+.tp-sec:hover { background: var(--panel-2); border-color: var(--border-strong); color: var(--text); }
+.tp-sec[aria-current="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+.tp-sec__i { width: var(--control-sm); height: var(--control-sm); margin-bottom: var(--space-1\.5); }
+.tp-sec__t, .tp-sec__short { font: var(--text-ui); font-weight: 600; color: var(--text); overflow-wrap: break-word; max-width: 100%; }
+.tp-sec__short { display: none; }
+.tp-sec__c { font: var(--text-caption); color: var(--muted); }
+.tp-sec__marks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: 2px; }
+.tp-sec__go { display: none; color: var(--faint); }
+
+/* ---------- the open section: its head, the group tabs, the panels ---------- */
+.tp-main__head { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; }
+.tp-title__i { width: var(--control-lg); height: var(--control-lg); border-radius: var(--radius-xl); }
+.tp-title__i .rz-icon { width: 28px; height: 28px; }
+.tp-title__box { flex: 1 1 260px; min-width: 0; }
+.tp-title { margin: 0; font: var(--text-comfortable-section-title); color: var(--text); overflow-wrap: anywhere; }
+.tp-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-md); }
+.tp-title__sub { margin: 2px 0 0; font: var(--text-body); color: var(--muted); }
+.tp-openall { flex: none; }
+
+.tc-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.tc__btn { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--control-md); padding: var(--space-1\.5) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--panel); color: var(--body); font: var(--text-ui); font-weight: 600; text-align: left; cursor: pointer; min-width: 0; }
+.tc__btn:hover { background: var(--panel-2); border-color: var(--border-strong); color: var(--text); }
+.tc__btn[aria-expanded="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
+.tc__t { min-width: 0; overflow-wrap: anywhere; }
+.tc__n { font: var(--text-caption); font-weight: 600; min-width: 24px; padding: 0 var(--space-1\.5); border-radius: var(--radius-full); background: var(--panel-2); color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+.tc__btn[aria-expanded="true"] .tc__n { background: color-mix(in srgb, var(--bg) 16%, transparent); color: inherit; }
+.tc__yours { font: var(--text-caption); font-weight: 600; padding: 0 var(--space-2); border-radius: var(--radius-full); background: var(--accent-soft); color: var(--accent-text); white-space: nowrap; }
+.tc__btn[aria-expanded="true"] .tc__yours { background: var(--bg); }
+.tc__btn[aria-expanded="true"] .tc__fix { padding: 0 var(--space-2); border-radius: var(--radius-full); background: var(--bg); }
+.tc-list { display: flex; flex-direction: column; gap: var(--space-6); }
+.tc { min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.tc__h { margin: 0; font: var(--text-card-title); color: var(--text); }
+.tc-none { margin: 0; }
+
+/* ---------- the settings as tiles ---------- */
+.tf-rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: var(--space-3\.5); align-items: stretch; min-width: 0; }
+.tf-cell { display: contents; }
+/* a setting with something under it is one cell of the grid, so the two stay together: a readout (the steps in epochs,
+   the sample size, the clean-end presets) under its tile; a helper that needs room (a prompt's presets, a check
+   button) takes the row with its setting */
+.tf-cell:has(> .se), .tf-cell:has(> .th) { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.tf-cell:has(> .th), .tf-cell:has(> .tf--row.tf--wide) { grid-column: 1 / -1; }
+.tf-cell > .tf--row { flex: 1 1 auto; }
+.tf-cell > .th, .tf-cell > .se { min-width: 0; }
+.tf-cell > .se { padding: var(--space-3) var(--space-5); border-radius: var(--radius-xl); background: var(--panel-2); }
+.tf-cell > .se .se__note { font: var(--text-ui); }
+.tf-cell > .se .se__note:not(.tf__hint--bad) { color: var(--body); }
+.tf--row { display: flex; flex-direction: column; gap: var(--space-2\.5); padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--panel); }
+.tf--row.tf--wide { grid-column: 1 / -1; }
+.tf--row .tf__head { margin-bottom: 0; min-height: 28px; align-items: flex-start; }
+.tf--row .tf__label { font: var(--text-comfortable-label); flex: 1 1 12ch; min-width: min(12ch, 100%); }
+.tf--row .tf__head > :not(.tf__label) { margin-top: 2px; }
+.tf--row .tf__ctl { min-width: 0; }
+.tf--row .tf__hintrow { margin: 0; }
+.tf--row .tf__hint { font: var(--text-ui); color: var(--muted); }
+.tf--row .tf__more { font: var(--text-ui); height: 22px; }
+.tf--row > .tf__note, .tf--row > .tf__mark { margin-top: 0; }
+/* a switch's tile: the name and the switch on one line, the hint under them */
+.tf--row.tf--inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; align-content: start; column-gap: var(--space-4); row-gap: var(--space-2); }
+.tf--row.tf--inline > :not(.tf__head, .tf__ctl) { grid-column: 1 / -1; }
+.tf--row .tf__ctl--inline { display: flex; justify-content: flex-end; }
+.tf--row.tf--found { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+/* ---------- the folding blocks of a big group ---------- */
+.tbk-list { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.tbk { border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--panel); min-width: 0; }
+.tbk[data-open="true"] { background: transparent; }
+.tbk__head { display: flex; align-items: center; gap: var(--space-2); padding-right: var(--space-3); }
+.tbk__h { margin: 0; flex: 1 1 auto; min-width: 0; }
+.tbk__btn { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: var(--control-lg); padding: var(--space-2) var(--space-4); border: 0; border-radius: var(--radius-xl); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.tbk__btn:hover { background: var(--hover); }
+.tbk__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tbk__chev { flex: none; color: var(--muted); }
+.tbk[data-open="true"] .tbk__chev { transform: rotate(90deg); }
+.tbk__t { font: var(--text-comfortable-label); flex: none; overflow-wrap: anywhere; }
+.tbk__s { font: var(--text-ui); flex: 1 1 auto; min-width: 0; text-align: right; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbk__sw { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); }
+.tbk__notes { padding: 0 var(--space-4) var(--space-3); }
+.tbk[data-blocked] .tbk__t, .tbk[data-blocked] .tbk__s { opacity: .55; }
+.tbk__body { padding: var(--space-1) var(--space-3\.5) var(--space-3\.5); }
+.tbk__empty { font: var(--text-ui); margin: 0; padding: var(--space-2) var(--space-1); color: var(--muted); }
+
+/* ---------- drawn controls ---------- */
+/* a small whole number: one less, the box, one more */
+.tf-step { display: flex; align-items: stretch; gap: var(--space-2); min-width: 0; }
+.tf-step > .tf-in, .tf-step > .rz-input { flex: 1 1 auto; min-width: 0; text-align: center; }
+.tf-step__b { flex: none; display: inline-grid; place-items: center; width: var(--control-md); height: var(--control-md); padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--panel-2); color: var(--text); cursor: pointer; }
+.tf-step__b:hover:not(:disabled) { background: var(--hover); }
+.tf-step__b:disabled { opacity: .4; cursor: not-allowed; }
+.tf-step__b .rz-icon { width: var(--icon-md); height: var(--icon-md); }
+/* the learning-rate schedules as their curves: one radio group, the chosen one framed in red */
+.tf-curves { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 112px), 1fr)); gap: var(--space-2\.5); }
+.tf-curves .tf-radio__opt { flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1\.5); min-height: 84px; padding: var(--space-2\.5) var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--panel-2); color: var(--muted); font-weight: 600; text-align: center; }
+.tf-curves .tf-radio__opt:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+.tf-curves .tf-radio__opt[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+.tf-curves .tf-radio__opt[aria-checked="true"] .tf-curve { color: var(--accent); }
+.tf-curves .tf-radio__opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tf-curve { flex: none; max-width: 100%; }
+/* warm-up steps with the ramp beside the box */
+.tf-warm { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.tf-warm > .tf-in, .tf-warm > .rz-input { flex: 1 1 auto; min-width: 0; }
+.tf-ramp { flex: none; color: var(--chart-3); }
+.tf-ramp__base { color: var(--border-strong); stroke: currentColor; }
+
+/* ---------- narrower windows ---------- */
+/* The widths are the window's; the page is the window less the rail (256 px from 1240 px up, 72 px below: styles.css). */
+@media (max-width: 1455.98px) and (min-width: 700px) {
+  .tp-cols--all { grid-template-columns: minmax(0, 1fr) 340px; gap: var(--space-4) var(--space-5); padding: var(--space-4) var(--space-6) var(--space-5); }
+  .tp-sec { padding: var(--space-2\.5); }
+}
+/* a window lower than 900 px (a laptop): the strip's tiles are an icon and a short name, without the counts, so the
+   settings keep their room. A full-HD screen with the browser's bars is taller and keeps the full tiles */
+@media (max-height: 899.98px) and (min-width: 700px) {
+  .tp-sec { align-items: center; gap: var(--space-1); padding: var(--space-2) var(--space-1); text-align: center; }
+  .tp-sec__c, .tp-sec__t { display: none; }
+  .tp-sec__short { display: block; font: var(--text-caption); font-weight: 600; }
+  .tp-sec__i { width: 32px; height: 32px; margin: 0; }
+  .tp-sec__i .rz-icon { width: var(--icon-md); height: var(--icon-md); }
+  .tp-sec__marks { justify-content: center; margin: 0; }
+  .tp-title__sub { display: none; }
+}
+/* below a 1240 px window the ticket is the bar and the sheet (guided.css): the section has the page's width */
+@media (max-width: 1239.98px) and (min-width: 700px) {
+  .tp-cols--all { grid-template-columns: minmax(0, 1fr); padding-bottom: 0; }
+  .tp-main__in { padding-bottom: calc(var(--control-lg) + var(--space-8)); }
+}
+/* a page too narrow for eight tiles in a row: four and four */
+@media (max-width: 899.98px) and (min-width: 700px) {
+  .tp-outline { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .tp-find__eg { display: none; }
+}
+
+/* ---------- phone: the sections are a list, one section per screen ---------- */
+@media (max-width: 699.98px) {
+  .tp-cols--all { display: block; overflow: auto; padding: 0; }
+  .tp-outline { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); }
+  .tp-sec { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-3); row-gap: 0; min-height: var(--control-lg); padding: var(--space-2\.5) var(--space-3); }
+  .tp-sec__i { grid-row: 1 / span 3; margin: 0; }
+  .tp-sec__t, .tp-sec__c, .tp-sec__marks { grid-column: 2; }
+  .tp-sec__go { display: inline-block; grid-column: 3; grid-row: 1 / span 3; }
+  .tp-cols--all > .tp-main { overflow: visible; }
+  .tp-main__in { padding: var(--space-3) var(--space-3) calc(var(--control-lg) + var(--space-8)); }
+  .tp-find { flex: 1 1 100%; max-width: none; order: 3; }
+  .tp-find .rz-kbd, .tp-find__eg { display: none; }
+  .tp-title__i { width: var(--control-md); height: var(--control-md); }
+  .tp-title__box { flex: 1 1 120px; }
+  .tp-title { font: var(--text-card-title); }
+  .tp-title__sub { display: none; }
+  .tp-main__head { gap: var(--space-3); }
+  .tc__btn { min-height: var(--control-lg); }
+  .tf--row { padding: var(--space-4); }
+  .tf--row.tf--inline { min-height: var(--control-lg); }
+  .tbk__body { padding: var(--space-1) var(--space-2) var(--space-2); }
+  .tf-step__b { width: var(--control-lg); height: var(--control-lg); }
+}

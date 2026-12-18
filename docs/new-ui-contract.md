@@ -1318,12 +1318,46 @@ comes with it:
 
 - **Layout.** Every view has the page header: the title "Train a LoRA", one line under it and the Guided /
   All settings switch at the right.
-  - **All settings** (looks T1, F1, S1 of the plan): an outline of the eight sections on the left; the open section
-    in the middle with its sub-groups as cards, each closed card showing a one-line summary of what it holds; the
-    ticket on the right. Targets: a section with its sub-groups closed is at most two screens, an open sub-group at
-    most one (1600 x 960 and 1920 x 1080).
+  - **All settings** (board B2 of `new-ui-overhaul-plan.md`, since 4.132.0): "Find a setting" in the header (the
+    search, `Ctrl K`), a strip of the eight sections across the page, then the open section with its groups as tabs
+    and the ticket beside it as a card. Measured in 4.132.0, counting the part of the page that scrolls as one
+    screen: a section with its groups closed fits one screen; an open group is at most about 2.6 screens at
+    1600 x 960 (11 of the 26 groups fit one screen) and about 2.1 at 1920 x 1080 (15 of 26), with a character draft. The longest are Probes, Regions
+    and loss watch, and Samples. (Before 4.132.0 the targets were two screens and one; the larger text and controls
+    of the new look do not fit an open group of 19 settings in one.)
   - **Guided** (board B1 of `new-ui-overhaul-plan.md`, since 4.131.0): the path across the top, then the step cards
     in one column with the ticket beside them. No outline.
+- **The strip** (`nav` "Sections", All settings only): one tile per section, a link to it: the section's icon in
+  its tint, its name, "N settings" (the ones shown now), "N yours" and the number of issues. The open section's tile
+  has `aria-current="true"` and the chosen look (the accent border and fill, never the section's tint). In a window
+  lower than 900 px the tiles are the icon and a short name (Model, Dataset, Training, Adapter, Likeness, Saving,
+  Experiment, Where to run) without the counts; the marks stay. Narrower than 900 px they are four to a row.
+- **Groups as tabs** (All settings): under the section's title and one line saying what it holds, one button per
+  group with its number of settings, "N yours" and "Needs fixing" (`aria-expanded`, `aria-controls`; a closed
+  group's one-line summary is the button's tooltip). Pressing a closed group opens it alone; pressing the open one
+  folds it, and the page then says "Pick a group above to see its settings." **Open all** shows every group as one
+  long page, each under its name, and becomes **Close all**. A jump to a setting in a closed group opens that group
+  beside the ones already open. A section with one group has no tabs. The address holds the open groups as before.
+- **Tiles** (All settings): a setting is a tile, as many to a row as fit at 260 px or more each: its label, the (i)
+  button, the "yours" mark with its reset, the control, the hint printed under it, the engine's note, the "Not
+  saved" line; greyed while it cannot be used. A row editor, a text area and the schedule's curves take the whole
+  row. A setting and what hangs under it are one cell of the grid (`.tf-cell`), so they stay together at any width:
+  a readout (the steps in epochs, the sample size, the clean-end presets) stands under its tile, and a helper that
+  needs room (a probe prompt's presets, a check button) takes the whole row with its setting. The folded blocks of
+  the big groups (`cardBlocks.ts`) are unchanged and drawn as cards.
+- **Drawn controls** (in the tiles of All settings only; Guided's cards, the extras, the race editor and a run's
+  Settings view keep the plain control). All three write the same value through the same request as the plain one.
+  - A stepper (one less, the box, one more) for a whole-number setting whose own value is 1 to 12 and whose control
+    steps by 1 or does not say (`isStepper`): batch size, sample steps, seeds per probe and the like. Steps, Rank and
+    an "every N" that is off at 0 keep the plain box. The buttons are named "One less: *label*" and "One more:
+    *label*" and stop at the control's `max` and at its `min`; when it gives no `min` they stop at 1, or at 0 where
+    the setting's label or hint gives 0 a meaning ("0 = all") (`stepFloor`). The box can still be typed in.
+  - The learning-rate schedule as a radio group of five curves (Constant, Cosine, Linear, Rex, Restarts), only while
+    every choice the server offers is one of those five (`canDrawSchedule`); otherwise the select.
+  - Warm-up steps with a small ramp beside the box whose knee sits at the warm-up's share of the steps.
+- **A jump to a setting** (search, Help, an issue's link) ends with the setting in view and focused, also when it
+  changes the section: the section's own "start at the top", and on a phone its "focus the title", do not run over
+  a setting that was just found (they did before 4.132.0).
 - **The path** (`nav` "Steps", Guided only): one node per step in the order of the cards ("1 What", then the
   sections Guided shows, then "Extras"), each a button with the section's icon in its tint, its name and its value
   now, and a Start flag at the end. The values are read from the draft the page holds (`trainParts.ts`: the model's
@@ -1348,10 +1382,10 @@ comes with it:
   opens as a sheet; Start is in the bar, or in the sheet while it is open (one primary button at any time). The bar
   shows what stops Start first: the unsent text's "Fix ... first", else the first error or warning with "and N
   more"; a run that can start with only notes left says "Ready" and "and N notes".
-- **Phone** (390 x 844): in All settings the sections are a list, one section per screen; in Guided the goal tiles
-  are rows.
-- **The address** holds the open section and the open cards, so a reload keeps the place. Changing the section makes
-  a history entry (Back returns to the section before); opening or closing a card does not.
+- **Phone** (390 x 844): in All settings the sections are a list (the strip's tiles as rows, with "Find a setting"
+  above them), one section per screen with its tiles one to a row; in Guided the goal tiles are rows.
+- **The address** holds the open section and the open groups, so a reload keeps the place. Changing the section makes
+  a history entry (Back returns to the section before); opening or closing a group does not.
 - **Levels**: release 2 shows All settings (every `level` except `config`; `experimental` settings behind the
   switch that owns them), without the five tool settings of the settings list's section 9 (the seed soup and the
   probe noise check: phase 4 and release 3). `datasets` and `sample_height` have no entry of their own: they are

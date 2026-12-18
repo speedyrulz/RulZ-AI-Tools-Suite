@@ -1,7 +1,7 @@
 // The inside of a card of Train > All settings: calm rows in one column, and for the big cards a main block (always open)
 // followed by folded blocks. A folded block is one line: a chevron, its name, a summary of its values, "N yours", "Needs
 // fixing" and, when it has an owner, the switch that turns it on. Which blocks are open is kept in blockOpen.ts.
-import { Fragment, useId } from 'react'
+import { useId } from 'react'
 import * as I from './icons'
 import { draftStore } from './trainData'
 import { itemLabel, itemState, type Group, type Item } from './trainModel'
@@ -13,14 +13,15 @@ import { ConflictLines, ItemView, Notes, YoursMark, conflictEntries } from './Tr
 import { InfoButton } from './InfoButton'
 import { HelpersAfter } from './TrainHelpers'
 
+/** The tiles. A setting and what hangs under it (a readout, the presets, a check button) are one cell, so they stay together. */
 function Rows({ items, shownIds }: { items: Item[]; shownIds: string[] }) {
   return (
     <div className="tf-rows">
       {items.map((it) => (
-        <Fragment key={it.id}>
+        <div className="tf-cell" key={it.id}>
           <ItemView item={it} rows />
           <HelpersAfter itemId={it.id} shown={shownIds} />
-        </Fragment>
+        </div>
       ))}
     </div>
   )
