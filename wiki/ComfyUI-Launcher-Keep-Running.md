@@ -1,6 +1,6 @@
 # Servers that keep running
 
-Since 2.0.0 a configuration can keep its server running when the launcher closes or crashes, and the launcher picks it up again the next time it opens. The option is **Keep running when the launcher closes** in the configuration's settings; it is off by default, and a configuration without it behaves as before (its server stops with the launcher).
+Since 2.0.0 a configuration can keep its server running when the launcher closes or crashes, and the launcher picks it up again the next time it opens. The option is **Keep running when the launcher closes** in the configuration's settings; it is off by default, and a configuration without it behaves as before (its server stops with the launcher). It is only for ComfyUI in WSL: for a configuration that runs on Windows the box is greyed out ("Only for ComfyUI in WSL."), its saved setting is kept, and a Windows server always stops when the launcher closes or crashes.
 
 With **Keep running when the launcher closes** ticked, a configuration's server is started
 differently:

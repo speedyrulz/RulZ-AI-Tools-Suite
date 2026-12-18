@@ -10,10 +10,10 @@
 - **Notifications:** when a server is ready, crashes or is restarted (on by default), stops, or when WSL RAM runs low.
   They need a notification area.
 - **Warn when WSL RAM available is below** a percentage (10% by default): used for the RAM bar, the warning before a
-  start, and to skip a crash restart.
+  start, and to skip a crash restart. For a Windows configuration it is the share of Windows RAM.
 - **Start the launcher when I sign in to Windows** and **Then start the checked configurations**: a shortcut
   in your Startup folder (one per config file) that opens the launcher in the tray; with the second box, it
-  waits for WSL (up to 2 minutes) and starts the ticked configurations. One that would have needed a
+  waits for WSL (up to 2 minutes, only when a ticked configuration runs in WSL) and starts the ticked configurations. One that would have needed a
   question (low WSL RAM, two servers on one GPU, a port in use) is not started; a tray message and its log
   say why.
 - **Control service:** an HTTP service on 127.0.0.1 for scripts, off by default, with its port and token; see
@@ -42,6 +42,8 @@
   asking.
 - **Stop** sends Ctrl+C to ComfyUI. After the waiting time from **Preferences** it sends a stronger stop, and the button
   reads **Force stop** while it waits.
+- ComfyUI on Windows (**Runs in**: **Windows**) has not been tried yet against a real install with a GPU. A Windows
+  server always stops when the launcher closes or crashes.
 - All WSL distros share one set of network ports, so two servers cannot use the same port, even in different distros.
 - The launcher shows WSL's free RAM while a server runs and warns before a start when it is low, but it cannot stop
   servers from using more than WSL has, which stops the whole WSL machine. Set `memory=` in `.wslconfig` to give WSL more.
@@ -61,6 +63,8 @@
 | RulZFlow opens but the page does not load | The server did not answer within 3 seconds. Check the **Log** tab, then use **Open in browser** again. |
 | No GPUs are listed | Install the NVIDIA driver on Windows, so that `nvidia-smi` works. |
 | A server fails at start | The **Log** tab has ComfyUI's own message. Check the folder and the Python path. |
+| A Windows configuration says Python was not found | Look at the **Found:** line under **Python**. With the field empty, the launcher looks for `venv\Scripts\python.exe` and `.venv\Scripts\python.exe` in the ComfyUI folder, then `..\python_embeded\python.exe`. Check that **ComfyUI folder** is the one that holds `main.py` (for the portable build, the `ComfyUI` folder inside `ComfyUI_windows_portable`), or type the path of the Python. |
+| **Stop** does not end a Windows server | The launcher sends Ctrl+C, and after the waiting time in **Preferences** it ends the server and every process it started. If it still shows as running, press **Force stop**, or end the Python process in Task Manager. |
 | **Cannot start** says a port is already in use | A program that was not started from this launcher, probably another ComfyUI, holds the port. Stop that one, or pick another port. |
 | **Start anyway?** lists warnings | Read them. They are things the launcher can start with but you may not want, such as two servers on one GPU. |
 | The config file could not be read | The launcher tries to keep the damaged file next to the new one, named `config.unreadable-<number>.json` (the message says whether it could), and starts with a fresh configuration. If it could not keep the file, nothing is saved over it: changes are not saved until the file can be set aside (for example once another program lets go of it). |

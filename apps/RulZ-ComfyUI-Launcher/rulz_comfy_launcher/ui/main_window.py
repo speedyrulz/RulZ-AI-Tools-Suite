@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QEventLoop, QObject, QTimer, Qt, QUrl, Signal
+from PySide6.QtCore import (QByteArray, QEvent, QEventLoop, QObject, QProcessEnvironment, QTimer, Qt, QUrl,
+                            Signal)
 from PySide6.QtGui import QWindowStateChangeEvent
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -17,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, control, httpcontrol, startup, wsl, wslmem
+from .. import APP_NAME, __version__, control, httpcontrol, startup, winlaunch, winmem, wsl, wslmem
 from ..comfyapi import ServerStatus, StatusPoller
 from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, diff_shell_env, instance_url,
                        launch_signature, page_url, parse_env_dump, preview_command, resolve_least_gpu,
@@ -34,6 +36,7 @@ from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, Conf
                      default_config_dir)
 from ..notify import Notifier, autostart_refused_text
 from ..options import Catalog, builtin_catalog, parse_introspection_output
+from ..winmem import WinMemoryMonitor
 from ..wslmem import WslMemoryMonitor, is_low
 from . import theme
 from .profile_editor import ProfileEditor
@@ -492,6 +495,8 @@ class MainWindow(QMainWindow):
         self.manager = InstanceManager(job, self)
         self.gpu_monitor = GpuMonitor(job, parent=self)
         self.ram_monitor = WslMemoryMonitor(job, parent=self)
+        # Windows' memory, read while only configurations that run on Windows are active.
+        self.win_ram_monitor = WinMemoryMonitor(parent=self)
         # Server status (queue and GPU memory), "not responding", and the idle stop.
         self.status_poller = StatusPoller(STATUS_INTERVAL_MS, STATUS_TIMEOUT_MS, STATUS_FAIL_LIMIT, self)
         self.idle = IdleTracker()
@@ -505,6 +510,7 @@ class MainWindow(QMainWindow):
         self._autostart_waiter: _WslWaiter | None = None
         self._pending_tray: list[str] = []             # tray messages made before the tray icon existed
         self._load_error_pending = bool(store.load_error)
+        self._distros_asked = False                    # wsl.exe -l was started (once per launch)
         self._load_error_deferred = False              # the box waits for the first time the window shows
         self.notifier: Notifier | None = None
         self._ram_low = False                     # the last RAM reading was below the limit
@@ -586,6 +592,8 @@ class MainWindow(QMainWindow):
         self.manager.queued_start_refused.connect(self._on_queued_start_refused)
         self.ram_monitor.updated.connect(self._on_ram)
         self.ram_monitor.unavailable.connect(self._on_ram_unavailable)
+        self.win_ram_monitor.updated.connect(self._on_ram)
+        self.win_ram_monitor.unavailable.connect(self._on_ram_unavailable)
         self.gpu_monitor.updated.connect(self._on_gpus)
         self.status_poller.status.connect(self._on_status)
         self.status_poller.responding.connect(self._on_responding)
@@ -611,7 +619,11 @@ class MainWindow(QMainWindow):
         self.gpu_monitor.start()
         self._sync_watched_ports()
         self.watcher.start()
-        wsl.list_distros(self).finished.connect(self._on_distros)
+        # The distro list (wsl.exe) only when a configuration runs in WSL: now if one does, otherwise the
+        # first time the editor shows one (a new one, "Runs in" switched to WSL).
+        self.editor.distros_wanted.connect(self._ensure_distros)
+        if any(not p.is_windows for p in self.store.profiles):
+            self._ensure_distros()
         if self.store.settings.control_http_enabled:
             self._apply_control_http()
         if self._load_error_pending:
@@ -944,11 +956,15 @@ class MainWindow(QMainWindow):
             return
         if self._autostart_waiter is not None or not any(p.checked for p in self.store.profiles):
             return
-        self.statusBar().showMessage("Waiting for WSL, then the checked configurations start...", 0)
         checked = [p for p in self.store.profiles if p.checked]
         # The configurations WSL is waited for are the ones started: ticks changed meanwhile do not count.
         self._autostart_ids = [p.id for p in checked]
-        distros = list(dict.fromkeys(p.distro.strip() for p in checked))
+        # Only the distros of checked WSL configurations; configurations that run on Windows need no wait.
+        distros = list(dict.fromkeys(p.distro.strip() for p in checked if not p.is_windows))
+        if not distros:
+            QTimer.singleShot(0, self, lambda: self._on_autostart_wsl(True))
+            return
+        self.statusBar().showMessage("Waiting for WSL, then the checked configurations start...", 0)
         waiter = _WslWaiter(self, distros)
         waiter.answered.connect(self._on_autostart_wsl)
         self._autostart_waiter = waiter
@@ -959,11 +975,6 @@ class MainWindow(QMainWindow):
         self.statusBar().clearMessage()
         if not self.control_available():
             return   # the launcher is closing; nothing is started
-        if not answered:
-            message = "WSL did not answer, so nothing was started at sign-in."
-            self.statusBar().showMessage(message, 30000)
-            self._tray_notice(message)
-            return
         # Only the configurations remembered by begin_autostart (whose distros were waited for), still
         # ticked and not already running. Called without begin_autostart (no wait), they are the ticked
         # ones now.
@@ -973,6 +984,15 @@ class MainWindow(QMainWindow):
             ids = [p.id for p in self.store.profiles if p.checked]
         checked = [p for p in self.store.profiles
                    if p.id in ids and p.checked and not self.manager.is_busy(p.id)]
+        if not answered:
+            # WSL is not up: the configurations that run on Windows do not need it and still start.
+            checked = [p for p in checked if p.is_windows]
+            message = ("WSL did not answer, so the WSL configurations were not started at sign-in." if checked
+                       else "WSL did not answer, so nothing was started at sign-in.")
+            self.statusBar().showMessage(message, 30000)
+            self._tray_notice(message)
+            if not checked:
+                return
         if not checked:
             return
         result = self.start_unattended(checked, control.SOURCE_AUTOSTART)
@@ -1117,6 +1137,8 @@ class MainWindow(QMainWindow):
             if self._detached_inst(profile.id) is not None:
                 text += " (detached)"
         sub = f"port {profile.port}  ·  {gpu_summary(profile)}"
+        if profile.is_windows:
+            sub += "  ·  Windows"   # where it runs; a line without it runs in WSL
         if external:
             sub = "In use  ·  " + sub
         elif state != State.STOPPED:
@@ -1186,6 +1208,7 @@ class MainWindow(QMainWindow):
         base = self._current
         profile = Profile(name=self.store.unique_name("New configuration"), port=self.store.free_port())
         if base is not None:
+            profile.backend = base.backend   # with its folder and Python: a Windows install stays one
             profile.distro, profile.user = base.distro, base.user
             profile.comfy_dir, profile.python = base.comfy_dir, base.python
             profile.env = [list(pair) for pair in base.env]
@@ -1219,7 +1242,9 @@ class MainWindow(QMainWindow):
             return
         if not self._confirm("Delete configuration",
                              f"Delete the configuration '{profile.name}'?\n\n"
-                             "This only removes it from the launcher. Nothing inside WSL is touched.",
+                             "This only removes it from the launcher. "
+                             + ("Nothing in its ComfyUI folder is touched." if profile.is_windows
+                                else "Nothing inside WSL is touched."),
                              "Delete", danger=True):
             return
         if self.manager.is_busy(profile.id) or self.store.find(profile.id) is not profile:
@@ -1350,7 +1375,11 @@ class MainWindow(QMainWindow):
             return
         catalog = self.catalog_for(profile)
         gpus = self.gpu_monitor.gpus()
-        command = preview_command(profile, catalog, self.gpu_monitor.index_by_uuid())
+        python = None
+        if profile.is_windows and not winlaunch.on_network_share(profile):   # no share lookups while typing
+            found = winlaunch.python_for(profile)
+            python = found.path or None
+        command = preview_command(profile, catalog, self.gpu_monitor.index_by_uuid(), python=python)
         self.editor.set_preview(command, validate(profile, catalog, gpus))
 
     def _start_current(self):
@@ -1485,11 +1514,14 @@ class MainWindow(QMainWindow):
     def _ram_reading(self, profile: Profile, budget: _Budget | None = None):
         """The monitor's reading when it is from the current run and at most 15 seconds old, else one
         blocking reading (right before a start, where waking WSL is fine), waited for at most
-        RAM_READ_DEADLINE (and what is left of ``budget``). None when it cannot be read in time."""
-        monitor = self.ram_monitor
+        RAM_READ_DEADLINE (and what is left of ``budget``). None when it cannot be read in time.
+        For a configuration that runs on Windows: Windows' memory (a reading never blocks, and no wsl.exe)."""
+        monitor = self.win_ram_monitor if profile.is_windows else self.ram_monitor
         info, age = monitor.last, monitor.last_age
         if monitor.running and info is not None and age is not None and age <= 15.0:
             return info
+        if profile.is_windows:
+            return winmem.read_once()   # looked up when it runs, so tests can replace it
         deadline = RAM_READ_DEADLINE if budget is None else min(RAM_READ_DEADLINE, budget.left())
         distro, user = profile.distro, profile.user
         # wslmem.read_once is looked up when it runs, so tests can replace it.
@@ -1504,6 +1536,10 @@ class MainWindow(QMainWindow):
         info = self._ram_reading(profile, budget)
         if info is None or not is_low(info, limit):
             return None
+        if profile.is_windows:
+            return (f"Windows has only {info.available_gb:.1f} of {info.total_gb:.1f} GB RAM available "
+                    f"(below the {limit}% set in Preferences). Starting another server may make Windows run "
+                    "out of memory.")
         return (f"WSL has only {info.available_gb:.1f} of {info.total_gb:.1f} GB RAM available "
                 f"(below the {limit}% set in Preferences). Starting another server may stop WSL "
                 "and every server in it.")
@@ -1519,7 +1555,7 @@ class MainWindow(QMainWindow):
         readings may take together."""
         errors, warnings = self._start_problems([profile], gpus, others)
         problems = errors + warnings
-        key = (profile.distro, profile.user)
+        key = ("windows",) if profile.is_windows else (profile.distro, profile.user)
         if memory is not None and key in memory:
             warning = memory[key]
         else:
@@ -1764,9 +1800,12 @@ class MainWindow(QMainWindow):
             errors = errors + problems
             keyed = [(text, text) for text in warnings]
             if not errors:
-                memory = self._ram_warning(to_start[0])
-                if memory:
-                    keyed.append(("wsl-ram", memory))
+                # One reading for WSL (the first WSL configuration's distro) and one for Windows.
+                for windows in (False, True):
+                    first = next((p for p in to_start if p.is_windows == windows), None)
+                    memory = self._ram_warning(first) if first is not None else None
+                    if memory:
+                        keyed.append(("windows-ram" if windows else "wsl-ram", memory))
             return errors, keyed, (to_start, resolved, reasons)
 
         settled = self._settle_start(check, "Cannot start", "Start anyway?", "Start anyway")
@@ -2036,12 +2075,27 @@ class MainWindow(QMainWindow):
     def _sync_ram_monitor(self):
         """Read WSL's memory only while something is active (a reader keeps WSL awake). A re-attached
         server still being checked does not count: the reader would start a distro that may have stopped."""
+        # While any WSL server is active the bar shows WSL's memory ("WSL RAM"); with only servers that run
+        # on Windows, Windows' memory ("RAM"). No wsl.exe is started for a Windows server.
         active = [p for p in self.manager.active_profiles() if not self._is_checking(p.id)]
-        if active:
+        in_wsl = [p for p in active if not p.is_windows]
+        if in_wsl:
+            if self.win_ram_monitor.running:
+                self.win_ram_monitor.stop()
+                self._ram_low = False
+            self.ram_bar.set_source(wsl=True)
             if not self.ram_monitor.running:
-                self.ram_monitor.start(active[0].distro, active[0].user)
+                self.ram_monitor.start(in_wsl[0].distro, in_wsl[0].user)
+        elif active:
+            if self.ram_monitor.running:
+                self.ram_monitor.stop()
+                self._ram_low = False
+            self.ram_bar.set_source(wsl=False)
+            if not self.win_ram_monitor.running:
+                self.win_ram_monitor.start()
         else:
             self.ram_monitor.stop()
+            self.win_ram_monitor.stop()
             self.ram_bar.set_idle()
             self._ram_low = False
 
@@ -2057,6 +2111,13 @@ class MainWindow(QMainWindow):
         self._ram_low = False
         self.ram_bar.set_info(None, self.store.settings.ram_warn_percent)
 
+    def _ensure_distros(self):
+        """Start ``wsl -l -q`` for the editor's distro list, once per launch."""
+        if self._distros_asked:
+            return
+        self._distros_asked = True
+        wsl.list_distros(self).finished.connect(self._on_distros)
+
     def _on_distros(self, code: int, out: str, _err: str):
         if code == 0:
             self.editor.set_distros(wsl.parse_distros(out))
@@ -2066,6 +2127,9 @@ class MainWindow(QMainWindow):
     # ======================================================================
     @staticmethod
     def _catalog_key(profile: Profile) -> str:
+        if profile.is_windows:
+            # "<windows>" can never be a WSL distro name, so the WSL keys (and the saved cache) stay as they were.
+            return "|".join(["<windows>", profile.comfy_dir.strip(), profile.python.strip()])
         return "|".join([profile.distro, profile.user, profile.comfy_dir.strip(), profile.python.strip()])
 
     def catalog_for(self, profile: Profile) -> Catalog:
@@ -2115,9 +2179,23 @@ class MainWindow(QMainWindow):
         if profile is self._current:
             self.editor.options.set_busy(True)
         source = (Path(__file__).resolve().parent.parent / "scripts" / "introspect_args.py").read_text(encoding="utf-8")
-        script = build_introspection_script(profile, source)
-        command = wsl.run_bash(script, profile.distro, profile.user, timeout_ms=30000, parent=self)
         name = profile.name
+        if profile.is_windows:
+            # The install's own Python runs the script directly (no wsl.exe, no bash).
+            found = winlaunch.introspection_command(profile)
+            if found is None:
+                reason = winlaunch.python_missing_text(winlaunch.python_for(profile), profile.python)
+                QTimer.singleShot(0, self, lambda: self._on_catalog(key, by_user, -1, "", reason, name))
+                return
+            argv, folder = found
+            environment = QProcessEnvironment()
+            for env_name, env_value in winlaunch.child_environment(os.environ, profile.env).items():
+                environment.insert(env_name, env_value)
+            command = wsl.Command(argv[0], argv[1:], source, 30000, self, environment=environment,
+                                  working_dir=folder)
+        else:
+            script = build_introspection_script(profile, source)
+            command = wsl.run_bash(script, profile.distro, profile.user, timeout_ms=30000, parent=self)
         command.finished.connect(lambda code, out, err: self._on_catalog(key, by_user, code, out, err, name))
 
     def _on_catalog(self, key: str, by_user: bool, code: int, out: str, err: str, name: str = ""):
@@ -2129,7 +2207,8 @@ class MainWindow(QMainWindow):
         data = parse_introspection_output(out) if code == 0 else None
         if data is None:
             if by_user:
-                detail = (err or out).strip()[-600:] or "No answer from WSL."
+                detail = (err or out).strip()[-600:] or (
+                    "No answer from its Python." if key.startswith("<windows>|") else "No answer from WSL.")
                 # The configuration's current name (it may have been renamed meanwhile).
                 names = [p.name for p in self.store.profiles if self._catalog_key(p) == key]
                 who = f" of '{', '.join(names) if names else name}'" if (names or name) else ""
@@ -2149,8 +2228,10 @@ class MainWindow(QMainWindow):
     # ======================================================================
     def _import_env(self):
         profile = self._current
-        if profile is None or profile.id in self._env_busy:
-            return   # a read for this configuration is still running: a second click does nothing
+        if profile is None or profile.id in self._env_busy or profile.is_windows:
+            # A read for this configuration is still running (a second click does nothing), or it runs on
+            # Windows, where there is no ~/.bashrc (the button is hidden then).
+            return
         self._env_busy.add(profile.id)
         command = wsl.run_bash(ENV_DUMP_SCRIPT, profile.distro, profile.user, timeout_ms=30000, parent=self)
         command.finished.connect(lambda code, out, err: self._on_env(profile, code, out, err))
@@ -2689,6 +2770,7 @@ class MainWindow(QMainWindow):
         self.status_poller.unwatched_all()
         self.gpu_monitor.stop()
         self.ram_monitor.stop()
+        self.win_ram_monitor.stop()
         for writer in self._writers.values():
             writer.close()
         self._writers.clear()

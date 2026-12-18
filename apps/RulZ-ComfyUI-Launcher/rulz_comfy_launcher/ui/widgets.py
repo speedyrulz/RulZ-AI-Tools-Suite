@@ -170,6 +170,7 @@ class Card(QFrame):
         self.header.setSpacing(8)
         label = QLabel(title)
         label.setObjectName("cardTitle")
+        self.title_label = label
         self.header.addWidget(label)
         self.header.addStretch(1)
         self._layout.addLayout(self.header)
@@ -698,6 +699,7 @@ class EnvTable(QWidget):
         importer.setToolTip("Find the variables your terminal sets in ~/.bashrc (for example CUDA paths) "
                             "and add them here. A server started from the launcher does not read ~/.bashrc.")
         importer.clicked.connect(self.import_requested)
+        self.importer = importer   # hidden for a configuration that runs on Windows (no ~/.bashrc there)
         buttons.addWidget(add)
         buttons.addWidget(remove)
         buttons.addStretch(1)

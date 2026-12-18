@@ -6,24 +6,44 @@ says so under the name.
 | Field | Meaning |
 | --- | --- |
 | Name | The name of this configuration in the list on the left. |
-| WSL distro | The distro ComfyUI lives in. "Default distro" is what plain `wsl` opens. |
-| ComfyUI folder | The Linux path of the folder that holds `main.py`, for example `~/ComfyUI`. |
-| Python | A path inside the ComfyUI folder (`venv/bin/python`), a full path, or a command name. An `activate` script next to it is run first. |
+| Runs in | **WSL** (ComfyUI inside a WSL distro) or **Windows** (ComfyUI installed on Windows). Configurations made before 2.1.0 run in WSL. See [Windows or WSL](#windows-or-wsl). |
+| WSL distro | The distro ComfyUI lives in. "Default distro" is what plain `wsl` opens. WSL only. |
+| ComfyUI folder | WSL: the Linux path of the folder that holds `main.py`, for example `~/ComfyUI`. Windows: a Windows path such as `C:\ComfyUI` (**Browse** picks it); for the portable build, the `ComfyUI` folder inside `ComfyUI_windows_portable`. |
+| Python | WSL: a path inside the ComfyUI folder (`venv/bin/python`), a full path, or a command name. An `activate` script next to it is run first. Windows: leave it empty to find it (see below), or type a path, absolute or relative to the folder, which is used as given. |
 | Port, Listen on | `--port` and `--listen`. |
-| Linux user | Leave empty for the distro's default user. |
+| Linux user | Leave empty for the distro's default user. WSL only. |
 | Open the browser when the server is ready | Opens the page once the server accepts connections. |
 | Open the RulZFlow page instead of ComfyUI's | See below. |
 | Restart if it crashes | Off by default. Starts the server again when it ends by itself with an error, at most the number of times you set within the minutes you set (3 in 10 by default). Never after a **Stop** you pressed, a clean exit, or a start check that failed (folder, Python, port, GPU). The restart uses the settings the server was started with, and is skipped when something would normally ask you first: low WSL RAM, two servers on one GPU, or a warning from the checks. |
-| Keep running when the launcher closes | Off by default. The server keeps running after the launcher closes or crashes, and the next launcher finds it again. While the launcher is closed there is no crash restart, idle stop or notification. See [Servers that keep running](ComfyUI-Launcher-Keep-Running). |
+| Keep running when the launcher closes | Off by default. The server keeps running after the launcher closes or crashes, and the next launcher finds it again. While the launcher is closed there is no crash restart, idle stop or notification. See [Servers that keep running](ComfyUI-Launcher-Keep-Running). Only for ComfyUI in WSL: for **Windows** it is greyed out ("Only for ComfyUI in WSL."), its saved setting is kept, and a Windows server always stops when the launcher closes or crashes. |
 | Save the log of each run to a file | Off by default. Writes each run's log to its own file; see [Settings and Troubleshooting](ComfyUI-Launcher-Settings-and-Troubleshooting). |
 | GPUs | **Selected GPUs** (`--cuda-device`), **All GPUs** (nothing is passed), **CPU only** (`--cpu`) or **Least used** (see below). With several cards, choose the **Primary** one. |
 | Stop when idle for | Off by default. Stops the server with a normal stop (Ctrl+C) after its queue has been empty for this many minutes (1 to 1440), with a warning one minute before. Time when the server does not answer, or before its first answer, never counts as idle. A change applies from the next start. |
 | ComfyUI options | Tick an option to pass it. Options with a value have a field next to them. Options that exclude each other (for example `--highvram` and `--lowvram`) switch each other off. You can search the list and show only the ticked ones. **Re-read from ComfyUI** asks your install which options it has: use it after updating ComfyUI. |
-| Environment | Names and values, applied from top to bottom. `$NAME` and `${NAME}` are replaced by bash; write `\$` for a literal dollar sign. **Import from ~/.bashrc** adds the variables your terminal sets (CUDA paths and the like), because a server started from the launcher does not read `~/.bashrc`. |
-| Commands to run first | Bash lines run in the ComfyUI folder after the environment is set. |
+| Environment | Names and values, applied from top to bottom. In WSL, `$NAME` and `${NAME}` are replaced by bash; write `\$` for a literal dollar sign. On Windows every value is literal: `%NAME%` and `$NAME` are not replaced. **Import from ~/.bashrc** adds the variables your terminal sets (CUDA paths and the like), because a server started from the launcher does not read `~/.bashrc`. |
+| Commands to run first | Bash lines run in the ComfyUI folder after the environment is set. WSL only. |
 | Extra arguments | Added at the end of the command. |
 
-The **Command** box shows what will run inside WSL, with a **Copy** button.
+The **Command** box shows what will run (inside WSL, or on Windows), with a **Copy** button.
+
+## Windows or WSL
+
+**Runs in** says where ComfyUI is installed. **WSL** is what the launcher did before 2.1.0, and old configurations
+stay on it. **Windows** starts a ComfyUI installed on Windows itself, with no `wsl.exe`.
+
+- **Finding Python.** With **Python** empty, the launcher looks for `venv\Scripts\python.exe`, then
+  `.venv\Scripts\python.exe` in the ComfyUI folder, then the portable build's `..\python_embeded\python.exe`, which
+  it runs with `-s`, like the official `.bat` file. A **Found: ...** line under the field shows what it found.
+- **Same as WSL:** GPU choice (by name, all, CPU or least used; cards are matched by name through the Windows
+  `nvidia-smi`), options read from that install, environment variables, log, status, crash restart, stop when idle,
+  remote control and start with Windows.
+- **Not for Windows:** the bash commands box, **Import from ~/.bashrc**, **WSL distro** and **Linux user** (all
+  hidden), and **Keep running when the launcher closes** (greyed out).
+- **Stop** sends Ctrl+C to the server. After the waiting time in **Preferences**, the launcher ends it and every
+  process it started, including the real Python behind a venv's `python.exe`.
+- When ComfyUI restarts itself (for example **Restart** in ComfyUI-Manager), the launcher follows the new process:
+  the log says "ComfyUI restarted itself", the server stays **Running**, and Stop still works.
+- The RAM bar and the low-RAM warning before a start use Windows RAM for a Windows configuration.
 
 ## Least used GPU
 
@@ -35,7 +55,7 @@ card of the first start; **Restart** picks again.
 
 ## GPU numbers
 
-Cards are picked by name, not by number. When a server starts, the launcher looks the cards up in WSL and passes the
+Cards are picked by name, not by number. When a server starts, the launcher looks the cards up (in WSL, or with the Windows `nvidia-smi` for a Windows configuration) and passes the
 matching numbers to `--cuda-device`, so "GPU 1" is the card `nvidia-smi` calls GPU 1. With **Selected GPUs**, the log of each start says
 which card each number is.
 

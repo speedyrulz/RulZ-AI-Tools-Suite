@@ -19,6 +19,7 @@ class RamBar(QWidget):
         self._info: MemInfo | None = None
         self._warn_percent = 0
         self._stale = True   # no live reading right now (never read, or the monitor stopped)
+        self._wsl = True     # the reading is WSL's ("WSL RAM"); False: Windows' ("RAM")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 2, 8, 2)
         layout.setSpacing(8)
@@ -40,6 +41,19 @@ class RamBar(QWidget):
         self._stale = info is None
         self._render()
 
+    def set_source(self, wsl: bool) -> None:
+        """Whose memory is shown: WSL's, or Windows' (only configurations that run on Windows are active).
+        A reading of the other one is dropped."""
+        if bool(wsl) != self._wsl:
+            self._wsl = bool(wsl)
+            self._info = None
+            self._stale = True
+            self._render()
+
+    @property
+    def title(self) -> str:
+        return "WSL RAM" if self._wsl else "RAM"
+
     def set_idle(self) -> None:
         """Nothing is being read now. The last reading, if any, stays but is marked as old."""
         self._stale = True
@@ -54,10 +68,12 @@ class RamBar(QWidget):
         low = (not self._stale) and is_low(info, self._warn_percent)
         if info is None:
             text_token, bar_token = "faint", "faint"
-            self._title.setText("WSL RAM:")
+            self._title.setText(f"{self.title}:")
             self._text.setText("no reading")
             self._bar.setVisible(False)
-            self.setToolTip("No reading yet.\nRead from /proc/meminfo inside WSL while an instance is active.")
+            self.setToolTip("No reading yet.\n" + (
+                "Read from /proc/meminfo inside WSL while an instance is active." if self._wsl
+                else "Read from Windows while an instance is active."))
         else:
             if self._stale:
                 text_token, bar_token = "faint", "faint"
@@ -68,7 +84,7 @@ class RamBar(QWidget):
             else:
                 text_token, bar_token = "muted", "muted"
                 self._text.setText(info.text())
-            self._title.setText("WSL RAM")
+            self._title.setText(self.title)
             self._bar.setVisible(True)
             self._bar.setValue(max(0, min(100, round(100 - info.available_percent))))
             self.setToolTip(self._tooltip(info))
@@ -85,5 +101,5 @@ class RamBar(QWidget):
                  f"Warning level: below {self._warn_percent}% available"]
         if self._stale:
             lines.append("Not being read now: this is the last reading.")
-        lines.append("Read from /proc/meminfo inside WSL")
+        lines.append("Read from /proc/meminfo inside WSL" if self._wsl else "Read from Windows")
         return "\n".join(lines)

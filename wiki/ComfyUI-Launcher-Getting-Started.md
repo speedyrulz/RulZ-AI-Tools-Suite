@@ -23,7 +23,12 @@ Your configurations stay: both copies keep them in `%APPDATA%\RulZ ComfyUI Launc
 
 ## Your first server
 
-1. Set **WSL distro**, **ComfyUI folder** (the Linux path of the folder that holds `main.py`) and **Python**.
+1. Choose **Runs in**: **WSL** if ComfyUI is installed inside a WSL distro, **Windows** if it is installed on Windows
+   itself (a folder with a `venv` or `.venv`, or the portable build).
+   - WSL: set **WSL distro**, **ComfyUI folder** (the Linux path of the folder that holds `main.py`) and **Python**.
+   - Windows: set **ComfyUI folder** (a Windows path such as `C:\ComfyUI`, or **Browse**; for the portable build, the
+     `ComfyUI` folder inside `ComfyUI_windows_portable`). Leave **Python** empty and the launcher finds it; the
+     **Found:** line shows what it found.
 2. Choose the **GPUs** and the **Port**.
 3. Optional: tick **Open the browser when the server is ready**, and **Open the RulZFlow page instead of ComfyUI's**.
 4. Click **Start**. The **Log** tab shows what ComfyUI prints.
