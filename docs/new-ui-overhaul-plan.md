@@ -1,6 +1,6 @@
 # New UI overhaul plan: the "Rail" look
 
-Status: plan, chosen by the owner on 2026-12-18. Nothing here is built yet.
+Status: chosen by the owner on 2026-12-18. Phase 0 is done (4.129.2); the other phases are not built yet.
 
 The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
 text, and confusing for someone new. It is not ready to become the default (5.0.0). Three looks were mocked up on a
@@ -91,6 +91,32 @@ Goal: every value the Rail look needs exists as a token, in dark and light. No s
 - Tests: `tests/test_web_build.py` stays as it is. Add a Vitest check that every token the app's CSS reads exists in
   both themes.
 - Ships as a patch release with no visible change (the new tokens are not used yet).
+
+**Done in 4.129.2.** What was built, where it differs from the list above:
+
+- The guide keeps its compact values (the launcher and the other apps read them), so the comfortable set has its own
+  names: `comfortable-bg`, `-rail`, `-panel`, `-panel-2`, `-hover`, `-border`, `-border-strong`, `-text`, `-body`,
+  `-muted`, `-faint`; type styles `comfortable-page-title` (34 px), `-section-title` (28), `-card-title` (24),
+  `-dialog-title` (22), `-number` (28), `-label` (18), `-nav` (17), `-body` (16), `-button` (16), `-hint` (15),
+  `-caption` and `-badge` (14), `-code` (14), `-kbd` (13); sizes `comfortable-control-sm` / `-md` / `-lg`
+  (40 / 48 / 58 px), `comfortable-icon-sm` / `-md` / `-lg` (16 / 20 / 24 px), `comfortable-radius-sm` to `-2xl`
+  (6 / 10 / 12 / 16 / 18 px), `rail-width` (256 px), `rail-width-collapsed` (72 px), `rail-row` (52 px).
+- One attribute switches the density on: `data-density="comfortable"` on `<html>`. The rule is in the guide's
+  component stylesheet (`guide/components.css` here) and points `--bg`, `--panel`, `--text`, `--control-md`,
+  `--text-body` and the rest at the comfortable tokens, so existing rules follow without being rewritten. Phase 1 sets
+  the attribute.
+- Section tints: `tint-blue`, `-amber`, `-orange`, `-violet`, `-teal`, `-pink`, `-neutral`, each with `-bg` and `-fg`,
+  and a `SectionIcon` part (`.rz-tint`) in the guide. State fills: `ok-bg`, `ok-text`, `warn-bg`,
+  `accent-disabled-bg`, `accent-disabled-fg`. The selected fill is the existing `accent-soft`.
+- The outline of inputs (`comfortable-border-strong`) is a step brighter than on the boards, so that it reaches 3:1
+  on the page and on panels.
+- Every new text and icon colour was checked by script in both themes (4.5:1 for text, 3:1 for marks and outlines).
+  The light values are a first pass; phase 6 tunes them on a real screen.
+- The guide had no `chart-1` to `chart-6`, although the app's copy did. They were added to the guide with the app's
+  values.
+- The guide's page produces `tokens.css` only when a person saves there, so the copy is now made from the guide's
+  `tokens.json` by `web/scripts/guide-tokens.mjs` (it reproduces the 2026-12-06 export exactly), and
+  `guideTokens.test.ts` checks the result.
 
 ## Phase 1: the frame (rail)
 

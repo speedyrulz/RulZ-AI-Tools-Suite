@@ -204,7 +204,18 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
   key, so the look carries over. The toggle is the sun/moon icon button.
 - **Back to the classic UI:** a link in the settings menu and on every empty place page, to `/`.
 - Colours, type, spacing and radii only from the design guide's tokens (CSS custom properties); no raw colour values
-  in `web/src`.
+  in `web/src` outside `web/src/guide/`. That folder is the guide's copy (`SOURCE.md` there says how it is made):
+  `tokens.json` is the guide's file byte for byte, `tokens.css` is written from it by `web/scripts/guide-tokens.mjs`,
+  and `components.css` holds the guide's shared component rules. `guideTokens.test.ts` fails when `tokens.css` and
+  `tokens.json` disagree, when the app reads a token that does not exist, and when a colour has no light value.
+- **Comfortable density (since 4.129.2, not switched on yet):** the guide's larger scale for the overhaul
+  (`docs/new-ui-overhaul-plan.md`): `comfortable-*` surfaces, text colours, type, control sizes, icon sizes and radii;
+  the rail's sizes (`rail-width`, `rail-width-collapsed`, `rail-row`); section tints (`tint-blue`, `-amber`, `-orange`,
+  `-violet`, `-teal`, `-pink`, `-neutral`, each a `-bg` fill and a `-fg` icon colour, on a section's icon tile only);
+  and state fills (`ok-bg`, `ok-text`, `warn-bg`, `accent-disabled-bg`, `accent-disabled-fg`). One attribute,
+  `data-density="comfortable"` on `<html>`, points the usual names (`--bg`, `--panel`, `--text`, `--control-md`,
+  `--text-body` and the rest) at the comfortable tokens; the rule is in `guide/components.css`. Nothing sets the
+  attribute until the overhaul's phase 1, so 4.129.2 looks exactly like 4.129.1.
 
 ## Built files
 
