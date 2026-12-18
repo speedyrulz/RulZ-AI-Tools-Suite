@@ -382,10 +382,13 @@ Done in 4.133.0. What was decided while building it:
   the buttons have, drawn over the border. This is on every page (seen on Train and on the Runs list, both themes).
 - The mock server can show a run while it sets up or counts its own work (`/mock/phase?p=setup|setup0|count|train`),
   which is how the ring's turning and setup states were seen.
-- New files: `runPage.css` (the run page, the Overview and the viewer; moved out of `runs.css`), `runBand.ts` and
+- A build fault found by CI on Windows: the model was first named `runBand.ts` beside `RunBand.tsx`. Windows takes
+  the two for one file and the build failed there (Linux built it). It is `runBandModel.ts`, and
+  `fileNames.test.ts` fails when two modules differ only in letter case.
+- New files: `runPage.css` (the run page, the Overview and the viewer; moved out of `runs.css`), `runBandModel.ts` and
   `RunBand.tsx` (the band and the line).
-- Tests: `runBand.test.tsx` (14: the model in every state, the band and the line drawn from it) and
-  `typeScale.test.ts` (3: the redrawn pages' stylesheets set no font size in pixels and use only type tokens the
+- Tests: `runBand.test.tsx` (14: the model in every state, the band and the line drawn from it),
+  `fileNames.test.ts` (1) and `typeScale.test.ts` (3: the redrawn pages' stylesheets set no font size in pixels and use only type tokens the
   guide declares). No existing test changed, except that a test's hand-made chart colours gained the new text size.
 - Screenshots: `docs/screenshots/11-new-ui-run-page.png`, and `08-new-ui-rail.png` taken again because the Runs
   list beside the rail changed (the repo's mock server: made-up runs, coloured squares for pictures).

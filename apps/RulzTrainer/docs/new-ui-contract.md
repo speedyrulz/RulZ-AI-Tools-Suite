@@ -732,7 +732,7 @@ The data, the routes and the actions above are unchanged; this is the layout onl
    counts its own work), a bar, the percent, the time left or how the run ended, and the model line.
 3. The view. It scrolls; the header does not. On a phone the whole page scrolls, the header with it.
 
-`runBand.ts` makes the words and the share for both the line and the Overview's band from one input, so they cannot
+`runBandModel.ts` makes the words and the share for both the line and the Overview's band from one input, so they cannot
 disagree: a waiting run has no ring, a counting stage and a setup with no share turn a ring with no number, a setup
 with a share shows the setup's share (never beside the word "Step"), and an ended run keeps where it got to and says
 how it ended.

@@ -20,7 +20,7 @@ import type { Loaded } from './useRuns'
 import { RemoteImg } from './RemoteFile'
 import { ClarityCard } from './ClarityParts'
 import { RunBand } from './RunBand'
-import type { BandModel } from './runBand'
+import type { BandModel } from './runBandModel'
 import { hasClarity, pictureClarityText } from './clarityModel'
 
 const SMOOTHING = 0.8
@@ -38,7 +38,7 @@ export interface OverviewProps {
   gpus: GpusData | null
   pictures: Loaded<Pictures>
   activity: RunActivity | null
-  /** How far the run is (runBand.ts), the model line and a waiting run's "Starts when" line: the band's left half. */
+  /** How far the run is (runBandModel.ts), the model line and a waiting run's "Starts when" line: the band's left half. */
   band: BandModel
   meta: string
   queuedText: string
