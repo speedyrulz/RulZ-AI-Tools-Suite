@@ -42,14 +42,14 @@ rows are free text and are not greyed out).
 
 ### Settings that do not go together
 
-In the new UI (4.128.0), the Train page asks the trainer's own start checks which switches and choices would be refused
+In the new UI (4.129.0), the Train page asks the trainer's own start checks which switches and choices would be refused
 with what is set now, and greys those out with the reason under them, for example *Not with Optimizer prodigyplus. Pick
 another optimizer first.* The name in the reason is a link to the setting that blocks it. Something that is already on
 is never greyed out, so it can always be turned off. The answer comes a moment after a change (about half a second to a
 second); number boxes and race rows are not greyed out, and are still checked when you press Start.
 
 Some settings used to pass every check at Start and fail only once the trainer had downloaded and loaded the model.
-Since 4.128.0 the new UI's Start refuses them, and a run started any other way (the classic page, the queue, a rental)
+Since 4.129.0 the new UI's Start refuses them, and a run started any other way (the classic page, the queue, a rental)
 stops in its first seconds, before any download or model load, with a reason that names the setting: a model file format the model has no file for (`model_file_quant`,
 `text_encoder_file_quant`) or PAN 2 with its files unset; BOFT, GLoRA or HRA where a selected layer is too small (Krea 2's
 `text_fusion` projector at rank 16); `lora_blocks` or `lora_targets` that select no layer or cannot be read; a race or
