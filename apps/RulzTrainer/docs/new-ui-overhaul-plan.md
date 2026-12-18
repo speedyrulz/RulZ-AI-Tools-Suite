@@ -1,0 +1,216 @@
+# New UI overhaul plan: the "Rail" look
+
+Status: plan, chosen by the owner on 2026-12-18. Nothing here is built yet.
+
+The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
+text, and confusing for someone new. It is not ready to become the default (5.0.0). Three looks were mocked up on a
+design canvas and the owner picked **option B, "Rail"**:
+
+- Canvas: <https://claude.ai/artifact/V6Ehp2kfLHguZnh1jvaPZX> (row B: B1 Train Guided, B2 Train All settings,
+  B3 Run page; the top row is 4.129 for comparison).
+
+This plan turns that look into shippable steps. The framework stays as it is: the five places, the run pill, Guided
+and All settings, the eight sections and their sub-groups, the summary with Start, the run views, the API, the
+draft and the schema. No route, no API answer and no setting changes unless a phase below says so.
+
+## What changes, in one table
+
+| | 4.129 | Rail |
+|---|---|---|
+| Places | Top bar, 48 px, text tabs | Left rail, 256 px, icon and name per place, 52 px rows |
+| Running job | Pill in the top bar | Card in the rail: ring with the percentage, job name, time left; "2 queued" badge on Runs |
+| GPUs and memory | Strip under the top bar | Meters in the rail, under the running job |
+| Search, help, theme, settings | Top bar | Foot of the rail |
+| Body text | 14 px | 16 px |
+| Hints | 12 px, faint on near-black | 15 px, muted |
+| Page title | 14 to 15 px | 34 px display |
+| Section and card titles | 15 px | 24 to 28 px display |
+| Buttons and boxes | 32 to 36 px | 48 px (Start 58 px) |
+| Surfaces | Page #050505, cards #0c0c0e (one step apart) | Page #111114, rail #0a0a0c, cards #1a1a1e, raised #242429 |
+| Sections | Numbered text list | A tile each: icon on a tinted square, name, count of settings |
+| Guided | Stacked text cards | The eight steps drawn as a path with their current values, picture-led choices |
+| A setting | Label, hint, small control in a row | A tile: label, large control, hint; drawn controls where a picture says more |
+| Summary | Text table | "Your run" ticket: a ticked row per part, three estimate tiles, one status line, Start |
+| Run overview | Row of small stat tiles, charts, pictures at the side | Progress ring and four key numbers, then pictures, then charts |
+
+## Decisions already made by picking B
+
+1. **Sections get a colour.** The design guide says red has one job and nothing else is coloured. Rail gives each
+   section an icon on a tinted square (the six chart colours, plus neutral for Experiment and Where to run). The
+   rule becomes: red still means "act" and "state"; section tints are for finding your place, used only on the icon
+   square, never on text, buttons or borders that mean something. The guide is changed to say so (phase 0).
+2. **The scale changes for this app.** Larger type and controls go into the guide as a second density ("comfortable")
+   so the launcher and the other apps keep theirs.
+3. **Windows look, sentence case, Lucide icons, no emoji, one red button per view** all stay.
+
+## Open questions (each has a default; answer only the ones you want changed)
+
+| # | Question | Default if not answered |
+|---|---|---|
+| 1 | Under Learning rate the mock-up shows a "usual range" bar. The schema has `min` and `max` only, no usual range. Add a range per setting, or leave the bar out? | Leave it out. Revisit after 5.0 as its own feature. |
+| 2 | The mock-up says "Average 0.084, still falling" under Loss. The app serves the average, not a trend. | Show the average only; no trend words. |
+| 3 | Each recommendation card has a small drawing. `offers` carries text only. | Draw the six most common ones in the client (resolutions, auto crops, rank, steps, learning rate, batch size); every other recommendation shows the before and after values as two chips. |
+| 4 | Option C's run headline ("Training is 40% done", save points on the bar) was liked in review but is not part of B. | Not included. Say so if you want it added to phase 4. |
+| 5 | Light theme: same structure with light values. | Yes, built in phase 6, before 5.0. |
+| 6 | Classic UI: untouched by all of this. | Yes. |
+
+## Rules for every phase
+
+- **Tokens first.** `web/src/guide/tokens.css` is a copy of the design guide and must not be edited by hand; the
+  raw-colour test (`tests/test_web_build.py`) allows colours only in `web/src/guide/`. Every new value goes into the
+  guide, then the file is copied again.
+- **One phase, one pull request**, shipped as `.claude/ship.json` says: tests, `npm run build` so `web/dist` and
+  `BUILD_STAMP` match, version bump (feature-minor), wiki pages, merge, tag.
+- **Contract and feature map move with the code.** Each phase lists the sections of `new-ui-contract.md` it rewrites.
+  `new-ui-feature-map.md` gains one row per phase under a new heading "Overhaul (before 5.0.0)", and its line 5
+  ("Every row must be done before the new UI becomes the default") then covers them.
+- **Acceptance for a screen:** side by side with its canvas board at 1280, 1440 and 1920 wide and on a phone
+  (390 x 844): nothing cut off, nothing overlapping, no sideways scroll, text contrast at least 4.5:1, every control
+  reachable by keyboard with a visible focus ring, in both themes once phase 6 lands.
+- **Behaviour does not change.** The existing Vitest and pytest suites keep passing without their assertions being
+  weakened. A test that pins the old frame (see phase 1) is rewritten for the new frame, never removed.
+- **Screenshots** in `docs/screenshots` and the wiki are retaken in the phase that changes the screen.
+
+## Phase 0: the guide and the tokens
+
+Goal: every value the Rail look needs exists as a token, in dark and light. No screen changes yet.
+
+- In the design guide ("RulZ AI Tools"), add:
+  - Surfaces for the comfortable density: page, rail, panel, raised panel, border, control border, with light
+    values chosen to the same contrast steps.
+  - Type: `--text-body` 16 px, `--text-hint` 15 px, `--text-page-title` 34 px, `--text-section-title` 28 px,
+    `--text-card-title` 24 px, `--text-label` 18 px semibold, `--text-number` 28 px (key numbers), small labels 14 px.
+    Nothing under 14 px except keyboard hints.
+  - Sizes: `--control-md` 48 px, `--control-lg` 58 px, rail width 256 px (72 px collapsed), rail row 52 px,
+    `--icon-md` 20 px, `--icon-lg` 24 to 26 px, radii 12 / 16 / 18 px.
+  - Section tints: a fill and an icon colour per section, from chart 1 to 6 plus neutral, in both themes, each icon
+    colour at least 4.5:1 on its fill.
+  - State fills used by the ticket: ok, warning and disabled-primary.
+  - The wording of decision 1 above.
+- Copy the export to `web/src/guide/tokens.css` and `components.css`; update the header comment's date.
+- Tests: `tests/test_web_build.py` stays as it is. Add a Vitest check that every token the app's CSS reads exists in
+  both themes.
+- Ships as a patch release with no visible change (the new tokens are not used yet).
+
+## Phase 1: the frame (rail)
+
+Goal: every page sits in the new frame at the new scale. Page contents are restyled only by what the tokens give
+them; their layouts come in later phases.
+
+- `App.tsx`: the `rz-head` block (top bar and `GpuBar`) becomes a `Rail` component beside `main`. `#root`'s grid in
+  `styles.css` goes from rows to two columns.
+- New `Rail.tsx` built from what exists: `Brand`, `Tabs` (now vertical, icon and name), the pill's model
+  (`pill.ts`, unchanged) drawn as the running card with a ring, `gpuBarModel` (unchanged) drawn as meters,
+  `SearchLauncher`, help, theme, `SettingsMenu`, and the machine chip (free disk, credit).
+- `components.tsx` / `styles.css`: buttons, inputs, switches, selects, chips, badges and cards take the new sizes.
+- **Narrower windows** (replaces the step list in the contract's frame section):
+  - 1240 px and wider: full rail.
+  - 700 to 1239 px: the rail collapses to 72 px (icons with tooltips, names kept for screen readers; the running
+    card becomes the ring alone; meters and search become icons).
+  - Below 700 px: as today, the places in the bottom bar and a slim top bar with the pill. Unchanged.
+- Tests: `gpuBar.test.tsx` and `pill.test.ts` keep their model assertions; markup assertions move to a new
+  `rail.test.tsx` (places, current place, running card states idle / running / failed / queued, collapsed rail keeps
+  accessible names). `route` and `router` tests are untouched.
+- Contract: rewrite "The frame (front end, release 1)" (top bar, run pill, narrower windows). The phone paragraph
+  stays.
+- Wiki: the RulzTrainer page that describes the new UI's layout, with new screenshots.
+
+## Phase 2: Train, Guided (board B1)
+
+- `TrainPage.tsx`: page header ("Train a LoRA", one line under it, the Guided / All settings switch at the right).
+- `GuidedView.tsx`:
+  - The eight steps as a path across the top: an icon node per step with its name and current value, the current
+    step ringed in red, a step that blocks Start in amber, a Start flag at the end. Each node is a link to its step.
+    Values come from the summary the page already holds.
+  - Step 1: three picture-led tiles (Character or person, Style, Object) and the five likeness-cover diagrams.
+    The drawings are SVG components in the client, coloured from tokens.
+  - Recommendations as cards, three to a row, "Apply all N" in the heading, "Show N more" under them
+    (open question 3 for the drawings).
+  - Steps 2 to 8 use the same card: icon square in the section's tint, title, the step's controls as setting tiles
+    (phase 3 builds the tile; until then they keep their rows at the new scale).
+  - Recipes: a card under step 1, as today, restyled. Run as (one run / several seeds): a card after step 8,
+    restyled. Neither moves.
+- `TrainSummary.tsx` becomes the "Your run" ticket: job name, output folder (collapsed under the name, one click to
+  edit), a row per part with a tick or an amber mark, "Show everything that will run" opening today's full list,
+  issues as amber or red lines with their links, the three estimates as tiles, one status line, Start, then
+  Add to queue, Config and Send to vast.ai as three labelled buttons.
+- Below 1240 px the ticket becomes the bar-and-sheet the phone layout already has.
+- Steps line: the text the server already sends (`notes.steps`, "About N epochs: ..."), not new wording.
+- Tests: `guidedInteract.test.tsx`, `runAs.test.tsx`, `guideModel.test.ts` keep passing; add tests for the path
+  (values, blocked step, links) and the ticket's states (missing dataset, ready, checking, sending).
+- Contract: "The page (`/app/train`)" layout bullet and the Guided page notes. No API change.
+
+## Phase 3: Train, All settings (board B2)
+
+- Section strip: eight tiles across the page (icon in the section's tint, name, count, "N yours"), wrapping on
+  narrow windows; replaces the left outline. The address keeps holding the open section, as today.
+- Sub-groups as tabs under the section title, each with its count; one sub-group open at a time, the address keeps
+  holding it. "Open all" stays as a button for people who want the long page.
+- `SettingsPage.tsx` / `TrainControls.tsx`: the **setting tile** (label, "Yours" mark with reset, control, hint, the
+  engine's note, "Not saved" line, greyed while disabled), two to a row, a wide tile for row editors, choices with
+  many options and text areas.
+- Drawn controls, all presentational: stepper for small whole numbers, a curve button per choice for the learning
+  rate schedule, a ramp beside warm-up steps. A drawn control is used only where `controls[key]` allows it
+  (`kind`, `min`, `max`, `step`, the options); everything else keeps its plain control.
+- "Find a setting" is the existing search, drawn large at the top of the page.
+- The first tiles of a sub-group are the ones `level` marks as basic; the rest sit behind "Show N more in this
+  group" (today's order and levels, no new field).
+- `TrainBlocks`, `TrainComposite`, `SettingExtras`, `BlockPicker`, `PathBrowse`, `RefsFromDataset` and the dataset
+  rows: restyled at the new scale inside wide tiles; no new layout.
+- Tests: `settingExtras.test.tsx`, `extras.test.tsx`, `cardBlocks.test.ts`, `parityB.test.tsx`, `sliceJ.test.tsx`
+  and the conflicts tests keep passing. The targets in the contract ("a section with its sub-groups closed is at
+  most two screens, an open sub-group at most one") are measured again at the new scale and the numbers in the
+  contract updated to what is true.
+- Contract: the layout bullet of "The page (`/app/train`)" (outline becomes strip and tabs).
+
+## Phase 4: the run page (board B3) and the Runs list
+
+- `RunPage.tsx`: header (back, name, state badge, where it runs, Stop and save, Kill, more), the views as pills.
+- `Overview.tsx`: a band with the progress ring, step, time left and the model line; four key numbers (likeness with
+  best step, face and body, loss with average, learning rate with stage) each with its icon; then "Newest pictures"
+  (samples large, probes with their score); then the Likeness and Loss charts side by side. Clarity keeps its tile
+  when the run has it.
+- `PicturesView`, `ChartsView`, `MapsView`, `LogView`, `FilesView`, `RunSettingsView`: restyle only.
+- `RunsPage.tsx`: rows become cards at the new scale with a small ring for running rows and a thumbnail when the run
+  has pictures; grouping, filters, ticks and row menus unchanged.
+- Charts: axis text 14 px, line widths and the best-point marker from tokens (`chartOptions.ts`, `chartColors.ts`).
+- Tests: `runsListKeep.test.tsx`, `runsParity.test.tsx`, `statusModel.test.ts`, `clarity.test.tsx` keep passing; add
+  a test for the overview band's states (setup, running, finished, failed).
+- Contract: the "Pages" notes of phase 2 (run page layout).
+
+## Phase 5: the other pages (restyle, same layout)
+
+No new designs; each page takes the frame, the scale, cards and the setting tile, and is checked against the
+acceptance rule.
+
+| Page | Files | Note |
+|---|---|---|
+| Compare, Blind compare, Your votes | `ComparePage`, `Compare*.tsx`, `BlindCompare`, `YourVotes`, `compare.css` | Slot colours stay chart 1 to 6 |
+| Test LoRAs | `TestPage`, `TestLoras`, `TestParts` | |
+| Datasets | `DatasetsPage`, `DatasetPage`, `DatasetPanels`, `DatasetParts`, `datasets.css` | Photo grid gets larger thumbnails |
+| GPUs and vast.ai | `GpusPage`, `GpusRent`, `GpusInstances`, `GpusMore`, `Fleet*.tsx`, `Remote*.tsx`, `Send*.tsx`, `gpus.css` | |
+| Settings | `SettingsPage` (app settings), `KeysSection`, `ModelsPanel`, `ComfyFolder` | |
+| Dialogs, toasts, help, search, first run, viewer | `RunDialogs`, `HfDialog`, `Toasts`, `HelpPanel`, `Search`, `FirstRun`, `Viewer` | First run gains the three picture tiles from Guided |
+
+This phase can ship as two or three pull requests if it grows.
+
+## Phase 6: light theme and polish
+
+- Every screen in light, with the acceptance rule; fix what the dark-only work missed.
+- Reduced motion, focus order through the rail, screen-reader names for the path, the ring and the drawn controls.
+- A pass with a first-time user's eyes over Train Guided from an empty draft to Start: every blocker says what to
+  do and links to where.
+- Retake every wiki and `docs/screenshots` picture.
+
+## Phase 7: 5.0.0
+
+The switch-over the feature map already describes (phase 8 there): the new UI becomes the default, the "Try the new
+UI" button and "Back to the classic UI" link swap. It happens only after the owner has looked at phases 1 to 6 on
+their own machine and said so.
+
+## What this plan does not do
+
+- No change to training, the API, the draft, the schema or the classic UI.
+- No new settings and no removed settings.
+- No new fields for the pictures or the wording in the mock-up; see the open questions for the three places where
+  the mock-up showed something the app does not serve.
