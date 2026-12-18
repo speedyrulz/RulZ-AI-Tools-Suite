@@ -2,6 +2,7 @@
 @import "./guide/tokens.css";
 @import "./guide/components.css";
 @import "./runs.css";
+@import "./runPage.css";
 @import "./train.css";
 @import "./guided.css";
 @import "./allSettings.css";
@@ -36,6 +37,13 @@ button { font: inherit; color: inherit; }
 .rz-tnum { font-variant-numeric: tabular-nums; }
 .rz-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .rz-icon-lg { width: 22px; height: 22px; }
+
+/* ---------- three of the guide's parts, for contrast (measured under 4.5:1): the word of the green and of the amber badge
+   takes the text token meant for it, and the count on a pressed chip gets a ring, not a paler patch under its white
+   number ---------- */
+.rz-badge--ok { color: var(--ok-text); }
+.rz-badge--warn { color: var(--warn-text); }
+.rz-chip[aria-pressed="true"] .rz-chip__count { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 45%, transparent); }
 
 /* ---------- the rail ---------- */
 .rz-head { position: relative; z-index: 30; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--comfortable-rail); border-right: 1px solid var(--border); }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppLink } from './components'
+import { Ring } from './Rail'
 import { navigate } from './nav'
 import * as I from './icons'
 import { useSnapshot } from './store'
@@ -70,23 +71,39 @@ function SubLine({ item }: { item: Item }) {
   )
 }
 
+/** A running row's progress as a small ring: the share of the steps, the setup's share while it sets up, or a turning
+ *  ring while the amount is not known (a counting stage, a setup with no share). The number is in the text beside it. */
+function RowRing({ item }: { item: Item }) {
+  const live = item.live
+  const pct = percentText(item)
+  const busy = (live?.setup && live.setupFrac == null) || !!ownCountLabel(live?.stage)
+  const share = live?.setup ? (live.setupFrac ?? 0) : (pct ?? 0) / 100
+  return <Ring bar={busy ? 'busy' : share} kind="running" label={live?.setup ? 'Setup progress' : 'Progress'} />
+}
+
 function Steps({ item }: { item: Item }) {
   const live = item.live
   const pct = percentText(item)
   if (item.row?.state === 'running') {
     const left = etaText(live?.etaSeconds)
     return (
-      <>
-        <div className="rn-num">{stepsText(item)}{left && <span className="rz-faint"> {left} left</span>}</div>
-        <div className="rz-progress" role="progressbar" aria-label="Progress" aria-valuenow={pct ?? undefined}>
-          {(live?.setup && live.setupFrac == null) || ownCountLabel(live?.stage)
-            ? <div className="rz-progress__fill rz-progress__fill--busy" />
-            : <div className="rz-progress__fill" style={{ width: `${Math.max(2, live?.setup ? Math.round((live.setupFrac ?? 0) * 100) : pct ?? 0)}%` }} />}
+      <div className="rn-prog">
+        <RowRing item={item} />
+        <div className="rn-prog__t">
+          <div className="rn-num">{pct != null && !live?.setup && <b>{pct}%</b>} {stepsText(item)}</div>
+          {left && <div className="rn-prog__left">{left} left</div>}
         </div>
-      </>
+      </div>
     )
   }
   return <span className={`rn-num${item.group === 'queued' ? ' rz-faint' : ''}`}>{stepsText(item)}</span>
+}
+
+/** The second line under a row's name: the adapter, where it runs and when it started (they were columns before 4.133.0). */
+function MetaLine({ item }: { item: Item }) {
+  const r = item.row
+  const parts = [r?.adapter ?? item.queue?.adapter ?? '', [r ? placeText(r) : 'This PC', r?.where.detail ?? ''].filter(Boolean).join(', '), r?.started ? whenText(r.started) : '']
+  return <div className="rn-meta">{parts.filter(Boolean).join(' · ')}</div>
 }
 
 function Best({ item }: { item: Item }) {
@@ -184,13 +201,11 @@ function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: Queu
       <td>
         <AppLink href={href} className="rn-name">{item.name}</AppLink>
         <SubLine item={item} />
+        <MetaLine item={item} />
       </td>
-      <td className="rn-where"><b>{r ? placeText(r) : 'This PC'}</b><span>{r?.where.detail ?? ''}</span></td>
       <td><StateBadge look={look} /><ConnBadge item={item} /></td>
       <td className="rn-steps"><Steps item={item} /></td>
-      <td className="rn-num rn-adapter">{r?.adapter ?? item.queue?.adapter ?? ''}</td>
       <td><Best item={item} /></td>
-      <td className={`rn-num${r?.started ? '' : ' rz-faint'}`}>{r?.started ? whenText(r.started) : 'Not started'}</td>
       <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} onFleet={props.onFleet} />}</td>
     </tr>
   )
@@ -215,14 +230,13 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
         <ConnBadge item={item} />
       </div>
       {running && (
-        <>
-          <div className="rz-progress" role="progressbar" aria-label="Progress" aria-valuenow={pct ?? undefined}>
-            {(item.live?.setup && item.live.setupFrac == null) || (item.row?.state === 'running' && ownCountLabel(item.live?.stage))
-              ? <div className="rz-progress__fill rz-progress__fill--busy" />
-              : <div className="rz-progress__fill" style={{ width: `${Math.max(2, pct ?? 0)}%` }} />}
+        <div className="rn-prog">
+          <RowRing item={item} />
+          <div className="rn-prog__t">
+            <div className="rn-num rn-card__prog">{pct != null && !item.live?.setup && <b>{pct}%</b>} <b>{ownCountLabel(item.live?.stage) ? '' : 'Step '}{stepsText(item)}</b></div>
+            {item.live?.etaSeconds ? <div className="rn-prog__left">{etaText(item.live.etaSeconds)} left</div> : null}
           </div>
-          <div className="rn-num rn-card__prog"><b>{ownCountLabel(item.live?.stage) ? '' : 'Step '}{stepsText(item)}</b>{item.live?.etaSeconds ? <span className="rz-faint"> {etaText(item.live.etaSeconds)} left</span> : null}</div>
-        </>
+        </div>
       )}
       <dl className="rn-card__facts">
         <div><dt>Where</dt><dd>{r ? placeText(r) : 'This PC'}{r?.where.detail ? `, ${r.where.detail}` : ''}</dd></div>
@@ -434,12 +448,12 @@ export function RunsPage() {
             <thead>
               <tr>
                 <th><CheckBox checked={allTicked} onChange={flipAll} label="Tick all shown runs" /></th>
-                <th>Name</th><th>Where</th><th>State</th><th>Steps</th><th>Adapter</th><th>Best likeness</th><th>Started</th><th><span className="rz-sr">Queue actions</span></th>
+                <th>Name</th><th>State</th><th>Progress</th><th>Best likeness</th><th><span className="rz-sr">Queue actions</span></th>
               </tr>
             </thead>
             <tbody>
               {groups.map((g) => (
-                <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={9} queue={g.id === 'queued' ? { paused: !!queue?.paused, busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
+                <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={6} queue={g.id === 'queued' ? { paused: !!queue?.paused, busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
                   {g.items.map((it) => <Row key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} onFleet={onFleet} />)}
                 </GroupRows>
               ))}

@@ -81,6 +81,10 @@ Make a dataset of 20 to 60 varied pictures, let the Wizard pick the settings, pr
 
    ![The new UI's All settings page since 4.132.0: the section strip, the groups as tabs and the setting tiles beside the Your run ticket](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/10-new-ui-all-settings.png)
 
+   Since 4.133.0 a run's page (press a run on **Runs**) opens on a progress band: a ring with the share done, the step and the time left, beside tiles for the likeness, face and body, the loss and the learning rate. The newest pictures and the charts are under it, and the other views (Pictures, Charts, Training maps, Log, Files, Settings) are the buttons under the run's name.
+
+   ![The new UI's run page since 4.133.0: the progress band with its ring and number tiles above the newest pictures](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/11-new-ui-run-page.png)
+
 3. **Pick the model.** The default is single safetensors files from Comfy-Org, downloaded on the first run (about
    10 to 20 GB depending on the model and the quantization; about 32 GB for P-H3-Image, about 50 GB for MiniMax-H3-Image and over 50 GB for MiniMax H3).
    *Download now* fetches them ahead of time. PAN 2 has no published single files: make them once with the included

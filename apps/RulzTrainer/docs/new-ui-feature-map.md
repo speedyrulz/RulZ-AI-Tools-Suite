@@ -91,7 +91,7 @@ done and the owner has looked at them.
 | 1 | The frame: left rail in place of the top bar and the GPU strip, the comfortable density switched on | done (4.130.0) |
 | 2 | Train, Guided: the path of steps, picture tiles, recommendation cards, the "Your run" ticket | done (4.131.0) |
 | 3 | Train, All settings: the section strip, groups as tabs, setting tiles, drawn controls, "Find a setting" | done (4.132.0) |
-| 4 | The run page and the Runs list | |
+| 4 | The run page (a band with a progress ring and key-number tiles, views as pills, newest pictures, charts side by side) and the Runs list (card rows, a ring for a running run) | done (4.133.0) |
 | 5 | The other pages (Compare, Datasets, GPUs, Settings, Help, Search) | |
 | 6 | Light theme and polish | |
 | 7 | 5.0.0: the new UI becomes the default | |
