@@ -2,7 +2,8 @@
 
 The Trainer's web UI is being rewritten as a React front end (served at `/app/`) beside the classic NiceGUI UI (served
 at `/`). This map lists every feature of the classic UI, where it goes in the new one, and the phase that brings it.
-Every row must be done before the new UI becomes the default (phase 8).
+Every row must be done before the new UI becomes the default (phase 8), and so must every row under
+"Overhaul (before 5.0.0)" below.
 
 **Keep it current:** every Trainer change that adds or moves a feature of the classic UI adds or edits its row here,
 in the same pull request. A new setting needs no row: it goes into the settings list (`settings_schema`, from phase 1
@@ -77,6 +78,23 @@ new UI.
 | Help W:25923 | Manual (45 sections) | Help panel topics, Ctrl+K | 7 | done (4.102.0) |
 | First visit W:25798 | Choose your look | First-run guide | 7 | done (4.102.0) |
 | Settings | Hugging Face token, Civitai token, vast.ai key | Settings > Keys | 7 | done (4.102.0) |
+
+## Overhaul (before 5.0.0)
+
+The owner chose the "Rail" look on 2026-12-18 (`new-ui-overhaul-plan.md`): a left rail, larger text and controls, a
+colour and an icon per section. One row per phase of that plan; the new UI does not become the default before all are
+done and the owner has looked at them.
+
+| Phase | What | Status |
+| --- | --- | --- |
+| 0 | The design guide gains the comfortable density, section tints and state fills; copied to `web/src/guide/` | done (4.129.2) |
+| 1 | The frame: left rail in place of the top bar and the GPU strip, the comfortable density switched on | |
+| 2 | Train, Guided | |
+| 3 | Train, All settings | |
+| 4 | The run page and the Runs list | |
+| 5 | The other pages (Compare, Datasets, GPUs, Settings, Help, Search) | |
+| 6 | Light theme and polish | |
+| 7 | 5.0.0: the new UI becomes the default | |
 
 ## Routes and stored keys that must keep working
 
