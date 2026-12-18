@@ -154,6 +154,10 @@ Nothing a run reports was dropped.
 Since 4.134.0 **Compare**, **Blind compare**, **Your votes** and **Test LoRAs** are at the same scale: no text under
 14 px, taller charts with larger axis text, wider pictures on a test's page (a column grows up to 320 px when the test
 has few) and larger vote buttons in the blind view. The layout is the same.
+Since 4.135.0 **Datasets**, **GPUs** (your instances, Rent, Spend, Automation), **Send to vast.ai** and the folder
+browser are at that scale too: a dataset's card shows its first pictures 120 px high (64 before), no text is under
+14 px, and the Send dialog's parts stand apart under larger headings. Two faults went with it: the GPUs page had worn a
+stray border and fill since 4.131.0, and the folder browser's list was cut off at the right edge of its dialog.
 Since 4.84.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
 same show/hide and greyed-out rules as the classic Train tab, a summary of what will run with its problems, Start and
 Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic

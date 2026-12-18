@@ -1,7 +1,7 @@
 # New UI overhaul plan: the "Rail" look
 
 Status: chosen by the owner on 2026-12-18. Phases 0 (4.129.2), 1 (4.130.0), 2 (4.131.0), 3 (4.132.0) and
-4 (4.133.0) are done, and the first of phase 5's three parts (4.134.0); the rest is not built yet.
+4 (4.133.0) are done, and the first two of phase 5's three parts (4.134.0, 4.135.0); the rest is not built yet.
 
 The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
 text, and confusing for someone new. It is not ready to become the default (5.0.0). Three looks were mocked up on a
@@ -414,7 +414,7 @@ It ships as three:
 | Release | Pages | State |
 |---|---|---|
 | 4.134.0 | Compare, Blind compare, Your votes, Test LoRAs (panel and page), Average, Score sample folders, Pick this file | done |
-| 4.135.0 | Datasets, GPUs and vast.ai, Send | |
+| 4.135.0 | Datasets, GPUs and vast.ai, Send, the folder browser | done |
 | 4.136.0 | Settings, dialogs, toasts, help, search, first run, the viewer; the small icon button becomes 40 px everywhere | |
 
 Done in 4.134.0 (the Compare pages). What was decided while building it:
@@ -449,6 +449,48 @@ Done in 4.134.0 (the Compare pages). What was decided while building it:
 - Left over from 4.133.0 and put right here: the rule of the small memory bar of a GPU chip was lost when the run
   page's styles moved (it shows nowhere at present, the phone's bar hides it), and the view's box kept a class
   with no rule.
+
+Done in 4.135.0 (Datasets, GPUs and vast.ai, Send, the folder browser). What was decided while building it:
+
+- The fixed font sizes of `datasets.css` (16), `gpus.css` (22) and `pathBrowse.css` (6) are type tokens, by the
+  same rule as 4.134.0, and the line heights that were written for the old sizes went with them. The three files
+  are in `typeScale.test.ts`'s list. Send's and the Fleet queue's rules (`sd-`, `fq-`, in `train.css` and
+  `runs.css`) were already tokens.
+- The plan's one design note for this part, larger thumbnails: a dataset's card is 320 px wide at least (260
+  before) and its strip of pictures 120 px high (64 before). The picture grid of a dataset's page was already
+  large (four columns of about 250 px at 1,440 px) and keeps its Columns choice.
+- A fault from 4.131.0 found here: the GPUs page's root class was `.gp`, and so is the Guided page's path of steps.
+  The GPUs page wore the path's border, fill and padding. Its root is `.gp-page` now, and `classNames.test.ts`
+  fails when two style sheets give one class its plain rule (three meant cases are listed in it).
+- A fault older than the overhaul: the folder browser asked for 44rem inside a dialog of 600 px (520 px before the
+  overhaul), so its list and its path box were cut off at the right edge with a sideways scroll bar. The dialog is
+  as wide as the browser needs now. The check reports sideways scroll inside a dialog or side panel from here on;
+  no other dialog had any.
+- Send to vast.ai: the plan's parts ran into each other, a heading close under the text before it. The parts
+  are a stack now, a section's heading is the label size, and the empty list of offers no longer draws a line
+  under the "Find offers" button.
+- A caption box of a dataset's page showed focus by its border's colour alone; it has the inputs' ring now.
+- In the dataset panel that opens from Train (780 px, four columns) the larger text wrapped the look score under
+  the picture's name; the score stays on one line and the name is the part that is cut.
+- Contrast: one place under 4.5:1, the amber "!" mark of the Your run ticket in the light theme (4.4:1,
+  `--warn` on `--warn-bg`); it is `--warn-text` now. It was seen because the ticket is open under the Send dialog
+  on a narrow window.
+- Every click on GPUs, Rent, Send, Stop, Destroy and the rest was made on `scripts/demo_runs.py serve` only, whose
+  vast.ai is `scripts/demo_vast.py` (no network; it refuses any key but its own made-up one). No dialog's last
+  button was pressed.
+- Found and not changed: a run at step 399 of 400 reads "100%" in the Runs list, the band and the rail (the share
+  is rounded to the nearest whole number). It is the same rule in four places; it is one for phase 6.
+- Not tried: a real vast.ai account or instance, a real rent, send, upload or download, a real dataset of photos
+  (the demo's are flat colour squares), the Check and the Look scan with their models loaded (the demo loads
+  none), an upload into a dataset, a Send that goes through (the demo's draft has no dataset, so the plan stops at
+  "This cannot be sent yet", and no progress card of a send was seen), the Delete dataset dialog (the demo refuses
+  the request before it; Remove from list and Forget use the same dialog and were seen), the file browser on a
+  phone, and the native folder dialog of a PC (the in-page browser was the one seen).
+- For 4.136.0: the "Ctrl K" hint in the All settings search box is 13 px (`.rz-kbd`); it goes with the search.
+- Seen on Train while its style sheets were re-checked: the "!" flag of the path of steps was 12 px on a phone
+  (14 px now, in the same 18 px flag), and the label of a greyed-out setting (one that does not apply, 55% opacity)
+  is 4.2:1 in the light theme. A greyed-out setting is an inactive control, so it stays; it is one to look at in
+  phase 6 with the light theme.
 
 
 ## Phase 6: light theme and polish

@@ -113,7 +113,7 @@ export function GpusPage() {
   const vast = !onInstance && !acct.missing && a?.available !== false
   const intents = a?.intents ?? []
   return (
-    <div className="rz-page gp">
+    <div className="rz-page gp-page">
       <h1 className="rz-h1"><I.Cpu className="rz-icon rz-icon-lg" aria-hidden />GPUs</h1>
       <p className="rz-lede">This PC and your vast.ai machines: free memory and disk, renting, spend and what the Fleet does by itself.</p>
       <ThisPc />
