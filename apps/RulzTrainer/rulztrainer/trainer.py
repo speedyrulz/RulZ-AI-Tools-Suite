@@ -2104,6 +2104,12 @@ class Trainer(RaceParallelMixin):
                 except Exception:  # noqa: BLE001 (after a CUDA error: the run's own error is the one to report)
                     log.warning("Block swap: waiting for the prefetched copies at the end of the run failed",
                                 exc_info=True)
+            if getattr(self, "ema", None) is not None:  # its background thread (ema_on_cpu) ends with the run
+                try:
+                    if not self.ema.close():
+                        log.warning("Weight average: its background thread did not end within 30 s")
+                except Exception:  # noqa: BLE001
+                    log.warning("Weight average: ending its background thread failed", exc_info=True)
 
     def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True, audio=None, keep=None):
         """The model on a batch. audio: a batch with sound's noised audio latents (a family that trains sound): the

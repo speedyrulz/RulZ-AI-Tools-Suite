@@ -80,6 +80,25 @@ A failed sample, probe or self-training round does not stop the run: the log sho
 
 </details>
 
+## "terminate called without an active exception" after a finished run (4.129.1)
+
+Nothing was lost. The line comes after "Done. Final LoRA", once the LoRA is saved and the run is marked finished, and the
+Monitor and the queue count the run as finished. Fixed in 4.129.1.
+
+<details>
+<summary>More details</summary>
+
+Before 4.129.1 a run that kept its weight average in system memory (*Weight average in system memory* on, or on auto
+with block swap) could end this way, with exit code -6 (134 in a shell). The average's background thread still held its
+last update, the average's own copies among it, and freed it while Python was shutting down; Python then ended the
+thread in the middle of that, and the C++ runtime stopped the process. It was seen on one rented RTX 5090 machine only,
+with block swap on, in 4.128.0 to 4.129.0; why it needed those is not known. Since 4.129.1 the thread lets go of each
+update as soon as it is done, and the run ends the thread before the process exits: on that machine 5 of 6 runs
+aborted before the fix and none of 3 after. Only tools that read the exit code noticed: the benchmark script counted
+such runs as failed.
+
+</details>
+
 ## "Step left out: its gradients are not finite"
 
 That step held broken numbers, so it was skipped and the LoRA is unchanged. An odd one is harmless. 25 in a row stop the
