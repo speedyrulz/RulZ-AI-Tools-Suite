@@ -21,176 +21,250 @@ click, keep it up to date and start it, all from one window.
 The launcher keeps itself and your apps up to date. How to use it, and a guide for every app, are in the
 **[wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki)**.
 
-The home page lists the apps as cards, as small tiles (a click on a tile starts an installed app) or as rows. The installed
-apps can be sorted by your own order, by name or by Recently used, which counts the starts made through the launcher; a
-start from a desktop or Start menu shortcut is not counted. Settings has a button that clears that history.
+## What the launcher does
 
-The **Updates** chip lists the apps that have an update, one row each: the version you have and the new one, when it
-came out and how big it is, and one line from the notes of each release in between (newest first, up to five), with
-**Full notes** to read the rest on GitHub. Apps installed from git show **New commits** instead, which opens the list
-of changes since your copy. **Update** and **Update all** work as before.
+Each part starts with the short version; click **More details** for the rest.
 
-On the page of an app the launcher installed, **Other versions** lists its 10 newest releases with their dates and the first
-line of their notes, and **Install this version** puts one in place of the one you have (older or newer; settings saved by a
-newer version may not load in an older one). Any release but the newest turns **Hold** on: a held app is left out of the
-Updates chip, the tray count and Update all, shows **Held** on its tile, and its page says what is available until you
-press **Release hold**. **Hold at this version** does the same for the version you have now. Apps installed from source
-can go back to a release that has a source tag (`<app>-src-v<version>`, made by the repository's App branches workflow).
+### Find and start apps
+
+See your apps as cards, tiles or a list, and start them from the launcher, the taskbar, the tray or a keyboard shortcut.
+
+<details>
+<summary>More details</summary>
+
+- **Sorting:** your own order, by name or by **Recently used**. Only starts made through the launcher count, not those
+  from desktop or Start menu shortcuts. Settings has a button that clears the history.
+- **Start here:** until you install your first app, the home page shows three ways into the suite: train a LoRA, chat
+  with a local model, or work with ComfyUI.
+- **Works with:** a box on an app's page that lists the apps it is used together with. An app it can't work without is
+  marked **Needed** (RulZ Coding Agent needs RulZ LLM Suite). The launcher never installs a second app for you.
+- **Taskbar:** pin the launcher and right-click its icon for **Recently used** (up to 5 apps) and **My apps** (the next
+  7 in your own order). If an app can't start, the launcher opens on its page and says why. An app you remove from the
+  list stays off it until you clear the history.
+
+Three settings, all off at first:
+
+- **Keep the launcher in the tray:** closing the window keeps it running next to the clock (about 200 MB of memory).
+  With the update check at start on, it looks for updates every 6 hours. "Close the launcher when an app is opened" then
+  hides it instead.
+- **Start with Windows** (with the tray on): starts the launcher in the tray when you sign in.
+- **Quick-launch shortcut:** a key combination (Ctrl+Alt+Space is suggested) opens a small search box over any program.
+  Type and press Enter to start the app; Esc closes the box.
 
 | Tiles | List |
 | --- | --- |
 | ![The home page as tiles, with 16 apps installed](docs/screenshots/home-tiles.png) | ![The home page as a list](docs/screenshots/home-list.png) |
 
-Until you install your first app, the home page shows a **Start here** panel with three ways into the suite: train a
-LoRA, chat with a local model, or work with ComfyUI. Each one is a short row of apps in the order you would use them,
-and a click on an app opens its page. An app's page has a **Works with** box that lists the other apps it is used
-together with, with one line on what each does there and whether it is installed. When an app cannot work without
-another one (RulZ Coding Agent needs RulZ LLM Suite), the box marks that app as **Needed**, and the install dialog
-says so if it is not installed yet. The launcher never installs a second app for you.
-
 | Start here | Works with |
 | --- | --- |
 | ![The home page before anything is installed, with the Start here panel](docs/screenshots/home-start-here.png) | ![RulZ Coding Agent's page, with RulZ LLM Suite marked as needed in the Works with box](docs/screenshots/app-works-with.png) |
 
-Pin the launcher to the taskbar and right-click its icon to start an app without opening the launcher: the list shows
-**Recently used** (up to 5 apps) and **My apps** (the next 7 in your own order). If the launcher is closed, it starts
-the app and closes again without showing a window; if it is open, it starts the app and stays as it is. When an app
-can't start (it was uninstalled, its setup didn't finish or its files are missing), the launcher opens on that app's
-page and says why. Starts from this list count as Recently used. An app you remove from the list in Windows stays off
-it until you clear that history in Settings.
+</details>
 
-Three settings, all off at first, keep the launcher close at hand:
+### Update, go back or hold a version
 
-- **Keep the launcher in the tray**: closing the window keeps the launcher running next to the clock (about 200 MB
-  of memory). Its menu has the same Recently used and My apps as the taskbar list, plus Open launcher, Check for
-  updates and Quit; the tooltip says how many updates there are, and it looks for them every 6 hours (when the update check at start is on). Quit asks
-  first while something is being installed. "Close the launcher when an app is opened" then hides it instead.
-- **Start with Windows** (with the tray on): the launcher starts in the tray when you sign in.
-- **Quick-launch shortcut**: press a key combination (Ctrl+Alt+Space is suggested) from any program to open a small
-  search box. Type, then press Enter to start the app; Esc closes the box. If another program already uses the
-  combination, Settings says so.
+Update one app or all of them, read what changed first, or go back to an older release and stay on it.
 
-**Finished jobs.** When a long job ends in RulZ AI Trainer, Music Trainer, LLM Trainer, Training Captioner, RulZ Studio
-or Model Merger, the app leaves a small note and the launcher shows a Windows notification (several jobs that end
-together make one). The bell in the top bar lists the jobs of the last 7 days with their result, counts, where they
-ran and how long they took; click one to open its app, and **Clear** empties the list. A note holds only the job's name,
-its result and counts, never an error, a path or a prompt. In Settings, **Notify me when a job ends** turns it off,
-each app has its own switch, and **Send a test notification** checks that Windows shows it. Notifications need the
-launcher to be running: keep it in the tray to get them with its window closed.
+<details>
+<summary>More details</summary>
 
-**Send to.** An app can hand its pictures, a dataset folder or a LoRA to the next one: Image Crawler, Image Organizer and
-Image Tournament to Image Preparer, Image Preparer to Training Captioner, Training Captioner to RulZ AI Trainer, and RulZ
-AI Trainer to RulZ Studio. The **Send to** button starts the launcher if it is not running; the launcher always asks
-first, naming both apps and what would be opened, and then opens it there. Nothing is moved, copied or changed. Both apps
-need a version with Send to; the launcher says so when the receiving one has to be updated.
+- **Updates** (a chip on the home page) lists each app with an update: your version and the new one, its date and size,
+  and one line from the notes of up to five releases in between. **Full notes** opens the rest on GitHub. Apps
+  installed from git show **New commits** instead.
+- **Other versions**, on an app's page, lists its 10 newest releases. **Install this version** puts one in place of
+  yours. Settings saved by a newer version may not load in an older one.
+- **Hold:** installing any release but the newest holds the app, and **Hold at this version** holds the one you have. A
+  held app is left out of the Updates chip, the tray count and Update all until you press **Release hold**.
+- Apps installed from source can go back to a release that has a source tag (`<app>-src-v<version>`).
 
-An app that runs from its install folder shows a green **Running** dot on its card, row, tile and page, whoever started
-it. The launcher looks again every 10 seconds while its window is showing (not while it is hidden, minimized or in the
-tray); one look covers every app, because listing a PC's programs takes a few seconds on a busy machine. An app the
-launcher installed is recognised by its folder (which must lie at least two levels below a drive, such as `D:\Apps\X`);
-one you added by hand only by its own program file (an .exe) and what that started inside its folder. The launcher's
-own programs never count.
+</details>
 
-A running app has a **Stop** button, also in a tile's "..." menu, and it always asks first. A browser app (RulZ AI
-Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Hugging Face Manager, Image Crawler) is stopped
-through its own tray icon: the launcher asks the tray to quit, as **Quit** on the icon does, and ends no program of it
-itself. This needs a version of the app whose tray takes that request; with an older one the launcher says to update the
-app or use Quit on its tray icon, and an app started without its tray (with its console) cannot be stopped from here.
-The question says whether a job is running, as the app's status page tells; either way the tray decides: when a job
-is running, or it can't tell, it asks you on its own Yes/No box before it ends the job, and No keeps the app running.
-The launcher waits up to a minute for the tray to quit; if it is still there, it says the app is still stopping or
-waiting for your answer on its tray icon, and offers **Check again**. Any other app is asked to
-close like its window's close button does (its own "are you sure" questions may appear). An app that is its own .exe
-is asked through that program; if the launcher installed it and it is still open after 10 seconds in all, or has no
-window to ask, **Force stop** is offered, with a stronger warning for apps that run long jobs, and ends only the
-programs of that same .exe, never what they started. An app started through Python or a batch file (Training
-Captioner, Image Preparer and others) is asked only through its programs that own a window, and has no Force stop: if
-it does not close, close it yourself. Every program is asked or ended by its identity (id, program file and start
-time, checked on the process itself, never `taskkill`), and only if its real file lies inside the app's real folder
-(links followed). A folder that another install shares, or that holds another install, is not guessed at: two apps in
-one folder cannot be stopped, and what runs under a nested install is never given to the outer app. A Stop goes ahead
-only on a question answered in the last two minutes; if what runs changed, the launcher asks again. If the launcher
-cannot check afterwards whether the app closed, it says so, keeps the app shown as Running and offers **Check again**.
-A program that cannot be checked or that resolves outside the folder is left alone and keeps the app from counting as
-stopped; if the app starts again while it is being stopped, the launcher says "started again" and asks anew before
-touching the new programs. Other programs of the folder are not ended, and the answer names them as "left running".
+### See what is running, and stop it
 
-A browser app also gets **Open in browser** when its tray is running and its status page answers. The launcher looks
-for the tray on the port of its `--port` argument, then on the app's saved port setting, then on the default, and opens
-only `http://127.0.0.1:<port>/`. Both checks are made again at the moment of opening.
+A green **Running** dot marks apps that are open. **Stop** closes one after asking, and **GPU** shows each NVIDIA card's
+memory and load.
 
-The **GPU** button in the top bar shows each NVIDIA card's memory in use and load (from `nvidia-smi`, every 5 seconds
-while the panel is open) and which of the suite's GPU apps are running. Windows does not give a memory figure per app.
-On the page of a GPU app (trainers, LLM Suite, Training Captioner, Image Crawler, ComfyUI Launcher, Model Merger), a
-line under the buttons says when a card is more than half full and which apps are running; it never stops a start.
+<details>
+<summary>More details</summary>
 
-The **Maintenance** button (the stethoscope) in the top bar opens a page with four parts:
+**Running**
 
-- **Check all apps** looks at every installed app, three at a time, and starts none of them. Each row lists what passed
-  and what did not, each with an icon and a word: the install folder and program file are there, setup finished, the
-  Python environment's `python.exe` runs, the installed PyTorch's CUDA is not newer than your NVIDIA driver's (read from
-  the package's `METADATA` and the header of `nvidia-smi`, never by importing torch), `onnxruntime` and `onnxruntime-gpu`
-  are not both installed, WSL has `Ubuntu-24.04` for the ComfyUI apps (it only lists the distros), and the install drive
-  has room (a warning below 20 GB, a problem below 5 GB). When setup is unfinished or an environment's Python does not
-  run, the row has a **Repair** button, the same one as on the app's page; nothing else is fixed for you. **Copy report**
-  puts the rows on the clipboard as text, with your home folder written as `%USERPROFILE%`.
-- **Disk use** measures each installed app (program, Python environment, models, outputs, other) and the shared Hugging
-  Face, pip and PyTorch caches. It walks the folders in the background with a **Cancel** button, never follows links
-  or junctions, and keeps the sizes with the time they were measured until you measure again. Model files are not
-  deleted here: Model Library's delete checks what uses them.
-- **Clean up** sends only two kinds of folder to the Recycle Bin, after a question that lists each one with its size and
-  has Cancel selected: the `.rulz-new` folder the launcher leaves next to an app it installed (a half-unpacked update),
-  and the pip cache. Nothing moves while any install, update or repair runs, and none can start while the folders are
-  being moved. The question's list is the list that is moved: a folder that changed since, or a list older than 10
-  minutes, is left alone, and so is a folder that is a link, lies behind one, or is or holds an installed app. The
-  folders go to the Recycle Bin when their drive has one; if it is off or the folder is too big for it, Windows
-  deletes them for good. A `.rulz-old` folder (the previous version kept during an update) is only listed, with an
-  **Open folder** button: it can be the only copy of the app or hold its old models, so you check it and delete it
-  yourself.
-- **Settings backup** saves the settings of your installed apps in one file, and puts them back on this PC or another
-  one. Keys, tokens, commands and extra arguments are never in the file, and neither are models, outputs, chats, photo
-  libraries or run histories. **Restore...** lists each app with the number of settings that change. Settings that belong
-  to one PC (ports, graphics cards, program folders), addresses outside the PC, and switches that let an app act by itself
-  are listed one by one with the value now and the value in the backup, and only the ones you tick are restored. Nothing
-  else in an app's settings is touched. An app must be closed, and some must have been started once so that their settings
-  exist. **Undo** takes the last restore back; a setting you changed since stays as you have it. What is and is not
-  saved: [docs/settings-backup.md](docs/settings-backup.md).
+- The launcher looks every 10 seconds while its window is showing, and finds apps whoever started them.
+- An app it installed is recognised by its folder, which must lie at least two levels below a drive (such as
+  `D:\Apps\X`). One you added by hand is recognised by its own .exe and what that started inside its folder.
+
+**Stopping a browser app** (RulZ AI Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Hugging Face
+Manager, Image Crawler)
+
+- The launcher asks the app's tray icon to quit and ends nothing itself. If a job is running, or the tray can't tell,
+  the tray asks you first, and No keeps the app running.
+- It waits up to a minute, then offers **Check again**.
+- An older version of the app may need an update first, or Quit on its tray icon. An app started without its tray can't
+  be stopped from the launcher.
+- **Open in browser** appears when the app's tray is running and its page answers. It opens only
+  `http://127.0.0.1:<port>/`.
+
+**Stopping any other app**
+
+- It is asked to close as its window's close button does, so its own "are you sure" questions may appear.
+- **Force stop** is offered for an app with its own .exe, installed by the launcher, that is still open after 10 seconds
+  or has no window to ask. It ends only the programs of that .exe, never what they started.
+- Apps started through Python or a batch file (Training Captioner, Image Preparer and others) have no Force stop: close
+  them yourself if they stay open.
+
+**Safety**
+
+- Each program is checked by its id, program file and start time, and must really lie inside the app's folder. Other
+  programs there are left alone and named as "left running".
+- Two apps that share one folder can't be stopped, and an app nested inside another's folder is never counted as part
+  of the outer one.
+- Your answer counts for two minutes. If what runs has changed by then, the launcher asks again.
+- If it can't check that the app closed, it says so and keeps the app shown as Running.
+
+**GPU**
+
+- The panel reads `nvidia-smi` every 5 seconds while it is open and lists which of the suite's GPU apps are running.
+  Windows gives no memory figure per app.
+- A GPU app's page says when a card is more than half full. It never stops a start.
+
+</details>
+
+### Job notifications
+
+Get a Windows notification when a long job ends. The bell in the top bar lists the jobs of the last 7 days.
+
+<details>
+<summary>More details</summary>
+
+- Works with RulZ AI Trainer, Music Trainer, LLM Trainer, Training Captioner, RulZ Studio and Model Merger.
+- The launcher has to be running: keep it in the tray to get notifications with its window closed.
+- Each job shows its result, counts, where it ran and how long it took. Click one to open its app; **Clear** empties the
+  list.
+- A note holds only the job's name, result and counts, never an error, a path or a prompt.
+- In Settings, **Notify me when a job ends** turns it off, each app has its own switch, and **Send a test notification**
+  checks that Windows shows it.
+
+More in the wiki: [Job notifications](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Settings-and-Launcher-Updates#job-notifications).
+
+</details>
+
+### Send work to the next app
+
+**Send to** hands your pictures, dataset folder or LoRA to the next app. The launcher always asks first, and nothing is
+moved, copied or changed.
+
+<details>
+<summary>More details</summary>
+
+| From | To |
+| --- | --- |
+| Image Crawler, Image Organizer, Image Tournament | Image Preparer |
+| Image Preparer | Training Captioner |
+| Training Captioner | RulZ AI Trainer |
+| RulZ AI Trainer | RulZ Studio |
+
+The button starts the launcher if it is not running. Both apps need a version with Send to; the launcher says so when the
+receiving one has to be updated.
+
+More in the wiki: [Send to](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Settings-and-Launcher-Updates#send-to).
+
+</details>
+
+### Maintenance
+
+The stethoscope button checks your apps for problems, shows what uses your disk, cleans up leftovers and backs up your
+settings.
+
+<details>
+<summary>More details</summary>
+
+**Check all apps** looks at every installed app without starting any:
+
+- The install folder and program file are there, setup finished, and the Python environment runs.
+- PyTorch's CUDA is not newer than your NVIDIA driver's, and `onnxruntime` and `onnxruntime-gpu` are not both installed.
+- WSL has `Ubuntu-24.04` for the ComfyUI apps.
+- The drive has room: a warning below 20 GB, a problem below 5 GB.
+
+**Repair** appears when setup is unfinished or the Python environment does not run; nothing else is fixed for you. **Copy
+report** copies the results as text, with your home folder written as `%USERPROFILE%`.
+
+**Disk use** measures each app (program, Python environment, models, outputs, other) and the shared Hugging Face, pip and
+PyTorch caches. It never follows links and deletes nothing: to delete models, use Model Library, which checks what uses
+them.
+
+**Clean up** sends two kinds of folder to the Recycle Bin, after listing each one with its size:
+
+- `.rulz-new` folders (half-unpacked updates) and the pip cache. If the Recycle Bin is off or the folder is too big for
+  it, Windows deletes it for good.
+- Nothing moves while an install, update or repair runs. A folder that changed since the list was made, a list older than
+  10 minutes, links, and folders that are or hold an installed app are left alone.
+- `.rulz-old` folders (the previous version, kept during an update) are only listed. One can be the only copy of the app
+  or hold its old models, so check it and delete it yourself.
+
+**Settings backup** saves your apps' settings in one file and restores them on this PC or another one:
+
+- Keys, tokens, commands, extra arguments, models, outputs, chats, photo libraries and run histories are never in the
+  file.
+- **Restore...** shows what changes. Settings that belong to one PC, addresses outside the PC, and switches that let an
+  app act by itself are restored only if you tick them.
+- The app must be closed, and some must have been started once. **Undo** takes the last restore back.
+- What is and is not saved: [docs/settings-backup.md](docs/settings-backup.md).
 
 | The restore list |
 | --- |
 | ![The restore list: settings that need a tick are shown with their value now and the value from the backup](docs/screenshots/settings-restore.png) |
 
-The **Rentals** button (the cloud with a cog) in the top bar opens a page that lists every instance on the vast.ai
-account of the key saved in Settings, Keys. Apps with their own key may use another account, so the page never says
-that nothing is rented. Each instance shows its GPU, its status (an icon and a word), its id and label, which RulZ app's
-label it carries (or that it has none), the price per hour, the running time, the cost as "up to about" (time spent
-stopped bills only the disk, and data traffic is extra), the GPU use, and whether its machine is a favorite or ignored.
-The header adds up what the running instances cost per hour; the disks of stopped instances, which still bill, are
-shown apart. A stopped instance says so, and an instance whose GPU stayed under 5% for 30 minutes is marked as possibly
-idle, because it may also be downloading or uploading. **Ignore machine** puts the instance's machine on the shared
-ignored list (**Stop ignoring** takes it off); it does not stop the instance. **Destroy…** asks first: the question
-reads the instance again from vast.ai, says that everything on it is deleted and cannot be brought back, and has Cancel
-selected, so Enter never destroys. An instance that no RulZ app labelled needs a tick box, "I know what this instance
-is". Nothing is ever destroyed automatically, and a Destroy is sent only once: if the answer is unclear, you check
-vast.ai yourself. How the last Destroy ended stays on the page until you dismiss it, and quitting the launcher while one
-runs asks first. **Settings** has a **Warn about idle rentals** switch (on by default, and usable while the launcher
-stays in the tray): it checks vast.ai every 5 minutes and shows a Windows notification when a rented GPU was under 5%
-for 30 minutes. It only warns.
+</details>
 
-The launcher asks GitHub for updates, READMEs and its own new versions. Without a token GitHub allows 60 of those
-requests an hour from your internet connection; paste a **GitHub token** in Settings to raise that to 5,000. A
-fine-grained token with read-only access to public repositories is enough. The launcher keeps it encrypted on this PC
-and sends it only to GitHub's API. **Check** shows whose token it is and how many requests are left this hour.
+### Rentals on vast.ai
 
-**Keys** in Settings shows where the **Hugging Face token**, the **vast.ai API key** and the **Civitai token** come
-from, and saves or removes them. They are saved as the same plain files the apps already read, in your user profile:
-the Hugging Face token file (`HF_TOKEN_PATH`, else `HF_HOME\token`, else `%USERPROFILE%\.cache\huggingface\token`,
-as `hf auth login` writes it), the vastai CLI's `%USERPROFILE%\.config\vastai\vast_api_key`, and the RulZ AI Trainer's
-`%USERPROFILE%\.rulztrainer\civitai_token.json`. A key set in the environment (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
-`VAST_API_KEY`, `CIVITAI_TOKEN`) wins and can't be removed here. The launcher never shows a saved key and does not
-check keys online. **Remove** asks first, because the file is shared: removing it takes the key away from those tools
-and apps too. A key file that is a link is written through and, on Remove, only the link goes. The old
-`~/.vast_api_key` is never deleted; Settings says when it still holds a key.
+The cloud button lists the GPUs you rent on vast.ai with their cost and use, and warns you about idle ones.
+
+<details>
+<summary>More details</summary>
+
+- It shows the account of the key saved in Settings, Keys. Apps with their own key may rent on another account.
+- Each instance shows its GPU, status, label, price per hour, running time, GPU use, and whether its machine is a favorite
+  or ignored. The cost is "up to about": stopped time bills only the disk, and traffic is extra.
+- The header adds up what running instances cost per hour, and shows the disks of stopped ones, which still bill.
+- **Idle:** an instance whose GPU stayed under 5% for 30 minutes is marked as possibly idle (it may be downloading or
+  uploading). **Warn about idle rentals** in Settings, on by default, checks every 5 minutes while the launcher stays in
+  the tray. It only warns.
+- **Ignore machine** puts the machine on the shared ignored list. It does not stop the instance.
+- **Destroy…** deletes everything on the instance for good. It always asks first, with Cancel selected, and an instance no
+  RulZ app labelled needs an extra tick. It is sent only once: if the answer is unclear, check vast.ai yourself. Nothing
+  is ever destroyed automatically.
+
+More in the wiki: [Rentals](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Settings-and-Launcher-Updates#rentals).
+
+</details>
+
+### Keys and tokens
+
+Save your Hugging Face, vast.ai, Civitai and GitHub keys once in Settings.
+
+<details>
+<summary>More details</summary>
+
+**GitHub token:** raises GitHub's limit from 60 to 5,000 requests an hour, for updates and READMEs. A fine-grained token
+with read-only access to public repositories is enough. It is kept encrypted on this PC and sent only to GitHub's API.
+**Check** shows whose token it is and how many requests are left this hour.
+
+**The other keys** are saved as the same plain files the apps already read:
+
+| Key | File | Environment variable |
+| --- | --- | --- |
+| Hugging Face token | `HF_TOKEN_PATH`, else `HF_HOME\token`, else `%USERPROFILE%\.cache\huggingface\token` | `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN` |
+| vast.ai API key | `%USERPROFILE%\.config\vastai\vast_api_key` | `VAST_API_KEY` |
+| Civitai token | `%USERPROFILE%\.rulztrainer\civitai_token.json` | `CIVITAI_TOKEN` |
+
+- A key set in the environment wins and can't be removed in the launcher.
+- The launcher never shows a saved key and does not check these three online.
+- **Remove** asks first, because the file is shared: the other tools and apps lose the key too. If the file is a link,
+  only the link goes.
+- An old `~/.vast_api_key` is never deleted; Settings says when it still holds a key.
+
+</details>
 
 ## The apps
 
@@ -244,12 +318,17 @@ npm test
 npm run build:win    # installer in dist/
 ```
 
+<details>
+<summary>Release tags</summary>
+
 Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`,
 `trainer-optimizer-v`, `training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
 `image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
 `comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `workflow-to-bucket-v`, `coding-agent-android-v`, `writer-android-v`,
 `studio-android-v` or `comfyui-android-remote-v`, then the version. The
 launcher itself uses plain `v<version>` tags.
+
+</details>
 
 Building, the code layout, releasing and adding a new app are explained in
 [Development and Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Development-and-Releases).
