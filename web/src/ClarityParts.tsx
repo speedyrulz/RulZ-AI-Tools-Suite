@@ -106,7 +106,7 @@ export function ClarityCard({ answer }: { answer: StatusAnswer }) {
   const now = clarityNow(answer.status, answer.record)
   return (
     <div className="rp-num rp-num--clarity" title="Clarity: how crisp the probe pictures are, higher is crisper. Logged only; it decides nothing.">
-      <dt>Clarity face / body</dt>
+      <dt><span className="rz-tint rz-tint--amber" aria-hidden><I.Eye className="rz-icon" /></span>Clarity face / body</dt>
       <dd>{clarityText(now.face)} <small>/</small> {clarityText(now.body)}</dd>
       {now.step != null && <p className="rp-plain">at step {groupInt(now.step)}</p>}
     </div>

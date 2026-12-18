@@ -1,7 +1,7 @@
 # New UI overhaul plan: the "Rail" look
 
-Status: chosen by the owner on 2026-12-18. Phases 0 (4.129.2), 1 (4.130.0), 2 (4.131.0) and 3 (4.132.0) are done;
-the other phases are not built yet.
+Status: chosen by the owner on 2026-12-18. Phases 0 (4.129.2), 1 (4.130.0), 2 (4.131.0), 3 (4.132.0) and
+4 (4.133.0) are done; the other phases are not built yet.
 
 The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
 text, and confusing for someone new. It is not ready to become the default (5.0.0). Three looks were mocked up on a
@@ -327,6 +327,64 @@ Done in 4.132.0. What was decided while building it:
 - Tests: `runsListKeep.test.tsx`, `runsParity.test.tsx`, `statusModel.test.ts`, `clarity.test.tsx` keep passing; add
   a test for the overview band's states (setup, running, finished, failed).
 - Contract: the "Pages" notes of phase 2 (run page layout).
+
+Done in 4.133.0. What was decided while building it:
+
+- The pills are above the band, not under it as on the board. The band is the Overview's; the other six views show
+  one progress line in its place. With the band above the pills, either it would take a third of every view (the
+  log would keep under half a laptop screen) or the pills would jump when the view changes. The header and the
+  pills stay; the band scrolls with the Overview.
+- The Overview is one column that scrolls, in every window. Before, a window from 1856 px fitted everything in one
+  screen and smaller ones scrolled; now a window from 1856 px puts the newest pictures in a column beside the band
+  and the charts (a full-HD window still shows all three at once), and the rest scrolls.
+- The Step and Stage tiles are the band's left half (the step is the headline, the stage a line under the time
+  left), so the four tiles are Likeness, Face and body, Loss and Learning rate. The working rate stays under the
+  learning rate; the stage is not there, as the board had it, because a stage's line can be long ("Caching pictures
+  3 of 62 · for 2 min · resolution 1024") and the tile is the narrowest place on the page.
+- "Face and body" shows the two numbers with their names ("Face 78.7", "Body 52.0"), not "58.0 44.3, Face, then
+  body" as on the board: a number with no name beside it is one more thing to work out.
+- No words that are not in the data: the board's "still falling" under Loss is left out.
+- The ring is green when the run finished, amber when it failed, grey when it stopped. A run with no total has no
+  ring (a ring at 0% would be a wrong number).
+- Below 1456 px the band's halves stack. Side by side, five tiles in the right half were 150 px wide at 1280 px and
+  broke the learning rate in two.
+- The Runs list has no thumbnail. The list's rows carry no picture, the server would have to add one, and a request
+  per row is not worth it for a small square. Open question for 5.0: a `thumb` field in `GET /api/v1/runs`.
+- The Runs list keeps its table (ticks, the queue's drag and drop, the sticky header and menu cell), drawn as card
+  rows. Where, Adapter and Started were columns; at the new text size nine columns left the name 100 px in a
+  1440 px window, so the three are a line under the name. On a phone the cards keep their four facts.
+- Chart text takes the caption token's size at run time. The guide has no token for a line's width or a marker's
+  size, so those stay numbers in `chartsModel.ts` and `chartOptions.ts` (the main line 3 px, the others 2 to 2.5,
+  the best ring 14 px); a guide token would need the guide changed first, and nothing else would use it yet.
+- Face and body, and the smoothed loss, take `--chart-1` and `--chart-2` (the board's blue and orange). They were
+  grey with dash patterns until the guide had chart colours.
+- Compare's charts and the scoring's score by step are made by the same builder, so their axis text is 14 px too.
+  Compare's own name labels at the lines' ends and the experiment's dot chart (it draws its own axes) stay 11 px
+  until phase 5 restyles Compare.
+- "Stop" is "Stop and save" (the board's words; the tooltip already said so). Kill is unchanged.
+- On a phone the whole run page scrolls, the header with it: the header with the pills is 270 px, which left the
+  view 340 px of an 844 px phone. The log keeps its own box (70% of the window's height) so "Follow the end" works.
+- Found on the way and fixed: a screen-reader-only text in the Overview was placed in the page, not in the view,
+  and made the page taller than a phone's window (the same fault as in phase 3); the view is now its box. A menu
+  item that is a button was 13 px while one that is a link was 16 px (`runs.css` won over the density's rule).
+- Contrast was measured this time (every text in the page against what is behind it, both themes, the Runs list
+  and the run's seven views): three places were under 4.5:1 and are fixed. The green badge's word ("Running") was
+  4.3:1 in the light theme and now takes `--ok-text`, the token meant for it; the count on a pressed chip was white
+  on a paler red patch (4.0:1) and now has a ring and no patch; a race's dropped configuration was at 75% opacity
+  (3.7:1 in the light theme) and is now quieter by its colours and a dashed edge. The first two are parts of the
+  guide (`guide/components.css` is a copy, so the fix is in `styles.css`); they should go into the design guide.
+  Text drawn inside a chart or on a picture is not measured by this.
+- A text box or a select the keyboard reached changed only its border's colour (1 px); it now has the 2 px ring
+  the buttons have, drawn over the border. This is on every page (seen on Train and on the Runs list, both themes).
+- The mock server can show a run while it sets up or counts its own work (`/mock/phase?p=setup|setup0|count|train`),
+  which is how the ring's turning and setup states were seen.
+- New files: `runPage.css` (the run page, the Overview and the viewer; moved out of `runs.css`), `runBand.ts` and
+  `RunBand.tsx` (the band and the line).
+- Tests: `runBand.test.tsx` (14: the model in every state, the band and the line drawn from it) and
+  `typeScale.test.ts` (3: the redrawn pages' stylesheets set no font size in pixels and use only type tokens the
+  guide declares). No existing test changed, except that a test's hand-made chart colours gained the new text size.
+- Screenshots: `docs/screenshots/11-new-ui-run-page.png`, and `08-new-ui-rail.png` taken again because the Runs
+  list beside the rail changed (the repo's mock server: made-up runs, coloured squares for pictures).
 
 ## Phase 5: the other pages (restyle, same layout)
 

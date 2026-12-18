@@ -19,6 +19,8 @@ import type { Machine, Run } from './types'
 import type { Loaded } from './useRuns'
 import { RemoteImg } from './RemoteFile'
 import { ClarityCard } from './ClarityParts'
+import { RunBand } from './RunBand'
+import type { BandModel } from './runBand'
 import { hasClarity, pictureClarityText } from './clarityModel'
 
 const SMOOTHING = 0.8
@@ -36,6 +38,10 @@ export interface OverviewProps {
   gpus: GpusData | null
   pictures: Loaded<Pictures>
   activity: RunActivity | null
+  /** How far the run is (runBand.ts), the model line and a waiting run's "Starts when" line: the band's left half. */
+  band: BandModel
+  meta: string
+  queuedText: string
 }
 
 function Banners({ list }: { list: Banner[] }) {
@@ -196,7 +202,7 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
         <div className="rp-both">
           {sample && (
             <div className="rp-grp">
-              <div className="rp-grplabel">Samples ({sample.images.length})</div>
+              <div className="rp-grplabel">Samples ({sample.images.length}) from step {groupInt(sample.step)}</div>
               <div className="rp-pics rp-samples">
                 {sample.images.map((i, n) => (
                   <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}, step ${sample.step}`} onClick={() => setAt(n)}>
@@ -209,7 +215,7 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
           )}
           {probe && (
             <div className="rp-grp">
-              <div className="rp-grplabel">Probes ({probe.images.length}), with likeness</div>
+              <div className="rp-grplabel">Probes ({probe.images.length}) from step {groupInt(probe.step)}, with likeness</div>
               <div className="rp-pics rp-probes">
                 {probe.images.map((i, n) => {
                   const s = scoreOf(i)
@@ -258,24 +264,19 @@ export function Overview(p: OverviewProps) {
   const kept = !st && !!record
   const lossWhy = noClock(lossP.had, hasLoss) || queued ? 'The loss chart appears when the run starts.' : kept ? 'The loss chart is not kept once the run\'s folder is gone.' : p.isLive ? 'The loss chart appears after the first steps.' : 'This run did not record a loss.'
   const likeWhy = noClock(likeP.had, hasLike) || queued ? 'Likeness is measured once the run has started.' : p.isLive ? 'Likeness appears after the first probe.' : 'This run did not measure likeness.'
+  // the stage line of the band: the stage and what the status says about it, less the count the headline already shows
+  const stageMore = nums.stageSub.split(' · ').filter((t) => t && t !== p.band.headline).join(' · ')
+  const stage = st && p.state !== 'queued' && nums.stage !== '-' ? `Stage: ${[nums.stage, stageMore].filter(Boolean).join(' · ')}` : ''
   return (
     <div className="rp-ov">
-      <div className="rp-left">
+      <RunBand m={p.band} meta={p.meta} queuedText={p.queuedText} state={p.state} stage={stage}>
         <dl className="rp-nums">
-          <div className="rp-num"><dt>Step</dt><dd>{st ? nums.step : record?.step != null ? groupInt(record.step) : '-'} {(st ? nums.of : record?.total ? `of ${groupInt(record.total)}` : '') && <small>{st ? nums.of : `of ${groupInt(record?.total ?? 0)}`}</small>}</dd></div>
-          <div className="rp-num"><dt>Loss</dt><dd>{nums.loss}</dd>{nums.lossSub ? <p className="rp-plain">{nums.lossSub}</p> : kept ? <p className="rp-plain">Not kept</p> : null}</div>
-          <div className="rp-num"><dt>Learning rate</dt><dd>{nums.lr}</dd>{nums.lrSub && <p className="rp-plain">{nums.lrSub}</p>}</div>
-          <div className="rp-num rp-num--stage"><dt>Stage</dt><dd className="rp-stage" title={nums.stage}>{nums.stage}</dd>{nums.stageSub && <p className="rp-plain">{nums.stageSub}</p>}</div>
           <div className="rp-num rp-num--like">
-            <dt>Likeness</dt>
+            <dt><span className="rz-tint rz-tint--teal" aria-hidden><I.Target className="rz-icon" /></span>Likeness</dt>
             {now.has ? (
               <>
                 <dd>{oneDecimal(now.combined)}</dd>
-                <div className="rp-like">
-                  <span>Face <b>{oneDecimal(now.face)}</b></span>
-                  <span>Body <b>{oneDecimal(now.body)}</b></span>
-                  {now.best != null && <span>Best <b>{oneDecimal(now.best)}</b>{now.bestStep != null && <> at step <b>{groupInt(now.bestStep)}</b></>}</span>}
-                </div>
+                {now.best != null && <p className="rp-plain rp-plain--ok">Best <b>{oneDecimal(now.best)}</b>{now.bestStep != null && <> at step <b>{groupInt(now.bestStep)}</b></>}</p>}
                 {now.normalized && <p className="rp-plain">0 = a stranger, 100 = your references</p>}
               </>
             ) : (
@@ -285,27 +286,41 @@ export function Overview(p: OverviewProps) {
               </>
             )}
           </div>
+          <div className="rp-num rp-num--parts">
+            <dt><span className="rz-tint rz-tint--blue" aria-hidden><I.ScanFace className="rz-icon" /></span>Face and body</dt>
+            <dd className="rp-pair"><span><small>Face</small> {now.has ? oneDecimal(now.face) : '-'}</span><span><small>Body</small> {now.has ? oneDecimal(now.body) : '-'}</span></dd>
+          </div>
+          <div className="rp-num">
+            <dt><span className="rz-tint rz-tint--violet" aria-hidden><I.Activity className="rz-icon" /></span>Loss</dt>
+            <dd>{nums.loss}</dd>
+            {nums.lossSub ? <p className="rp-plain">{nums.lossSub}</p> : kept ? <p className="rp-plain">Not kept</p> : null}
+          </div>
+          <div className="rp-num">
+            <dt><span className="rz-tint rz-tint--orange" aria-hidden><I.Zap className="rz-icon" /></span>Learning rate</dt>
+            <dd>{nums.lr}</dd>
+            {nums.lrSub && <p className="rp-plain">{nums.lrSub}</p>}
+          </div>
           {(now.has || hasClarity(st, record)) && <ClarityCard answer={p.answer} />}
         </dl>
-        <Banners list={bannerList} />
-        <RaceStrip answer={p.answer} job={p.job} running={p.isLive} />
-        <GpuStrip answer={p.answer} gpus={p.gpus} isLive={p.isLive} />
-        <div className="rp-charts">
-          <section className="rp-card" aria-label="Loss">
-            <div className="rp-card__h"><h2>Loss</h2><span className="grow" /><XSwitch /></div>
-            {hasLoss
-              ? <Chart label={`Loss by ${mode === 'time' ? 'training time' : 'step'}`} deps={[lossP]} make={(c) => buildOption({ specs: lossP.specs, mode }, c)} />
-              : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{lossWhy}</span></div>}
-          </section>
-          <section className="rp-card" aria-label="Likeness">
-            <div className="rp-card__h"><h2>Likeness</h2></div>
-            {hasLike
-              ? <Chart label={`Likeness by ${mode === 'time' ? 'training time' : 'step'}`} deps={[likeP]} make={(c) => buildOption({ specs: likeP.specs, mode, y: { min: 0, max: 100, decimals: 0 }, xFromZero: true }, c)} />
-              : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{likeWhy}</span></div>}
-          </section>
-        </div>
-      </div>
+      </RunBand>
+      <Banners list={bannerList} />
+      <RaceStrip answer={p.answer} job={p.job} running={p.isLive} />
+      <GpuStrip answer={p.answer} gpus={p.gpus} isLive={p.isLive} />
       <Newest pictures={p.pictures} answer={p.answer} job={p.job} isLive={p.isLive} state={p.state} />
+      <div className="rp-charts">
+        <section className="rp-card" aria-label="Likeness">
+          <div className="rp-card__h"><h2>Likeness</h2></div>
+          {hasLike
+            ? <Chart label={`Likeness by ${mode === 'time' ? 'training time' : 'step'}`} deps={[likeP]} make={(c) => buildOption({ specs: likeP.specs, mode, y: { min: 0, max: 100, decimals: 0 }, xFromZero: true }, c)} />
+            : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{likeWhy}</span></div>}
+        </section>
+        <section className="rp-card" aria-label="Loss">
+          <div className="rp-card__h"><h2>Loss</h2><span className="grow" /><XSwitch /></div>
+          {hasLoss
+            ? <Chart label={`Loss by ${mode === 'time' ? 'training time' : 'step'}`} deps={[lossP]} make={(c) => buildOption({ specs: lossP.specs, mode }, c)} />
+            : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{lossWhy}</span></div>}
+        </section>
+      </div>
     </div>
   )
 }
