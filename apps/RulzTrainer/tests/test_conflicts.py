@@ -8,6 +8,9 @@ first issue is that text) and, once the named setting is changed on the page (a 
 accepted and the text is gone."""
 import json
 import sys
+import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
 
 import pytest
@@ -16,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from rulztrainer import latechecks  # noqa: E402
 from rulztrainer.app import conflicts  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402
 from test_app_train_routes import Train  # noqa: E402
@@ -38,11 +42,22 @@ def train(tmp_path, monkeypatch):
     return t
 
 
-def ask(train, expect: int = 200) -> dict:
+def ask_once(train, expect: int = 200) -> dict:
     d = train.ui.draft()
     r = train.client.get(f"/api/v1/train/conflicts?id={d.id}&rev={d.rev}")
     assert r.status_code == expect, r.text
     return r.json()
+
+
+def ask(train, expect: int = 200) -> dict:
+    """The settled answer: asked again while it is "pending" (a model build the checks need is still running), as the
+    page does."""
+    deadline = time.monotonic() + 120
+    while True:
+        found = ask_once(train, expect)
+        if not found.get("pending") or time.monotonic() > deadline:
+            return found
+        time.sleep(0.05)
 
 
 def options(found: dict, key: str) -> dict:
@@ -220,7 +235,8 @@ def test_a_stale_or_malformed_ask_is_refused_as_its_neighbours_are(train):
     assert r.status_code == 409 and r.json()["error"] == "rev" and r.json()["draft"]["rev"] == d.rev
     r = train.client.get(f"/api/v1/train/conflicts?id={'0' * 16}&rev={d.rev}")
     assert r.status_code == 409 and r.json()["error"] == "rev"
-    for query in ("", f"?id={d.id}", f"?rev={d.rev}", f"?id={d.id}&rev=x", f"?id={d.id}&rev=-1"):
+    for query in ("", f"?id={d.id}", f"?rev={d.rev}", f"?id={d.id}&rev=x", f"?id={d.id}&rev=-1",
+                  f"?id={d.id}&rev=%C2%B2"):
         r = train.client.get("/api/v1/train/conflicts" + query)
         assert r.status_code == 400 and r.json()["error"] == "bad_request", query
 
@@ -256,6 +272,143 @@ def test_words_and_shapes():
     assert conflicts.lowered("Optimizer") == "optimizer" and conflicts.lowered("LoRA rank") == "LoRA rank"
     assert conflicts.shape("lora_rank 3 and 0.5e-4") == conflicts.shape("lora_rank 4 and 2e-5")
     assert conflicts.shape("a 1 b") != conflicts.shape("a b")
+
+
+# ---------------------------------------------------------------- an answer that is not settled yet
+
+
+def fresh_builds(monkeypatch):
+    """No model layout built yet (the tests before this one may have built them), and the worker free."""
+    monkeypatch.setattr(latechecks, "_jobs", OrderedDict())
+    monkeypatch.setattr(latechecks, "_models", OrderedDict())
+    monkeypatch.setattr(latechecks, "_failed_at", {})
+
+
+def test_an_answer_worked_out_while_a_build_is_pending_is_empty_pending_and_not_kept(train, monkeypatch):
+    """The checks skip a rule whose model build is not ready, so what they refuse can change once it is: the answer
+    then is empty with "pending": true, is not kept (the same rev is worked out again), and the settled one is the
+    same whatever the builds were doing before (a draft with lora_blocks set used to give a different answer at each
+    ask until the builds were done)."""
+    train.change({"optimizer": "prodigyplus", "model_preset": "Krea-2-Raw"})
+    train.change({"lora_blocks": "0-5"})
+    fresh_builds(monkeypatch)
+    monkeypatch.setattr(conflicts, "WAIT", 0.05)
+    gate = threading.Event()
+    real_model = latechecks._model
+    monkeypatch.setattr(latechecks, "_model", lambda family: gate.wait(30) and real_model(family))
+    tries = []  # (the trainer's late checks, one call each: the base draft's and every try's)
+    real_check = latechecks.check
+    monkeypatch.setattr(latechecks, "check", lambda *a, **k: tries.append(1) or real_check(*a, **k))
+    d = train.ui.draft()
+    try:
+        first = ask_once(train)
+        assert first["pending"] is True and first["conflicts"] == {} and first["option_conflicts"] == {}
+        assert (first["id"], first["rev"]) == (d.id, d.rev)
+        assert d._conflict_kept is None
+        stopped_at = len(tries)
+        second = ask_once(train)  # (not kept: worked out again, and given the same)
+        assert second["pending"] is True and len(tries) > stopped_at and d._conflict_kept is None
+    finally:
+        gate.set()
+    settled = ask(train)
+    assert "pending" not in settled and settled["conflicts"]["race"]["by"] == "optimizer"
+    assert len(tries) > 20 * stopped_at  # (the settled one went on past the first skipped rule)
+    assert d._conflict_kept is not None and d._conflict_kept[0] == (d.id, d.rev)
+    count = len(tries)
+    assert ask_once(train) == settled and len(tries) == count  # (kept now)
+
+
+def test_a_build_that_is_ready_within_the_wait_does_not_make_the_answer_pending(train, monkeypatch):
+    """The first ask of a draft with new lora_blocks needs a model layout: a few milliseconds to build once the model is
+    in the process, so it is waited for (conflicts.WAIT) and the answer is settled at once, not one ask later."""
+    train.change({"optimizer": "prodigyplus", "model_preset": "Krea-2-Raw"})
+    ask(train)  # (the family's model is built and the torch imported: only a new layout is left)
+    train.change({"lora_blocks": "0-7"})
+    monkeypatch.setattr(latechecks, "_jobs", OrderedDict())  # (no layout kept: it is built again by this ask)
+    real = latechecks._selected
+    built = []
+    monkeypatch.setattr(latechecks, "_selected", lambda *a, **k: built.append(1) or real(*a, **k))
+    monkeypatch.setattr(conflicts, "WAIT", 30.0)
+    found = ask_once(train)
+    assert "pending" not in found and found["conflicts"]["race"]["by"] == "optimizer" and built
+
+
+def test_the_scratch_form_remembers_the_family_but_follows_the_model_fields(train):
+    """Scratch tries ask the engine for the family tens of thousands of times with lora_blocks set (every block box that
+    changes): the answer is kept per (preset, path, loaded model type), and is the engine's own whatever they are."""
+    form = train.ui.draft()._make_form(lambda *a, **k: None)
+    rules = form.rules
+    real = rules.effective_family
+    conflicts._remember_family(rules)
+    assert rules.effective_family is not real
+    for preset in ("Krea-2-Raw", "SDXL-Base-1.0", "Krea-2-Raw", "Wan 2.2 T2V-A14B", "SDXL-Base-1.0"):
+        form.w["model_preset"].value = preset
+        assert rules.effective_family() == real() == rules.effective_family()
+    form.w["model_preset"].value = "Krea-2-Raw"
+    assert rules.effective_family() == "krea2"
+    rules.explicit_arch = ("zimage", form.w["model_preset"].value, form.w["model_path"].value)  # (a loaded model type)
+    assert rules.effective_family() == real() == "zimage"
+    rules.explicit_arch = None
+    assert rules.effective_family() == real() == "krea2"
+
+
+def test_every_settled_answer_is_the_same_whatever_the_builds_were_doing(train, monkeypatch):
+    train.change({"lora_blocks": "99"})  # (a block the model does not have: the layout checks need the build)
+    answers = []
+    for _ in range(3):
+        fresh_builds(monkeypatch)
+        train.ui.draft()._conflict_kept = None
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            found = ask_once(train)
+            if not found.get("pending"):
+                answers.append(found)
+                break
+            assert found["conflicts"] == {} and found["option_conflicts"] == {}
+            time.sleep(0.02)
+    assert len(answers) == 3 and answers[0] == answers[1] == answers[2]
+
+
+def test_a_compute_for_an_older_rev_stops_when_the_draft_has_moved_on(train, monkeypatch):
+    """GET for rev N+1 waits for the lock while rev N is worked out: N stops between its tries, so the lock is free
+    at once and nothing of it is kept."""
+    ask(train)  # (the builds done: nothing pending from here)
+    d = train.ui.draft()
+    d._conflict_kept = None
+    started, calls = threading.Event(), []
+    real = conflicts.Scratch.evaluate
+
+    def slow(self, *a, **k):
+        calls.append(1)
+        if len(calls) == 3:
+            started.set()
+        time.sleep(0.05)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(conflicts.Scratch, "evaluate", slow)
+    old = (d.id, d.rev)
+    got = {}
+    worker = threading.Thread(target=lambda: got.setdefault("answer", d.conflicts_for(*old)))
+    worker.start()
+    assert started.wait(30)
+    train.change({"finetune": True})  # (the page moved on: it asks for the new rev next)
+    before = len(calls)
+    begin = time.monotonic()
+    worker.join(30)
+    assert not worker.is_alive() and time.monotonic() - begin < 2
+    assert len(calls) - before <= 3  # (the try in flight at most; a whole answer takes well over a hundred)
+    assert got["answer"]["pending"] is True and d._conflict_kept is None
+    monkeypatch.setattr(conflicts.Scratch, "evaluate", real)
+    assert ask(train)["conflicts"]["dora"]["by"] == "finetune"
+
+
+def test_a_stale_pending_ask_is_the_409_and_not_a_pending_answer(train, monkeypatch):
+    ask(train)
+    d = train.ui.draft()
+    old = (d.id, d.rev)
+    train.change({"finetune": True})
+    r = train.client.get(f"/api/v1/train/conflicts?id={old[0]}&rev={old[1]}")
+    assert r.status_code == 409 and r.json()["error"] == "rev"
 
 
 # ---------------------------------------------------------------- the property: the named setting is the way out

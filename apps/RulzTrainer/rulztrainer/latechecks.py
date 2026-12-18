@@ -12,9 +12,14 @@ run on one background thread and are cached (the model per family, the selected 
 check(cfg, wait): wait None waits for them (the trainer); a number of seconds waits at most that long and then gives
 no refusal for what is not built yet (False / 0: never waits), so a page can ask again once the build is done. The
 first build of a family takes 0.02-1.3 s on a CPU; SDXL's first takes about 50 s in a fresh process (diffusers'
-first import), 0.5 s after that."""
+first import), 0.5 s after that.
+A rule skipped because its build is not ready is counted for whoever asks (watch(): a caller that works out many
+answers from these checks, such as app/conflicts.py, can tell an answer that may change once the builds are done from
+a settled one). A build that raised is not kept for good: it is tried again after RETRY_AFTER seconds, and until then
+(as always) it refuses nothing."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import sys
 import threading
@@ -29,6 +34,7 @@ OWN_CONFIG_FAMILIES = ("p_h3_image", "minimax_h3_image")
 SHAPE_KINDS = ("boft", "glora", "hra")  # the kinds whose layer shapes can refuse a layer (lora._wrap / init_parts)
 MODELS_KEPT = 3  # meta models kept (each is a few MB of module objects)
 JOBS_KEPT = 512
+RETRY_AFTER = 20.0  # seconds a build that raised stays as it is (no refusal) before the next ask builds it again
 
 build_seconds: dict[str, float] = {}  # family -> seconds its first meta build took (for the report and tests)
 
@@ -40,26 +46,71 @@ class Later(Exception):
 _lock = threading.Lock()
 _pool: ThreadPoolExecutor | None = None
 _jobs: OrderedDict = OrderedDict()  # key -> Future
+_failed_at: dict = {}  # key -> time.monotonic() when its job raised
 _models: OrderedDict = OrderedDict()  # family -> meta model
 _probes: dict = {}  # (kind, sizes...) -> refusal text or None
+_local = threading.local()  # .watch: the innermost watch() of this thread
+
+
+class Watch:
+    """What check() skipped for want of a build, on this thread, inside one watch() scope."""
+
+    def __init__(self) -> None:
+        self.later = 0  # rules skipped because the model build they need is not ready yet
+
+    @property
+    def pending(self) -> bool:
+        return self.later > 0
+
+
+@contextlib.contextmanager
+def watch():
+    """Counts, for this thread, the rules check() skips because a build they need is not ready (wait False or a
+    number of seconds): `with latechecks.watch() as seen: ...; seen.pending`. Such an answer is not final: asked again
+    once the builds are done, the checks may refuse what they did not. A build that raised is not counted (it refuses
+    nothing until its retry). Scopes nest: the outer one counts the inner one's too."""
+    outer = getattr(_local, "watch", None)
+    seen = _local.watch = Watch()
+    try:
+        yield seen
+    finally:
+        _local.watch = outer
+        if outer is not None:
+            outer.later += seen.later
 
 
 def _result(key, fn, wait):
-    """fn() run once on the background thread (cached by key); its result, waiting as `wait` says."""
+    """fn() run once on the background thread (cached by key); its result, waiting as `wait` says. A job that raised
+    is kept for RETRY_AFTER seconds (it raises again for each ask: no refusal, and no hammering), then built again."""
     global _pool
     with _lock:
         fut = _jobs.get(key)
+        if fut is not None and fut.done() and not fut.cancelled() and fut.exception() is not None \
+                and time.monotonic() - _failed_at.get(key, 0.0) >= RETRY_AFTER:
+            del _jobs[key]
+            _failed_at.pop(key, None)
+            fut = None
         if fut is None:
             if _pool is None:
                 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rulz-latechecks")
-            fut = _jobs[key] = _pool.submit(fn)
+
+            def run(key=key):
+                try:
+                    return fn()
+                except BaseException:
+                    _failed_at[key] = time.monotonic()
+                    raise
+
+            fut = _jobs[key] = _pool.submit(run)
             while len(_jobs) > JOBS_KEPT:
-                _jobs.popitem(last=False)
+                _failed_at.pop(_jobs.popitem(last=False)[0], None)
         else:
             _jobs.move_to_end(key)
     try:
         return fut.result(timeout=None if wait is None else max(0.0, float(wait)))
     except FutureTimeout:
+        if fut.done():  # (the job itself raised a TimeoutError, or finished just now: not a build still running)
+            return fut.result()
         raise Later(key) from None
 
 
@@ -606,6 +657,9 @@ def check(cfg, wait=None) -> None:
         try:
             why = rule(run)
         except Later:
+            seen = getattr(_local, "watch", None)
+            if seen is not None:
+                seen.later += 1
             continue
         except Exception:  # noqa: BLE001 (a rule that cannot tell refuses nothing)
             continue

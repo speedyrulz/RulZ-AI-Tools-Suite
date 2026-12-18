@@ -40,6 +40,24 @@ Krea-2-Turbo) keep your ticks, and loading a config or a previous run brings its
 A config file that sets a refused value still stops at the start with the same reason, and so does a race row (race
 rows are free text and are not greyed out).
 
+### Settings that do not go together
+
+In the new UI (4.128.0), the Train page asks the trainer's own start checks which switches and choices would be refused
+with what is set now, and greys those out with the reason under them, for example *Not with Optimizer prodigyplus. Pick
+another optimizer first.* The name in the reason is a link to the setting that blocks it. Something that is already on
+is never greyed out, so it can always be turned off. The answer comes a moment after a change (about half a second to a
+second); number boxes and race rows are not greyed out, and are still checked when you press Start.
+
+Some settings used to pass every check at Start and fail only once the trainer had begun. Since 4.128.0 Start refuses
+them with a reason that names the setting: a model file format the model has no file for (`model_file_quant`,
+`text_encoder_file_quant`) or PAN 2 with its files unset; BOFT, GLoRA or HRA where a selected layer is too small (Krea 2's
+`text_fusion` projector at rank 16); `lora_blocks` or `lora_targets` that select no layer or cannot be read; a race or
+`resolution_step_up` with reference photos and no probe prompt; `high_noise_downscale` on Wan 2.2 I2V-A14B or Ostris
+MGIT; a `split_plan` that does not cover the blocks; `id_align_layer` or `attn_localize_layers` out of range (FIBO 2.0:
+only blocks 6, 14, 22, 30 and 38); LoRA Isolation with no trigger word; edit pictures (`control_dir`) on a model that
+cannot train edits; and a negative learning rate or weight decay (or 0 for CAME). These checks refuse only when the
+model is certain: a custom model file, a model link or a family the app can only guess is let through as before.
+
 </details>
 
 ## Adapter

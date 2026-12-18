@@ -2310,7 +2310,10 @@ class Draft:
         for the draft as it is at (ident, rev): None when it is not that any more (the page asks again for the new
         one). Worked out on scratch forms outside the draft's lock (it only reads a whole copy of the draft under it, so
         nothing of the draft, its file, rev, undo or notices is touched), once per rev: the answer is kept, and a second
-        request for the same rev waits for the first. Never raises."""
+        request for the same rev waits for the first. The work stops between tries once the draft is not at (ident, rev)
+        any more (a request for the newer rev is then waiting for the lock: it is freed at once). An answer that is not
+        settled (the checks skipped a rule whose model build was not ready, or the work was stopped: "pending": True,
+        empty) is not kept: the next ask works it out again. Never raises."""
         from . import conflicts
 
         with self._conflict_lock:
@@ -2334,25 +2337,29 @@ class Draft:
                 if self._conflict_defaults is None:
                     self._conflict_defaults = self._make_form(lambda *a, **k: None).snapshot()
                 answer = conflicts.compute(state, lambda: self._make_form(lambda *a, **k: None),
-                                           self._conflict_defaults, spec_labels(), spec_order())
+                                           self._conflict_defaults, spec_labels(), spec_order(),
+                                           stop=lambda: self.ident != (ident, rev))
             finally:
                 with contextlib.suppress(ValueError):
                     rules.ERROR_SINKS.remove(swallow)
                 _QUIET.threads.discard(thread)
-            self._conflict_kept = ((ident, rev), answer)
+            if not answer.get("pending"):
+                self._conflict_kept = ((ident, rev), answer)
             return copy.deepcopy(answer)
 
     def conflicts_checked(self, ident, rev) -> tuple[int, dict]:
-        """GET /train/conflicts: (200, {"id", "rev", "conflicts", "option_conflicts"}) when (ident, rev) is the draft's
-        (conflicts_for), else (409, the rev answer). A draft that moved on while it was worked out is the 409 too."""
+        """GET /train/conflicts: (200, {"id", "rev", "conflicts", "option_conflicts"[, "pending": True]}) when (ident,
+        rev) is the draft's (conflicts_for), else (409, the rev answer). A draft that moved on while it was worked out
+        is the 409 too. "pending" (only when true): the answer is empty because it could not be settled yet (a model
+        build the checks need was still running): the page asks again."""
         status, out = self._checked(ident, rev, lambda: None, answer=False)
         if status != 200:
             return status, out
         found = self.conflicts_for(ident, rev)
+        status, out = self._checked(ident, rev, lambda: None, answer=False)  # (moved on meanwhile: the 409)
+        if status != 200:
+            return status, out
         if found is None:
-            status, out = self._checked(ident, rev, lambda: None, answer=False)
-            if status != 200:
-                return status, out
             found = {"conflicts": {}, "option_conflicts": {}}
         return 200, {"id": ident, "rev": rev, **found}
 

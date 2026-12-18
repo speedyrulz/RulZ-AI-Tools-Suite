@@ -12,7 +12,14 @@ page (hidden, greyed out, itself blocked) is no cause, and anything that goes wr
 
 The first refusal of the checks hides the later ones, and the dataset folders are checked in the middle of them: a draft
 with no dataset yet would hide every refusal after it. So the dataset check is left out of these tries (and of the
-draft's own baseline); the summary's issues, which run it, still stop Start."""
+draft's own baseline); the summary's issues, which run it, still stop Start.
+
+The checks skip a rule whose model build is not ready (latechecks.Later), so what they refuse can change once the
+builds are done. Here a build is waited for up to WAIT seconds (a layout of a model already loaded in this process
+takes a few milliseconds, so most asks settle at once); a build still running after that is skipped. An answer worked
+out while any rule was skipped that way is not settled: it is given empty (nothing blocked: a block whose cause might
+be a skipped rule is not told) with "pending": true, the caller does not keep it, and the page asks again. The work
+stops at the first skipped rule (the build is started by then): what follows would be thrown away."""
 from __future__ import annotations
 
 import copy
@@ -20,9 +27,12 @@ import re
 import time
 from typing import Any, Callable, NamedTuple
 
+from rulztrainer import latechecks
+
 from . import rules, schema
 
 BUDGET = 8.0  # seconds a whole answer may take: what is not worked out by then stays open (never blocked)
+WAIT = 0.3  # seconds the checks may wait, for each model build they need, before the answer is "pending" (see compute)
 CAUSE_TRIES = 60  # the most other settings tried as the cause of one refusal
 PEEL = 3  # the most refusals of the draft's own taken away for the tries (Finder.peel)
 SKIP_CAUSE = frozenset({"datasets", "race_configs", "merge_loras"})  # (rows: no value to give back)
@@ -64,7 +74,7 @@ def _link_later(cfg) -> bool:
         trial.model_arch = family
         trial.validate_datasets = _no_datasets
         try:
-            runplan.first_checks(trial, wait=False)  # (a page waits: no model build is waited for)
+            runplan.first_checks(trial, wait=WAIT)  # (a build still running after that is skipped: latechecks.watch)
         except Exception:  # noqa: BLE001 - this family refuses it: try the next
             continue
         return True
@@ -80,7 +90,7 @@ def refusal(cfg, own: bool = False) -> str | None:
     trial = cfg if own else copy.deepcopy(cfg)
     trial.validate_datasets = _no_datasets
     try:
-        runplan.first_checks(trial, wait=False)  # (a page waits: no model build is waited for)
+        runplan.first_checks(trial, wait=WAIT)  # (a build still running after that is skipped: latechecks.watch)
         return None
     except (TypeError, ValueError) as e:
         text = str(e) or type(e).__name__
@@ -120,6 +130,27 @@ def option_pairs(ctl) -> list[tuple[Any, str]]:
     return [(v, str(v)) for v in (options or [])]
 
 
+def _remember_family(engine) -> None:
+    """The scratch form's engine gives the same family again for the same model fields: effective_family() reads the
+    preset, the model path and the loaded model type only, and works the family out from them with regular expressions
+    on every call, which the lora_blocks boxes and text ask for ten thousands of times in one answer (each box that
+    changes asks n_blocks()). Kept on this form only, keyed on those three inputs."""
+    real, kept = engine.effective_family, {}
+
+    def effective_family() -> str:
+        try:
+            w = engine.w
+            key = (w["model_preset"].value, w["model_path"].value if w.get("model_path") is not None else "",
+                   getattr(engine, "explicit_arch", None))
+            if key not in kept:
+                kept[key] = real()
+            return kept[key]
+        except Exception:  # noqa: BLE001 - an input this does not know (unhashable...): ask the engine
+            return real()
+
+    engine.effective_family = effective_family
+
+
 class Scratch:
     """One scratch form made from a whole copy of the draft (Draft.conflicts_for): its values, the engine's page
     state and the loaded model type put back as the draft's restore puts them, and the greying the draft's load runs
@@ -150,6 +181,7 @@ class Scratch:
     def build(self) -> None:
         form = self.make()
         form.rules.alpha_follows_rank = self.alpha_follows
+        _remember_family(form.rules)
         self.put_back(form)
         self.form = form
         self.values = form.snapshot()
@@ -240,8 +272,9 @@ class Candidate:
 
 
 class Finder:
-    def __init__(self, scratch: Scratch, defaults: dict, labels: dict, order: list[str], deadline: float):
-        self.s, self.labels, self.deadline = scratch, labels, deadline
+    def __init__(self, scratch: Scratch, defaults: dict, labels: dict, order: list[str], deadline: float,
+                 cut: Callable[[], bool] | None = None):
+        self.s, self.labels, self.deadline, self.cut = scratch, labels, deadline, cut
         self.order = {k: i for i, k in enumerate(order)}
         form = scratch.form
         values = form.snapshot()
@@ -290,7 +323,8 @@ class Finder:
         return shape(text) != shape(cand.text) and by not in self.named(text, "")
 
     def late(self) -> bool:
-        return time.monotonic() > self.deadline
+        """No more work: the budget is spent, or `cut()` says the answer is not wanted any more or cannot be settled."""
+        return time.monotonic() > self.deadline or (self.cut is not None and self.cut())
 
     def peel(self) -> None:
         """The checks stop at the first refusal, so one the draft has already hides every later one. Each refusal of the
@@ -503,25 +537,37 @@ class Finder:
 
 
 def compute(state: dict, make_form: Callable[[], Any], defaults: dict, labels: dict, order: list[str],
-            budget: float = BUDGET) -> dict:
+            budget: float = BUDGET, stop: Callable[[], bool] | None = None) -> dict:
     """{"conflicts": {key: {...}}, "option_conflicts": {key: [{"value", ...}]}} for the draft `state` (a whole copy of
     the draft, Draft._state); `make_form()` makes a fresh form of the same machine; `defaults` is a fresh form's
-    snapshot, `labels` the page's labels (draft.spec_labels), `order` its keys in the page's order. Never raises."""
-    try:
-        deadline = time.monotonic() + budget
-        finder = Finder(Scratch(make_form, state), defaults, labels, order, deadline)
-        finder.peel()
-        suspects: list[Candidate] = []
-        for cand in finder.candidates():
-            if finder.late():
-                break
-            tried, text = finder.quick([(cand.key, cand.value)])
-            if tried and (text is None or text == finder.e0):
-                continue
-            status, text = finder.s.evaluate([(cand.key, cand.value)], finder.e0)
-            if status == "refused":
-                cand.text = text or ""
-                suspects.append(cand)
-        return finder.answer(suspects)
-    except Exception:  # noqa: BLE001 - the answer never fails
-        return {"conflicts": {}, "option_conflicts": {}}
+    snapshot, `labels` the page's labels (draft.spec_labels), `order` its keys in the page's order. Never raises.
+    `stop()` is asked between tries: True when the answer is not wanted any more (the draft moved on). An answer that
+    was stopped, or that was worked out while a rule of the checks was skipped for want of a model build
+    (latechecks.watch), is not settled: it is empty and has "pending": True (see the module's text)."""
+    with latechecks.watch() as seen:
+        try:
+            deadline = time.monotonic() + budget
+            finder = Finder(Scratch(make_form, state), defaults, labels, order, deadline,
+                            cut=lambda: seen.pending or (stop is not None and stop()))
+            finder.peel()
+            suspects: list[Candidate] = []
+            for cand in finder.candidates():
+                if finder.late():
+                    break
+                tried, text = finder.quick([(cand.key, cand.value)])
+                if tried and (text is None or text == finder.e0):
+                    continue
+                status, text = finder.s.evaluate([(cand.key, cand.value)], finder.e0)
+                if status == "refused":
+                    cand.text = text or ""
+                    suspects.append(cand)
+            found = finder.answer(suspects)
+        except Exception:  # noqa: BLE001 - the answer never fails
+            found = {"conflicts": {}, "option_conflicts": {}}
+        try:
+            unsettled = seen.pending or (stop is not None and stop())
+        except Exception:  # noqa: BLE001
+            unsettled = seen.pending
+    if unsettled:
+        return {"conflicts": {}, "option_conflicts": {}, "pending": True}
+    return found
