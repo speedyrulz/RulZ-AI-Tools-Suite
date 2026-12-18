@@ -1429,7 +1429,7 @@ def some_family_passes(cfg: TrainConfig) -> bool:
         trial = copy.deepcopy(cfg)
         trial.model_arch = family
         try:
-            runplan.first_checks(trial)
+            runplan.first_checks(trial, wait=False)  # (a page waits: no model build is waited for)
         except Exception:  # noqa: BLE001 - this family refuses it: try the next
             continue
         return True
@@ -1498,7 +1498,7 @@ def blocking(cfg: TrainConfig, *, merge_issues=None) -> dict:
         queue.append(f"Not queued: {link}")
         said.add(link)
     try:
-        runplan.first_checks(copy.deepcopy(cfg))
+        runplan.first_checks(copy.deepcopy(cfg), wait=False)  # (a page waits: the trainer's own call waits for the model build)
     except Exception as e:  # noqa: BLE001 - whatever stops the trainer's first checks stops the run
         text = str(e) if isinstance(e, (TypeError, ValueError)) else _broke(e)
         if text not in said:
@@ -4086,7 +4086,10 @@ class Form:
             expert_switch_every=num("expert_switch_every", int) if "expert_switch_every" in self.w else 10,
             text_encoder_file=s("text_encoder_file"),
             vae_file=s("vae_file"), tokenizer_path=s("tokenizer_path"),
-            model_file_quant=v("model_file_quant"), text_encoder_file_quant=v("text_encoder_file_quant"),
+            # (a Load leaves these selects empty when the family has no file in the default format, QUANT_CHOICES: the
+            # config then takes the default, which comfy_files picks the family's own file from, not a null)
+            model_file_quant=v("model_file_quant") or TrainConfig.model_file_quant,
+            text_encoder_file_quant=v("text_encoder_file_quant") or TrainConfig.text_encoder_file_quant,
             device=v("device"), text_encoder_device=v("text_encoder_device"),
             multi_gpu=v("multi_gpu"), devices=(v("devices") or "").strip(), split_plan=(v("split_plan") or "").strip(),
             parallel_jobs=bool(v("parallel_jobs")), dp_balance=v("dp_balance"),
@@ -22920,42 +22923,44 @@ def build_page(local: bool = True):
                                              "and RTX 50 cards (and B200), where it measured 5-22% faster per step, "
                                              "and lets PyTorch pick elsewhere. The other kernels stay enabled behind "
                                              "the chosen one: a call it cannot take runs on the next.")
-                                w["sample_int8_attention"] = ui.switch("INT8 attention in samples (H3 Image)",
-                                                                       value=d.sample_int8_attention) \
-                                    .tooltip("MiniMax-H3-Image files whose blocks ask for it (the int8 file): samples, "
-                                             "probes and LoRA tests render with the INT8 attention ComfyUI uses for "
-                                             "them (comfy-kitchen: install.sh and vast.ai rentals install it, on "
-                                             "Windows pip install comfy-kitchen; NVIDIA GPU of compute "
-                                             "7.5 or newer), so a sample matches the same seed in ComfyUI more "
-                                             "closely. Training attention is unchanged. Without the package or on an "
-                                             "unsupported GPU the log says so and normal attention runs. Not yet "
-                                             "compared on a GPU here: compare before relying on it.")
-                                w["sample_speed_boost"] = ui.switch("Speed boost in samples (H3 Image)",
-                                                                    value=d.sample_speed_boost) \
-                                    .tooltip("MiniMax-H3-Image training samples: the first steps (2 of the usual 6) "
-                                             "render at half width and height, then the picture grows to full size "
-                                             "and the rest run there, so a sample renders faster. The idea is SPEED "
-                                             "(Spectral Progressive Diffusion), as in LC Speed Boost. Likeness probes "
-                                             "and LoRA tests stay at full size. Not yet timed in RulZ AI Trainer: "
-                                             "compare the pictures before relying on it.")
-                                w["sample_sampler"] = ui.select(SAMPLER_OPTIONS, value=d.sample_sampler,
-                                                                label="Sampler (H3 Image)").classes("w-72") \
-                                    .tooltip("MiniMax-H3-Image samples and probes: Euler is the model's own sampler. "
-                                             "LCM-style takes the clean estimate each step and puts fresh noise back "
-                                             "at the next level, which community reports find less crusty. Not "
-                                             "compared here: compare the pictures before relying on it.")
-                                w["sample_lcm_noise"] = ui.number("LCM noise (first step)", value=d.sample_lcm_noise,
-                                                                  min=0, max=1, step=0.05).classes("w-44") \
-                                    .tooltip("LCM-style sampler: how much fresh noise goes back on the first noisy "
-                                             "step (0 to 1). Default 0.95.")
-                                w["sample_lcm_noise_end"] = ui.number("LCM noise (last step)",
-                                                                      value=d.sample_lcm_noise_end, min=0, max=1,
-                                                                      step=0.05).classes("w-44") \
-                                    .tooltip("LCM-style sampler: the same on the last noisy step; the steps between "
-                                             "go in a straight line. Default 0.90.")
-                                for lcm_key in ("sample_lcm_noise", "sample_lcm_noise_end"):
-                                    w[lcm_key].bind_visibility_from(w["sample_sampler"], "value",
-                                                                    lambda x: x == "lcm")
+                                with fields().bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3_image"):
+                                    # (these five act only for MiniMax-H3-Image: trainer.py reads them for that family alone)
+                                    w["sample_int8_attention"] = ui.switch("INT8 attention in samples (H3 Image)",
+                                                                           value=d.sample_int8_attention) \
+                                        .tooltip("MiniMax-H3-Image files whose blocks ask for it (the int8 file): samples, "
+                                                 "probes and LoRA tests render with the INT8 attention ComfyUI uses for "
+                                                 "them (comfy-kitchen: install.sh and vast.ai rentals install it, on "
+                                                 "Windows pip install comfy-kitchen; NVIDIA GPU of compute "
+                                                 "7.5 or newer), so a sample matches the same seed in ComfyUI more "
+                                                 "closely. Training attention is unchanged. Without the package or on an "
+                                                 "unsupported GPU the log says so and normal attention runs. Not yet "
+                                                 "compared on a GPU here: compare before relying on it.")
+                                    w["sample_speed_boost"] = ui.switch("Speed boost in samples (H3 Image)",
+                                                                        value=d.sample_speed_boost) \
+                                        .tooltip("MiniMax-H3-Image training samples: the first steps (2 of the usual 6) "
+                                                 "render at half width and height, then the picture grows to full size "
+                                                 "and the rest run there, so a sample renders faster. The idea is SPEED "
+                                                 "(Spectral Progressive Diffusion), as in LC Speed Boost. Likeness probes "
+                                                 "and LoRA tests stay at full size. Not yet timed in RulZ AI Trainer: "
+                                                 "compare the pictures before relying on it.")
+                                    w["sample_sampler"] = ui.select(SAMPLER_OPTIONS, value=d.sample_sampler,
+                                                                    label="Sampler (H3 Image)").classes("w-72") \
+                                        .tooltip("MiniMax-H3-Image samples and probes: Euler is the model's own sampler. "
+                                                 "LCM-style takes the clean estimate each step and puts fresh noise back "
+                                                 "at the next level, which community reports find less crusty. Not "
+                                                 "compared here: compare the pictures before relying on it.")
+                                    w["sample_lcm_noise"] = ui.number("LCM noise (first step)", value=d.sample_lcm_noise,
+                                                                      min=0, max=1, step=0.05).classes("w-44") \
+                                        .tooltip("LCM-style sampler: how much fresh noise goes back on the first noisy "
+                                                 "step (0 to 1). Default 0.95.")
+                                    w["sample_lcm_noise_end"] = ui.number("LCM noise (last step)",
+                                                                          value=d.sample_lcm_noise_end, min=0, max=1,
+                                                                          step=0.05).classes("w-44") \
+                                        .tooltip("LCM-style sampler: the same on the last noisy step; the steps between "
+                                                 "go in a straight line. Default 0.90.")
+                                    for lcm_key in ("sample_lcm_noise", "sample_lcm_noise_end"):
+                                        w[lcm_key].bind_visibility_from(w["sample_sampler"], "value",
+                                                                        lambda x: x == "lcm")
 
                     # ---- Dataset
                     with sections.section("Basics", "Dataset", "Images, captions and resolution", "photo_library"):

@@ -977,8 +977,10 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
   [text]}`), and the summary, `POST /draft/start` and `POST /draft/queue` all call it, so the page can never start
   what the summary forbids:
   - both: `to_config` refusing the form, `validated_config` (a race's checks), and `runplan.first_checks` on a copy:
-    the trainer's own first checks in its order (edit-run settings, expert-pair settings, `TrainConfig.validate()`),
-    the same function `trainer._run` calls, so the page refuses what the trainer would stop on, with its words;
+    the trainer's own first checks in its order (edit-run settings, expert-pair settings, `TrainConfig.validate()`,
+    then the settings that fail only after the start (`latechecks`)), the same function `trainer._run` calls, so the
+    page refuses what the trainer would stop on, with its words (a page never waits for the model layouts some of
+    `latechecks` builds: `first_checks(wait=False)` leaves out what is not built yet);
   - Start only: classic Start's own checks at that moment (a job or LoRA test already running, Hugging Face
     downloads, the Merge LoRAs files, the dataset, regularisation, model and Turbo LoRA files, another model's
     sampling files, the job name);
@@ -1000,6 +1002,26 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
   LoRAs and model file checks by those files' sizes and change times; the job and queue state is read on every
   request. A check that fails to run is an error issue, never a pass. The click's own check (the two routes) is the one that counts; the
   summary can be up to one request behind.
+
+### Settings that do not go together: `GET /api/v1/train/conflicts?id=&rev=`
+
+Which switches and choices of the draft cannot be picked now, and because of which other setting, so the page can grey them out with a reason until the person changes the other setting back. Worked out from the trainer's own checks (`runplan.first_checks`: the run-setting checks, then `cfg.validate()`), not from a list: each switch that is off is turned on, and each other choice of a select or radio is picked, on a scratch form made from a copy of the draft (the draft, its file, its rev, its undo and its notices are not touched), and the checks' refusal is read. The route is its own, not part of the summary: it costs about 0.7 to 2 s on a warm process (more with `lora_blocks` set; the summary's own budget is far less, and its exact key set is pinned by a test), so the page asks for it after the summary, once per rev, and keeps the answer until the rev moves.
+
+```
+{"id", "rev",
+ "conflicts":        {"<key>": {"kind", "by", "by_label", "text", "why"}},      // a switch that is off: it cannot be turned on
+ "option_conflicts": {"<key>": [{"value", "kind", "by", "by_label", "text", "why"}]},   // choices of a select or radio that cannot be picked
+ "pending": true}                                                                       // only when true: see below
+```
+
+- `kind` is `"not_with"` (the setting `by` is on or holds a value, and putting it back, off or at its default, takes the refusal away) or `"needs"` (the switch `by` is off and turning it on takes the refusal away). `by` is a form key, `by_label` its label on the page, `text` the sentence to show ("Not with Fused LoRA. Turn that off first.", "Not with Optimizer prodigyplus. Pick another optimizer first.", "Needs Region-weighted loss. Turn that on first."), `why` the check's own message.
+- Only a single cause is named: one other setting whose change makes the refusal go away (first those the message names, then others that are not at their default). Nothing is blocked when no one setting does it, when what would have to change is not shown, enabled and itself free to change, or when the cause is itself blocked (two that wait for each other are both left open).
+- Never blocked: what is on or chosen now, a pick that only fails because a path, a text or a table is empty (a race with no rows, self-training with no references), a pick the form's own rules make work (prodigyplus on a default draft: the form sets what it needs), and a control the page already greys out (`sweep_split` without `sweep_async`). Number and text boxes and multi-selects are not asked ("0 = off" numbers are left out on purpose). A model link with the model type on auto, whose family is only guessed, is not blocked by a refusal that some family passes (the carve-out of the Start check).
+- The dataset check is left out of the tries (a draft with no dataset yet would hide every later check); a refusal of the draft's own is taken away for the tries (up to three settings given back on the scratch form) so it does not hide them either.
+- The server still accepts any value in `PATCH /api/v1/draft`, and the summary's issues still stop Start; this answer only shapes the page.
+- `409 {"error": "rev", "draft"}` when `id` or `rev` is not the draft's (also when the draft moves on while the answer is worked out), `400` for a missing or malformed `id` or `rev`. The answer is kept per `(id, rev)` outside the draft's lock. Whatever goes wrong inside leaves that item open: the answer never fails. The search stops after about 8 s and returns what it has found.
+- **`pending`** (the key is there only when it is `true`). The trainer's own checks need a model layout (built on the meta device in the background: 0.02 to 1.3 s, SDXL's first about 50 s, and the first ask in a fresh process loads torch, about 4 s) for some settings (`lora_blocks`, `lora_targets`, the shape-bound network types, attention localisation); this route waits for a build at most 0.3 s (a layout of a model that is already in the process takes a few milliseconds; the summary and the page's other checks never wait), so a rule whose build is not ready after that is skipped, and what the checks refuse can change once it is. An answer worked out while any rule was skipped that way is not settled: it is given **empty** (`conflicts` and `option_conflicts` both `{}`: nothing is blocked, so no block is shown whose cause could be a skipped rule) with `"pending": true`, and the server does not keep it (the next ask for the same rev works it out again, and the work stops at the first skipped rule, so a pending answer is cheap). An answer without the key is final for that rev. The same empty answer with `pending` is also given when the draft moved on while it was worked out and a request for the newer rev is waiting (the page gets the 409 for the old one first when it moved before the answer was sent; a client that sees `pending` for a rev that is not the draft's any more drops it).
+- **What the page does with `pending`**: it keeps showing the last settled answer (or none), asks the same `id` and `rev` again after about 0.5 s (then 1 s, 2 s, 4 s, at most every 5 s, and stops after about 2 minutes; the first ask in a fresh process loads torch, and SDXL's first build can take a minute) and uses the first answer without `pending`. A new rev starts the asking over. It never greys anything out from an answer with `pending`.
 
 ### Start and Add to queue
 

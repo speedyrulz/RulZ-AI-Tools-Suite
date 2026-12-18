@@ -737,6 +737,7 @@ def _TS_USED_BY(*samplings) -> dict:
 TS_PARAMS = {"logsnr_mean": ("logsnr",), "logsnr_std": ("logsnr",), "content_power": ("content", "style"),
              "sigmoid_scale": ("sigmoid",), "logit_mean": ("logit_normal",), "logit_std": ("logit_normal",)}
 _H3_FL2VA = _ALL({"family": ["minimax_h3"]}, {"h3_fl2va": True})
+_H3_IMAGE = {"family": ["minimax_h3_image"]}
 
 VISIBLE: dict[str, dict] = {
     # ---- Model
@@ -842,8 +843,10 @@ VISIBLE: dict[str, dict] = {
     "turbo_lora_strength": _NOT_IN("turbo_mode", "none"),
     "sample_frames": _VIDEO,
     "sample_lora": _IN("sample_lora_mode", "file"),
-    "sample_lcm_noise": _IN("sample_sampler", "lcm"),
-    "sample_lcm_noise_end": _IN("sample_sampler", "lcm"),
+    # (the sampler, speed boost and int8 attention switches act for MiniMax-H3-Image alone: trainer.py reads them there)
+    **{k: _H3_IMAGE for k in ("sample_int8_attention", "sample_speed_boost", "sample_sampler")},
+    "sample_lcm_noise": _ALL(_H3_IMAGE, _IN("sample_sampler", "lcm")),
+    "sample_lcm_noise_end": _ALL(_H3_IMAGE, _IN("sample_sampler", "lcm")),
     "sample_lora_strength": _NOT_IN("sample_lora_mode", "none"),
     # ---- Likeness scoring
     "nlf_model": _IN("body_score", "smplx", "smplx_ratio"),

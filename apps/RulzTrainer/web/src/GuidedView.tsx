@@ -8,7 +8,7 @@ import { answerNote, deleteRecipe, guideCalls, useRecipes } from './guideCalls'
 import {
   evidenceTone, gpuText, guidedSteps, iconName, isYours, nowText, offerLabel, pendingOffers, scanText, shownExtras, subItems, visibleOffers
 } from './guideModel'
-import { ControlView, ItemView } from './TrainControls'
+import { ControlConflicts, ControlView, ItemView } from './TrainControls'
 import { useTrain, valueOf } from './trainCtx'
 import { SuggestPrompts } from './RaceGrid'
 import { RunAsCard } from './TrainRunAs'
@@ -401,6 +401,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
                           <ControlView k={ex.key} label={ex.title} />
                           {kind === 'switch' && <span className="gv-extra__state">{on ? 'On' : 'Off'}</span>}
                         </div>
+                        <ControlConflicts k={ex.key} />
                         <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm gv-extra__what" aria-haspopup="dialog" onClick={() => openWhat(ex)}>
                           <I.Help className="rz-icon" aria-hidden />What is this?
                         </button>

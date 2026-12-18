@@ -334,7 +334,12 @@ export function followsText(key: string, draft: Draft, layout: Layout): string |
 
 /** "Rank 32, Alpha follows rank, LoRA": up to three of the card's plain settings, the guided ones first. */
 export function groupSummary(group: Group, draft: Draft, layout: Layout, schema: Schema | null): string {
-  const items = shownItems(group, draft, layout).filter((it) => !it.experimental && !it.composite)
+  return itemsSummary(shownItems(group, draft, layout), draft, layout, schema)
+}
+
+/** The same for any shown settings (a folding block's line): experimental ones count only when asked for. */
+export function itemsSummary(shown: Item[], draft: Draft, layout: Layout, schema: Schema | null, withExperimental = false): string {
+  const items = shown.filter((it) => (withExperimental || !it.experimental) && !it.composite)
   const rank = (it: Item) => (it.setting.level === 'guided' ? 0 : 1)
   const sorted = [...items].sort((a, b) => rank(a) - rank(b) || a.setting.order - b.setting.order)
   const out: string[] = []
@@ -587,6 +592,25 @@ export function raceValueFromRows(rows: RaceRowModel[], specs: Map<string, PairS
 
 export function normPath(p: string): string {
   return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/** A path as the reference list compares it: slashes, no doubled or trailing ones, no "." parts, no case. */
+function refKey(p: string): string {
+  return p.trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/\.(?=\/|$)/g, '').replace(/(.)\/$/, '$1').toLowerCase()
+}
+
+/**
+ * The text of a reference box with `path` added on its own line (the classic page's add_ref_path): unchanged when the path is
+ * empty or a line of the text already names it; the blank lines at the end go before the new line is added.
+ */
+export function addRefPath(text: string, path: string): string {
+  const p = path.trim()
+  if (!p) return text
+  const lines = (text || '').split(/\r\n|\r|\n/)
+  if (lines.some((l) => l.trim() !== '' && refKey(l) === refKey(p))) return text
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
+  lines.push(p)
+  return lines.join('\n')
 }
 
 /** Tick a dataset: a new row with the draft's own picture sizes (else 1 MP) and one repeat. */

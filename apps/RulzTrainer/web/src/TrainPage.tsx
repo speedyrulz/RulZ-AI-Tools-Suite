@@ -1,19 +1,18 @@
 // /app/train: the outline of the eight sections on the left, the open section in the middle (its sub-groups as
 // cards), the summary on the right. On a phone: the sections as a list, one section per screen, the summary as a bar
 // above the bottom bar that opens as a sheet. The open section and cards are in the address.
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
 import { navigate } from './nav'
 import { useMedia, PHONE_QUERY } from './useMedia'
 import type { DraftSnap } from './draftStore'
-import { useDraft, useEstimates, useSchema, useSummary, useTrainOptions, type SummaryState } from './trainData'
+import { useConflicts, useDraft, useEstimates, useSchema, useSummary, useTrainOptions, type SummaryState } from './trainData'
 import { RunAsCard } from './TrainRunAs'
 import { Ctx, type TrainCtx } from './trainCtx'
-import { ItemView } from './TrainControls'
+import { CardBody } from './TrainBlocks'
 import { PhoneSummary, SummaryPanel, useActions } from './TrainSummary'
 import { NoteBar } from './TrainConfigMenu'
 import { GuidedView } from './GuidedView'
-import { HelpersAfter } from './TrainHelpers'
 import { effectiveView, hasGuide, readView, writeView, type TrainView } from './guideModel'
 import {
   changedKeys, groupSummary, groupYoursCount, parseTrainRoute, sectionCounts, shownItems, trainHref,
@@ -120,7 +119,6 @@ function Outline({ sections, current, counts, onPick }: { sections: SectionModel
 function Card({ group, open, onToggle, ctx }: { group: Group; open: boolean; onToggle: () => void; ctx: TrainCtx }) {
   const items = shownItems(group, ctx.draft, ctx.layout)
   if (!items.length) return null
-  const shownIds = items.map((it) => it.id)
   const yours = groupYoursCount(group, ctx.changed)
   const sum = open ? '' : groupSummary(group, ctx.draft, ctx.layout, ctx.schema)
   // a setting of this card holds text that was never sent: the head says so, open or closed
@@ -139,14 +137,7 @@ function Card({ group, open, onToggle, ctx }: { group: Group; open: boolean; onT
       </h3>
       {open && (
         <div className="tc__body">
-          <div className="tf-grid">
-            {items.map((it) => (
-              <Fragment key={it.id}>
-                <ItemView item={it} />
-                <HelpersAfter itemId={it.id} shown={shownIds} />
-              </Fragment>
-            ))}
-          </div>
+          <CardBody group={group} items={items} />
         </div>
       )}
     </section>
@@ -159,6 +150,7 @@ export function TrainPage() {
   const options = useTrainOptions()
   const sum = useSummary(snap.draft, snap.busy)
   const estimates = useEstimates(snap.draft)
+  const conflicts = useConflicts(snap.draft, sum)
   const actions = useActions(snap.draft?.rev)
   const phone = useMedia(PHONE_QUERY)
   const compact = useMedia(COMPACT_QUERY)
@@ -193,8 +185,8 @@ export function TrainPage() {
   const draft = snap.draft
   const changed = useMemo(() => changedKeys(sum.summary?.changes), [sum.summary])
   const ctx: TrainCtx | null = useMemo(
-    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed, unsent: snap.unsent, epochs: snap.epochs, resetting: snap.resetting, estimates } : null),
-    [draft, layout, schema, snap.shown, snap.marks, options, changed, snap.unsent, snap.epochs, snap.resetting, estimates]
+    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed, unsent: snap.unsent, epochs: snap.epochs, resetting: snap.resetting, estimates, conflicts } : null),
+    [draft, layout, schema, snap.shown, snap.marks, options, changed, snap.unsent, snap.epochs, snap.resetting, estimates, conflicts]
   )
 
   if (!ctx || !draft || !layout) {

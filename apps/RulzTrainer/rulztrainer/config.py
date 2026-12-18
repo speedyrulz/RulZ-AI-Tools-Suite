@@ -1286,6 +1286,11 @@ def apply_preset(data: dict, name: str) -> dict:
     return out
 
 
+# the quantization choices (a select each on the page): one left empty takes the default (TrainConfig.fill_empty_quants)
+QUANT_FIELDS = ("model_file_quant", "text_encoder_file_quant", "transformer_quant", "text_encoder_quant",
+                "sample_model_quant")
+
+
 @dataclass
 class TrainConfig:
     # --- job ---
@@ -2205,6 +2210,28 @@ class TrainConfig:
         """A fine-tune whose optimizer steps each layer inside the backward pass (finetune_step_in_backward)."""
         return bool(self.finetune and self.finetune_step_in_backward)
 
+    def validate_optimizer_numbers(self) -> None:
+        """The learning rate and weight decay the optimizer refuses when trainer.build_optimizer makes it (after the
+        model load): torch AdamW, bitsandbytes AdamW8bit and Muon take 0 or more of each, CAME a rate above 0, and the
+        fine-tune's Adafactor that steps in the backward pass a rate above 0. Read as trained_optimizer builds it
+        (isolation's AdamW swap); a fine-tune's optimizer has no weight decay. A race's rows are checked one by one
+        (race.validate): its own settings build no optimizer."""
+        if self.race:
+            return
+        name, lr, wd = trained_optimizer(self)
+        if self.finetune:
+            wd = 0.0
+        if name in ("adamw", "adamw8bit", "muon", "normuon"):
+            if lr < 0:
+                raise ValueError(f"optimizer {name} needs a learning_rate of 0 or more, got {self.learning_rate:g}")
+            if wd < 0:
+                raise ValueError(f"optimizer {name} needs a weight_decay of 0 or more, got {self.weight_decay:g}")
+        elif name == "came" and not lr > 0:
+            raise ValueError(f"optimizer came needs a learning_rate above 0, got {self.learning_rate:g}")
+        elif name == "adafactor" and self.steps_in_backward() and not lr > 0:
+            raise ValueError("optimizer adafactor stepping in the backward pass (finetune_step_in_backward) needs a "
+                             f"learning_rate above 0, got {self.learning_rate:g}")
+
     def validate_delora(self) -> None:
         """network_type delora: what it cannot be combined with (see delora.py). A race switches kinds on shared
         wrappers: race.validate refuses a DeLoRA configuration."""
@@ -2596,7 +2623,18 @@ class TrainConfig:
             raise ValueError(f"still_lora_targets {stray} are not among the LoRA's layers ({', '.join(sorted(own))}): "
                              f"a batch of stills can only train layers the LoRA has (add them to lora_targets)")
 
+    def fill_empty_quants(self) -> None:
+        """A quantization setting left empty (null in a saved config) takes its default. The classic page's Load leaves
+        a quant select empty when its family has no file in the default format (model_file_quant int8_convrot on Wan 2.2
+        5B: bf16 only), so configs saved from it hold null, which no download table lists: the run failed after its
+        start with "model_file_quant None: ... has bf16". The default is what the setting meant: the family's own
+        file is picked from it (comfy_files._file_quant)."""
+        for f in dataclasses.fields(self):
+            if f.name in QUANT_FIELDS and (getattr(self, f.name) is None or not str(getattr(self, f.name)).strip()):
+                setattr(self, f.name, f.default)
+
     def validate(self) -> None:
+        self.fill_empty_quants()
         self.validate_link()
         self.sample_int8_attention = bool(self.sample_int8_attention)
         self.sample_speed_boost = bool(self.sample_speed_boost)
@@ -2663,6 +2701,7 @@ class TrainConfig:
             self.validate_hull()
         if self.optimizer.lower() in SCHEDULE_FREE:
             self.validate_prodigyplus()
+        self.validate_optimizer_numbers()
         self.validate_region_actions()
         if self.body_score not in BODY_SCORES:
             raise ValueError(f"body_score must be one of {BODY_SCORES}, got {self.body_score!r}")

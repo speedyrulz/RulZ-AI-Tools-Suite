@@ -6,6 +6,7 @@
 //    comes back when the page is shown again. No history entries; nothing is written for a key nobody uses.
 // A hidden page is still unmounted (useLiveTopics relies on that): only these two maps remember.
 import { useCallback, useState, type Dispatch, type SetStateAction } from 'react'
+import { forgetBlocks } from './blockOpen'
 
 export const KEEP_KEYS = 20
 
@@ -97,6 +98,7 @@ function writeChoice(key: string, v: unknown): void {
 /** Tests: forget every kept choice. */
 export function forgetChoices(): void {
   choices.clear()
+  forgetBlocks()
 }
 
 /** What a page chose, kept per key: `useKept('runs:filter', NO_FILTER)`. Another key shows that key's choice (or `init`). */

@@ -3,6 +3,8 @@
 import { useSyncExternalStore } from 'react'
 import { navigate } from './nav'
 import { readView, writeView } from './guideModel'
+import { blockIdOf, blockKey } from './cardBlocks'
+import { setBlockOpen } from './blockOpen'
 import { toast } from './toast'
 import { draftStore } from './trainData'
 import {
@@ -137,6 +139,10 @@ export async function performJump(layout: Layout | null, schema: Schema | null, 
   }
   navigate(plan.href)
   const label = itemLabel(plan.found.item, schema, draft) ?? key
+  // the block that holds the setting opens, so the control is there to scroll to and focus (also the owner's switch,
+  // which sits on the block's folded line and is drawn either way)
+  const block = plan.hidden ? null : blockIdOf(plan.found.group, plan.found.item, layout as Layout)
+  if (block) setBlockOpen(blockKey(plan.found.group.id, block), true)
   if (plan.hidden) toast(`${label} is in ${plan.where}, but it is not shown now: ${plan.hidden}. Nothing was changed.`, 'info')
   else focusWhenThere(plan.found.item.controls, before !== 'all')
   return true
