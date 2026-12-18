@@ -349,12 +349,16 @@ export function isStepper(setting: SchemaSetting | undefined, spec: ControlSpec 
   return typeof d === 'number' && Number.isInteger(d) && d >= 1 && d <= 12
 }
 
+/** Settings without a `min` whose text does not say it, where 0 is a value of its own (a feather of 0 is hard edges). */
+const ZERO_IS_A_VALUE = new Set(['region_feather_cells'])
+
 /**
  * The lowest value the stepper's buttons go to: the control's `min`, else 1, unless the setting's own words give 0 a
  * meaning ("0 = all", "0 is off"). A batch size of 0 means nothing; the box can still be typed in.
  */
 export function stepFloor(setting: SchemaSetting | undefined, spec: ControlSpec | undefined): number {
   if (spec?.min != null) return spec.min
+  if (setting && ZERO_IS_A_VALUE.has(setting.key)) return 0
   return /(^|[^\d.,])0([^\d.,]|$)/.test(`${setting?.label ?? ''} ${setting?.hint ?? ''}`) ? 0 : 1
 }
 

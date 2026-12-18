@@ -54,6 +54,7 @@ describe('which numbers get a stepper', () => {
     expect(stepFloor(setting({ key: 'x', type: 'int', default: 8, label: 'Seeds', hint: 'Use 10 or 0.5 times as many.' }), num)).toBe(1)
     expect(stepFloor(setting({ key: 'x', type: 'int', default: 2, label: 'Stages', hint: '' }), { kind: 'number', min: 2 })).toBe(2)
     expect(stepFloor(undefined, { kind: 'number', min: 0 })).toBe(0)
+    expect(stepFloor(setting({ key: 'region_feather_cells', type: 'int', default: 1, label: 'Feather (cells)', hint: 'Soften the edges of the weight map by this many 16 px cells.' }), num)).toBe(0) // 0 is hard edges
   })
 })
 
@@ -169,6 +170,9 @@ describe('allSettings.css: the widths', () => {
   it('the tiles are two or more to a row where 260 px each fit, and a wide tile takes the row', () => {
     expect(top).toMatch(/\.tf-rows \{ display: grid; grid-template-columns: repeat\(auto-fill, minmax\(min\(100%, 260px\), 1fr\)\);/)
     expect(top).toMatch(/\.tf--row\.tf--wide \{ grid-column: 1 \/ -1; \}/)
+  })
+  it('the settings column is the box its screen-reader-only texts are placed in (else they make the page taller than the window)', () => {
+    expect(readFileSync(join(__dirname, 'train.css'), 'utf8')).toMatch(/\n\.tp-main \{ position: relative; \}/)
   })
   it('a setting and what hangs under it are one cell: a readout under its tile, a helper with its setting across the row', () => {
     expect(top).toMatch(/\.tf-cell \{ display: contents; \}/)

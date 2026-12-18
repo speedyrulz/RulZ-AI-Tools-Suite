@@ -1351,13 +1351,15 @@ comes with it:
     steps by 1 or does not say (`isStepper`): batch size, sample steps, seeds per probe and the like. Steps, Rank and
     an "every N" that is off at 0 keep the plain box. The buttons are named "One less: *label*" and "One more:
     *label*" and stop at the control's `max` and at its `min`; when it gives no `min` they stop at 1, or at 0 where
-    the setting's label or hint gives 0 a meaning ("0 = all") (`stepFloor`). The box can still be typed in.
+    the setting's label or hint gives 0 a meaning ("0 = all") or the page knows it has one (Feather) (`stepFloor`).
+    The box can still be typed in.
   - The learning-rate schedule as a radio group of five curves (Constant, Cosine, Linear, Rex, Restarts), only while
     every choice the server offers is one of those five (`canDrawSchedule`); otherwise the select.
   - Warm-up steps with a small ramp beside the box whose knee sits at the warm-up's share of the steps.
 - **A jump to a setting** (search, Help, an issue's link) ends with the setting in view and focused, also when it
   changes the section: the section's own "start at the top", and on a phone its "focus the title", do not run over
-  a setting that was just found (they did before 4.132.0).
+  a setting that was just found (they did before 4.132.0). Nothing outside the settings column moves: the column
+  is the box its screen-reader-only texts are placed in, so the page is never taller than the window.
 - **The path** (`nav` "Steps", Guided only): one node per step in the order of the cards ("1 What", then the
   sections Guided shows, then "Extras"), each a button with the section's icon in its tint, its name and its value
   now, and a Start flag at the end. The values are read from the draft the page holds (`trainParts.ts`: the model's
