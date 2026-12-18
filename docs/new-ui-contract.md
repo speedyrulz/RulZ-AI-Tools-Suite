@@ -781,6 +781,22 @@ The layout, the data and the requests are as before; this is the scale only (pha
   (128 and 160 px on a phone, where the grid scrolls sideways).
 - The blind view: X and Y are the section-title size and the vote buttons the large control height.
 
+### Datasets, GPUs and Send as drawn (since 4.135.0)
+
+The layout, the data and the requests are as before; this is the scale only (phase 5 of the overhaul plan).
+
+- Every size of `datasets.css`, `gpus.css` and `pathBrowse.css` comes from the type tokens (all three are in
+  `typeScale.test.ts`'s list); nothing is under 14 px, a `<small>` included.
+- The Datasets list: a card is at least 320 px wide and shows up to four of the dataset's pictures 120 px high. A
+  badge too long for its card wraps inside it. A dataset's page keeps its grid (the Columns choice; two columns on a
+  phone); a caption box shows the same focus ring as an input.
+- The GPUs page's own box is `.gp-page`. Plain `.gp` is the Guided page's path of steps (`guided.css`); a class has
+  its plain rule in one style sheet only, and `classNames.test.ts` fails on a second one.
+- Send to vast.ai: the plan and the list of targets are stacks with a step between parts and a larger one before a
+  section; a section's heading is the label size. A list with no rows draws nothing.
+- The folder browser's dialog is as wide as its list needs (48rem, less on a narrow window); nothing in a dialog
+  scrolls sideways. A row is the small control height (the large one on a phone or a touch screen, as before).
+
 ## Phase 3, release 2: Train with All settings
 
 Release 2 of phase 3 makes the draft the whole Train form and adds the Train page's routes. Everything of phases 1

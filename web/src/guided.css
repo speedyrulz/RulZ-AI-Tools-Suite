@@ -175,7 +175,7 @@ button.sp-part__b:hover { background: var(--hover); }
 .sp-part__m { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--radius-full); font: 700 15px/1 var(--font-sans); }
 .sp-part__m .rz-icon { width: 16px; height: 16px; }
 .sp-part__m--ok { background: var(--ok-bg); color: var(--ok); }
-.sp-part__m--warn { background: var(--warn-bg); color: var(--warn); }
+.sp-part__m--warn { background: var(--warn-bg); color: var(--warn-text); }
 .sp-part__n { flex: none; color: var(--muted); }
 .sp-part__v { flex: 1 1 auto; min-width: 0; text-align: right; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .sp-part[data-state="warn"] .sp-part__v { color: var(--warn-text); }
@@ -301,7 +301,7 @@ button.sp-part__b:hover { background: var(--hover); }
   .gp__btn .gp__node { width: 32px; height: 32px; box-shadow: 0 0 0 3px var(--panel); }
   .gp__btn[aria-current="step"] .gp__node { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
   .gp__btn .gp__node .rz-icon { width: 18px; height: 18px; }
-  .gp__flag { top: -6px; right: -6px; width: 18px; height: 18px; font-size: 12px; }
+  .gp__flag { top: -6px; right: -6px; width: 18px; height: 18px; }
   .gv { gap: var(--space-4); }
   .gv-card { padding: var(--space-4); }
   .gv-card--recipes { padding: var(--space-4); }
