@@ -142,9 +142,15 @@ Open http://127.0.0.1:7870.
 (the **Try the new UI** button in the header opens it). It has the five places (Train, Runs, Compare,
 Datasets, GPUs), the live run and the light/dark switch, in a left rail since 4.130.0 (a top bar before). Since 4.75.0 **Runs** works: one list of every run on
 this PC and in Previous Runs, grouped by state, with the queue; and a page per run with its numbers, loss and likeness
-charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop, Kill, Drop
-and Continue from for a race, rename, remove and Keep newest N. A Settings page (gear menu) holds notifications, what
+charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop and save
+(named Stop before 4.133.0), Kill, Drop and Continue from for a race, rename, remove and Keep newest N. A Settings
+page (gear menu) holds notifications, what
 happens when the queue ends, the Previous Runs save folder and the ComfyUI LoRA folder. It works on a phone too.
+Since 4.133.0 a **run's page** opens on a progress band: a ring with the share done, the step and the time left,
+beside tiles for the likeness, face and body, the loss, the learning rate and (when measured) the clarity. Its views
+(Overview, Pictures, Charts, Training maps, Log, Files, Settings) are a row of buttons with icons, the newest pictures
+and the likeness and loss charts sit under the band, and the **Runs** list shows each run as a row with a small ring.
+Nothing a run reports was dropped.
 Since 4.84.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
 same show/hide and greyed-out rules as the classic Train tab, a summary of what will run with its problems, Start and
 Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic

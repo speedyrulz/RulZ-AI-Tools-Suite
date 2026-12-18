@@ -559,8 +559,9 @@ the `current` topic, which the list lays over its row.
   it, and says what was not kept (loss chart, samples, log, files).
 - `activity`: the classic run strip's line while the run is live (`run_activity`), else null.
 - `where`: `{"place": "this PC"|"vast.ai", "detail"}`: vast.ai for a `fleet:` run and for a record whose `source` is a
-  vast.ai instance (`detail` is its GPU, when known). The page offers Stop and Kill only for a running run on this PC;
-  for a running vast.ai run it points to the classic Fleet tab (the server refuses Stop and Kill on it with 409).
+  vast.ai instance (`detail` is its GPU, when known). The page offers Stop (its button reads "Stop and save" since
+  4.133.0) and Kill only for a running run on this PC; for a running vast.ai run it points to the classic Fleet tab
+  (the server refuses Stop and Kill on it with 409).
 - `notes`: texts the classic Monitor shows, made by its own functions (`near_duplicate_note`, `working_rate_text`,
   `regionwatch.describe`, `second_gpu_text`), "" or null when there is nothing to say.
 
@@ -715,6 +716,54 @@ Where the server differs from or adds to the text above:
 - The classic header has a **Try the new UI** button (to `/app/runs`: the Runs pages are the first finished part; it
   may move to `/app/` once Train is built in phase 3); the new UI keeps **Back to the classic UI** in the gear menu
   and on the placeholder pages.
+
+### The run page and the Runs list as drawn (since 4.133.0, board B3)
+
+The data, the routes and the actions above are unchanged; this is the layout only.
+
+**Run page.** Three parts, top to bottom:
+
+1. The header, which stays in place: a back button to Runs beside the run's name (a long name wraps beside the
+   button), the state badge, where it runs, the experiment badge, then the actions (Stop and save, Kill, Stop run and
+   Download now for a run on an instance, Compare configurations for a race, More actions). Under it the activity
+   line of a running run and the instance panel of a run on vast.ai. Then the seven views as pills with an icon; the
+   current one is filled (`aria-current="page"`). The pills wrap; on a phone they scroll sideways.
+2. Under the pills, on every view but the Overview, one progress line: the step (or the stage while it sets up or
+   counts its own work), a bar, the percent, the time left or how the run ended, and the model line.
+3. The view. It scrolls; the header does not. On a phone the whole page scrolls, the header with it.
+
+`runBand.ts` makes the words and the share for both the line and the Overview's band from one input, so they cannot
+disagree: a waiting run has no ring, a counting stage and a setup with no share turn a ring with no number, a setup
+with a share shows the setup's share (never beside the word "Step"), and an ended run keeps where it got to and says
+how it ended.
+
+**Overview.** One column that scrolls:
+
+1. The band. Left: a ring with the percent (accent while it runs, green when finished, amber when it failed, grey when
+   stopped), the step, the time left with a clock, the stage with what the status says about it, and the model line
+   (model, adapter, when it started). A waiting run has a clock tile in place of the ring and its "Starts when" line.
+   Right: the key numbers, a `<dl>` of tiles, each with a tinted icon: Likeness (with the best score and its step, and
+   the scale's note), Face and body, Loss (with the average, or "Not kept"), Learning rate (with the working rate), and
+   Clarity when the run has it. The Step and Stage tiles of before are the band's left half.
+2. Notices, the race's configurations (they wrap), the run's second-GPU note.
+3. Newest pictures: the newest samples large, the newest probes with their score, each group with its step.
+4. The Likeness and Loss charts side by side, 300 px high.
+
+Widths (the window's): from 1856 px the newest pictures stand in a column beside the rest, so a full-HD window shows
+the band, the charts and the pictures at once; below 1456 px the band's two halves stack and the numbers take as many
+columns as fit; below 900 px the charts stack; below 700 px (a phone) the pictures are strips that scroll sideways.
+
+**Charts.** Axis, legend and tooltip text is the caption token's size (14 px), read at run time with the colours. A
+run's own lines: the main one `--text`, face and the smoothed loss `--chart-1`, body `--chart-2` dashed; a race's
+configurations keep `--text`, `--warn`, `--ok`, `--muted` with dash patterns. A fixed 0 to 100 axis is cut in four.
+The best point is a green ring 14 px wide. The plot's margins follow its labels (`containLabel`).
+
+**Runs list.** Each run is a card row of five parts: the tick box; the name with two lines under it (what the row
+is: model, experiment, a stop or an error, a waiting run's "Starts" line; then adapter, place and start time, which
+were columns before); the state; the progress (a running run has a small ring, its percent and step, and the time
+left); the best likeness; the row's menu or a waiting run's queue buttons. Grouping, filters, ticks, the queue's
+drag and drop and the phone's cards are unchanged. A row has no thumbnail: the list's rows carry no picture, and a
+request per row for one is not worth its cost.
 
 ## Phase 3, release 2: Train with All settings
 

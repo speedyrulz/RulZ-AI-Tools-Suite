@@ -88,7 +88,7 @@ export function compareOption(i: CompareChartInput, c: ChartColors): EChartsCore
   return {
     ...opt,
     legend: { show: false },
-    grid: { ...(opt.grid as object), top: 10, left: 44, right: anyLabel ? NAME_ROOM : SIDE },
+    grid: { ...(opt.grid as object), top: 10, right: anyLabel ? NAME_ROOM : SIDE },
     xAxis: { ...(opt.xAxis as object), min: 0, max: Math.max(i.maxStep, 1) },
     series
   }

@@ -14,11 +14,12 @@ down; rename and remove work on the records as they do here.
 
 Click a run for its page, for a live run or an old one:
 
-- **Overview**: the key numbers, banners, the loss and likeness charts, a race's strip (*Continue from*, *Drop*) and the
-  newest pictures, on one screen.
+- **Overview**: a progress band (a ring with the share done, the step and the time left) beside the key numbers as
+  tiles, then banners, a race's strip (*Continue from*, *Drop*), the newest pictures and the likeness and loss charts
+  (since 4.133.0; one screen of numbers and charts before).
 - **Pictures**, **Charts** (by steps or by training time), **Training maps**, **Log** and **Files** (downloads, *Copy to
   ComfyUI*, the ZIPs, the likeness spreadsheet, *Make report*, *Keep newest N*), and **Settings** (the run's settings).
-- **Stop** and **Kill** for the run going on this PC. A run on vast.ai is listed, but is stopped from the classic Fleet
+- **Stop and save** (named *Stop* before 4.133.0) and **Kill** for the run going on this PC. A run on vast.ai is listed, but is stopped from the classic Fleet
   tab for now.
 - **Run again** (since 4.84.0): opens the run's settings on the new UI's Train page under a new run name, with an Undo. Each run's menu shows only what can be done with that run.
 

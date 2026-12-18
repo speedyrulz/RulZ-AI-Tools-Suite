@@ -27,8 +27,9 @@ import { canMeasureClarity, measureClarity, measureError, measureText } from './
 import { useSnapshot } from './store'
 import { useGpus, useRunPictures, useRunRoute, useRunsList, useRunStatus } from './useRuns'
 import { toast } from './toast'
-import { etaText, groupInt, percentOf, whenText } from './format'
-import { ownCountText } from './statusModel'
+import { whenText } from './format'
+import { bandModel } from './runBand'
+import { RunLine } from './RunBand'
 import { startsText, StateLook, stateLook, Item } from './runsModel'
 import type { RunRow, RowState, SavedAnswer, StatusAnswer } from './runTypes'
 import type { Run } from './types'
@@ -48,37 +49,7 @@ function whereText(w: StatusAnswer['where'], row: RunRow | undefined): { cloud: 
   return { cloud: /vast/i.test(text), text: text || 'This PC' }
 }
 
-function Progress(props: { state: Shown; interrupted: boolean; step: number | null; total: number | null; live: Run | null; meta: string; queuedText: string; eta?: number | null }) {
-  const { state, step, total, live } = props
-  if (state === 'queued') {
-    return (
-      <div className="rp-row rp-prog">
-        <span className="rp-note"><I.Clock className="rz-icon" aria-hidden /><b>Queued.</b> {props.queuedText}</span>
-        <span className="rp-meta">{props.meta}</span>
-      </div>
-    )
-  }
-  const counting = !!live && state === 'running' && !live.setup ? ownCountText(live.stage, step, total) : null
-  const setup = !!live && state === 'running' && live.setup
-  const frac = live && state === 'running' && live.frac != null ? live.frac : null
-  const pct = counting ? null : setup ? (live?.setup_frac != null ? Math.round(live.setup_frac * 100) : null) : frac != null ? Math.round(frac * 100) : percentOf(step, total)
-  const left = state === 'running' ? etaText(live?.eta_seconds ?? props.eta) : ''
-  const ended = state === 'finished' ? 'Finished' : state === 'stopped' ? (props.interrupted ? 'Interrupted: the WebUI or the PC stopped under it' : 'Stopped') : state === 'failed' ? 'Ended by an error' : ''
-  return (
-    <div className="rp-row rp-prog">
-      <b>{counting ?? (setup ? (live?.stage || 'Setting up') : `Step ${groupInt(step ?? 0)}${total ? ` of ${groupInt(total)}` : ''}`)}</b>
-      <div className="rz-progress" role="progressbar" aria-label={setup ? 'Setup progress' : 'Progress'} aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
-        {(setup && live?.setup_frac == null) || counting
-          ? <div className="rz-progress__fill rz-progress__fill--busy" />
-          : <div className="rz-progress__fill" style={{ width: `${Math.max(2, pct ?? 0)}%` }} />}
-      </div>
-      {pct != null && !setup && <span><b>{pct}%</b></span>}
-      {state === 'running' && <span>{left ? <><b>{left}</b> left</> : 'Time left unknown'}</span>}
-      {ended && <span>{ended}</span>}
-      <span className="rp-meta">{props.meta}</span>
-    </div>
-  )
-}
+const VIEW_ICON = { overview: I.Gauge, pictures: I.Image, charts: I.ChartLine, maps: I.Map, log: I.ScrollText, files: I.Folder, settings: I.SlidersHorizontal } as const
 
 export function RunPage({ id, view }: { id: string; view: View }) {
   const q = useRunStatus(id)
@@ -130,6 +101,8 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   const where = answer ? whereText(answer.where, row) : { cloud: false, text: '' }
   const activity = liveRun?.activity ?? answer?.activity ?? null
   const startsLine = queueRow && list.data ? startsText(queueRow, list.data.queue, current) : 'Starts when the GPU is free'
+  const band = state ? bandModel({ state, interrupted: answer?.interrupted ?? false, step, total, live: isLive ? liveRun : null, eta: remote?.summary.eta ?? (typeof answer?.status?.eta === 'number' ? answer.status.eta : null) }) : null
+  const wholeOverview = view === 'overview' && !(remote && !showsInstanceData(remote))
 
   const call = async (what: 'stop' | 'kill') => {
     if (!canonical) return
@@ -228,11 +201,11 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   return (
     <div className="rp">
       <div className="rp-head">
-        <div className="rp-row">
-          <AppLink href={RUNS_HREF} className="rp-back"><I.ArrowLeft className="rz-icon" aria-hidden />Runs</AppLink>
-        </div>
-        <div className="rp-row rp-titlerow">
-          <h1 className="rp-title">{name}</h1>
+        <div className="rp-titlerow">
+          <div className="rp-titlebox">
+            <AppLink href={RUNS_HREF} className="rz-iconbtn rp-back" label="Back to Runs" title="Back to Runs"><I.ArrowLeft className="rz-icon" aria-hidden /></AppLink>
+            <h1 className="rp-title">{name}</h1>
+          </div>
           {state && <StateBadge look={look(state, answer?.interrupted ?? false)} />}
           {where.text && <span className="rp-place">{where.cloud ? <I.Cloud className="rz-icon" aria-hidden /> : <I.Pc className="rz-icon" aria-hidden />}{where.text}</span>}
           {row?.experiment && <span className="rz-badge rz-badge--sm"><I.Layers className="rz-icon" aria-hidden />{row.experiment.arm ? `${row.experiment.name}, ${row.experiment.arm}` : row.experiment.name}</span>}
@@ -258,7 +231,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
             {isLive && !where.cloud && (
               <>
                 <button type="button" className="rz-btn rz-btn--secondary" disabled={busy != null} title="Stop after the current step and save the LoRA" onClick={() => call('stop')}>
-                  <I.Stop className="rz-icon" aria-hidden />{busy === 'stop' ? 'Stopping' : 'Stop'}
+                  <I.Stop className="rz-icon" aria-hidden />{busy === 'stop' ? 'Stopping' : 'Stop and save'}
                 </button>
                 <button type="button" className="rz-btn rz-btn--danger" disabled={busy === 'kill'} title="End the process now, without a final save" onClick={() => setKill(true)}>
                   <I.X className="rz-icon" aria-hidden />Kill
@@ -273,11 +246,6 @@ export function RunPage({ id, view }: { id: string; view: View }) {
             {moreItems.length > 0 && <PopMenu label="More actions" icon="More" items={moreItems} />}
           </div>
         </div>
-        {state ? (
-          <Progress state={state} interrupted={answer?.interrupted ?? false} step={step} total={total} live={isLive ? liveRun : null} meta={meta} queuedText={startsLine} eta={remote?.summary.eta ?? (typeof answer?.status?.eta === 'number' ? answer.status.eta : null)} />
-        ) : (
-          <div className="rp-row rp-prog"><span className="rp-note">{q.error ? `The run could not be read: ${q.error}` : 'Loading the run.'}</span></div>
-        )}
         {isLive && activity?.text && (
           <div className={`rp-activity${activity.stale ? ' rp-activity--stale' : ''}`} role="status" title={[activity.text, activity.line].filter(Boolean).join('\n')}>
             {activity.stale ? <I.Warn className="rz-icon" aria-hidden /> : <I.Play className="rz-icon" aria-hidden />}
@@ -286,16 +254,21 @@ export function RunPage({ id, view }: { id: string; view: View }) {
         )}
         {remote && <RemotePanel remote={remote} since={row?.started ?? null} />}
         <nav className="rp-tabs" aria-label="Run views">
-          {VIEWS.map((v) => (
-            <AppLink key={v} href={runHref(canonical ?? id, v)} className="rp-tab" current={v === view}>{VIEW_LABEL[v]}</AppLink>
-          ))}
+          {VIEWS.map((v) => {
+            const Icon = VIEW_ICON[v]
+            return <AppLink key={v} href={runHref(canonical ?? id, v)} className="rp-tab" current={v === view}><Icon className="rz-icon" aria-hidden />{VIEW_LABEL[v]}</AppLink>
+          })}
         </nav>
+        {!wholeOverview && (band
+          ? <RunLine m={band} meta={meta} queuedText={startsLine} />
+          : <div className="rp-line"><span className="rp-note">{q.error ? `The run could not be read: ${q.error}` : 'Loading the run.'}</span></div>)}
       </div>
-      <div className={`rp-body${view === 'overview' && !(remote && !showsInstanceData(remote)) ? ' rp-body--ov' : ''}`} aria-label={VIEW_LABEL[view]}>
+      <div className={`rp-body${wholeOverview ? ' rp-body--ov' : ''}`} aria-label={VIEW_LABEL[view]}>
         {!answer && <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>{q.error ? `The run could not be read: ${q.error}` : 'Loading the run.'}</span></div>}
         {answer && view === 'overview' && remote && !showsInstanceData(remote) && <RemoteSummary remote={remote} />}
-        {answer && view === 'overview' && state && !(remote && !showsInstanceData(remote)) && (
+        {answer && wholeOverview && state && band && (
           <Overview
+            band={band} meta={meta} queuedText={startsLine}
             answer={answer} live={liveRun} isLive={isLive} job={row?.job ?? queueRow?.job ?? ''} state={state}
             rowError={row?.error ?? null} placeholderWhen="" machine={snap.state?.machine ?? null} gpus={gpus} pictures={pictures} activity={activity}
           />
