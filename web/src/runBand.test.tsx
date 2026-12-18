@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
-// The run page's progress (4.133.0): one model (runBand.ts) for the Overview's band and for the line of the other
+// The run page's progress (4.133.0): one model (runBandModel.ts) for the Overview's band and for the line of the other
 // views, in each state a run can be in: waiting, setting up, counting its own work, training, finished, stopped,
 // interrupted, failed.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { bandModel, type BandInput } from './runBand'
+import { bandModel, type BandInput } from './runBandModel'
 import { RunBand, RunLine } from './RunBand'
 import type { Run } from './types'
 

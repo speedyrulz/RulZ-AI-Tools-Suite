@@ -1,9 +1,9 @@
 // The run page's progress: the band at the top of the Overview (a ring, the step, the time left, the model line) and the
-// one line the other views show under the view pills. Both draw runBand.ts's model.
+// one line the other views show under the view pills. Both draw runBandModel.ts's model.
 import type { ReactNode } from 'react'
 import { Ring } from './Rail'
 import * as I from './icons'
-import type { BandModel } from './runBand'
+import type { BandModel } from './runBandModel'
 
 export interface BandProps {
   m: BandModel
