@@ -31,7 +31,7 @@ It needs your API key. Make one at https://cloud.vast.ai/manage-keys/ and run `v
 
 - On-demand and interruptible offers can be rented. An interruptible run can be paused when someone bids more.
 - Reserved offers link to vast.ai.
-- The credit chip shows the credit and the time left while anything bills (amber under 6 hours, red under 1). Hover over it for the split. Traffic is not included.
+- The **Credit** line in the left rail shows the credit and the time left while anything bills. Traffic is not included. In the classic UI it is the credit chip, which turns amber under 6 hours and red under 1; hover over it for the split.
 
 ## Spend (since 4.20.0)
 

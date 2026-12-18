@@ -39,7 +39,7 @@ export function FirstRun({ theme, onTheme }: { theme: Theme; onTheme: (t: Theme)
         <div className="rz-dialog__body fr__body">
           {id === LOOK_STEP && (
             <>
-              <p className="fr__text">Dark or light. You can switch any time with the sun and moon button in the top bar.</p>
+              <p className="fr__text">Dark or light. You can switch any time with the sun and moon button beside Help.</p>
               <div className="fr__looks" role="radiogroup" aria-label="Look">
                 {(['dark', 'light'] as const).map((t) => (
                   <button key={t} type="button" role="radio" aria-checked={pick === t} className={`fr__look fr__look--${t}`} onClick={() => choose(t)}>

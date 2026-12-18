@@ -41,7 +41,7 @@ function SecondGpu({ id }: { id: string }) {
 
 /**
  * This PC (or this instance, on one): the disk, a model download and the second-GPU job. Each GPU's memory and load and
- * the PC's memory are in the bar under the top bar on every page (GpuBar), so they are not repeated here.
+ * the PC's memory are in the left rail on every page (Rail.tsx; a bar under the top bar on a phone), so they are not repeated here.
  */
 export function ThisPc() {
   const snap = useSnapshot()
@@ -55,7 +55,7 @@ export function ThisPc() {
       <div className="rp-card__h"><I.Pc className="rz-icon" aria-hidden /><h2>{here}</h2></div>
       {!gpus && <p className="gp-small rz-muted">Reading the GPUs.</p>}
       {gpus && gpuBarModel(gpus).empty && <p className="gp-small rz-muted">No GPU was found.</p>}
-      {gpus && !gpuBarModel(gpus).empty && <p className="gp-small rz-muted">The GPUs and memory are in the bar under the top bar.</p>}
+      {gpus && !gpuBarModel(gpus).empty && <p className="gp-small rz-muted">The GPUs and memory are in the left rail (under the top bar on a phone).</p>}
       {secondGpu && <SecondGpu id={run.id as string} />}
       <div className="gp-pcrow">
         {disks.map((d) => (
