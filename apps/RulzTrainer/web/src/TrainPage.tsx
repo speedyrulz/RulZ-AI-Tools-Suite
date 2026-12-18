@@ -1,6 +1,8 @@
-// /app/train: the outline of the eight sections on the left, the open section in the middle (its sub-groups as
-// cards), the summary on the right. On a phone: the sections as a list, one section per screen, the summary as a bar
-// above the bottom bar that opens as a sheet. The open section and cards are in the address.
+// /app/train: the page's title with the Guided / All settings switch, then one of two views beside the "Your run"
+// ticket. Guided is one scrolling page: the path of its steps across the top, the step cards under it, the ticket
+// staying in view on the right. All settings is the outline of the eight sections on the left, the open section in
+// the middle (its sub-groups as cards), the ticket on the right. Where the page is too narrow for the ticket, and on a
+// phone, the ticket is a bar above the bottom that opens as a sheet. The open section and cards are in the address.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
 import { navigate } from './nav'
@@ -10,19 +12,20 @@ import { useConflicts, useDraft, useEstimates, useSchema, useSummary, useTrainOp
 import { RunAsCard } from './TrainRunAs'
 import { Ctx, type TrainCtx } from './trainCtx'
 import { CardBody } from './TrainBlocks'
-import { PhoneSummary, SummaryPanel, useActions } from './TrainSummary'
+import { gate, PhoneSummary, SummaryPanel, useActions } from './TrainSummary'
 import { NoteBar } from './TrainConfigMenu'
 import { GuidedView } from './GuidedView'
+import { GuidedPath, goToStep, type StartState } from './GuidedPath'
 import { effectiveView, hasGuide, readView, writeView, type TrainView } from './guideModel'
 import {
-  changedKeys, groupSummary, groupYoursCount, parseTrainRoute, sectionCounts, shownItems, trainHref,
+  changedKeys, groupSummary, groupYoursCount, holdText, parseTrainRoute, sectionCounts, shownItems, trainHref,
   type Group, type SectionModel
 } from './trainModel'
 
 const NAV_EVENT = 'rulz:navigate'
-/** Below this the summary is the bar and sheet (the settings column keeps at least 420 px beside the outline): a page
- *  narrower than 1000 px, which is a window narrower than 1072 px beside the 72 px rail. train.css has the same width. */
-const COMPACT_QUERY = '(max-width: 1071.98px)'
+/** Below this the ticket is the bar and sheet: any window that has the narrow rail (styles.css), so the ticket only ever
+ *  stands beside a page of 984 px or more. train.css has the same width. */
+const COMPACT_QUERY = '(max-width: 1239.98px)'
 
 /** The address with its query: the open cards live in it (nav.ts's usePath sees the path only). */
 function useLocation(): { path: string; search: string } {
@@ -185,10 +188,42 @@ export function TrainPage() {
 
   const draft = snap.draft
   const changed = useMemo(() => changedKeys(sum.summary?.changes), [sum.summary])
+  const counts = useMemo(() => {
+    const skipped = Object.entries(snap.marks).filter(([, m]) => m.some((x) => x.kind === 'skipped')).map(([k]) => k)
+    return sectionCounts(draft, sum.summary?.changes, layout, [...skipped, ...Object.keys(snap.unsent)])
+  }, [draft, sum.summary, layout, snap.marks, snap.unsent])
   const ctx: TrainCtx | null = useMemo(
-    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed, unsent: snap.unsent, epochs: snap.epochs, resetting: snap.resetting, estimates, conflicts } : null),
-    [draft, layout, schema, snap.shown, snap.marks, options, changed, snap.unsent, snap.epochs, snap.resetting, estimates, conflicts]
+    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed, unsent: snap.unsent, epochs: snap.epochs, resetting: snap.resetting, estimates, conflicts, counts } : null),
+    [draft, layout, schema, snap.shown, snap.marks, options, changed, snap.unsent, snap.epochs, snap.resetting, estimates, conflicts, counts]
   )
+  // The ticket stays in view beside the Guided page and never reaches under the window's foot: CSS reads the height of
+  // the page's box (--tp-h) and how far under its top the two columns start now (--tp-off: the head and the path, until
+  // they scroll away), so Start is on screen however high the window is and wherever the page is scrolled.
+  const ready = !!ctx
+  const viewNow = draft ? effectiveView(chosen, hasGuide(draft, schema), !!draft.guide?.set_up) : null
+  useEffect(() => {
+    const el = cols.current
+    if (!el) return
+    const set = () => {
+      const two = el.querySelector('.tp-two')
+      el.style.setProperty('--tp-h', `${el.clientHeight}px`)
+      el.style.setProperty('--tp-off', `${two ? Math.max(0, Math.round(two.getBoundingClientRect().top - el.getBoundingClientRect().top)) : 0}px`)
+    }
+    let frame = 0
+    const later = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; set() })
+    }
+    set()
+    el.addEventListener('scroll', later, { passive: true })
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(later) : null
+    ro?.observe(el)
+    if (el.firstElementChild) ro?.observe(el.firstElementChild)
+    return () => {
+      if (frame) cancelAnimationFrame(frame)
+      el.removeEventListener('scroll', later)
+      ro?.disconnect()
+    }
+  }, [ready, viewNow])
 
   if (!ctx || !draft || !layout) {
     const failed = snap.unavailable || snap.error || schemaError
@@ -213,8 +248,6 @@ export function TrainPage() {
     setChosen(v)
     writeView(v)
   }
-  const skipped = Object.entries(snap.marks).filter(([, m]) => m.some((x) => x.kind === 'skipped')).map(([k]) => k)
-  const counts = sectionCounts(draft, sum.summary?.changes, layout, [...skipped, ...Object.keys(snap.unsent)])
   const section = layout.sections.find((s) => s.id === sectionId) ?? null
   const groupIds = section ? section.groups.filter((g) => shownItems(g, draft, layout).length > 0).map((g) => g.id) : []
   const openIds = route.open ?? groupIds.slice(0, 1)
@@ -224,6 +257,39 @@ export function TrainPage() {
   }
   const allOpen = groupIds.length > 0 && groupIds.every((g) => openIds.includes(g))
   const pick = (id: SectionModel['id']) => pickSection(id)
+  const guided = view === 'guided' && !!schema?.guide
+  // a row of the ticket goes to its part: the step's card in Guided, the section in All settings (and for a part Guided has no step for)
+  const onPart = (id: SectionModel['id']) => {
+    if (guided && document.querySelector(`.gv-card[data-step="${id}"]`)) return goToStep(id)
+    if (view !== 'all') pickView('all')
+    pickSection(id)
+  }
+  const hold = holdText(snap.unsent)
+  const g = gate(sum.summary, sum.unsupported, draft.issues, hold ?? sum.wait ?? null)
+  const start: StartState = g.startCan ? 'ready' : !hold && !sum.unsupported && (!sum.summary || sum.wait != null) ? 'checking' : 'blocked'
+  // the path's Start flag: to the Start button (the ticket itself while Start is off; the sheet where the ticket is a bar)
+  const onStart = () => {
+    if (compact) return setSheet(true)
+    const btn = document.querySelector<HTMLButtonElement>('.tp-sum .sp-start')
+    ;(btn && !btn.disabled ? btn : document.querySelector<HTMLElement>('.tp-sum'))?.focus()
+  }
+  const head = (
+    <header className="tp-head">
+      <div className="tp-head__t">
+        <h1 className="tp-h1">Train a LoRA</h1>
+        <p className="tp-head__sub">{guided
+          ? 'Answer a few questions and the app picks good values. Everything stays yours to change.'
+          : 'Every setting, by section. A value you set is never changed unless you ask.'}</p>
+      </div>
+      {guideOn && <ViewSwitch view={view} onPick={pickView} />}
+    </header>
+  )
+  const ticket = !compact && (
+    <aside className="tp-sum" aria-label="Summary" tabIndex={-1}>
+      <h2 className="tp-sum__h">Your run</h2>
+      <SummaryPanel st={sum} a={actions} onPart={onPart} />
+    </aside>
+  )
 
   const mainView = (
     <div className="tp-main" ref={main}>
@@ -259,28 +325,32 @@ export function TrainPage() {
   return (
     <Ctx.Provider value={ctx}>
       <div className={`tp${phone ? ' tp--phone' : ''}`} data-busy={snap.busy || undefined}>
-        <h1 className="rz-sr">Train</h1>
         <div className="rz-sr tp-live" role="status" aria-live="polite" aria-atomic="true">{say}</div>
         <NoteBar />
-        {guideOn && <ViewSwitch view={view} onPick={pickView} />}
+        {!guided && head}
         <div className={`tp-cols${view === 'guided' ? ' tp-cols--guided' : ''}`} ref={cols}>
-          {view === 'all' && (!phone || !sectionId) && <Outline sections={layout.sections} current={sectionId} counts={counts} onPick={pick} />}
-          {view === 'all' && (!phone || sectionId) && mainView}
-          {view === 'guided' && schema?.guide && (
-            <div className="tp-main" ref={main}>
-              <div className="tp-main__in">
-                <GuidedView cat={schema.guide} onAll={() => pickView('all')} remember={() => pickView('guided')} />
+          {guided ? (
+            <div className="tp-page">
+              {head}
+              <GuidedPath cat={schema.guide!} scroller={cols} start={start} onStart={onStart} />
+              <div className="tp-two">
+                <div className="tp-main" ref={main}>
+                  <div className="tp-main__in">
+                    <GuidedView cat={schema.guide!} remember={() => pickView('guided')} />
+                  </div>
+                </div>
+                {ticket}
               </div>
             </div>
-          )}
-          {!compact && (
-            <aside className="tp-sum" aria-label="Summary">
-              <h2 className="rz-sr">Summary</h2>
-              <SummaryPanel st={sum} a={actions} />
-            </aside>
+          ) : (
+            <>
+              {view === 'all' && (!phone || !sectionId) && <Outline sections={layout.sections} current={sectionId} counts={counts} onPick={pick} />}
+              {view === 'all' && (!phone || sectionId) && mainView}
+              {ticket}
+            </>
           )}
         </div>
-        {compact && <PhoneSummary st={sum} a={actions} open={sheet} onOpen={() => setSheet(true)} onClose={() => setSheet(false)} />}
+        {compact && <PhoneSummary st={sum} a={actions} open={sheet} onOpen={() => setSheet(true)} onClose={() => setSheet(false)} onPart={onPart} />}
       </div>
     </Ctx.Provider>
   )

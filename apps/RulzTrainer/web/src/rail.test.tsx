@@ -328,7 +328,7 @@ describe('the rail at each width (styles.css)', () => {
 
   it('the overlays that cover the page start beside the rail and under a phone\'s top bar', () => {
     expect(css).toMatch(/\.rz-panel \{[^}]*top: var\(--frame-top\)/)
-    expect(readFileSync(join(__dirname, 'train.css'), 'utf8')).toMatch(/\.tp-sheet \{[^}]*top: var\(--frame-top\); left: var\(--frame-left\)/)
+    expect(readFileSync(join(__dirname, 'guided.css'), 'utf8')).toMatch(/\.tp-sheet \{[^}]*top: var\(--frame-top\); left: var\(--frame-left\)/)
     expect(readFileSync(join(__dirname, 'datasets.css'), 'utf8')).toMatch(/\.ds-sheet \{[^}]*top: var\(--frame-top\)/)
   })
 })

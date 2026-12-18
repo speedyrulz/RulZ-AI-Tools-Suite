@@ -1316,12 +1316,40 @@ comes with it:
 
 ### The page (`/app/train`)
 
-- **Layout** (looks T1, F1, S1 of the plan): an outline of the eight sections on the left; the open section in the
-  middle with its sub-groups as cards, each closed card showing a one-line summary of what it holds; the summary on
-  the right with Start (the one red button), Add to queue and the config menu. Targets: a section with its
-  sub-groups closed is at most two screens, an open sub-group at most one (1600 x 960 and 1920 x 1080).
-- **Phone** (390 x 844): the sections as a list, one section per screen; the summary as a bar above the bottom bar
-  that opens as a sheet; Start in the bar, or in the sheet while it is open (one primary button at any time).
+- **Layout.** Every view has the page header: the title "Train a LoRA", one line under it and the Guided /
+  All settings switch at the right.
+  - **All settings** (looks T1, F1, S1 of the plan): an outline of the eight sections on the left; the open section
+    in the middle with its sub-groups as cards, each closed card showing a one-line summary of what it holds; the
+    ticket on the right. Targets: a section with its sub-groups closed is at most two screens, an open sub-group at
+    most one (1600 x 960 and 1920 x 1080).
+  - **Guided** (board B1 of `new-ui-overhaul-plan.md`, since 4.131.0): the path across the top, then the step cards
+    in one column with the ticket beside them. No outline.
+- **The path** (`nav` "Steps", Guided only): one node per step in the order of the cards ("1 What", then the
+  sections Guided shows, then "Extras"), each a button with the section's icon in its tint, its name and its value
+  now, and a Start flag at the end. The values are read from the draft the page holds (`trainParts.ts`: the model's
+  name, the dataset folder's name or "Not picked yet", "3,000 steps", "LoRA, rank 32", the likeness focus, "Every
+  250 steps", the number of extras that are on); no request is made for them. A step is amber, with "Needs
+  attention" for screen readers, while one of its settings has an issue in the draft or, for Dataset, while no folder
+  is picked. Pressing a node scrolls to its card and puts the focus on it; the node of the card in view has
+  `aria-current="step"`. The flag says Ready, Not ready or Checking (the same gate as Start) and goes to Start: it
+  opens the sheet where the ticket is a sheet. In a window narrower than 932 px the nodes are icons only and one line
+  under them names the step in view ("Step 3 of 8: Dataset, Not picked yet").
+- **The ticket** ("Your run": `aside` "Summary", and the sheet's content): the job name; the other summary settings
+  folded under "Saved in *folder* · Change" (open by itself while one of them holds unsent text, was not saved or has
+  an issue); a row per part of the run with a tick or an amber mark and the same values as the path (Experiment and
+  Where to run are listed only while they have an issue), each a button to its step in Guided or its section in All
+  settings; the server's steps line (`notes.steps`); "Show everything that will run", which opens the summary's
+  full list of rows; the race and noise notes; the three estimates as tiles (the server's sentences, each with its
+  help); the issues; the changes; then, always in view at the foot, one status line ("Ready to start", or why Start
+  is off), Start (the one red button) and Add to queue, Config and Send to vast.ai as three labelled buttons. The
+  ticket stays in view while the steps scroll, and its foot stays inside the window (in a window lower than about
+  650 px the ticket itself scrolls to reach the last buttons until the page has scrolled past the path).
+- **Narrower windows**: below a 1,240 px window (and on a phone) the ticket is a bar at the foot of the page that
+  opens as a sheet; Start is in the bar, or in the sheet while it is open (one primary button at any time). The bar
+  shows what stops Start first: the unsent text's "Fix ... first", else the first error or warning with "and N
+  more"; a run that can start with only notes left says "Ready" and "and N notes".
+- **Phone** (390 x 844): in All settings the sections are a list, one section per screen; in Guided the goal tiles
+  are rows.
 - **The address** holds the open section and the open cards, so a reload keeps the place. Changing the section makes
   a history entry (Back returns to the section before); opening or closing a card does not.
 - **Levels**: release 2 shows All settings (every `level` except `config`; `experimental` settings behind the

@@ -1,6 +1,6 @@
 # New UI overhaul plan: the "Rail" look
 
-Status: chosen by the owner on 2026-12-18. Phase 0 is done (4.129.2) and phase 1 is done (4.130.0); the other
+Status: chosen by the owner on 2026-12-18. Phases 0 (4.129.2), 1 (4.130.0) and 2 (4.131.0) are done; the other
 phases are not built yet.
 
 The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
@@ -206,6 +206,44 @@ Done in 4.130.0. What was decided while building it:
 - Tests: `guidedInteract.test.tsx`, `runAs.test.tsx`, `guideModel.test.ts` keep passing; add tests for the path
   (values, blocked step, links) and the ticket's states (missing dataset, ready, checking, sending).
 - Contract: "The page (`/app/train`)" layout bullet and the Guided page notes. No API change.
+
+Done in 4.131.0. What was decided while building it:
+
+- `trainParts.ts` is the one place that turns the draft into the words of the path and of the ticket (a part's
+  icon, tint, short name, value and state), so the two can never disagree. It reads the draft the page already
+  holds, not the summary: the summary's rows are sentences without a key, and the draft answers before the summary
+  does.
+- A step is amber from the draft's keyed issues, and Dataset also while no folder is picked. The summary's own
+  issues carry no setting, so they cannot be pinned to a step; they stay in the ticket's issue list, and the
+  ticket's part rows are the way to each step (the board drew a link on each issue line).
+- The path's nodes are buttons, not links: they scroll to the card and focus it, and the address stays as it is.
+  The Start flag opens the sheet where the ticket is a sheet, and focuses Start where it is a column.
+- The estimates are three stacked tiles holding the server's sentences. The board drew three numbers side by side;
+  the server sends no numbers, and cutting a number out of a sentence would lose its "about", its range and its
+  "unknown".
+- The button keeps its name "Apply recommended (N)" (the board said "Apply all N"): the dialogs, the Undo line and
+  the help topics all use that name.
+- Three recommendations show, the rest are behind "Show N more". Drawings exist for the picture sizes, the crops,
+  the rank, the steps, the learning rate and the batch size; any other recommendation is a card without one.
+- The ticket is a sheet below a 1,240 px window (the plan's number). In the column, its foot (status line, Start
+  and the three buttons) never leaves the window: the page measures where the column starts under the path and
+  caps the ticket's height by it. On a 864 px high window that leaves the ticket's top short until the page
+  scrolls past the path; in a window lower than 860 px the path's nodes are smaller. Measured: the foot fits whole at
+  1366 x 650; at 1280 x 600 the ticket itself scrolls 45 px to show the three lower buttons until the page has
+  scrolled past the path.
+- The page's own text sizes moved to the type tokens (`train.css`, `trainHelpers.css`), so All settings reads at
+  the new scale too; its layout (outline, cards, rows) is phase 3's.
+- The bar says "Ready" with "and N notes" when a run can start and only notes are left; it used to show the first
+  note cut short.
+- New files: `GuidedPath.tsx`, `GuidedArt.tsx` (every fill and stroke a token, checked by a test), `trainParts.ts`,
+  `guided.css` (the Guided page, the ticket, the bar and the sheet, moved out of `train.css`).
+- Tests: `trainParts.test.tsx` (27 tests) for the part values, the path's markup and states, the drawings and the
+  ticket's states. Assertions that named the old page moved one for one: the title is "Train a LoRA" and the
+  ticket's heading "Your run" (`trainInteract.test.tsx`), the bar is checked at 1,239 px and the columns at
+  1,240 px, and `rail.test.tsx` and `trainCss.test.ts` read `guided.css` for the rules that moved there.
+- Left for later: toasts still open over the ticket's foot at the bottom right (phase 6); a list value in a
+  recommendation still reads "1 item".
+- Screenshot: `docs/screenshots/09-new-ui-guided.png` (a scratch dataset of made-up pictures).
 
 ## Phase 3: Train, All settings (board B2)
 
