@@ -54,7 +54,7 @@ button { font: inherit; color: inherit; }
 .rz-search .rz-icon, .rz-search .rz-kbd { pointer-events: none; }
 .rz-search input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* what scrolls when the window is short: the running card and the meters; the places and the foot stay */
-.rz-rail__mid { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; margin: var(--space-3) calc(-1 * var(--space-1)) 0; padding: 0 var(--space-1); overflow-y: auto; scrollbar-width: thin; }
+.rz-rail__mid { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; margin: var(--space-3) calc(-1 * var(--space-1)) 0; padding: 0 var(--space-1); overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
 .rz-rail .rz-search { flex: none; width: auto; margin-top: var(--space-2); }
 .rz-rail .rz-search input { height: var(--control-md); cursor: pointer; }
 .rz-rail .rz-search input::placeholder { color: var(--muted); }
@@ -76,7 +76,8 @@ button { font: inherit; color: inherit; }
 .rz-runcard__name { font: var(--text-body); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rz-runcard__step, .rz-runcard__eta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rz-runcard__reconnect { color: var(--warn-text); }
-.rz-ring { position: relative; display: grid; place-items: center; flex: none; width: 60px; height: 60px; }
+/* clipped: the turning arc's square box would otherwise stick out as it turns */
+.rz-ring { position: relative; display: grid; place-items: center; flex: none; width: 60px; height: 60px; overflow: hidden; }
 .rz-ring svg { display: block; width: 100%; height: 100%; }
 .rz-ring circle { fill: none; stroke-width: 7; }
 .rz-ring__track { stroke: var(--border); }
