@@ -109,7 +109,7 @@ From the cheapest change to the most involved:
 3. **Batch size 1** with gradient accumulation for a bigger effective batch.
 4. **Block swap** keeps the frozen weights of some blocks in system RAM and streams them to the GPU as they run. On
    Krea 2 int8, swapping 14 of 28 blocks cut the training step's peak from 10.8 to 7.7 GB at about the same speed.
-   How much speed it costs depends on how fast the machine copies from system RAM to the card: on three rented RTX
+   How much speed it costs depends on how fast the machine copies from system RAM to the card: on four rented RTX
    5090s, 14 swapped blocks made a step from under 1% to 2.7 times slower. Since v4.128.0 the card holds about what the
    trainer reports with block swap too. Before, copies the blocks had finished with stayed reserved until the GPU
    caught up, and the copying kept its own cache. With 14 of 28 blocks swapped on an RTX 5090 the card showed 11,990 MiB
