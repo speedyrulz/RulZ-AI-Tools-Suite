@@ -2098,6 +2098,12 @@ class Trainer(RaceParallelMixin):
         finally:
             self._close_probe_worker()
             self._close_remote()
+            if getattr(self, "block_swap", None) is not None:
+                try:  # prefetched weight copies still copying in are waited for before they can go (blockswap.py)
+                    self.block_swap.reset()
+                except Exception:  # noqa: BLE001 (after a CUDA error: the run's own error is the one to report)
+                    log.warning("Block swap: waiting for the prefetched copies at the end of the run failed",
+                                exc_info=True)
 
     def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True, audio=None, keep=None):
         """The model on a batch. audio: a batch with sound's noised audio latents (a family that trains sound): the

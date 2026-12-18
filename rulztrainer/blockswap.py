@@ -5,9 +5,27 @@ rest of the model and the activations stay on the GPU; `block_swap` blocks' froz
 Linears, norms, biases) are held in page-locked CPU memory. A forward pre-hook copies a block's weights to the GPU
 right before it runs and a forward hook lets them go right after, so at most two swapped blocks' weights are on the
 GPU at a time: the one running and the next one, copied in on a side CUDA stream while the current block computes.
-GPU work is asynchronous, so the CPU could queue every swapped block's copy long before the GPU runs them (and a
-copy's memory is reusable only once the GPU is done with it): an event is recorded as each swapped block finishes,
-and before streaming in another block the CPU waits for all but the last `max_inflight` of them.
+
+Where a copy's GPU memory comes from. GPU work is asynchronous: the CPU queues the blocks' kernels and runs ahead of
+the GPU (about 4 blocks in the backward). A copy's GPU tensors are allocated while the compute stream (the stream
+current when the hook runs) is current, all of a block's tensors first, so an allocation that runs out of memory
+leaves nothing queued; an event is recorded on the compute stream right after. The side stream waits for that event,
+copies from pinned RAM and records a second event, which the compute stream waits for before the block's kernels. The
+memory belongs to the compute stream's pool, so a copy the trainer lets go is reusable at once, in the compute
+stream's order: the next copy into that memory waits until the GPU has passed every kernel queued before its
+allocation, the last reads of the old contents among them. So the GPU holds only the copies the trainer holds (the
+running block's and the next one), however far the CPU runs ahead, and the side stream keeps no memory cache of its
+own. Before prefetched copies are dropped unused (reset, remove), the CPU waits for everything queued on the side
+stream: the compute stream could otherwise reuse memory the side stream is still writing into, and the norm offsets
+a sampling LoRA writes into the pinned weights after reset() must not change RAM a queued copy still reads.
+
+Blocks with any weight in ordinary (pageable) RAM, because pinning was refused or failed partway, keep the older way:
+the copy is allocated on the side stream and tagged with record_stream where it is used, so its memory is reusable
+only once the compute stream has passed that point (while the CPU runs ahead it stays reserved, and the side stream
+keeps a cache). A copy from pageable RAM holds the CPU until it is done; with the wait above the GPU would sit idle
+during every copy. For both kinds an event is recorded as each swapped block finishes, and before streaming in another
+block the CPU waits for all but the last `max_inflight` of them (only blocks whose forward hook runs count, so this
+limits the forward, not the backward's recomputation).
 
 Frozen weights never change, so nothing is ever copied back (host to device only). Gradient checkpointing makes it
 work in training: a checkpointed block keeps no weights for its backward; the recomputation in the backward runs the
@@ -72,8 +90,10 @@ class BlockSwap:
         self.cuda = self.device.type == "cuda"
         self.prefetch = prefetch and self.cuda
         self.stream = torch.cuda.Stream(self.device) if self.prefetch else None
+        self.queued = False  # copies queued on the side stream since the CPU last waited for all of it (_wait_unused)
         self.entries: dict[int, list] = {}  # block -> [(module, name, is_buffer, cpu tensor)]
-        self.ready: dict[int, tuple] = {}  # block -> (gpu tensors, event) copied in ahead
+        # block -> (gpu tensors, the event they are copied at, the stream whose memory they took or None): copied ahead
+        self.ready: dict[int, tuple] = {}
         self.last: int | None = None
         self.down = False  # the direction of the last move: down while the recomputation runs the blocks backwards
         self.installed: set[int] = set()  # swapped blocks whose modules hold their GPU copies right now
@@ -82,12 +102,14 @@ class BlockSwap:
         self.bytes = 0
         self.pinned = False  # whether the swapped blocks' weights ended up in page-locked memory
         self.pinned_bytes = 0
+        self.pinned_blocks: set[int] = set()  # every weight page-locked: copies take the compute stream's memory
         self.hooks = []
         can_pin = bool(pin and self.cuda) and self._enough_ram_to_pin()
         pin_failed = False
         for i in self.indices:
             block = model.layers[i]
             rows = []
+            block_pinned = can_pin  # (not the block where pinning fails partway, nor any after it)
             for mod, name, is_buf, t in list(_frozen_tensors(block)):
                 cpu = t.detach().to("cpu")
                 if can_pin and not pin_failed:
@@ -99,10 +121,14 @@ class BlockSwap:
                         log.warning("Block swap: pinning failed after %.1f GB (no page-locked memory left); the rest "
                                     "of the swapped weights stay in ordinary memory (copies to the GPU are slower)",
                                     self.pinned_bytes / 1e9)
+                if pin_failed:
+                    block_pinned = False
                 _set(mod, name, is_buf, cpu)
                 rows.append((mod, name, is_buf, cpu))
                 self.bytes += cpu.numel() * cpu.element_size()
             self.entries[i] = rows
+            if block_pinned:
+                self.pinned_blocks.add(i)
             block._rz_swap_index = i
             self.hooks.append(block.register_forward_pre_hook(self._pre))
             self.hooks.append(block.register_forward_hook(self._post))
@@ -159,7 +185,8 @@ class BlockSwap:
 
     @torch.no_grad()
     def reoffload(self) -> None:
-        """After something moved the whole model (`model.to(device)`): the swapped blocks' weights back to RAM."""
+        """After something moved the whole model (`model.to(device)`): the swapped blocks' weights back to RAM. The
+        copies it lets go were in use (the compute stream already waits for them); prefetched ones stay in `ready`."""
         for i in self.entries:
             self._release(i)
         self._place_rest()
@@ -174,16 +201,66 @@ class BlockSwap:
 
     @torch.no_grad()
     def _copy(self, i: int) -> tuple:
+        """Block i's weights to the device: (tensors, the event they are copied at or None, the stream whose memory
+        they took, or None when that is the side stream or there is none)."""
         rows = self.entries[i]
         if self.cuda:
             self._throttle()
         if not self.prefetch:
-            return [cpu.to(self.device, non_blocking=self.cuda) for _, _, _, cpu in rows], None
-        with torch.cuda.stream(self.stream):
+            return [cpu.to(self.device, non_blocking=self.cuda) for _, _, _, cpu in rows], None, None
+        if i in self.pinned_blocks:
+            return self._copy_pinned(rows)
+        self.queued = True
+        with torch.cuda.stream(self.stream):  # pageable RAM: the side stream's memory (record_stream where used)
             tensors = [cpu.to(self.device, non_blocking=True) for _, _, _, cpu in rows]
             event = torch.cuda.Event()
             event.record(self.stream)
-        return tensors, event
+        return tensors, event, None
+
+    def _copy_pinned(self, rows) -> tuple:
+        """A block in pinned RAM: its GPU tensors from the compute stream's memory, filled on the side stream once the
+        compute stream has passed their allocation (module docstring)."""
+        owner = torch.cuda.current_stream(self.device)
+        tensors = [torch.empty_like(cpu, device=self.device) for _, _, _, cpu in rows]  # all first: an OOM queues none
+        after_alloc = torch.cuda.Event()
+        after_alloc.record(owner)
+        copied = torch.cuda.Event()
+        self.queued = True
+        try:
+            with torch.cuda.stream(self.stream):
+                self._wait_after_alloc(after_alloc)
+                for dst, (_, _, _, cpu) in zip(tensors, rows):
+                    dst.copy_(cpu, non_blocking=True)
+                copied.record(self.stream)
+        except BaseException:  # copies already queued must land before their memory goes back to the pool
+            try:
+                self.stream.synchronize()
+            except Exception:  # noqa: BLE001 (after a CUDA error: the copy's own error is the one to report)
+                log.warning("Block swap: waiting for the copies queued before an error failed too", exc_info=True)
+            raise
+        return tensors, copied, owner
+
+    def _wait_after_alloc(self, after_alloc) -> None:
+        """The side stream waits until the GPU has passed the copy's allocation on the compute stream: every kernel
+        queued before it that still reads the memory's old contents has run."""
+        self.stream.wait_event(after_alloc)
+
+    def _wait_unused(self) -> None:
+        """The CPU waits until every copy queued on the side stream has landed (the whole stream, not only `ready`).
+        Dropped unused, a prefetched copy's memory goes back to the compute stream's pool at once, while the side
+        stream may still be writing into it. And a copy in use may not have run yet (the compute stream waits for it,
+        the CPU does not) while it still reads the pinned RAM that lora.set_extras_enabled writes norm offsets into
+        right after reset(). The side stream's last work is the newest prefetch, so this costs about what waiting for
+        the unused copies alone would; reset() runs around renders, not every step. On the CPU, not on a stream:
+        reset() is called where the current stream need not be the training one."""
+        if self.stream is not None and self.queued:
+            self.stream.synchronize()
+            self.queued = False
+
+    def _drop_unused(self) -> None:
+        """Let the prefetched copies no block has used yet go, safely (_wait_unused first)."""
+        self._wait_unused()
+        self.ready.clear()
 
     def _next(self, i: int) -> int | None:
         """The swapped block that runs after block i: the next one up in a forward, down in the recomputation.
@@ -219,12 +296,13 @@ class BlockSwap:
         for j in list(self.installed):  # a recomputation that stopped early never ran its forward hook
             if j != i:
                 self._release(j)
-        tensors, event = self.ready.pop(i, None) or self._copy(i)
+        tensors, event, owner = self.ready.pop(i, None) or self._copy(i)
         if event is not None:
             cur = torch.cuda.current_stream(self.device)
             cur.wait_event(event)
-            for t in tensors:  # allocated on the copy stream, used on this one
-                t.record_stream(cur)
+            if owner is None or not cur == owner:  # the side stream's memory (pageable RAM), or another stream's
+                for t in tensors:
+                    t.record_stream(cur)
         for (mod, name, is_buf, _), t in zip(self.entries[i], tensors):
             _set(mod, name, is_buf, t)
         self.installed.add(i)
@@ -241,8 +319,9 @@ class BlockSwap:
             self.inflight.append(ev)
 
     def reset(self) -> None:
-        """Forget prefetched copies (between a step's passes and a render, so nothing stale is waited on)."""
-        self.ready.clear()
+        """Forget prefetched copies (between a step's passes and a render, so nothing stale is waited on). The CPU
+        waits for any still copying in (_drop_unused)."""
+        self._drop_unused()
         self.last = None
         self.down = False
         self.inflight.clear()
@@ -251,3 +330,4 @@ class BlockSwap:
         for h in self.hooks:
             h.remove()
         self.hooks = []
+        self._drop_unused()

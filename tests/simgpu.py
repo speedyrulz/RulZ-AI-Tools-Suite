@@ -3,7 +3,10 @@
 Only explicit allocate/free calls consume simulated memory; tensors are not simulated (nothing is moved to a card).
 Sizes supplied to allocate/free are bytes; card sizes are GiB. A card is (name, gb) or (name, gb, (major, minor)).
 current_device follows set_device() and the device() context manager. Streams and events are inert objects that
-remember their device.
+remember their device. Each card has one default stream; current_stream() is it, or the stream a torch.cuda.stream()
+block made current. While use() is active, event records, stream waits and synchronizations are appended in order to
+SimGPU.log: ("record", event, stream), ("wait_event", stream, event), ("synchronize", event) and
+("stream_synchronize", stream).
 """
 from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
@@ -13,6 +16,13 @@ import torch
 
 GIB = 2 ** 30
 
+_active = None  # the SimGPU whose use() is running: its log gets the stream and event calls
+
+
+def _note(*entry):
+    if _active is not None:
+        _active.log.append(entry)
+
 
 class SimEvent:
     def __init__(self, enable_timing=False, blocking=False, interprocess=False):
@@ -20,12 +30,13 @@ class SimEvent:
 
     def record(self, stream=None):
         self.recorded_on = stream
+        _note("record", self, stream)
 
     def wait(self, stream=None):
         pass
 
     def synchronize(self):
-        pass
+        _note("synchronize", self)
 
     def query(self):
         return True
@@ -42,13 +53,13 @@ class SimStream:
         self.device = torch.device(device) if device is not None else None
 
     def synchronize(self):
-        pass
+        _note("stream_synchronize", self)
 
     def query(self):
         return True
 
     def wait_event(self, event):
-        pass
+        _note("wait_event", self, event)
 
     def wait_stream(self, stream):
         pass
@@ -72,6 +83,9 @@ class SimGPU:
         if not self.cards or any(c.total_memory <= 0 for c in self.cards):
             raise ValueError("at least one positive-size card is required")
         self.current = 0
+        self.default_streams = [SimStream(i) for i in range(len(self.cards))]
+        self.current_streams = list(self.default_streams)  # per card: the stream current_stream() answers
+        self.log = []
 
     def index(self, device=None):
         if device is None:
@@ -126,10 +140,23 @@ class SimGPU:
     @contextmanager
     def use(self):
         """Patch CUDA queries and no-op cache/synchronization; restore them on exit."""
+        global _active
+
+        @contextmanager
         def stream_ctx(stream=None):
-            if stream is not None and stream.device is not None:
-                return self.device_ctx(stream.device)
-            return self.device_ctx(self.current)
+            """torch.cuda.stream(stream): its card and the stream itself current inside the block."""
+            if stream is None:
+                with self.device_ctx(self.current):
+                    yield
+                return
+            index = self.index(stream.device) if stream.device is not None else self.current
+            before = self.current_streams[index]
+            self.current_streams[index] = stream
+            try:
+                with self.device_ctx(index):
+                    yield
+            finally:
+                self.current_streams[index] = before
 
         methods = {
             "is_available": lambda: True,
@@ -152,10 +179,14 @@ class SimGPU:
             "synchronize": lambda device=None: None,
             "Stream": SimStream,
             "Event": SimEvent,
-            "current_stream": lambda device=None: SimStream(self.index(device)),
+            "current_stream": lambda device=None: self.current_streams[self.index(device)],
             "stream": stream_ctx,
         }
-        with ExitStack() as stack:
-            for name, replacement in methods.items():
-                stack.enter_context(patch.object(torch.cuda, name, replacement))
-            yield self
+        previous, _active = _active, self
+        try:
+            with ExitStack() as stack:
+                for name, replacement in methods.items():
+                    stack.enter_context(patch.object(torch.cuda, name, replacement))
+                yield self
+        finally:
+            _active = previous
