@@ -254,7 +254,10 @@ def _arch_of(cfg, arch):
 
 
 def _spec_base(spec) -> str:
-    return str(spec or "").split("/")[0].strip().lower()
+    """The family part of a modelspec.architecture, lower case with letters and digits only ("minimax-h3-image/lora"
+    -> "minimaxh3image"): other trainers spell a family their own way (ai-toolkit writes "minimaxh3image/lora" for
+    MiniMax-H3-Image), and no two families the trainer knows differ only in punctuation (tests check)."""
+    return "".join(c for c in str(spec or "").split("/")[0].lower() if c.isascii() and c.isalnum())
 
 
 def _known_specs() -> dict[str, str]:
