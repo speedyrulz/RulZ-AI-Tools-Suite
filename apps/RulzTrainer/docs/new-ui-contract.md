@@ -765,6 +765,22 @@ left); the best likeness; the row's menu or a waiting run's queue buttons. Group
 drag and drop and the phone's cards are unchanged. A row has no thumbnail: the list's rows carry no picture, and a
 request per row for one is not worth its cost.
 
+### Compare and Test LoRAs as drawn (since 4.134.0)
+
+The layout, the data and the requests are as before; this is the scale only (phase 5 of the overhaul plan).
+
+- Every size comes from the type tokens (`compare.css`, `tests.css`, `extras.css`, `intruder.css` and
+  `raceExtras.css` are in `typeScale.test.ts`'s list); nothing is under 14 px.
+- A Compare chart is 260 px high (`CHART_H` in `compareChart.ts` and `.cp-plot` are the same number). The name at a
+  line's end is the caption size, cut at 14 characters, in 136 px of room at the right; two names whose boxes would
+  meet are both left off, as before. The experiment's dot chart has a band of 60 px per arm and the same text size.
+- A side panel (Pick this file, Test LoRAs, Average, Score sample folders): the title is the card title, a section's
+  heading the label size, a tick box or radio button 20 px.
+- A test's page has the run page's header: a back button (`Back to Compare`) and the name as the page title. Its
+  picture grid has a 200 px label column and columns of at least 180 px that grow to 320 px when there is room
+  (128 and 160 px on a phone, where the grid scrolls sideways).
+- The blind view: X and Y are the section-title size and the vote buttons the large control height.
+
 ## Phase 3, release 2: Train with All settings
 
 Release 2 of phase 3 makes the draft the whole Train form and adds the Train page's routes. Everything of phases 1

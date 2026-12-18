@@ -211,8 +211,10 @@ export function TestPage({ where, id }: { where: string; id: string }) {
   return (
     <div className="cp tr">
       <div className="rn-bar cp-bar">
-        <AppLink href={back} className="rz-btn rz-btn--ghost rz-btn--sm" label="Back to Compare"><I.ArrowLeft className="rz-icon" aria-hidden />Compare</AppLink>
-        <h1 className="tr-title">{v?.name ?? 'LoRA test'}</h1>
+        <div className="rp-titlebox">
+          <AppLink href={back} className="rz-iconbtn rp-back" label="Back to Compare" title="Back to Compare"><I.ArrowLeft className="rz-icon" aria-hidden /></AppLink>
+          <h1 className="tr-title">{v?.name ?? 'LoRA test'}</h1>
+        </div>
         {v && <StateBadge state={v.state} text={v.state_text} />}
         <span className="rz-faint rp-small">{whereLabel(where)}{v?.created ? ` · ${whenText(v.created)}` : ''}</span>
         <span className="grow" />

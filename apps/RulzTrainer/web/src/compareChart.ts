@@ -8,10 +8,12 @@ import type { Spec } from './chartsModel'
 import type { KindInfo, RunLine } from './compareLines'
 import { slotLook } from './compareModel'
 
-const NAME_ROOM = 104
+// room at the right for a name at a line's end: NAME_CHARS characters at the caption size (14 px) and the gap before it
+const NAME_CHARS = 14
+const NAME_ROOM = 136
 const SIDE = 12
 
-const truncate = (s: string, n = 16): string => (s.length > n ? `${s.slice(0, n - 1)}...` : s)
+const truncate = (s: string, n = NAME_CHARS): string => (s.length > n ? `${s.slice(0, n - 1)}...` : s)
 
 export interface LabelBox {
   /** The plot's height and width in pixels (the chart's height less its margins; the width is a conservative guess). */
@@ -24,8 +26,9 @@ export interface LabelBox {
   maxX?: number
 }
 
-export const CHART_H = 210
-const LABEL_BOX: LabelBox = { plotH: CHART_H - 10 - 30, plotW: 260, fontSize: 11 }
+/** The height of a Compare chart (compare.css: .cp-plot is the same). */
+export const CHART_H = 260
+const LABEL_BOX: LabelBox = { plotH: CHART_H - 10 - 34, plotW: 260, fontSize: 14 }
 
 /**
  * Which lines may carry their name at their end. The name boxes are compared in pixels (the chart's plot height, the
@@ -42,7 +45,7 @@ export function labelFlags(lines: RunLine[], box: LabelBox = LABEL_BOX): boolean
   const spanX = (box.maxX ?? Math.max(...xs)) || 1
   const px = (e: number[]) => ({ x: (e[0] / spanX) * box.plotW, y: ((e[1] - lo) / spanY) * box.plotH })
   const height = box.fontSize * 1.4
-  const width = (n: number) => Math.min(n, 16) * box.fontSize * 0.62 + 6
+  const width = (n: number) => Math.min(n, NAME_CHARS) * box.fontSize * 0.62 + 6
   const clash = ends.map(() => false)
   ends.forEach((a, i) => ends.forEach((b, j) => {
     if (j <= i || !a || !b) return
@@ -77,12 +80,12 @@ export function compareSpecs(lines: RunLine[], c: ChartColors): Spec[] {
 export function compareOption(i: CompareChartInput, c: ChartColors): EChartsCoreOption {
   const drawn = i.lines.filter((l) => l.data.length)
   const specs = compareSpecs(drawn, c)
-  const flags = labelFlags(drawn, { ...LABEL_BOX, yMin: i.kind.y.min, maxX: Math.max(i.maxStep, 1) })
+  const flags = labelFlags(drawn, { ...LABEL_BOX, fontSize: c.textSize, yMin: i.kind.y.min, maxX: Math.max(i.maxStep, 1) })
   const anyLabel = flags.some(Boolean)
   const opt = buildOption({ specs, mode: 'step', y: i.kind.y, xFromZero: true }, c) as Record<string, unknown>
   const series = (opt.series as Record<string, unknown>[]).map((s, n) => ({
     ...s,
-    ...(flags[n] ? { endLabel: { show: true, formatter: truncate(drawn[n].name), color: c.muted, fontSize: 11, fontFamily: c.font, distance: 6 } } : {}),
+    ...(flags[n] ? { endLabel: { show: true, formatter: truncate(drawn[n].name), color: c.muted, fontSize: c.textSize, fontFamily: c.font, distance: 6 } } : {}),
     ...(n === 0 ? { markLine: { silent: true, symbol: 'none', animation: false, label: { show: false }, lineStyle: { color: c.muted, width: 1, type: 'dashed' }, data: [{ xAxis: i.step }] } } : {})
   }))
   return {

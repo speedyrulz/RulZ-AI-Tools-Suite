@@ -5,7 +5,11 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-const DONE = ['./train.css', './allSettings.css', './trainHelpers.css', './settingExtras.css', './runPage.css', './runs.css']
+const DONE = [
+  './train.css', './allSettings.css', './trainHelpers.css', './settingExtras.css', './runPage.css', './runs.css',
+  // phase 5, the Compare family (4.134.0)
+  './compare.css', './tests.css', './extras.css', './intruder.css', './raceExtras.css'
+]
 /** Rules still waiting for their phase: the selector's first class. */
 const LATER = /^\.(st|md)-/
 

@@ -29,7 +29,7 @@ export interface BandModel {
   dot: DotKind
   /** The accessible name of the ring and of the bar. */
   label: string
-  /** "2 h 01 min left", "Time left unknown", or '' when the run is not running. */
+  /** "2 h 01 min left", "Time left unknown", or '' when the run is not running or is at its last step with no time given. */
   left: string
   /** "Finished", "Stopped", "Interrupted: ...", "Ended by an error", or '' while it runs. */
   ended: string
@@ -46,7 +46,9 @@ export function bandModel(p: BandInput): BandModel {
   const frac = live && live.frac != null ? live.frac : null
   const pct = counting ? null : setup ? (live?.setup_frac != null ? Math.round(live.setup_frac * 100) : null) : frac != null ? Math.round(frac * 100) : percentOf(step, total)
   const eta = etaText(live?.eta_seconds ?? p.eta)
-  const left = state === 'running' ? (eta ? `${eta} left` : 'Time left unknown') : ''
+  // at the last step a run still saves: there is no time left to give, and "unknown" would read as a fault
+  const atEnd = !counting && !setup && total != null && total > 0 && (step ?? 0) >= total
+  const left = state === 'running' ? (eta ? `${eta} left` : atEnd ? '' : 'Time left unknown') : ''
   const ended = state === 'finished' ? 'Finished' : state === 'stopped' ? (p.interrupted ? 'Interrupted: the WebUI or the PC stopped under it' : 'Stopped') : state === 'failed' ? 'Ended by an error' : ''
   const headline = counting ?? (setup ? (live?.stage || 'Setting up') : `Step ${groupInt(step ?? 0)}${total ? ` of ${groupInt(total)}` : ''}`)
   const busy = !!counting || (setup && pct == null)
