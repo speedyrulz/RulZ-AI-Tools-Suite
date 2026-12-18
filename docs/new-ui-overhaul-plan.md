@@ -368,12 +368,16 @@ Done in 4.133.0. What was decided while building it:
   and made the page taller than a phone's window (the same fault as in phase 3); the view is now its box. A menu
   item that is a button was 13 px while one that is a link was 16 px (`runs.css` won over the density's rule).
 - Contrast was measured this time (every text in the page against what is behind it, both themes, the Runs list
-  and the run's seven views): three places were under 4.5:1 and are fixed. The green badge's word ("Running") was
-  4.3:1 in the light theme and now takes `--ok-text`, the token meant for it; the count on a pressed chip was white
-  on a paler red patch (4.0:1) and now has a ring and no patch; a race's dropped configuration was at 75% opacity
-  (3.7:1 in the light theme) and is now quieter by its colours and a dashed edge. The first two are parts of the
-  guide (`guide/components.css` is a copy, so the fix is in `styles.css`); they should go into the design guide.
-  Text drawn inside a chart or on a picture is not measured by this.
+  and the run's seven views): four places were under 4.5:1 and are fixed. The green badge's word ("Running") was
+  4.3:1 and the amber badge's ("Paused") 4.2:1 in the light theme; each now takes its text token (`--ok-text`,
+  `--warn-text`). The count on a pressed chip was white on a paler red patch (4.0:1) and now has a ring and no
+  patch. A race's dropped configuration was at 75% opacity (3.7:1 in the light theme) and is now quieter by its
+  colours and a dashed edge. The badges and the chip are parts of the guide (`guide/components.css` is a copy, so
+  the fix is in `styles.css`); they should go into the design guide. Text drawn inside a chart or on a picture is
+  not measured by this.
+- `scripts/demo_runs.py serve` (the real server over made-up runs, tests, a made-up vast.ai) is the better test bed
+  for pages the mock server does not know: the runs on an instance, Compare's experiment and scoring charts and
+  the amber badge were seen there. Phase 5 uses it.
 - A text box or a select the keyboard reached changed only its border's colour (1 px); it now has the 2 px ring
   the buttons have, drawn over the border. This is on every page (seen on Train and on the Runs list, both themes).
 - The mock server can show a run while it sets up or counts its own work (`/mock/phase?p=setup|setup0|count|train`),
