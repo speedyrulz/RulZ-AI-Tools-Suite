@@ -154,8 +154,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     const all = gpus.map((g) => ({ index: g.index, name: g.name, totalBytes: g.totalMiB * MiB, freeBytes: Math.max(0, g.totalMiB - g.usedMiB) * MiB }))
     return estimateMemory(
       { ...model, draft: deps.draftFor(model, cfg) },
-      // A rental always uses its own GPUs; this PC's choice of GPU says nothing there. Rentals never pass the engine options.
-      { ...cfg, moeCache: false, splitMode: cfg.splitMode === 'single' ? 'auto' : cfg.splitMode },
+      // A rental always uses its own GPUs; this PC's choice of GPU says nothing there, and "fill one GPU first" is worked out
+      // from this PC's free memory, so it means Auto on a rental. Rentals never pass the engine options.
+      { ...cfg, moeCache: false, splitMode: cfg.splitMode === 'single' || cfg.splitMode === 'fill' ? 'auto' : cfg.splitMode },
       { vramBytes: all.reduce((n, g) => n + g.freeBytes, 0), ramBytes: ASSUMED_RAM, gpus: all },
       deps.adapterBytes(cfg)
     )

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import type { BenchResult, BenchmarkRun } from '../src/shared/benchmark'
-import type { LoadConfig } from '../src/shared/types'
+import { BENCH_AXIS_KEYS, comboConfig, type BenchResult, type BenchmarkRun } from '../src/shared/benchmark'
+import type { EngineBuildChoice, LoadConfig, ModelEntry } from '../src/shared/types'
 import {
   calibrationNote,
   availableAxes,
+  axisChoices,
   axisValues,
   baseSummary,
+  benchGpuList,
+  benchHasDraft,
   buildBenchRequest,
   defaultBenchForm,
   etaMs,
@@ -17,6 +20,7 @@ import {
   fmtTps,
   insertRunIfAbsent,
   mergeRun,
+  parseLimitList,
   parseNumberList,
   runProgress,
   runsForModel,
@@ -60,7 +64,8 @@ describe('parseNumberList', () => {
 
 describe('axes of a model', () => {
   it('offers MoE offload only for expert models and draft only with a draft', () => {
-    expect(availableAxes({ moe: false, hasDraft: false })).toEqual(['gpuLayers', 'cacheType', 'contextLength', 'batchSize', 'ubatchSize'])
+    // Faster repeated text is offered for every model; the GPU spread and the build only when there is a choice.
+    expect(availableAxes({ moe: false, hasDraft: false })).toEqual(['gpuLayers', 'cacheType', 'ngramSuffix', 'contextLength', 'batchSize', 'ubatchSize'])
     const all = availableAxes({ moe: true, hasDraft: true })
     expect(all).toContain('cpuMoe')
     expect(all).toContain('draft')
@@ -232,5 +237,220 @@ describe('calibration note', () => {
     const estimate = { gpuBytes: 13, calibration } as import('../src/shared/types').MemoryEstimate
     expect(calibrationNote(estimate, String)).toContain('with a 2K prompt: 13 (estimate 20)')
     expect(calibrationNote({ ...estimate, calibration: { ...calibration, kind: 'corrected', samples: 5 } }, String)).toBe('Corrected from 5 benchmark results with a 2K prompt: -7 (plain estimate 20)')
+  })
+})
+
+describe('the newer load settings in the setup form', () => {
+  const builds: EngineBuildChoice[] = [
+    { dir: '', source: 'app', ok: true, version: '13411 (aaaaaaa)' },
+    { dir: 'C:/engines/b13500', source: 'updater', ok: true, version: '13500 (bbbbbbb)' },
+    { dir: 'C:/engines/broken', source: 'updater', ok: false }
+  ]
+  const gpus = [
+    { index: 0, name: 'RTX 5090' },
+    { index: 1, name: 'RTX 5060 Ti' }
+  ]
+  const all = availableAxes({ moe: true, hasDraft: true, gpuCount: 2, buildCount: 2 })
+
+  describe('which settings are offered', () => {
+    it('offers faster repeated text for every model', () => {
+      expect(availableAxes({ moe: false, hasDraft: false })).toContain('ngramSuffix')
+    })
+    it('offers the GPU spread only with two or more GPUs', () => {
+      expect(availableAxes({ moe: false, hasDraft: false })).not.toContain('gpus')
+      expect(availableAxes({ moe: false, hasDraft: false, gpuCount: 1 })).not.toContain('gpus')
+      expect(availableAxes({ moe: false, hasDraft: false, gpuCount: 2 })).toContain('gpus')
+    })
+    it('offers the build only when there is more than one working build', () => {
+      expect(availableAxes({ moe: false, hasDraft: false })).not.toContain('engineDir')
+      expect(availableAxes({ moe: false, hasDraft: false, buildCount: 1 })).not.toContain('engineDir')
+      expect(availableAxes({ moe: false, hasDraft: false, buildCount: 2 })).toContain('engineDir')
+    })
+    it('has a form entry for every setting', () => {
+      const f = defaultBenchForm()
+      for (const k of BENCH_AXIS_KEYS) expect(f.axes[k], k).toBeDefined()
+      expect(all).toEqual([...BENCH_AXIS_KEYS])
+    })
+  })
+
+  describe('GPU choices', () => {
+    it('lists all cards, each card alone and each card filled first', () => {
+      expect(axisChoices('gpus', { gpus }).map((c) => c.id)).toEqual(['auto', 'single:0', 'single:1', 'fill:0', 'fill:1'])
+      expect(axisChoices('gpus', { gpus })[0].label).toBe('Split across all GPUs')
+      expect(axisChoices('gpus', { gpus })[2].label).toBe('Only GPU 1 (RTX 5060 Ti)')
+      expect(axisChoices('gpus', { gpus })[4].label).toBe('Fill GPU 1 first (RTX 5060 Ti)')
+    })
+    it('lists the GPUs the way the load form does', () => {
+      expect(benchGpuList([{ name: 'A' }, { name: 'B' }], [{ index: 5, name: 'X' }])).toEqual([{ index: 0, name: 'A' }, { index: 1, name: 'B' }])
+      expect(benchGpuList([], [{ index: 5, name: 'X' }])).toEqual([{ index: 5, name: 'X' }])
+      expect(benchGpuList(undefined, undefined)).toEqual([])
+    })
+    it('turns picks into values: a Fill card makes one value for each typed limit', () => {
+      const f = { vary: true, picks: ['auto', 'single:1', 'fill:1'], custom: '10, 12.5' }
+      expect(axisValues('gpus', f, { gpus })).toEqual({
+        values: [
+          { mode: 'auto' },
+          { mode: 'single', gpu: 1 },
+          { mode: 'fill', gpu: 1, limitGb: 10 },
+          { mode: 'fill', gpu: 1, limitGb: 12.5 }
+        ],
+        bad: []
+      })
+    })
+    it('reads empty limits as the automatic limit, and "auto" in a list as one more value', () => {
+      expect(axisValues('gpus', { vary: true, picks: ['fill:0'], custom: '' }, { gpus }).values).toEqual([{ mode: 'fill', gpu: 0, limitGb: null }])
+      expect(axisValues('gpus', { vary: true, picks: ['fill:0'], custom: 'auto, 8' }, { gpus }).values).toEqual([
+        { mode: 'fill', gpu: 0, limitGb: null },
+        { mode: 'fill', gpu: 0, limitGb: 8 }
+      ])
+    })
+    it('makes one value per ticked Fill card and limit', () => {
+      const v = axisValues('gpus', { vary: true, picks: ['fill:0', 'fill:1'], custom: '10, 12' }, { gpus }).values
+      expect(v).toHaveLength(4)
+    })
+    it('ignores typed limits when no Fill card is ticked, and drops cards the PC does not have', () => {
+      const r = axisValues('gpus', { vary: true, picks: ['single:0', 'single:7'], custom: 'lots' }, { gpus })
+      expect(r).toEqual({ values: [{ mode: 'single', gpu: 0 }], bad: [] })
+    })
+    it('reports limits that are not numbers above 0', () => {
+      expect(axisValues('gpus', { vary: true, picks: ['fill:0'], custom: '10, abc, 0, -2, 9999' }, { gpus }).bad).toEqual(['abc', '0', '-2', '9999'])
+    })
+  })
+
+  describe('parseLimitList', () => {
+    it('reads decimals, auto and separators, and drops repeats', () => {
+      expect(parseLimitList('10, 12.5;auto  10 AUTO 0.5')).toEqual({ limits: [10, 12.5, null, 0.5], bad: [] })
+      expect(parseLimitList('  ')).toEqual({ limits: [], bad: [] })
+    })
+    it('reports what it cannot read', () => {
+      expect(parseLimitList('1e3, .5, 5., 12GB, 0, 0.4, 1024.5')).toEqual({ limits: [], bad: ['1e3', '.5', '5.', '12GB', '0', '0.4', '1024.5'] })
+      expect(parseLimitList('1024').limits).toEqual([1024])
+    })
+  })
+
+  describe('MoE offload, repeated text and builds', () => {
+    it('offers the automatic GPU cache with the MoE offload values', () => {
+      expect(axisChoices('cpuMoe').map((c) => c.id)).toEqual(['off', 'all', 'cache'])
+      expect(axisValues('cpuMoe', { vary: true, picks: ['off', 'cache'], custom: '12' }).values).toEqual(['off', 'cache', 12])
+    })
+    it('turns repeated text into off and on', () => {
+      expect(axisValues('ngramSuffix', defaultBenchForm().axes.ngramSuffix).values).toEqual([false, true])
+      expect(axisValues('ngramSuffix', { vary: true, picks: ['on'], custom: '' }).values).toEqual([true])
+    })
+    it('lists the working builds by name and turns picks into folders', () => {
+      expect(axisChoices('engineDir', { builds })).toEqual([
+        { id: '', label: 'App engine b13411' },
+        { id: 'C:/engines/b13500', label: 'b13500' }
+      ])
+      expect(axisValues('engineDir', { vary: true, picks: ['', 'C:/engines/b13500'], custom: '' }, { builds }).values).toEqual(['', 'C:/engines/b13500'])
+      // A build that went away since the form was filled in is not sent.
+      expect(axisValues('engineDir', { vary: true, picks: ['C:/engines/gone', 'C:/engines/broken'], custom: '' }, { builds }).values).toEqual([])
+      expect(axisValues('engineDir', defaultBenchForm().axes.engineDir, { builds }).values).toEqual([''])
+    })
+  })
+
+  describe('building the request', () => {
+    const ctx = (extra = {}) => ({ modelId: 'm.gguf', base, available: all, gpus, builds, ...extra })
+    it('builds the new axes in setting order', () => {
+      const form = defaultBenchForm()
+      for (const k of ['gpus', 'cpuMoe', 'ngramSuffix', 'engineDir'] as const) form.axes[k].vary = true
+      form.axes.gpus.picks = ['auto', 'fill:1']
+      form.axes.gpus.custom = '12'
+      form.axes.engineDir.picks = ['', 'C:/engines/b13500']
+      form.axes.cpuMoe.picks = ['off', 'cache']
+      const b = buildBenchRequest(form, ctx())
+      expect(b.problem).toBeNull()
+      expect(b.request.axes).toEqual([
+        { key: 'gpus', values: [{ mode: 'auto' }, { mode: 'fill', gpu: 1, limitGb: 12 }] },
+        { key: 'cpuMoe', values: ['off', 'cache'] },
+        { key: 'ngramSuffix', values: [false, true] },
+        { key: 'engineDir', values: ['', 'C:/engines/b13500'] }
+      ])
+    })
+    it('leaves out the GPU spread and the build when they are not offered', () => {
+      const form = defaultBenchForm()
+      form.axes.gpus.vary = true
+      form.axes.engineDir.vary = true
+      expect(buildBenchRequest(form, ctx({ available: availableAxes({ moe: false, hasDraft: false }) })).request.axes).toEqual([])
+    })
+    it('reports unreadable limits by setting name', () => {
+      const form = defaultBenchForm()
+      form.axes.gpus.vary = true
+      form.axes.gpus.picks = ['fill:0']
+      form.axes.gpus.custom = '10, lots'
+      expect(buildBenchRequest(form, ctx()).problem).toBe('GPUs: cannot use "lots".')
+    })
+    it('counts the new values toward the 8 per setting and 48 combinations', () => {
+      const form = defaultBenchForm()
+      form.axes.gpus.vary = true
+      form.axes.gpus.picks = ['fill:0', 'fill:1']
+      form.axes.gpus.custom = '8, 10, 12, 14, 16'
+      expect(buildBenchRequest(form, ctx()).problem).toBe('At most 8 values for GPUs.')
+      form.axes.gpus.custom = '8, 10'
+      form.axes.cpuMoe.vary = true
+      form.axes.cpuMoe.picks = ['off', 'all', 'cache']
+      form.axes.ngramSuffix.vary = true
+      form.axes.cacheType.vary = true
+      // 4 x 3 x 2 x 2 = 48 is the most allowed; one more setting is over.
+      expect(buildBenchRequest(form, ctx()).problem).toBeNull()
+      form.axes.batchSize.vary = true
+      expect(buildBenchRequest(form, ctx()).problem).toContain('combinations; at most 48')
+    })
+  })
+
+  describe('the draft', () => {
+    const lib = (extra: Partial<ModelEntry> = {}): ModelEntry => ({ id: 'a/m.gguf', name: 'm', folder: 'a', path: 'C:/m/a/m.gguf', files: [], sizeBytes: 1, modifiedAt: 1, info: { architecture: 'llama', hasChatTemplate: true }, ...extra })
+    const baseCfg = (extra: Partial<LoadConfig> = {}): LoadConfig => ({ ...base, draftFile: null, ...extra }) as LoadConfig
+    it('can be varied for a model with built-in MTP layers', () => {
+      const m = lib({ info: { architecture: 'qwen', hasChatTemplate: true, mtpLayers: 1 }, draft: { path: 'C:/m/a/m.gguf', sizeBytes: 0, kind: 'mtp', builtIn: true } })
+      expect(benchHasDraft(m, baseCfg(), [m])).toBe(true)
+      expect(benchHasDraft(m, baseCfg({ draftFile: 'builtin' }), [m])).toBe(true)
+    })
+    it('can be varied for a draft file found with the model', () => {
+      const m = lib({ draft: { path: 'C:/m/a/mtp-m.gguf', sizeBytes: 5, kind: 'mtp' } })
+      expect(benchHasDraft(m, baseCfg(), [m])).toBe(true)
+    })
+    it('can be varied for a model that only has a draft file chosen in its saved settings', () => {
+      const m = lib()
+      expect(benchHasDraft(m, baseCfg(), [m])).toBe(false)
+      expect(benchHasDraft(m, baseCfg({ draftFile: 'C:/drafts/m-eagle3.gguf' }), [m])).toBe(true)
+      const other = lib({ id: 'b/o.gguf', path: 'C:/m/b/o.gguf', draftSidecar: { path: 'C:/drafts/x.gguf', sizeBytes: 2, kind: 'dflash' } })
+      expect(benchHasDraft(m, baseCfg({ draftFile: 'C:/drafts/x.gguf' }), [m, other])).toBe(true)
+    })
+    it('cannot be varied when the chosen draft is not there, or the model\'s draft has no kind', () => {
+      expect(benchHasDraft(lib({ draft: { path: 'C:/d.gguf', sizeBytes: 1 } }), baseCfg(), [])).toBe(false)
+      expect(benchHasDraft(lib({ draft: { path: 'C:/d.gguf', sizeBytes: 1 } }), null, [])).toBe(false)
+      expect(benchHasDraft(lib({ draft: { path: 'C:/d.gguf', sizeBytes: 1, kind: 'mtp' } }), null, [])).toBe(true)
+      // 'builtin' on a model without MTP layers resolves to nothing.
+      expect(benchHasDraft(lib(), baseCfg({ draftFile: 'builtin' }), [])).toBe(false)
+    })
+  })
+
+  describe('the starting settings line', () => {
+    it('says nothing about GPUs and builds that are plain', () => {
+      expect(baseSummary({ ...base, splitMode: 'auto', engineDir: '' } as LoadConfig)).toBe('GPU layers auto · context auto · KV cache f16 · flash attention auto · no draft · batch default/default')
+    })
+    it('mentions the cache, repeated text, the GPU spread and the build when the base has them', () => {
+      const s = baseSummary({ ...base, moeCache: true, ngramSuffix: true, splitMode: 'fill', mainGpu: 1, fillLimitGb: 12, engineDir: 'C:/engines/b13500' } as LoadConfig, { 'C:/engines/b13500': 'b13500' })
+      expect(s).toContain('fill GPU 1 first (up to 12 GB)')
+      expect(s).toContain('automatic MoE GPU cache')
+      expect(s).toContain('faster repeated text')
+      expect(s).toContain('llama.cpp b13500')
+      expect(s).not.toContain('C:/engines')
+      expect(baseSummary({ ...base, splitMode: 'fill', mainGpu: 0, fillLimitGb: null } as LoadConfig)).toContain('fill GPU 0 first (automatic limit)')
+      expect(baseSummary({ ...base, splitMode: 'single', mainGpu: 1 } as LoadConfig)).toContain('only GPU 1')
+      expect(baseSummary({ ...base, splitMode: 'custom', tensorSplit: '3,1' } as LoadConfig)).toContain('GPU split 3,1')
+      expect(baseSummary({ ...base, engineDir: 'C:/engines/b13500' } as LoadConfig)).toContain('llama.cpp b13500')
+    })
+  })
+
+  describe('saving a result as the model\'s settings', () => {
+    it('carries every new setting of the combination', () => {
+      const cfg = comboConfig(
+        { ...base, splitMode: 'auto', mainGpu: 0, fillLimitGb: null, moeCache: false, ngramSuffix: false, engineDir: '' } as LoadConfig,
+        { gpus: { mode: 'fill', gpu: 1, limitGb: 12 }, cpuMoe: 'cache', ngramSuffix: true, engineDir: 'C:/engines/b13500' }
+      )
+      expect([cfg.splitMode, cfg.mainGpu, cfg.fillLimitGb, cfg.moeCache, cfg.cpuMoe, cfg.ngramSuffix, cfg.engineDir]).toEqual(['fill', 1, 12, true, 'off', true, 'C:/engines/b13500'])
+    })
   })
 })

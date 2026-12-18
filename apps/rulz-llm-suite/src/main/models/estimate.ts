@@ -1,9 +1,10 @@
 import { effectiveKvTypes } from '@shared/kv'
-import { layerPhys, loopShape, placeLoop, placePositions, planLoopSplit } from '@shared/loopSplit'
+import { layerPhys, loopShape, offloadsAll, placeLoop, placePositions, planLoopSplit } from '@shared/loopSplit'
 import { parseTensorSplit } from '@shared/split'
 import { overrideTensorRules } from '../engine/args'
 import { EXPERT_TENSOR, forEachTensor } from './gguf'
-import type { GgufInfo, KvCacheType, LoadConfig, MemoryEstimate, ModelEntry, ScratchEstimate } from '@shared/types'
+import { apportion, capBytesOf, contextFloor, explicitConfig, fillBudgets, FIT_MARGIN, largestContext, solveFill, type FillCosts, type FillPlan } from './fillSplit'
+import type { FillEstimate, GgufInfo, KvCacheType, LoadConfig, MemoryEstimate, ModelEntry, ScratchEstimate } from '@shared/types'
 
 const MiB = 1024 * 1024
 
@@ -39,7 +40,7 @@ export function kvCacheBytes(model: ModelEntry, cfg: LoadConfig, ctx: number): n
 }
 
 /** Tokens the KV cache of physical layer `phys` holds: the window for sliding-window layers, else the context. */
-function layerContext(i: GgufInfo, cfg: LoadConfig, ctx: number, phys: number): number {
+export function layerContext(i: GgufInfo, cfg: LoadConfig, ctx: number, phys: number): number {
   const swaCtx = Math.min(ctx, (i.slidingWindow ?? ctx) + (cfg.ubatchSize ?? 512))
   if (!i.slidingWindow) return ctx
   if (i.slidingWindowPattern) return i.slidingWindowPattern[phys] ? swaCtx : ctx
@@ -134,7 +135,7 @@ function scratchBytes(nHead: number, ctx: number, vocab: number, ubatch: number,
 }
 
 /** Each GPU in use pays this much for its CUDA context and compute buffers. */
-const PER_GPU_BYTES = 600 * MiB
+export const PER_GPU_BYTES = 600 * MiB
 
 /** Whether the llama.cpp build has the automatic GPU cache; 'unknown' = not asked yet or no answer. */
 export type MoeCacheSupport = 'yes' | 'no' | 'unknown'
@@ -144,7 +145,9 @@ export type MoeCacheSupport = 'yes' | 'no' | 'unknown'
  * size of the LoRA adapter files the load would add; they follow the model's weights onto the GPU.
  * `moeCache`: whether the build has the automatic GPU cache; the caller decides what 'unknown' means.
  */
-export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adapterBytes = 0, moeCache: MoeCacheSupport = 'yes'): MemoryEstimate {
+export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adapterBytes = 0, moeCache: MoeCacheSupport = 'yes', fillPlan?: FillPlan | null): MemoryEstimate {
+  // 'Fill one GPU first' works out where every layer goes from the free memory it is given, then rates that placement.
+  if (cfg.splitMode === 'fill') return estimateFill(model, cfg, free, adapterBytes, moeCache, fillPlan)
   if (cfg.moeCache) {
     // The cache replaces cpuMoe. A load that leaves it out (dense model, a build without it, no GPU layers) is a normal one.
     const plain = { ...cfg, moeCache: false }
@@ -340,6 +343,262 @@ export function addMoeCache(est: MemoryEstimate, cacheBytes: number, splitMiB: r
   }
 }
 
+// ---------- Fill one GPU first ----------
+
+/**
+ * What every position of the model costs on the GPU it lands on, for the settings of `cfg` and a context length: the
+ * real bytes of each layer's tensors (minus the experts and override tensors kept in RAM), its KV cache (a sliding-window
+ * layer holds only its window), and the output layer (output tensors; the token embedding when it is tied to them). The
+ * token embedding table itself stays on the CPU. The adapters, the draft, the 3% overhead and layers beyond the model's
+ * own (built-in MTP) follow the weights. Without tensor sizes every position costs the same.
+ */
+function fillCosts(model: ModelEntry, cfg: LoadConfig, ctx: number | null, adapterBytes: number): FillCosts | null {
+  const info = model.info
+  const n = info?.blockCount
+  if (!info || !n) return null
+  const total = n + 1
+  const upTo = cpuMoeLayers(cfg)
+  const expert = info.expertBytesByLayer
+  const override = overrideCpuBytes(model, cfg)
+  const weight = Array.from({ length: total }, () => 0)
+  let beyond = 0
+  const sizes = info.tensorSizes
+  if (sizes) {
+    let output = 0
+    let embedding = 0
+    let hasOutput = false
+    forEachTensor(sizes, (name, bytes, layer) => {
+      if (layer !== null) {
+        if (layer < n) weight[layer] += bytes
+        else beyond += bytes
+      } else if (name === 'token_embd.weight') embedding += bytes
+      else {
+        output += bytes
+        if (name === 'output.weight') hasOutput = true
+      }
+    })
+    weight[n] = output + (hasOutput ? 0 : embedding)
+  } else weight.fill(model.sizeBytes / total)
+  for (let l = 0; l < n; l++) weight[l] = Math.max(0, weight[l] - (l < upTo ? (expert?.[l] ?? 0) : 0) - (override.byLayer[l] ?? 0))
+  weight[n] = Math.max(0, weight[n] - override.other)
+
+  const kv = Array.from({ length: total }, () => 0)
+  if (ctx && info.headCountKv && info.keyLength && info.valueLength) {
+    const k = effectiveKvTypes(cfg)
+    const perToken = info.headCountKv * (info.keyLength * KV_BYTES[k.k] + info.valueLength * KV_BYTES[k.v])
+    for (let l = 0; l < n; l++) kv[l] = perToken * layerContext(info, cfg, ctx, l)
+  }
+  const draftBytes = cfg.useDraft && model.draft?.kind ? model.draft.sizeBytes : 0
+  const spread = adapterBytes + model.sizeBytes * 0.03 + (cfg.draftGpu === 'cpu' ? 0 : draftBytes) + beyond
+  const mmproj = cfg.useMmproj && model.mmproj && !cfg.mmprojOnCpu ? model.mmproj.sizeBytes : 0
+  // Inkling's scratch buffer (see scratchBytes): per GPU, by the layers it holds.
+  const inkling = info.architecture === 'inkling2'
+  const nHead = info.headCount
+  const canScratch = inkling && !!nHead && !!ctx
+  const ubatch = cfg.ubatchSize ?? 512
+  const fullAttention = (l: number): boolean => !(info.slidingWindow && info.slidingWindowPattern?.[l])
+
+  return {
+    positions: total,
+    bytes: (counts) => {
+      const used = counts.reduce((a, b) => a + b, 0)
+      const out = counts.map(() => 0)
+      const held = counts.map(() => 0)
+      const full = counts.map(() => false)
+      let outputOn = -1
+      let at = total - used
+      counts.forEach((c, g) => {
+        for (let i = 0; i < c; i++, at++) {
+          out[g] += weight[at] + kv[at]
+          held[g] += weight[at]
+          if (at === n) outputOn = g
+          else if (canScratch && fullAttention(at)) full[g] = true
+        }
+      })
+      const heldTotal = held.reduce((a, b) => a + b, 0)
+      const first = counts.findIndex((c) => c > 0)
+      return out.map((b, g) => {
+        if (counts[g] === 0) return 0
+        const share = heldTotal > 0 ? (spread * held[g]) / heldTotal : g === first ? spread : 0
+        return b + share + PER_GPU_BYTES + (g === first ? mmproj : 0) + (canScratch ? scratchBytes(nHead, ctx, info.vocabSize ?? 0, ubatch, full[g], outputOn === g) : 0)
+      })
+    },
+    cpuBytes: (cpu) => {
+      let sum = 0
+      for (let p = 0; p < cpu && p < total; p++) sum += weight[p] + kv[p]
+      return sum
+    }
+  }
+}
+
+/** The plan of an Inkling loop model: physical layers split between the GPUs, never spilled to the CPU. */
+function planLoop(model: ModelEntry, cfg: LoadConfig, gpus: GpuFree[], main: number, adapterBytes: number): FillPlan | null {
+  const info = model.info
+  const shape = loopShape(info)
+  if (!info || !shape || !offloadsAll(shape, cfg.gpuLayers)) return null
+  const free = gpus.map((g) => g.freeBytes)
+  const budgets = fillBudgets(free, main, capBytesOf(cfg))
+  const others = gpus.map((_, i) => i).filter((i) => i !== main)
+  const countsFor = (k: number): number[] => {
+    const counts = gpus.map(() => 0)
+    counts[main] = k
+    apportion(shape.nPhys - k, others.map((i) => free[i])).forEach((c, i) => (counts[others[i]] = c))
+    return counts
+  }
+  // The estimate's own placement of the converted split, so this rates exactly what will run.
+  const bytesFor = (ctx: number | null, counts: number[]): number[] => {
+    const est = estimateMemory(model, { ...cfg, moeCache: false, splitMode: 'custom', tensorSplit: counts.join(','), contextLength: ctx }, { vramBytes: null, ramBytes: 0, gpus }, adapterBytes)
+    return gpus.map((g) => est.perGpu.find((p) => p.index === g.index)?.bytes ?? 0)
+  }
+  const check = (ctx: number | null, k: number): { counts: number[]; chosenOk: boolean; othersOk: boolean } => {
+    const counts = countsFor(k)
+    const bytes = bytesFor(ctx, counts)
+    return {
+      counts,
+      chosenOk: counts[main] === 0 || bytes[main] <= budgets[main],
+      othersOk: others.every((i) => counts[i] === 0 || bytes[i] <= budgets[i])
+    }
+  }
+  const best = (ctx: number | null): ReturnType<typeof check> => {
+    let lo = 0
+    let hi = shape.nPhys
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      if (check(ctx, mid).chosenOk) lo = mid
+      else hi = mid - 1
+    }
+    return check(ctx, lo)
+  }
+  const trained = info.contextLength ?? null
+  const kvKnown = !!(info.blockCount && info.headCountKv && info.keyLength && info.valueLength)
+  let ctx = cfg.contextLength
+  const autoContext = ctx === null
+  if (ctx === null) {
+    const floor = contextFloor(trained)
+    ctx = kvKnown && trained && trained > floor ? largestContext(floor, trained, (c) => { const r = best(c); return r.chosenOk && r.othersOk }) : floor
+  }
+  const result = best(ctx)
+  return {
+    counts: result.counts,
+    gpuIndexes: gpus.map((g) => g.index),
+    mainGpu: cfg.mainGpu,
+    positions: shape.nSlot + 1,
+    cpuLayers: 0,
+    gpuLayers: null,
+    tensorSplit: result.counts.join(','),
+    contextLength: ctx,
+    autoContext,
+    limitBytes: budgets[main],
+    limitGb: cfg.fillLimitGb ?? null,
+    spill: 'none',
+    cacheOn: false,
+    loop: true,
+    feasible: result.chosenOk && result.othersOk
+  }
+}
+
+function planOne(model: ModelEntry, cfg: LoadConfig, gpus: GpuFree[], main: number, adapterBytes: number): FillPlan | null {
+  const info = model.info
+  if (!info?.blockCount) return null
+  if (loopShape(info)) return planLoop(model, cfg, gpus, main, adapterBytes)
+  const total = info.blockCount + 1
+  const made = new Map<number | null, FillCosts>()
+  const costs = (ctx: number | null): FillCosts => {
+    let c = made.get(ctx)
+    if (!c) made.set(ctx, (c = fillCosts(model, cfg, ctx, adapterBytes)!))
+    return c
+  }
+  const fixed = cfg.gpuLayers === 'auto' ? null : cfg.gpuLayers === 'all' ? total : Math.min(cfg.gpuLayers, total)
+  const sol = solveFill({
+    freeBytes: gpus.map((g) => g.freeBytes),
+    main,
+    capBytes: capBytesOf(cfg),
+    fixedLayers: fixed,
+    positions: total,
+    contextLength: cfg.contextLength,
+    trained: info.contextLength ?? null,
+    kvKnown: !!(info.headCountKv && info.keyLength && info.valueLength),
+    costs
+  })
+  return {
+    counts: sol.counts,
+    gpuIndexes: gpus.map((g) => g.index),
+    mainGpu: cfg.mainGpu,
+    positions: total,
+    cpuLayers: total - sol.gpuLayers,
+    gpuLayers: sol.gpuLayers,
+    tensorSplit: sol.counts.join(','),
+    contextLength: sol.contextLength,
+    autoContext: sol.autoContext,
+    limitBytes: sol.limitBytes,
+    limitGb: cfg.fillLimitGb ?? null,
+    spill: sol.spill,
+    cacheOn: false,
+    loop: false,
+    feasible: sol.feasible
+  }
+}
+
+/**
+ * Works out "Fill one GPU first" from one reading of the free memory: the layers each GPU gets, the layers left on the CPU,
+ * and the context. Null when the setting behaves like Auto: not in fill mode, no layers on the GPU, fewer than two GPUs
+ * known, or the filled GPU is not one of them. With the automatic GPU cache the experts stay in RAM and the cache takes the
+ * free VRAM itself (the cap does not limit it), unless the whole model fits without it.
+ */
+export function planFill(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adapterBytes = 0, moeCache: MoeCacheSupport = 'yes'): FillPlan | null {
+  if (cfg.splitMode !== 'fill' || cfg.gpuLayers === 0) return null
+  const gpus = free.gpus ?? []
+  const main = gpus.findIndex((g) => g.index === cfg.mainGpu)
+  if (gpus.length < 2 || main < 0 || !model.info?.blockCount) return null
+  const plain = { ...cfg, moeCache: false }
+  if (cfg.moeCache && moeCache !== 'no' && (model.info.expertCount ?? 0) > 0) {
+    const whole = planOne(model, { ...plain, cpuMoe: 'off' }, gpus, main, adapterBytes)
+    if (whole && whole.feasible && whole.cpuLayers === 0) return whole
+    const cached = planOne(model, { ...plain, cpuMoe: 'all' }, gpus, main, adapterBytes)
+    return cached ? { ...cached, cacheOn: true } : null
+  }
+  return planOne(model, plain, gpus, main, adapterBytes)
+}
+
+/** The estimate of a fill plan (the one given, or one worked out from `free`); like Auto when there is no plan. */
+function estimateFill(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adapterBytes: number, moeCache: MoeCacheSupport, given?: FillPlan | null): MemoryEstimate {
+  const plan = given === undefined ? planFill(model, cfg, free, adapterBytes, moeCache) : given
+  if (!plan) return estimateMemory(model, { ...cfg, splitMode: 'auto' }, free, adapterBytes, moeCache)
+  const run = explicitConfig({ ...cfg, moeCache: false }, plan)
+  const est = estimateMemory(model, run, free, adapterBytes)
+  const gpus = free.gpus ?? []
+  const fill: FillEstimate = {
+    mainGpu: plan.mainGpu,
+    gpus: plan.gpuIndexes.map((index, i) => ({ index, name: gpus.find((g) => g.index === index)?.name ?? `GPU ${index}`, layers: plan.counts[i] })),
+    cpuLayers: plan.cpuLayers,
+    layers: plan.positions,
+    contextLength: plan.contextLength,
+    autoContext: plan.autoContext,
+    limitBytes: plan.limitBytes,
+    limitGb: plan.limitGb,
+    spill: plan.spill
+  }
+  const marked = plan.cacheOn ? { moeCache: true as const } : {}
+  const costs = plan.loop ? null : fillCosts(model, run, plan.contextLength, adapterBytes)
+  if (!costs) return { ...est, fill, ...marked }
+
+  // The real bytes of the layers each GPU got, not an even share of the model.
+  const bytes = costs.bytes(plan.counts)
+  const weighed = est.perGpu.map((g) => bytes[plan.gpuIndexes.indexOf(g.index)] ?? 0)
+  const gpuBytes = weighed.reduce((a, b) => a + b, 0)
+  const perGpu = est.perGpu.map((g, i) => ({ ...g, bytes: weighed[i], share: gpuBytes > 0 ? weighed[i] / gpuBytes : g.share }))
+  const totalBytes = est.totalBytes + gpuBytes - est.gpuBytes
+  let verdict: MemoryEstimate['verdict'] = 'unknown'
+  if (est.freeVramBytes !== null) {
+    const fits = perGpu.every((g) => g.bytes <= g.freeBytes * FIT_MARGIN)
+    // What stays in RAM: the experts and override tensors, and the layers the CPU runs.
+    const ramOk = est.cpuExpertBytes + (est.cpuOverrideBytes ?? 0) + costs.cpuBytes(plan.cpuLayers) <= est.freeRamBytes * 0.8
+    if (!ramOk || !fits) verdict = 'tight'
+    else verdict = plan.spill === 'none' ? 'fits' : 'partial'
+  }
+  return { ...est, perGpu, gpuBytes, totalBytes, verdict, fill, ...marked }
+}
+
 // ---------- VRAM-aware auto-unload (pure helpers) ----------
 
 /**
@@ -347,8 +606,10 @@ export function addMoeCache(est: MemoryEstimate, cacheBytes: number, splitMiB: r
  * (no estimate, or no GPUs known): auto-unload then does nothing. Unlike the verdict this ignores system RAM, which
  * unloading GPU models does not change.
  */
-export function fitsPerGpu(est: Pick<MemoryEstimate, 'perGpu'> | null | undefined): boolean | null {
+export function fitsPerGpu(est: Pick<MemoryEstimate, 'perGpu' | 'fill'> | null | undefined): boolean | null {
   if (!est || !est.perGpu.length) return null
+  // Layers on the CPU because the GPUs are too full: idle models may be unloaded to get them onto a GPU. Layers the cap or the user left off are chosen.
+  if (est.fill?.spill === 'memory') return false
   return est.perGpu.every((g) => g.bytes <= g.freeBytes * 0.95)
 }
 

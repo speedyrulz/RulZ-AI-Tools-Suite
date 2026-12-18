@@ -1,6 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Cloud, Eye, Filter, FilterX, Globe, RotateCcw, Search, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { labelOf } from '@shared/modelLabels'
 import { APP_MODES, leftoverSampling, MODE_LABELS, modeDefaultsEmpty } from '@shared/modes'
@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 import { errorMessage, invoke } from '../../lib/api'
 import { priceShort } from '../../lib/cloud'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
+import { loadLastModelId, pickOpeningModel } from '../../lib/lastModel'
 import { activeFilterCount, FILTER_KEYS, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../../lib/modelFilters'
 import { modesFor, pickerScope, scopeFromValue, scopeLoad, scopeValue, startLoad, startScope, withModeLoad, withModeSaves, type PickerScope } from '../../lib/modes'
 import { loadPlan, rentalLabel } from '../../lib/remote'
@@ -53,11 +54,6 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
   const activeModelId = useModels((s) => s.activeModelId)
   const settings = useApp((s) => s.settings)
   const labels = useModels((s) => s.labels)
-  // Opened for one model (its Load button): filters that would hide it go, or another model would be the one loaded.
-  useLayoutEffect(() => {
-    const want = preselect ? models.find((m) => m.id === preselect) : undefined
-    if (want && !passesFilters(want, useModelFilters.getState().picker, labels)) useModelFilters.getState().clear('picker')
-  }, [])
   const filters = useModelFilters((s) => s.picker)
   const clearFilters = useModelFilters((s) => s.clear)
   const filterCount = activeFilterCount(filters)
@@ -66,15 +62,35 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
   // Only columns where models differ are worth a filter (one that is set always shows, to clear it).
   const filterKeys = FILTER_KEYS.filter((k) => filters[k] || filterOptions(models, k, labels).length > (k === 'tag' ? 0 : 1))
   const [query, setQuery] = useState('')
-  const [selectedId, setSelectedId] = useState<string | null>(preselect ?? activeModelId ?? null)
-  const filtered = useMemo(() => models.filter((m) => matchesSearch(m, query, labels) && passesFilters(m, filters, labels)), [models, query, labels, filters])
+  // What the window opens with, read once. The list may still be scanning, so the choice is made from the list as it is now.
+  const [openWith] = useState(() => ({ active: activeModelId, last: loadLastModelId() }))
+  // The user's own choice; until then the opening order decides (preselect, active, last used, first).
+  const [pickedId, setPickedId] = useState<string | null>(null)
+  // The model this window was opened for shows even when the saved filters hide it (they stay as they are saved); the search still applies.
+  const filtered = useMemo(
+    () => models.filter((m) => matchesSearch(m, query, labels) && (passesFilters(m, filters, labels) || m.id === preselect)),
+    [models, query, labels, filters, preselect]
+  )
   // Only from the visible list: Enter must not load a model the search has hidden.
-  const selected = filtered.find((m) => m.id === selectedId) ?? filtered[0] ?? null
+  const visibleIds = filtered.map((m) => m.id)
+  const selectedId = pickedId && visibleIds.includes(pickedId) ? pickedId : pickedId ? (visibleIds[0] ?? null) : pickOpeningModel(visibleIds, preselect, openWith.active, openWith.last)
+  const selected = filtered.find((m) => m.id === selectedId) ?? null
+  const setSelectedId = setPickedId
   const searchRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     searchRef.current?.focus()
   }, [])
+
+  // Scrolls the selected row into view once, when the window opens (the list can arrive later than the window).
+  const scrolledRef = useRef(false)
+  useEffect(() => {
+    if (scrolledRef.current || !selected) return
+    const row = document.getElementById(`model-row-${selected.id}`)
+    if (!row) return
+    scrolledRef.current = true
+    row.scrollIntoView({ block: 'center' })
+  }, [selected?.id])
 
   const move = (delta: number): void => {
     if (!filtered.length) return

@@ -33,7 +33,7 @@ function PastRun({ run, onDelete }: { run: BenchmarkRun; onDelete: (r: Benchmark
             </span>
             <span className="block truncate text-[11px] text-faint">
               {new Date(run.startedAt).toLocaleString()} ({relativeTime(run.startedAt)}) · {done}/{total} combinations
-              {run.engineVersion ? ` · llama.cpp ${run.engineVersion}` : ''}
+              {run.axes.some((a) => a.key === 'engineDir') ? ' · several llama.cpp builds' : run.engineVersion ? ` · llama.cpp ${run.engineVersion}` : ''}
             </span>
           </span>
           <span className="shrink-0 text-right text-xs text-muted tabular-nums">

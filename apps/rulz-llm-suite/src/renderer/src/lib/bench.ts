@@ -4,15 +4,20 @@ import {
   BENCH_AXIS_KEYS,
   BENCH_AXIS_NAMES,
   BENCH_PROMPT_DEFAULTS,
+  benchBuildLabels,
   benchRequestProblem,
+  buildNameFor,
+  MAX_FILL_LIMIT_GB,
+  MIN_FILL_LIMIT_GB,
   type BenchAxis,
   type BenchAxisKey,
-  type BenchAxisValues,
+  type BenchGpuChoice,
   type BenchmarkRequest,
   type BenchmarkRun,
   type BenchResult
 } from '@shared/benchmark'
-import { KV_CACHE_TYPES, type LoadConfig } from '@shared/types'
+import { resolveDraft } from '@shared/draft'
+import { KV_CACHE_TYPES, type EngineBuildChoice, type LoadConfig, type ModelEntry } from '@shared/types'
 
 /** Result of reading a typed list of whole numbers. */
 export interface NumberList {
@@ -67,6 +72,8 @@ export interface AxisSpec {
   numbers: boolean
   min: number
   numberHint: string
+  /** Typed limits in GB for the ticked "Fill GPU n first" choices (see parseLimitList). */
+  limits?: boolean
 }
 
 export const AXIS_SPECS: Record<BenchAxisKey, AxisSpec> = {
@@ -80,11 +87,21 @@ export const AXIS_SPECS: Record<BenchAxisKey, AxisSpec> = {
     min: 0,
     numberHint: 'Layer counts, e.g. 20, 30'
   },
+  gpus: {
+    key: 'gpus',
+    // The choices depend on the GPUs of this PC: see axisChoices.
+    choices: [{ id: 'auto', label: 'Split across all GPUs' }],
+    numbers: false,
+    min: 0,
+    numberHint: '',
+    limits: true
+  },
   cpuMoe: {
     key: 'cpuMoe',
     choices: [
       { id: 'off', label: 'Off' },
-      { id: 'all', label: 'All' }
+      { id: 'all', label: 'All' },
+      { id: 'cache', label: 'Automatic GPU cache' }
     ],
     numbers: true,
     min: 1,
@@ -103,6 +120,16 @@ export const AXIS_SPECS: Record<BenchAxisKey, AxisSpec> = {
     numbers: true,
     min: 1,
     numberHint: 'Tokens drafted per step, e.g. 2, 3'
+  },
+  ngramSuffix: {
+    key: 'ngramSuffix',
+    choices: [
+      { id: 'off', label: 'Off' },
+      { id: 'on', label: 'On' }
+    ],
+    numbers: false,
+    min: 0,
+    numberHint: ''
   },
   contextLength: {
     key: 'contextLength',
@@ -124,7 +151,75 @@ export const AXIS_SPECS: Record<BenchAxisKey, AxisSpec> = {
     numbers: true,
     min: 1,
     numberHint: 'e.g. 256, 512'
+  },
+  engineDir: {
+    key: 'engineDir',
+    // The builds this PC offers: see axisChoices.
+    choices: [],
+    numbers: false,
+    min: 0,
+    numberHint: ''
   }
+}
+
+/** What the form needs to know about this PC to list the GPU and build choices. */
+export interface AxisContext {
+  gpus?: { index: number; name: string }[]
+  builds?: EngineBuildChoice[]
+}
+
+/** The ticked choices of a setting, in the order they are tried. */
+export function axisChoices(key: BenchAxisKey, ctx: AxisContext = {}): { id: string; label: string }[] {
+  if (key === 'gpus') {
+    const gpus = ctx.gpus ?? []
+    return [
+      { id: 'auto', label: 'Split across all GPUs' },
+      ...gpus.map((g) => ({ id: `single:${g.index}`, label: `Only GPU ${g.index}${g.name ? ` (${g.name})` : ''}` })),
+      ...gpus.map((g) => ({ id: `fill:${g.index}`, label: `Fill GPU ${g.index} first${g.name ? ` (${g.name})` : ''}` }))
+    ]
+  }
+  if (key === 'engineDir') {
+    const builds = (ctx.builds ?? []).filter((b) => b.ok)
+    const labels = benchBuildLabels(builds)
+    return builds.map((b) => ({ id: b.dir, label: labels[b.dir] }))
+  }
+  return AXIS_SPECS[key].choices
+}
+
+/** The GPUs of this PC as the load form lists them: the engine's devices, else the hardware report. */
+export function benchGpuList(engineDevices: { name: string }[] | undefined, hardwareGpus: { index: number; name: string }[] | undefined): { index: number; name: string }[] {
+  return engineDevices?.length ? engineDevices.map((d, i) => ({ index: i, name: d.name })) : (hardwareGpus ?? []).map((g) => ({ index: g.index, name: g.name }))
+}
+
+/** Result of reading typed fill limits. */
+export interface LimitList {
+  /** null = automatic. */
+  limits: (number | null)[]
+  bad: string[]
+}
+
+/**
+ * Reads "10, 12.5, auto": GB with decimals allowed, or "auto" for the automatic limit. Duplicates are dropped; entries that are
+ * not a number from MIN_FILL_LIMIT_GB to MAX_FILL_LIMIT_GB are reported in `bad`. Blank text has no limits (the caller reads that as automatic).
+ */
+export function parseLimitList(text: string): LimitList {
+  const limits: (number | null)[] = []
+  const bad: string[] = []
+  for (const raw of text.split(/[\s,;]+/)) {
+    if (!raw) continue
+    let v: number | null
+    if (/^auto$/i.test(raw)) v = null
+    else {
+      const n = /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : NaN
+      if (!Number.isFinite(n) || n < MIN_FILL_LIMIT_GB || n > MAX_FILL_LIMIT_GB) {
+        bad.push(raw)
+        continue
+      }
+      v = n
+    }
+    if (!limits.includes(v)) limits.push(v)
+  }
+  return { limits, bad }
 }
 
 /** The form a model starts with: nothing varied, sensible values preselected for when a setting is. */
@@ -133,12 +228,16 @@ export function defaultBenchForm(): BenchForm {
   return {
     axes: {
       gpuLayers: a(['auto', 'all']),
+      gpus: a(['auto', 'single:0', 'single:1']),
       cpuMoe: a(['off', 'all']),
       cacheType: a(['f16', 'q8_0']),
       draft: a(['off'], '2, 3'),
+      ngramSuffix: a(['off', 'on']),
       contextLength: a(['auto'], '8192, 32768'),
       batchSize: a(['default'], '512, 2048'),
-      ubatchSize: a(['default'], '256, 512')
+      ubatchSize: a(['default'], '256, 512'),
+      // The app's own engine; the other builds are ticked by the user.
+      engineDir: a([''])
     },
     promptTokens: BENCH_PROMPT_DEFAULTS.promptTokens,
     genTokens: BENCH_PROMPT_DEFAULTS.genTokens,
@@ -148,23 +247,54 @@ export function defaultBenchForm(): BenchForm {
   }
 }
 
-/** The settings this model can vary: MoE offload only for expert models, draft tokens only with a draft. */
-export function availableAxes(model: { moe: boolean; hasDraft: boolean }): BenchAxisKey[] {
-  return BENCH_AXIS_KEYS.filter((k) => (k === 'cpuMoe' ? model.moe : k === 'draft' ? model.hasDraft : true))
+/**
+ * The settings this model can vary: MoE offload only for expert models, draft tokens only with a draft, the GPU spread only with
+ * two or more GPUs, and the llama.cpp build only when the app offers more than one working build.
+ */
+export function availableAxes(model: { moe: boolean; hasDraft: boolean; gpuCount?: number; buildCount?: number }): BenchAxisKey[] {
+  return BENCH_AXIS_KEYS.filter((k) =>
+    k === 'cpuMoe' ? model.moe : k === 'draft' ? model.hasDraft : k === 'gpus' ? (model.gpuCount ?? 0) >= 2 : k === 'engineDir' ? (model.buildCount ?? 0) >= 2 : true
+  )
 }
 
-/** The value a ticked fixed choice stands for. */
-export function pickValue<K extends BenchAxisKey>(key: K, id: string): BenchAxisValues[K] {
-  const v: unknown =
-    key === 'contextLength' || key === 'batchSize' || key === 'ubatchSize' ? null : id // auto / default
-  return v as BenchAxisValues[K]
+/**
+ * Whether the draft can be varied: the draft a load with the saved settings would use exists (the model's own MTP layers, the draft
+ * file found with it, or the file the saved settings chose). Before the settings are read, the model's own draft decides.
+ */
+export function benchHasDraft(model: ModelEntry, base: LoadConfig | null, library: ModelEntry[]): boolean {
+  return base ? !!resolveDraft(model, base, library) : !!model.draft?.kind
 }
 
-/** One setting's values in try order: ticked choices (in spec order), then the typed numbers. */
-export function axisValues(key: BenchAxisKey, f: AxisForm): { values: unknown[]; bad: string[] } {
+/** The values a ticked fixed choice stands for (a Fill choice makes one per typed limit). */
+export function pickValues(key: BenchAxisKey, id: string, custom = ''): unknown[] {
+  switch (key) {
+    case 'contextLength':
+    case 'batchSize':
+    case 'ubatchSize':
+      return [null] // auto / default
+    case 'ngramSuffix':
+      return [id === 'on']
+    case 'gpus': {
+      if (id === 'auto') return [{ mode: 'auto' } satisfies BenchGpuChoice]
+      const gpu = Number(id.slice(id.indexOf(':') + 1))
+      if (id.startsWith('single:')) return [{ mode: 'single', gpu } satisfies BenchGpuChoice]
+      const { limits } = parseLimitList(custom)
+      return (limits.length ? limits : [null]).map((limitGb): BenchGpuChoice => ({ mode: 'fill', gpu, limitGb }))
+    }
+    default:
+      return [id]
+  }
+}
+
+/** One setting's values in try order: ticked choices (in list order), then the typed numbers. */
+export function axisValues(key: BenchAxisKey, f: AxisForm, ctx: AxisContext = {}): { values: unknown[]; bad: string[] } {
   const spec = AXIS_SPECS[key]
-  const values: unknown[] = spec.choices.filter((c) => f.picks.includes(c.id)).map((c) => pickValue(key, c.id))
+  const values: unknown[] = axisChoices(key, ctx)
+    .filter((c) => f.picks.includes(c.id))
+    .flatMap((c) => pickValues(key, c.id, f.custom))
   let bad: string[] = []
+  // Limits only count while a Fill choice is ticked.
+  if (spec.limits && f.picks.some((p) => p.startsWith('fill:'))) bad = parseLimitList(f.custom).bad
   if (spec.numbers) {
     const list = parseNumberList(f.custom, spec.min)
     values.push(...list.numbers)
@@ -182,14 +312,14 @@ export interface BuiltBench {
 /** Builds the request from the form. Settings the model cannot vary are left out whatever the form says. */
 export function buildBenchRequest(
   form: BenchForm,
-  ctx: { modelId: string; base: LoadConfig; available: BenchAxisKey[] }
+  ctx: { modelId: string; base: LoadConfig; available: BenchAxisKey[] } & AxisContext
 ): BuiltBench {
   const axes: BenchAxis[] = []
   let parseProblem: string | null = null
   for (const key of ctx.available) {
     const f = form.axes[key]
     if (!f.vary) continue
-    const { values, bad } = axisValues(key, f)
+    const { values, bad } = axisValues(key, f, ctx)
     if (bad.length && !parseProblem) parseProblem = `${BENCH_AXIS_NAMES[key]}: cannot use ${bad.map((b) => `"${b}"`).join(', ')}.`
     axes.push({ key, values } as BenchAxis)
   }
@@ -204,17 +334,27 @@ export function buildBenchRequest(
   return { request, problem: parseProblem ?? benchRequestProblem(request) }
 }
 
-/** A short line describing the settings a benchmark starts from. */
-export function baseSummary(c: LoadConfig): string {
+/** A short line describing the settings a benchmark starts from. Builds are named from `buildLabels` (BenchmarkRun.buildLabels), else by folder. */
+export function baseSummary(c: LoadConfig, buildLabels?: Record<string, string>): string {
+  const gpus =
+    c.splitMode === 'single'
+      ? `only GPU ${c.mainGpu}`
+      : c.splitMode === 'fill'
+        ? `fill GPU ${c.mainGpu} first${c.fillLimitGb != null ? ` (up to ${c.fillLimitGb} GB)` : ' (automatic limit)'}`
+        : c.splitMode === 'custom'
+          ? `GPU split ${c.tensorSplit}`
+          : null
   const parts = [
     `GPU layers ${c.gpuLayers}`,
+    gpus,
     c.moeCache ? 'automatic MoE GPU cache' : c.cpuMoe !== 'off' ? `MoE offload ${c.cpuMoe}` : null,
     c.ngramSuffix ? 'faster repeated text' : null,
     `context ${c.contextLength ? c.contextLength : 'auto'}`,
     c.cacheTypeK === c.cacheTypeV ? `KV cache ${c.cacheTypeK}` : `KV cache ${c.cacheTypeK}/${c.cacheTypeV}`,
     `flash attention ${c.flashAttention}`,
     c.useDraft ? `draft ${c.draftTokens ?? 'default'}` : 'no draft',
-    `batch ${c.batchSize ?? 'default'}/${c.ubatchSize ?? 'default'}`
+    `batch ${c.batchSize ?? 'default'}/${c.ubatchSize ?? 'default'}`,
+    c.engineDir?.trim() ? `llama.cpp ${buildNameFor(c.engineDir.trim(), buildLabels)}` : null
   ]
   return parts.filter(Boolean).join(' · ')
 }

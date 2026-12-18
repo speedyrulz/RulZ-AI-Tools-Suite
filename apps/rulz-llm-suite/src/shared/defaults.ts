@@ -14,6 +14,7 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   splitMode: 'auto',
   mainGpu: 0,
   tensorSplit: '',
+  fillLimitGb: null,
   flashAttention: 'auto',
   // q8_0 roughly halves the KV cache at no visible quality cost. A quantized V cache needs flash
   // attention, which 'auto' turns on; with flash attention off V falls back to f16 (effectiveKvTypes).

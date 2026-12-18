@@ -1,13 +1,18 @@
 import { Play, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { BENCH_AXIS_NAMES, BENCH_PROMPT_TOKENS, comboCount, type BenchAxisKey } from '@shared/benchmark'
-import type { LoadConfig, ModelEntry } from '@shared/types'
+import { benchBuildLabels } from '@shared/benchmark'
+import type { EngineBuildChoice, LoadConfig, ModelEntry } from '@shared/types'
 import {
   availableAxes,
   AXIS_SPECS,
+  axisChoices,
   baseSummary,
+  benchGpuList,
+  benchHasDraft,
   buildBenchRequest,
   defaultBenchForm,
+  type AxisContext,
   type AxisForm,
   type BenchForm
 } from '../../lib/bench'
@@ -15,22 +20,28 @@ import { toast } from 'sonner'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { errorMessage, invoke } from '../../lib/api'
 import { useApp } from '../../stores/app'
+import { useModels } from '../../stores/models'
 import { cn } from '../../lib/format'
 import { activeBenchRun, useBench } from '../../stores/bench'
 import { Button, Field, Input, NumberInput, Select, Switch } from '../ui'
 
 const HINTS: Record<BenchAxisKey, string> = {
   gpuLayers: 'How many layers sit on the GPU.',
-  cpuMoe: 'Keeps expert weights in system RAM; frees VRAM, usually slower.',
+  gpus: 'Which GPUs hold the model. Fill puts whole layers on one card up to its limit, then the rest on the other cards.',
+  cpuMoe: 'Keeps expert weights in system RAM; frees VRAM, usually slower. The automatic GPU cache keeps the most used experts in free VRAM.',
   cacheType: 'Precision of the KV cache. Smaller types save VRAM.',
   draft: 'Speculative decoding with the model’s draft.',
+  ngramSuffix:
+    'Copies passages that repeat earlier text. The benchmark prompt repeats one passage, so the model may repeat it back and this can look faster here than on real chats.',
   contextLength: 'Context size to load with.',
   batchSize: 'Tokens processed per batch.',
-  ubatchSize: 'Tokens processed per micro-batch.'
+  ubatchSize: 'Tokens processed per micro-batch.',
+  engineDir: 'The llama.cpp build the model loads with. Builds that lack a setting you vary are skipped for it.'
 }
 
-function AxisCard({ axisKey, form, onChange }: { axisKey: BenchAxisKey; form: AxisForm; onChange: (f: AxisForm) => void }) {
+function AxisCard({ axisKey, form, ctx, onChange }: { axisKey: BenchAxisKey; form: AxisForm; ctx: AxisContext; onChange: (f: AxisForm) => void }) {
   const spec = AXIS_SPECS[axisKey]
+  const choices = axisChoices(axisKey, ctx)
   return (
     <div className={cn('rounded-lg border p-3', form.vary ? 'border-accent/40 bg-accent-soft/20' : 'border-border bg-panel-2/40')}>
       <div className="flex items-center justify-between gap-3">
@@ -44,8 +55,8 @@ function AxisCard({ axisKey, form, onChange }: { axisKey: BenchAxisKey; form: Ax
       </div>
       {form.vary && (
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-          {spec.choices.map((c) => (
-            <label key={c.id} className="flex items-center gap-1.5 text-[12.5px]">
+          {choices.map((c) => (
+            <label key={c.id || 'app'} className="flex items-center gap-1.5 text-[12.5px]">
               <input
                 type="checkbox"
                 checked={form.picks.includes(c.id)}
@@ -63,6 +74,15 @@ function AxisCard({ axisKey, form, onChange }: { axisKey: BenchAxisKey; form: Ax
               aria-label={`${BENCH_AXIS_NAMES[axisKey]}: numbers to try`}
             />
           )}
+          {spec.limits && form.picks.some((p) => p.startsWith('fill:')) && (
+            <Input
+              className="h-7.5 w-72 text-xs"
+              value={form.custom}
+              placeholder="Limits in GB for Fill, e.g. 10, 12.5 (empty = automatic)"
+              onChange={(e) => onChange({ ...form, custom: e.target.value })}
+              aria-label="GPUs: limits in GB to try for the Fill choices"
+            />
+          )}
         </div>
       )}
     </div>
@@ -78,6 +98,22 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
   const [base, setBase] = useState<LoadConfig | null>(null)
   const [custom, setCustom] = useState(false)
   const [form, setForm] = useState<BenchForm>(defaultBenchForm)
+  const [builds, setBuilds] = useState<EngineBuildChoice[]>([])
+  const engine = useApp((s) => s.engine)
+  const hardware = useModels((s) => s.hardware)
+  const library = useModels((s) => s.models)
+
+  // The builds the load form's picker offers; the build is only varied when there is a choice.
+  useEffect(() => {
+    let live = true
+    invoke('engine:builds').then(
+      (c) => live && setBuilds(c),
+      () => live && setBuilds([])
+    )
+    return () => {
+      live = false
+    }
+  }, [])
 
   useEffect(() => {
     let live = true
@@ -100,8 +136,15 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
     }
   }, [model.id])
 
-  const available = useMemo(() => availableAxes({ moe: !!model.info?.expertCount, hasDraft: !!model.draft }), [model])
-  const built = useMemo(() => (base ? buildBenchRequest(form, { modelId: model.id, base, available }) : null), [form, base, model.id, available])
+  const gpus = useMemo(() => benchGpuList(engine?.devices, hardware?.gpus), [engine?.devices, hardware?.gpus])
+  const axisCtx = useMemo<AxisContext>(() => ({ gpus, builds }), [gpus, builds])
+  const hasDraft = useMemo(() => benchHasDraft(model, base, library), [model, base, library])
+  const buildCount = builds.filter((b) => b.ok).length
+  const available = useMemo(
+    () => availableAxes({ moe: !!model.info?.expertCount, hasDraft, gpuCount: gpus.length, buildCount }),
+    [model, hasDraft, gpus.length, buildCount]
+  )
+  const built = useMemo(() => (base ? buildBenchRequest(form, { modelId: model.id, base, available, ...axisCtx }) : null), [form, base, model.id, available, axisCtx])
   const count = built ? comboCount(built.request.axes) : 0
   const setAxis = (k: BenchAxisKey, f: AxisForm): void => setForm((cur) => ({ ...cur, axes: { ...cur.axes, [k]: f } }))
   const set = <K extends keyof BenchForm>(k: K, v: BenchForm[K]): void => setForm((cur) => ({ ...cur, [k]: v }))
@@ -120,13 +163,13 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
         <div className="mb-0.5 text-[13px] font-medium">
           Starts from this model’s saved load settings <span className="font-normal text-faint">({custom ? 'custom' : 'app defaults'})</span>
         </div>
-        <div className="text-muted">{base ? baseSummary(base) : 'Reading the settings…'}</div>
+        <div className="text-muted">{base ? baseSummary(base, benchBuildLabels(builds)) : 'Reading the settings…'}</div>
         <div className="mt-0.5 text-faint">Settings you do not vary keep these values.</div>
       </div>
 
       <div className="space-y-2">
         {available.map((k) => (
-          <AxisCard key={k} axisKey={k} form={form.axes[k]} onChange={(f) => setAxis(k, f)} />
+          <AxisCard key={k} axisKey={k} form={form.axes[k]} ctx={axisCtx} onChange={(f) => setAxis(k, f)} />
         ))}
       </div>
 

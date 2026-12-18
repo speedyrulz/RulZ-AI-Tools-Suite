@@ -2,10 +2,21 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MAX_BENCH_RUNS, type BenchAxis, type BenchmarkRequest, type BenchmarkRun } from '@shared/benchmark'
+import {
+  axisValueLabel,
+  benchBuildLabels,
+  benchRequestProblem,
+  comboConfig,
+  comboLabel,
+  MAX_BENCH_RUNS,
+  validAxisValue,
+  type BenchAxis,
+  type BenchmarkRequest,
+  type BenchmarkRun
+} from '@shared/benchmark'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
-import type { GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
-import { BenchmarkRunner, type BenchDeps } from '../src/main/bench/runner'
+import type { EngineBuildChoice, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
+import { BenchmarkRunner, leftOutOptions, type BenchDeps } from '../src/main/bench/runner'
 import { BenchStore } from '../src/main/bench/store'
 import { ModelGate } from '../src/main/modelGate'
 
@@ -83,6 +94,7 @@ interface Harness {
     unloadAllLocal: ReturnType<typeof vi.fn>
     acquire: ReturnType<typeof vi.fn>
     baseUrl: ReturnType<typeof vi.fn>
+    getLog?: ReturnType<typeof vi.fn>
   }
   released: number
   clock: { t: number }
@@ -745,5 +757,367 @@ describe('BenchStore', () => {
     await expect(store.save({ id: 1 })).rejects.toThrow(/Not a benchmark run/)
     await store.save(run('x', 1))
     expect(JSON.parse(await readFile(file, 'utf8'))).toHaveLength(1)
+  })
+})
+
+describe('the newer load settings in a benchmark', () => {
+  const builds: EngineBuildChoice[] = [
+    { dir: '', source: 'app', ok: true, version: '13411 (aaaaaaa)' },
+    { dir: 'C:/engines/b13500', source: 'updater', ok: true, version: '13500 (bbbbbbb)' },
+    { dir: 'C:/engines/broken', source: 'updater', ok: false, error: 'it does not start' }
+  ]
+  const moeModel = (): ModelEntry => model({ info: { architecture: 'qwen3moe', hasChatTemplate: true, expertCount: 8 } })
+
+  describe('what a combination loads with', () => {
+    it('picks the GPU spread: all cards, one card, or one card filled first with a limit', () => {
+      expect(comboConfig(DEFAULT_LOAD_CONFIG, { gpus: { mode: 'auto' } }).splitMode).toBe('auto')
+      const one = comboConfig(DEFAULT_LOAD_CONFIG, { gpus: { mode: 'single', gpu: 1 } })
+      expect([one.splitMode, one.mainGpu]).toEqual(['single', 1])
+      const fill = comboConfig(DEFAULT_LOAD_CONFIG, { gpus: { mode: 'fill', gpu: 1, limitGb: 12.5 } })
+      expect([fill.splitMode, fill.mainGpu, fill.fillLimitGb]).toEqual(['fill', 1, 12.5])
+      expect(comboConfig(DEFAULT_LOAD_CONFIG, { gpus: { mode: 'fill', gpu: 0, limitGb: null } }).fillLimitGb).toBeNull()
+    })
+    it('the automatic GPU cache is the MoE offload value "cache": the cache on and the offload off; any other value turns it off', () => {
+      const base = { ...DEFAULT_LOAD_CONFIG, cpuMoe: 'all' as const, moeCache: false }
+      const cache = comboConfig(base, { cpuMoe: 'cache' })
+      expect([cache.moeCache, cache.cpuMoe]).toEqual([true, 'off'])
+      const all = comboConfig({ ...base, moeCache: true }, { cpuMoe: 'all' })
+      expect([all.moeCache, all.cpuMoe]).toEqual([false, 'all'])
+      // Not varied: the base's own choice stays.
+      expect(comboConfig({ ...base, moeCache: true }, {}).moeCache).toBe(true)
+    })
+    it('sets faster repeated text and the llama.cpp build', () => {
+      expect(comboConfig(DEFAULT_LOAD_CONFIG, { ngramSuffix: true }).ngramSuffix).toBe(true)
+      expect(comboConfig({ ...DEFAULT_LOAD_CONFIG, ngramSuffix: true }, { ngramSuffix: false }).ngramSuffix).toBe(false)
+      expect(comboConfig(DEFAULT_LOAD_CONFIG, { engineDir: 'C:/engines/b13500' }).engineDir).toBe('C:/engines/b13500')
+      expect(comboConfig({ ...DEFAULT_LOAD_CONFIG, engineDir: 'C:/engines/b13500' }, { engineDir: '' }).engineDir).toBe('')
+    })
+    it('leaves everything else of the base alone and does not change the base', () => {
+      const base = { ...DEFAULT_LOAD_CONFIG, engineDir: 'C:/x', fillLimitGb: 8 }
+      const cfg = comboConfig(base, { gpus: { mode: 'single', gpu: 1 } })
+      expect(cfg.engineDir).toBe('C:/x')
+      expect(base.splitMode).toBe(DEFAULT_LOAD_CONFIG.splitMode)
+    })
+  })
+
+  describe('what a request may ask for', () => {
+    it('accepts the new values', () => {
+      expect(validAxisValue('cpuMoe', 'cache')).toBe(true)
+      expect(validAxisValue('ngramSuffix', true)).toBe(true)
+      expect(validAxisValue('ngramSuffix', false)).toBe(true)
+      expect(validAxisValue('engineDir', '')).toBe(true)
+      expect(validAxisValue('engineDir', 'C:/engines/b13500')).toBe(true)
+      expect(validAxisValue('gpus', { mode: 'auto' })).toBe(true)
+      expect(validAxisValue('gpus', { mode: 'single', gpu: 0 })).toBe(true)
+      expect(validAxisValue('gpus', { mode: 'fill', gpu: 1, limitGb: null })).toBe(true)
+      expect(validAxisValue('gpus', { mode: 'fill', gpu: 1, limitGb: 11.5 })).toBe(true)
+    })
+    it('refuses anything else', () => {
+      expect(validAxisValue('cpuMoe', 'cacheish')).toBe(false)
+      expect(validAxisValue('ngramSuffix', 'on')).toBe(false)
+      expect(validAxisValue('ngramSuffix', 1)).toBe(false)
+      expect(validAxisValue('engineDir', 3)).toBe(false)
+      expect(validAxisValue('engineDir', null)).toBe(false)
+      expect(validAxisValue('engineDir', 'x'.repeat(1001))).toBe(false)
+      expect(validAxisValue('engineDir', 'C:/a\0b')).toBe(false)
+      for (const bad of [
+        'auto',
+        null,
+        [],
+        { mode: 'split' },
+        { mode: 'auto', gpu: 0 },
+        { mode: 'single' },
+        { mode: 'single', gpu: -1 },
+        { mode: 'single', gpu: 1.5 },
+        { mode: 'single', gpu: 64 },
+        { mode: 'single', gpu: 0, extra: 1 },
+        { mode: 'fill', gpu: 0 },
+        { mode: 'fill', gpu: 0, limitGb: 0 },
+        { mode: 'fill', gpu: 0, limitGb: -4 },
+        { mode: 'fill', gpu: 0, limitGb: Infinity },
+        { mode: 'fill', gpu: 0, limitGb: NaN },
+        { mode: 'fill', gpu: 0, limitGb: '12' },
+        { mode: 'fill', gpu: 0, limitGb: 5000 }
+      ])
+        expect(validAxisValue('gpus', bad), JSON.stringify(bad)).toBe(false)
+    })
+    it('finds the same GPU choice twice whatever the order of its keys', () => {
+      const problem = benchRequestProblem({
+        axes: [{ key: 'gpus', values: [{ mode: 'fill', gpu: 1, limitGb: 12 }, { limitGb: 12, gpu: 1, mode: 'fill' }] }],
+        prompt: { promptTokens: 64, genTokens: 16, repeats: 1 }
+      })
+      expect(problem).toBe('GPUs has the same value twice.')
+      expect(benchRequestProblem({ axes: [{ key: 'gpus', values: [{ mode: 'fill', gpu: 1, limitGb: 12 }, { mode: 'fill', gpu: 1, limitGb: 14 }] }], prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } })).toBeNull()
+    })
+    it('still stops at 8 values per setting and 48 combinations', () => {
+      const nine: BenchAxis = { key: 'gpus', values: Array.from({ length: 9 }, (_, i) => ({ mode: 'single', gpu: i }) as const) }
+      expect(benchRequestProblem({ axes: [nine], prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } })).toBe('At most 8 values for GPUs.')
+      const axes: BenchAxis[] = [
+        { key: 'ngramSuffix', values: [false, true] },
+        { key: 'gpus', values: [{ mode: 'auto' }, { mode: 'single', gpu: 0 }, { mode: 'single', gpu: 1 }] },
+        { key: 'cpuMoe', values: ['off', 'all', 'cache', 8] },
+        { key: 'cacheType', values: ['f16', 'q8_0'] }
+      ]
+      // 2 x 3 x 4 x 2 = 48 is the most allowed.
+      expect(benchRequestProblem({ axes, prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } })).toBeNull()
+      expect(benchRequestProblem({ axes: [...axes, { key: 'batchSize', values: [null, 512] }], prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } })).toContain('96 combinations')
+    })
+  })
+
+  describe('how results are named', () => {
+    it('names a GPU spread, the cache, repeated text and a build', () => {
+      expect(axisValueLabel('gpus', { mode: 'auto' })).toBe('all GPUs')
+      expect(axisValueLabel('gpus', { mode: 'single', gpu: 1 })).toBe('only GPU 1')
+      expect(axisValueLabel('gpus', { mode: 'fill', gpu: 1, limitGb: 12.5 })).toBe('fill GPU 1 to 12.5 GB')
+      expect(axisValueLabel('gpus', { mode: 'fill', gpu: 0, limitGb: null })).toBe('fill GPU 0 (auto limit)')
+      expect(axisValueLabel('cpuMoe', 'cache')).toBe('automatic GPU cache')
+      expect(axisValueLabel('ngramSuffix', true)).toBe('on')
+      expect(axisValueLabel('ngramSuffix', false)).toBe('off')
+      expect(comboLabel({ ngramSuffix: true, gpus: { mode: 'single', gpu: 1 } })).toBe('GPUs only GPU 1 · Faster repeated text on')
+    })
+    it('names a build by its version, never by a bare path', () => {
+      const labels = benchBuildLabels(builds)
+      expect(labels).toEqual({ '': 'App engine b13411', 'C:/engines/b13500': 'b13500', 'C:/engines/broken': 'broken' })
+      expect(axisValueLabel('engineDir', '', labels)).toBe('App engine b13411')
+      expect(axisValueLabel('engineDir', 'C:/engines/b13500', labels)).toBe('b13500')
+      // A run saved without names still shows a folder, not the whole path.
+      expect(axisValueLabel('engineDir', 'C:/engines/b13500')).toBe('b13500')
+      expect(axisValueLabel('engineDir', '')).toBe("app's engine")
+      expect(comboLabel({ engineDir: 'C:/engines/b13500' }, labels)).toBe('llama.cpp build b13500')
+    })
+    it('keeps two builds of one version apart by their folders', () => {
+      const twins: EngineBuildChoice[] = [
+        { dir: 'C:/a/one', source: 'updater', ok: true, version: '13500 (x)' },
+        { dir: 'C:/a/two', source: 'previous', ok: true, version: '13500 (x)' },
+        { dir: 'C:/a/three', source: 'updater', ok: true, version: '13500 (y)' }
+      ]
+      expect(benchBuildLabels(twins)).toEqual({ 'C:/a/one': 'b13500 (one)', 'C:/a/two': 'b13500 (previous)', 'C:/a/three': 'b13500 (three)' })
+    })
+  })
+
+  describe('the runner', () => {
+    it('varies the build among the builds the app offers, and records the build each combination ran on', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => builds
+      const started = await h.runner.start(request([{ key: 'engineDir', values: ['', 'C:/engines/b13500'] }]))
+      // The run's own build is the base settings' one: the app's engine.
+      expect(started.engineVersion).toBe('b9999')
+      expect(started.buildLabels).toEqual({ '': 'App engine b13411', 'C:/engines/b13500': 'b13500', 'C:/engines/broken': 'broken' })
+      await finish(h)
+      expect(h.loads.map((c) => c.engineDir)).toEqual(['', 'C:/engines/b13500'])
+      const run = last(h)
+      expect(run.results.map((r) => r.status)).toEqual(['ok', 'ok'])
+      // Each result names its own build, so a result is never counted as the run's.
+      expect(run.results.map((r) => r.engineVersion)).toEqual(['13411 (aaaaaaa)', '13500 (bbbbbbb)'])
+      expect(run.engineVersion).toBe('b9999')
+    })
+    it('marks a build that did not say its version as unknown, not as the run build', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => [builds[0], { dir: 'C:/engines/odd', source: 'updater', ok: true }]
+      await h.runner.start(request([{ key: 'engineDir', values: ['', 'C:/engines/odd'] }]))
+      await finish(h)
+      expect(last(h).results.map((r) => r.engineVersion)).toEqual(['13411 (aaaaaaa)', null])
+    })
+    it('matches a build folder in any case and with spaces around it', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => builds
+      await h.runner.start(request([{ key: 'engineDir', values: ['c:/ENGINES/b13500 '] }]))
+      await finish(h)
+      expect(last(h).results[0].engineVersion).toBe('13500 (bbbbbbb)')
+    })
+    it('refuses a build the app does not offer, one that does not work, and any build when it cannot list them', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => builds
+      await expect(h.runner.start(request([{ key: 'engineDir', values: ['C:/somewhere/else'] }]))).rejects.toThrow(/not one the app offers/)
+      await expect(h.runner.start(request([{ key: 'engineDir', values: ['', 'C:/engines/broken'] }]))).rejects.toThrow(/broken does not work: it does not start/)
+      expect(h.runner.isRunning()).toBe(false)
+      expect(h.instances.load).not.toHaveBeenCalled()
+      const none = harness()
+      await expect(none.runner.start(request([{ key: 'engineDir', values: [''] }]))).rejects.toThrow(/could not be listed/)
+      const failing = harness()
+      failing.deps.engineBuilds = async () => Promise.reject(new Error('no'))
+      await expect(failing.runner.start(request([{ key: 'engineDir', values: [''] }]))).rejects.toThrow(/could not be listed/)
+      // Nothing is held after a refusal: a new run can start.
+      h.deps.engineBuilds = async () => builds
+      await expect(h.runner.start(request([{ key: 'engineDir', values: [''] }]))).resolves.toBeTruthy()
+      await finish(h)
+    })
+    it('gives a run on a pinned build that build as its version, not the app engine', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => builds
+      const started = await h.runner.start(request([{ key: 'cacheType', values: ['f16'] }], { base: { ...DEFAULT_LOAD_CONFIG, engineDir: 'C:/engines/b13500' } }))
+      expect(started.engineVersion).toBe('13500 (bbbbbbb)')
+      expect(started.buildLabels?.['C:/engines/b13500']).toBe('b13500')
+      await finish(h)
+      // Not varied, so the results carry no build of their own.
+      expect(last(h).results[0].engineVersion).toBeUndefined()
+    })
+    it('does not know the version of a pinned build it cannot list', async () => {
+      const h = harness()
+      const started = await h.runner.start(request([], { base: { ...DEFAULT_LOAD_CONFIG, engineDir: 'C:/engines/b13500' } }))
+      expect(started.engineVersion).toBeUndefined()
+      await finish(h)
+    })
+    it('does not ask for the builds when no build is involved', async () => {
+      const h = harness()
+      h.deps.engineBuilds = vi.fn(async () => builds)
+      const started = await h.runner.start(request([{ key: 'cacheType', values: ['f16'] }]))
+      expect(h.deps.engineBuilds).not.toHaveBeenCalled()
+      expect(started.buildLabels).toBeUndefined()
+      await finish(h)
+    })
+
+    it('loads each GPU spread with its three settings', async () => {
+      const h = harness()
+      await h.runner.start(
+        request([
+          {
+            key: 'gpus',
+            values: [{ mode: 'auto' }, { mode: 'single', gpu: 1 }, { mode: 'fill', gpu: 1, limitGb: 10 }, { mode: 'fill', gpu: 1, limitGb: null }]
+          }
+        ])
+      )
+      await finish(h)
+      expect(h.loads.map((c) => [c.splitMode, c.mainGpu, c.fillLimitGb])).toEqual([
+        ['auto', DEFAULT_LOAD_CONFIG.mainGpu, DEFAULT_LOAD_CONFIG.fillLimitGb],
+        ['single', 1, DEFAULT_LOAD_CONFIG.fillLimitGb],
+        ['fill', 1, 10],
+        ['fill', 1, null]
+      ])
+      expect(last(h).results.map((r) => r.status)).toEqual(['ok', 'ok', 'ok', 'ok'])
+    })
+
+    it('tries the automatic GPU cache only on a model with experts', async () => {
+      await expect(harness().runner.start(request([{ key: 'cpuMoe', values: ['cache'] }]))).rejects.toThrow(/mixture-of-experts/)
+      const h = harness({ models: [moeModel()] })
+      await h.runner.start(request([{ key: 'cpuMoe', values: ['off', 'all', 'cache'] }], { base: { ...DEFAULT_LOAD_CONFIG, moeCache: true } }))
+      await finish(h)
+      expect(h.loads.map((c) => [c.cpuMoe, c.moeCache])).toEqual([
+        ['off', false],
+        ['all', false],
+        ['off', true]
+      ])
+    })
+
+    describe('a build that lacks a setting', () => {
+      const skippedLog = (note: string) => (id: string) => (id === 'inst-1' ? ['$ llama-server --model m.gguf', note] : ['$ llama-server --model m.gguf'])
+      it('skips a combination whose automatic GPU cache was left out, and says why', async () => {
+        const h = harness({ models: [moeModel()] })
+        h.instances.getLog = vi.fn(skippedLog('[option skipped] Automatic GPU cache: this llama.cpp build does not have it'))
+        await h.runner.start(request([{ key: 'cpuMoe', values: ['cache', 'all'] }]))
+        await finish(h)
+        const [a, b] = last(h).results
+        expect(a.status).toBe('skipped')
+        expect(a.error).toBe('Skipped: Automatic GPU cache was left out (this llama.cpp build does not have it), so this combination was not measured as asked.')
+        // No numbers were measured, and nothing was asked of the server.
+        expect(a.genTps).toBeUndefined()
+        expect(a.ttftMs).toBeUndefined()
+        expect(h.completions).toHaveLength(2) // the warm-up and the one timed request of the second combination only
+        expect(b.status).toBe('ok')
+        expect(h.instances.unload.mock.calls.map((c) => c[0])).toEqual(['inst-1', 'inst-2'])
+        expect(last(h).status).toBe('done')
+      })
+      it('still measures the other settings when only the base asks for an option the build lacks', async () => {
+        const h = harness()
+        h.instances.getLog = vi.fn(skippedLog('[option skipped] Faster repeated text: the extra argument --spec-type sets the speculative decoding type'))
+        await h.runner.start(request([{ key: 'cacheType', values: ['f16', 'q8_0'] }], { base: { ...DEFAULT_LOAD_CONFIG, ngramSuffix: true } }))
+        await finish(h)
+        const [a, b] = last(h).results
+        expect(a.status).toBe('ok')
+        expect(b.status).toBe('ok')
+      })
+      it('names every setting that was left out', () => {
+        expect(
+          leftOutOptions([
+            '[option skipped] Automatic GPU cache: no layers go to the GPU.',
+            'load_tensors: done',
+            '[option skipped] Faster repeated text: this llama.cpp build does not have it'
+          ], { cpuMoe: 'cache', ngramSuffix: true })
+        ).toBe(
+          'Skipped: Automatic GPU cache was left out (no layers go to the GPU) and Faster repeated text was left out (this llama.cpp build does not have it), so this combination was not measured as asked.'
+        )
+        expect(leftOutOptions(undefined, { ngramSuffix: true })).toBe('')
+        expect(leftOutOptions(['$ llama-server', '[option skipped] Something else: x'], { ngramSuffix: true })).toBe('')
+      })
+      it('measures a combination whose build has the setting', async () => {
+        const h = harness()
+        h.instances.getLog = vi.fn(() => ['$ llama-server --spec-type ngram-suffix'])
+        await h.runner.start(request([{ key: 'ngramSuffix', values: [false, true] }]))
+        await finish(h)
+        expect(last(h).results.map((r) => r.status)).toEqual(['ok', 'ok'])
+        expect(h.loads.map((c) => c.ngramSuffix)).toEqual([false, true])
+      })
+      it('does not use a skipped combination for the memory corrections', async () => {
+        const h = harness({ gpus: () => [gpu(0, 100)] })
+        h.instances.getLog = vi.fn(skippedLog('[option skipped] Faster repeated text: this llama.cpp build does not have it'))
+        await h.runner.start(request([{ key: 'ngramSuffix', values: [true, false] }]))
+        await finish(h)
+        expect(last(h).results.map((r) => r.status)).toEqual(['skipped', 'ok'])
+      })
+    })
+  })
+
+  describe('saved runs', () => {
+    let dir: string
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'bench-store-new-'))
+    })
+    afterEach(async () => {
+      await rm(dir, { recursive: true, force: true })
+    })
+    const run = (extra: Partial<BenchmarkRun> = {}): BenchmarkRun => ({
+      id: 'r',
+      modelId: 'm/model.gguf',
+      modelName: 'model',
+      label: '',
+      startedAt: 1,
+      status: 'done',
+      base: { ...DEFAULT_LOAD_CONFIG },
+      axes: [{ key: 'engineDir', values: ['', 'C:/engines/b13500'] }],
+      prompt: { promptTokens: 64, genTokens: 16, repeats: 1 },
+      skipLikelyOom: false,
+      results: [
+        { combo: { engineDir: '' }, status: 'ok', genTps: 10, engineVersion: '13411 (a)' },
+        { combo: { engineDir: 'C:/engines/b13500' }, status: 'ok', genTps: 12, engineVersion: null }
+      ],
+      engineVersion: 'b9999',
+      buildLabels: { '': 'App engine b13411', 'C:/engines/b13500': 'b13500' },
+      ...extra
+    })
+
+    it('keeps the build of each result, including "not said", and the build names', async () => {
+      const file = join(dir, 'b.json')
+      await new BenchStore(file).save(run())
+      const [back] = await new BenchStore(file).list()
+      expect(back.results.map((r) => r.engineVersion)).toEqual(['13411 (a)', null])
+      expect(back.buildLabels).toEqual({ '': 'App engine b13411', 'C:/engines/b13500': 'b13500' })
+      expect(back.engineVersion).toBe('b9999')
+    })
+    it('keeps the new axes and their values', async () => {
+      const file = join(dir, 'b.json')
+      const r = run({
+        axes: [
+          { key: 'gpus', values: [{ mode: 'auto' }, { mode: 'fill', gpu: 1, limitGb: 12.5 }] },
+          { key: 'cpuMoe', values: ['cache'] },
+          { key: 'ngramSuffix', values: [false, true] }
+        ],
+        results: [{ combo: { gpus: { mode: 'fill', gpu: 1, limitGb: 12.5 }, cpuMoe: 'cache', ngramSuffix: true }, status: 'skipped', error: 'Skipped: x' }],
+        buildLabels: undefined
+      })
+      await new BenchStore(file).save(r)
+      const [back] = await new BenchStore(file).list()
+      expect(back.axes).toEqual(r.axes)
+      expect(back.results[0].combo).toEqual(r.results[0].combo)
+      expect(back.buildLabels).toBeUndefined()
+    })
+    it('reads a run saved before these settings existed, and refuses one with a bad value for them', async () => {
+      const file = join(dir, 'b.json')
+      const old = run({ axes: [{ key: 'cacheType', values: ['f16'] }], results: [{ combo: { cacheType: 'f16' }, status: 'ok', genTps: 1 }], buildLabels: undefined })
+      const bad = run({ id: 'bad', axes: [{ key: 'gpus', values: [{ mode: 'fill', gpu: 0, limitGb: -1 }] }] })
+      await writeFile(file, JSON.stringify([old, bad]), 'utf8')
+      const list = await new BenchStore(file).list()
+      expect(list.map((r) => r.id)).toEqual(['r'])
+      expect(list[0].results[0].engineVersion).toBeUndefined()
+    })
   })
 })
