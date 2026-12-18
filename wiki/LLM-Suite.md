@@ -35,6 +35,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.82.0** | **Shorter waits in long tool chats.** Old tool results are now shortened many at once instead of one more at every step, so the model no longer has to read most of the chat again before nearly every reply. It helps most with models such as Qwen4 ([MCP Tools](LLM-Suite-MCP-Tools#shortening-old-tool-results)). |
 | **0.81.0** | **Voice.** Dictate with the microphone button (or **Ctrl+Shift+Space**) in the chat box, the scene editor, Adventure and the character interview, transcribed on your PC by whisper.cpp. The speaker button under a reply reads it aloud with llama.cpp's `llama-tts` and OuteTTS. **Settings ▸ Voice** downloads what is needed ([Chat](LLM-Suite-Chat#voice-0810)). |
 | **0.80.0** | **Document folders.** Add folders of notes, PDFs or code in **Settings ▸ Document folders** and tick them in a chat: each message gets the most related parts of those files, and the reply lists where they came from. Indexed with a small embedding model on the CPU; your files are only read ([Chat](LLM-Suite-Chat#document-folders-0800)). |
 | **0.79.0** | **Quantize your own models.** **Quantize** on My Models makes smaller GGUF files (Q8_0 down to IQ1_M) from a full-precision model or a Hugging Face folder with llama.cpp's `llama-quantize`, optionally with an importance matrix ([Model Library](LLM-Suite-Model-Library#quantize-0790)). |

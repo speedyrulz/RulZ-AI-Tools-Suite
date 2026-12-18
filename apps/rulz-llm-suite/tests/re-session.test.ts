@@ -78,6 +78,7 @@ function harness(
     watched?: boolean
     grade?: SessionDeps['grade']
     maxToolRounds?: number
+    contextLength?: number
   } = {}
 ): Harness {
   const requests: ChatRequest[] = []
@@ -100,7 +101,7 @@ function harness(
     uid: () => `u${++n}`,
     settings: () => o.settings ?? settings(),
     servers: () => SERVERS,
-    instance: () => ({ hasVision: false }),
+    instance: () => ({ hasVision: false, contextLength: o.contextLength ?? null }),
     instanceState: () => (o.state ? o.state() : state.value),
     chat: {
       async start(req, onEvent) {
@@ -518,7 +519,9 @@ describe('a practice session', () => {
     const big = (c: string): ToolResult => ({ text: c.repeat(2000), isError: false })
     const h = harness([{ tools: [{ name: 'rea__xrefs' }] }, { tools: [{ name: 'rea__search_strings' }] }, { content: 'ANSWER: 42' }], {
       settings: settings({ compactToolResults: true, keepFullToolResults: 1 }),
-      results: { rea__xrefs: big('x'), rea__search_strings: big('y') }
+      results: { rea__xrefs: big('x'), rea__search_strings: big('y') },
+      // Small enough that one old result is a fair share of it.
+      contextLength: 2048
     })
     const r = await runSession(h.deps, h.spec)
     const toolMsgs = h.requests[2].messages.filter((m) => m.role === 'tool')

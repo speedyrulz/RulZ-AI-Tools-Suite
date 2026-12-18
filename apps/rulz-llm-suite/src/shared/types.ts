@@ -232,7 +232,7 @@ export interface AppSettings {
   toolBudgetTokens: number
   /** Send older tool results shortened to their beginning and end. */
   compactToolResults: boolean
-  /** How many of the most recent tool results are always sent in full. */
+  /** At least this many of the most recent tool results are sent in full (older ones are shortened in batches). */
   keepFullToolResults: number
   apiServer: ApiServerSettings
   /** Fast resume: llama-server keeps the processed long prompts of models on this PC on disk between loads. */

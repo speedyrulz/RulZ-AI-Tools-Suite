@@ -130,23 +130,73 @@ export function compactToolResult(text: string): string {
   return `${head}\n[… ${omitted.toLocaleString('en-US')} characters of this older tool result omitted to save context; call the tool again if you need them …]\n${tail}`
 }
 
+/** Rough characters per token, for sizing only. */
+const CHARS_PER_TOKEN = 3
+/** Context assumed when the model's own size is not known. */
+const FALLBACK_CONTEXT = 32_768
+/** Shortening waits until it would free this share of the context... */
+const SHORTEN_SHARE = 0.2
+/** ...or this much smaller share once the chat fills most of it. */
+const SHORTEN_SHARE_FULL = 0.05
+const NEARLY_FULL = 0.7
+
+interface CompactableMessage {
+  role: string
+  content?: string
+  reasoning?: string
+  toolCalls?: { id: string; name: string; arguments?: string; result?: string }[]
+}
+
 /**
- * Ids of tool calls whose results stay complete: the `keep` most recent calls made since the
- * user's last message. Results from earlier turns are compacted, since the model has already
- * answered from them; the built-in loader tools don't count toward `keep`.
+ * Ids of tool calls whose results are sent complete.
+ *
+ * Results from earlier turns are shortened, since the model has already answered from them. In the
+ * turn still in progress they are shortened in batches: every change to text the model has read
+ * makes llama-server process the prompt again from there (from the user's message on hybrid models
+ * such as Qwen4, which can only go back to a checkpoint), so shortening one more result on every
+ * step would cost almost the whole prompt each time. Results stay complete until shortening all but
+ * the `keep` most recent ones frees a fair share of the context, and then those go together.
+ *
+ * The batches are worked out from the history alone, by going through the turn's requests in order,
+ * so each request repeats the choices of the one before it. The built-in loader tools' results don't
+ * count toward `keep` and are always shortened, from the first time they are sent.
  */
-export function recentToolCallIds(
-  messages: { role: string; toolCalls?: { id: string; name: string }[] }[],
-  keep: number
-): Set<string> {
+export function fullToolCallIds(messages: CompactableMessage[], keep: number, contextTokens?: number | null, systemChars = 0): Set<string> {
+  const contextChars = (contextTokens || FALLBACK_CONTEXT) * CHARS_PER_TOKEN
   let start = messages.length
   while (start > 0 && messages[start - 1].role !== 'user') start--
-  const ids = messages
-    .slice(start)
-    .flatMap((m) => m.toolCalls ?? [])
-    .filter((c) => !META_TOOLS.has(c.name))
-    .map((c) => c.id)
-  return new Set(keep > 0 ? ids.slice(-keep) : [])
+
+  const calls: { id: string; saving: number }[] = []
+  let used = systemChars
+  let shortened = 0
+  const add = (m: CompactableMessage, current: boolean): void => {
+    used += (m.content?.length ?? 0) + (current ? (m.reasoning?.length ?? 0) : 0)
+    for (const c of m.toolCalls ?? []) {
+      const full = c.result?.length ?? 0
+      const short = compactToolResult(c.result ?? '').length
+      const inBatches = current && !META_TOOLS.has(c.name)
+      used += (c.arguments?.length ?? 0) + (inBatches ? full : short)
+      if (inBatches) calls.push({ id: c.id, saving: full - short })
+    }
+  }
+  /** What the request sent at this point of the turn shortens. */
+  const request = (): void => {
+    const end = Math.max(shortened, calls.length - keep)
+    const saving = calls.slice(shortened, end).reduce((sum, c) => sum + c.saving, 0)
+    const share = used > contextChars * NEARLY_FULL ? SHORTEN_SHARE_FULL : SHORTEN_SHARE
+    if (saving < contextChars * share) return
+    shortened = end
+    used -= saving
+  }
+
+  messages.slice(0, start).forEach((m) => add(m, false))
+  for (const m of messages.slice(start)) {
+    // Every assistant message is the answer to one request, made with what came before it.
+    if (m.role === 'assistant') request()
+    add(m, true)
+  }
+  request()
+  return new Set(calls.slice(shortened).map((c) => c.id))
 }
 
 const CATALOG_CHAR_LIMIT = 6000

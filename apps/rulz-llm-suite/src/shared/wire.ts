@@ -1,6 +1,6 @@
 // Chat history to the wire format. Shared by the chat store (window) and the practice sessions the main process runs.
 import type { ChatMessage, WireMessage } from './types'
-import { compactToolResult, recentToolCallIds } from './tools'
+import { compactToolResult, fullToolCallIds } from './tools'
 
 /** Splits a leading <think>…</think> block out of content (same rule as the renderer's lib/thinking). */
 function splitThink(content: string): { reasoning: string; content: string } | null {
@@ -38,7 +38,8 @@ export function noteAfterInterrupt(interrupted: ChatMessage, note: string): stri
 
 /**
  * Converts chat history to the OpenAI message format llama-server expects. With `keepFull` set,
- * all but that many of the most recent tool results are shortened (the chat itself keeps them).
+ * older tool results are shortened, in batches and never that many of the most recent ones (the
+ * chat itself keeps them all); see fullToolCallIds.
  */
 export function buildWire(
   messages: ChatMessage[],
@@ -46,9 +47,11 @@ export function buildWire(
   vision: boolean,
   keepFull: number | null,
   /** Send the thinking of assistant turns since the last user message back (interleaved thinking in a tool loop). */
-  keepReasoning = false
+  keepReasoning = false,
+  /** Tokens the chat may take (chatRoomOf), which sets how much old tool output may pile up before it is shortened. */
+  contextTokens?: number | null
 ): WireMessage[] {
-  const keepIds = keepFull === null ? null : recentToolCallIds(messages, keepFull)
+  const keepIds = keepFull === null ? null : fullToolCallIds(messages, keepFull, contextTokens, systemPrompt.length)
   let lastUser = -1
   messages.forEach((m, i) => {
     if (m.role === 'user') lastUser = i
