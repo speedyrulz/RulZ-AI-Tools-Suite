@@ -860,7 +860,7 @@ export class InstanceManager {
       estimate: this.deps.estimate(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no', fillPlan)
     }
     const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...fillNotes, ...adapterNotes, ...engineOptions.notes])
-    if (engineOptions.moeCache) {
+    if (engineOptions.moeCache && !fillPlan?.cacheUnneeded) {
       run.moeCacheAsked = true
       // Worked out now: once the model is loaded, the free memory it is based on is gone.
       // The same layers per GPU, with the experts on the GPU, for a server that ends up without the cache.

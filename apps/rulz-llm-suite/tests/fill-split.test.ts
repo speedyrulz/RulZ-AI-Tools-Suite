@@ -14,7 +14,7 @@ import { buildServerArgs } from '../src/main/engine/args'
 import type { EngineService } from '../src/main/engine/engine'
 import { InstanceManager, LoadNeedsUnloadError } from '../src/main/engine/instances'
 import { estimateMemory, fitsPerGpu, planFill, type FreeMemory, type GpuFree } from '../src/main/models/estimate'
-import { apportion, explicitConfig, positionsOf, type FillPlan } from '../src/main/models/fillSplit'
+import { apportion, explicitConfig, positionsOf, solveFill, type FillCosts, type FillPlan } from '../src/main/models/fillSplit'
 import { toGgufInfo } from '../src/main/models/gguf'
 import { buildRemoteArgs } from '../src/main/remote/remoteArgs'
 import { parseRemoteLoadPatch, remoteLoadView } from '../src/main/server/helpers'
@@ -832,5 +832,86 @@ describe('auto-unload with a fill load', () => {
     expect(err.message).toContain('still does not fit in GPU memory')
     expect(err.message).toContain('11 layers would run on the CPU')
     expect(err.message).not.toContain('()')
+  })
+})
+
+// ---------- findings of the 0.83.0 review ----------
+
+/** Costs straight from a size per position, with no overhead. */
+const listCosts = (sizes: number[]): FillCosts => ({
+  positions: sizes.length,
+  bytes: (counts) => {
+    const out = counts.map(() => 0)
+    positionsOf(sizes.length, counts).forEach((g, i) => {
+      if (g !== null) out[g] += sizes[i]
+    })
+    return out
+  },
+  cpuBytes: (cpu) => sizes.slice(0, cpu).reduce((a, b) => a + b, 0)
+})
+const solveList = (sizes: number[], budgets: number[], main: number) =>
+  solveFill({
+    freeBytes: budgets.map((b) => b / 0.95 + 1e-6),
+    main,
+    capBytes: null,
+    fixedLayers: null,
+    positions: sizes.length,
+    contextLength: 4096,
+    trained: 4096,
+    kvKnown: true,
+    costs: () => listCosts(sizes)
+  })
+
+describe('three GPUs with layers of very different sizes', () => {
+  it('finds the split that fits instead of leaving layers on the CPU', () => {
+    const r = solveList([1, 9, 1, 9], [10, 2, 18], 0)
+    expect(r.gpuLayers).toBe(4)
+    expect(r.feasible).toBe(true)
+    expect(r.spill).toBe('none')
+  })
+
+  it('never misses a whole-model split when the filled GPU is the first or the last one', () => {
+    let seed = 7
+    const rnd = (n: number): number => (seed = (seed * 48271) % 2147483647) % n
+    let possible = 0
+    for (let t = 0; t < 400; t++) {
+      const sizes = Array.from({ length: 6 }, () => 1 + rnd(9))
+      const budgets = [4 + rnd(18), 4 + rnd(18), 4 + rnd(18)]
+      const main = rnd(2) * 2
+      const costs = listCosts(sizes)
+      let any = false
+      for (let a = 0; a <= 6; a++) for (let b = 0; a + b <= 6; b++) any ||= costs.bytes([a, b, 6 - a - b]).every((v, i) => v <= budgets[i])
+      const r = solveList(sizes, budgets, main)
+      if (any) possible++
+      expect(r.feasible && r.gpuLayers === 6, JSON.stringify({ sizes, budgets, main, r })).toBe(any)
+    }
+    expect(possible).toBeGreaterThan(50)
+  })
+})
+
+describe('fill with the automatic GPU cache', () => {
+  const moe = makeModel({ layers: 40, layer: 0.5, expert: 0.4 })
+  const free = (gb: number): FreeMemory => ({
+    vramBytes: 2 * gb * GiB,
+    ramBytes: 64 * GiB,
+    gpus: [0, 1].map((index) => ({ index, name: 'GPU', freeBytes: gb * GiB, totalBytes: 24 * GiB }))
+  })
+  const config = cfg({ moeCache: true, cpuMoe: 'all', contextLength: 8192 })
+  const argsFor = (plan: FillPlan | null): string[] =>
+    buildServerArgs({ model: moe, config, port: 1, alias: 'm', fillPlan: plan, engineOptions: { moeCache: true, ngramSuffix: false } })
+
+  it('loads without the cache, and with the experts on the GPUs, when the whole model fits', () => {
+    const plan = planFill(moe, config, free(22))
+    expect(plan).toMatchObject({ cacheOn: false, cacheUnneeded: true, cpuLayers: 0 })
+    const args = argsFor(plan)
+    expect(args).not.toContain('--moe-cache-fit')
+    expect(args).not.toContain('--cpu-moe')
+    expect(estimateMemory(moe, config, free(22), 0, 'yes', plan).moeCache).toBeUndefined()
+  })
+
+  it('keeps the cache when the model does not fit without it', () => {
+    const plan = planFill(moe, config, free(8))
+    expect(plan?.cacheOn).toBe(true)
+    expect(argsFor(plan)).toContain('--moe-cache-fit')
   })
 })

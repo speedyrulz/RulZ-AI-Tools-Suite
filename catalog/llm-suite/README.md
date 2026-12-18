@@ -41,9 +41,9 @@ Document folders (RAG) and the other features still to come are planned (see [do
   in the background. The last result is kept in `%APPDATA%\RulZ LLM Suite\model-updates.json`.
 - **Model loading** (`Ctrl+L`) — context length, GPU offload (auto-fit / all / N layers), MoE expert offload
   (`--cpu-moe` / `--n-cpu-moe`: keep all experts, or those of the first N layers, in system RAM while attention stays
-  on the GPU) and custom tensor overrides (`--override-tensor`), single-GPU or split across GPUs, flash attention, KV cache quantization, threads, batch sizes, mmap/mlock, chat template override and
+  on the GPU) and custom tensor overrides (`--override-tensor`), single-GPU, split across GPUs, or one GPU filled first up to an optional limit in GB (the rest on the other GPUs, then system RAM), flash attention, KV cache quantization, threads, batch sizes, mmap/mlock, chat template override and
   extra arguments; per-model saved defaults; memory estimate with a fits/partial/likely-OOM verdict; load progress;
-  live server log; several models loaded at once.
+  live server log; several models loaded at once. The window opens on the last model used, and its filters stay set across restarts.
   - **A llama.cpp build per model** (0.73.0): **llama.cpp build** in a model's advanced load settings (My Models or the
     load dialog, also per mode) pins it to one build: the app's engine (the default), a build the llama.cpp updater made,
     the build used before the last switch, or any folder with `llama-server.exe`. A pinned model keeps loading with its
@@ -89,7 +89,8 @@ Document folders (RAG) and the other features still to come are planned (see [do
   next to the source (or a folder you pick); each is built in a hidden folder and moved into place when done, so a
   stopped or failed run leaves nothing half-written in the library, and an existing file is never replaced.
 - **Load-settings benchmark** — **Benchmark** on My Models runs one fixed prompt over every combination of the settings
-  you pick (GPU layers, MoE offload, KV cache type, draft tokens, context length, batch and micro-batch sizes; at most
+  you pick (GPU layers, GPU split, MoE offload and the automatic GPU cache, KV cache type, draft tokens, faster repeated
+  text, llama.cpp build, context length, batch and micro-batch sizes; at most
   48 combinations), starting from the model's saved settings. For each it loads the model, sends an untimed warm-up and
   then a few timed requests (prompt of 512, 2048 or 8192 tokens cut with the model's own tokenizer, end-of-text
   ignored), and tables load time, time to first token, prompt and generation tok/s, draft acceptance and peak VRAM
@@ -253,7 +254,7 @@ Document folders (RAG) and the other features still to come are planned (see [do
   context length, GPU layers, MoE expert offload (`cpuMoe`: `"off"`, `"all"` or a layer count; a change of `cpuMoe` alone turns
   `moeCache`, the automatic GPU cache, off), flash attention, `ngramSuffix` (faster repeated text),
   KV cache types, parallel slots, the GPU split (mode, main GPU,
-  per-GPU proportions), whether the vision projector runs on the CPU (`mmprojOnCpu`), the model's sampling
+  per-GPU proportions, and `fillLimitGb` for mode `"fill"`), whether the vision projector runs on the CPU (`mmprojOnCpu`), the model's sampling
   defaults (`sampling`: any subset, merged value by value; `null` clears one), LoRA adapters (`adapters`: a list of
   `{ "id", "scale" }` with ids from `adapter_choices`; `[]` removes them) and the draft (MTP) settings, including which draft (`draftFile`: `null` for automatic,
   `"builtin"`, or the id of one of `draft_choices`). File paths and extra arguments stay app-only. A loaded model

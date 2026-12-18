@@ -553,7 +553,7 @@ export function planFill(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, a
   const plain = { ...cfg, moeCache: false }
   if (cfg.moeCache && moeCache !== 'no' && (model.info.expertCount ?? 0) > 0) {
     const whole = planOne(model, { ...plain, cpuMoe: 'off' }, gpus, main, adapterBytes)
-    if (whole && whole.feasible && whole.cpuLayers === 0) return whole
+    if (whole && whole.feasible && whole.cpuLayers === 0) return { ...whole, cacheUnneeded: true }
     const cached = planOne(model, { ...plain, cpuMoe: 'all' }, gpus, main, adapterBytes)
     return cached ? { ...cached, cacheOn: true } : null
   }

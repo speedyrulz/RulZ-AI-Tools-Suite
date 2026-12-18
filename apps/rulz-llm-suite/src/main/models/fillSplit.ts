@@ -79,6 +79,8 @@ export interface FillPlan {
   spill: 'none' | 'cap' | 'memory'
   /** The plan is for the automatic GPU cache: the experts stay in RAM and the cache takes the free VRAM. */
   cacheOn: boolean
+  /** The automatic GPU cache was asked for, but the whole model fits without it: it loads with its experts on the GPUs and no cache. */
+  cacheUnneeded?: boolean
   /** An Inkling loop model: no spill to the CPU. */
   loop: boolean
   /** Every GPU is within its budget. */
@@ -128,7 +130,8 @@ export function fillBudgets(freeBytes: number[], main: number, capBytes: number 
 
 /**
  * `n` positions with `k` of them on the filled GPU: the rest goes to the other GPUs by free memory, then positions move
- * from an over-full GPU to the one with the most room until each fits (or nothing more can move).
+ * from an over-full GPU to the one with the most room until each fits (or nothing more can move). Layers can differ a lot in
+ * size, so when that does not settle, the other GPUs are packed one after the other instead (packOthers).
  */
 function allocate(costs: FillCosts, free: number[], budgets: number[], main: number, n: number, k: number): Allocation {
   const g = budgets.length
@@ -146,11 +149,65 @@ function allocate(costs: FillCosts, free: number[], budgets: number[], main: num
     counts[target]++
     bytes = costs.bytes(counts)
   }
-  return {
-    counts,
-    chosenOk: counts[main] === 0 || bytes[main] <= budgets[main],
-    othersOk: others.every((i) => counts[i] === 0 || bytes[i] <= budgets[i])
+  const rate = (c: number[], b: number[]): Allocation => ({
+    counts: c,
+    chosenOk: c[main] === 0 || b[main] <= budgets[main],
+    othersOk: others.every((i) => c[i] === 0 || b[i] <= budgets[i])
+  })
+  const shared = rate(counts, bytes)
+  if (feasibleAt(shared) || others.length < 2) return shared
+  const packed = packOthers(costs, budgets, main, n, k)
+  return packed ? rate(packed, costs.bytes(packed)) : shared
+}
+
+/**
+ * Three or more GPUs: places the `n - k` positions that are not on the filled GPU by packing each other GPU as full as it
+ * goes, in device order (the runs are consecutive, so this finds a placement whenever there is one for that split around the
+ * filled GPU). Every way to divide them between the GPUs before and after the filled one is tried. Null when none fits.
+ */
+function packOthers(costs: FillCosts, budgets: number[], main: number, n: number, k: number): number[] | null {
+  const before = budgets.map((_, i) => i).filter((i) => i < main)
+  const after = budgets.map((_, i) => i).filter((i) => i > main)
+  const rest = n - k
+  const fits = (counts: number[]): boolean => {
+    const bytes = costs.bytes(counts)
+    return counts.every((c, i) => c === 0 || bytes[i] <= budgets[i])
   }
+  /** Fills `group` in order with `count` positions; the last one takes what is left. */
+  const pack = (counts: number[], group: number[], count: number): void => {
+    const last = group[group.length - 1]
+    let left = count
+    for (const g of group) {
+      if (g === last) {
+        counts[g] = left
+        break
+      }
+      let lo = 0
+      let hi = left
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2)
+        counts[g] = mid
+        counts[last] = left - mid
+        if (costs.bytes(counts)[g] <= budgets[g]) lo = mid
+        else hi = mid - 1
+      }
+      counts[g] = lo
+      left -= lo
+      counts[last] = left
+    }
+  }
+  const from = before.length ? (after.length ? 0 : rest) : 0
+  const to = before.length ? rest : 0
+  for (let b = to; b >= from; b--) {
+    const counts = budgets.map(() => 0)
+    counts[main] = k
+    // The positions after the filled GPU are there from the start, so every run keeps its place while the first ones are packed.
+    if (after.length) counts[after[after.length - 1]] = rest - b
+    if (before.length) pack(counts, before, b)
+    if (after.length) pack(counts, after, rest - b)
+    if (fits(counts)) return counts
+  }
+  return null
 }
 
 /** `n` positions on the GPUs: as many on the filled GPU as fit, and whether the rest fits on the others. */
@@ -239,7 +296,7 @@ export function explicitConfig(cfg: LoadConfig, plan: FillPlan): LoadConfig {
     tensorSplit: plan.gpuLayers === 0 ? '' : plan.tensorSplit,
     gpuLayers: plan.gpuLayers ?? cfg.gpuLayers,
     contextLength: plan.contextLength,
-    ...(plan.cacheOn ? { cpuMoe: 'all' as const } : {})
+    ...(plan.cacheOn ? { cpuMoe: 'all' as const } : plan.cacheUnneeded ? { cpuMoe: 'off' as const, moeCache: false } : {})
   }
 }
 

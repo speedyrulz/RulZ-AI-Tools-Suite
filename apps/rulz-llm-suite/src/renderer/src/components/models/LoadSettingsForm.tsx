@@ -649,7 +649,13 @@ function FillSettings({
         </p>
       )}
       {estimate && !fill && <p className="text-xs text-muted">This needs two GPUs, the chosen one included, and layers on the GPU. The model loads like the split by free memory.</p>}
-      {cacheOn && <p className="text-[11px] text-faint">The automatic GPU cache takes the free VRAM itself, so this limit does not apply to it.</p>}
+      {cacheOn && (
+        <p className="text-[11px] text-faint">
+          {fill && !estimate?.moeCache
+            ? 'The whole model fits, so it loads without the automatic GPU cache.'
+            : 'The automatic GPU cache takes the free VRAM itself, so this limit does not apply to it.'}
+        </p>
+      )}
       {override && <p className="text-[11px] text-warn">The extra argument {override} wins over the fill for what it sets.</p>}
       <p className="text-[11px] text-faint">Benchmark corrections are not used in this mode: the layers depend on the memory that is free when you load.</p>
     </div>
