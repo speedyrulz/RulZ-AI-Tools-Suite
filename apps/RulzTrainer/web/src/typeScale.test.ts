@@ -8,7 +8,9 @@ const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8').re
 const DONE = [
   './train.css', './allSettings.css', './trainHelpers.css', './settingExtras.css', './runPage.css', './runs.css',
   // phase 5, the Compare family (4.134.0)
-  './compare.css', './tests.css', './extras.css', './intruder.css', './raceExtras.css'
+  './compare.css', './tests.css', './extras.css', './intruder.css', './raceExtras.css',
+  // phase 5, Datasets, GPUs and vast.ai, the folder browser (4.135.0)
+  './datasets.css', './gpus.css', './pathBrowse.css'
 ]
 /** Rules still waiting for their phase: the selector's first class. */
 const LATER = /^\.(st|md)-/
