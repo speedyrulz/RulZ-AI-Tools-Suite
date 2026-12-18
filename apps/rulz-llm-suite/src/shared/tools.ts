@@ -132,6 +132,8 @@ export function compactToolResult(text: string): string {
 
 /** Rough characters per token, for sizing only. */
 const CHARS_PER_TOKEN = 3
+/** Rough size of an image, as context.ts counts it (600 tokens). */
+const IMAGE_CHARS = 1800
 /** Context assumed when the model's own size is not known. */
 const FALLBACK_CONTEXT = 32_768
 /** Shortening waits until it would free this share of the context... */
@@ -144,6 +146,7 @@ interface CompactableMessage {
   role: string
   content?: string
   reasoning?: string
+  attachments?: { kind: string; text?: string }[]
   toolCalls?: { id: string; name: string; arguments?: string; result?: string }[]
 }
 
@@ -171,6 +174,7 @@ export function fullToolCallIds(messages: CompactableMessage[], keep: number, co
   let shortened = 0
   const add = (m: CompactableMessage, current: boolean): void => {
     used += (m.content?.length ?? 0) + (current ? (m.reasoning?.length ?? 0) : 0)
+    for (const a of m.attachments ?? []) used += a.kind === 'image' ? IMAGE_CHARS : (a.text?.length ?? 0)
     for (const c of m.toolCalls ?? []) {
       const full = c.result?.length ?? 0
       const short = compactToolResult(c.result ?? '').length

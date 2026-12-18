@@ -125,6 +125,9 @@ describe('fullToolCallIds', () => {
   it('shortens smaller batches once the chat fills most of the context', () => {
     const long = [{ role: 'user', content: 'x'.repeat(80_000) }, ...turn(6).slice(1)]
     expect(6 - fullToolCallIds(long, 3, 32_768).size).toBe(2)
+    // So do attached files.
+    const attached = [{ role: 'user', content: 'go', attachments: [{ kind: 'text', text: 'x'.repeat(80_000) }] }, ...turn(6).slice(1)]
+    expect(6 - fullToolCallIds(attached, 3, 32_768).size).toBe(2)
     // The system prompt counts too.
     expect(6 - fullToolCallIds(turn(6), 3, 32_768, 80_000).size).toBe(2)
     expect(shortened(6, 3, 32_768)).toBe(0)
