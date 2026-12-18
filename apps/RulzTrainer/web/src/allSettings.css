@@ -75,6 +75,7 @@
 .tf--row .tf__head { margin-bottom: 0; min-height: 28px; align-items: flex-start; }
 .tf--row .tf__label { font: var(--text-comfortable-label); flex: 1 1 12ch; min-width: min(12ch, 100%); }
 .tf--row .tf__head > :not(.tf__label) { margin-top: 2px; }
+.tf--row .tf__head > .hp-info { margin-top: -4px; }
 .tf--row .tf__ctl { min-width: 0; }
 .tf--row .tf__hintrow { margin: 0; }
 .tf--row .tf__hint { font: var(--text-ui); color: var(--muted); }

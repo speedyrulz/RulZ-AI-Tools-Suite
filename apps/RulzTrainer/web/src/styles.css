@@ -62,6 +62,8 @@ button { font: inherit; color: inherit; }
 .rz-tab__q { flex: none; border-color: transparent; background: var(--border); color: var(--text); }
 .rz-iconbtn .rz-icon { pointer-events: none; }
 .rz-search .rz-icon, .rz-search .rz-kbd { pointer-events: none; }
+/* the key hint ("Ctrl K") is the caption size, like every other small text (the guide's is 13 px) */
+.rz-search .rz-kbd, .tp-find .rz-kbd { font: var(--text-caption); line-height: 22px; }
 .rz-search input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* what scrolls when the window is short: the running card and the meters; the places and the foot stay */
 .rz-rail__mid { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; margin: var(--space-3) calc(-1 * var(--space-1)) 0; padding: 0 var(--space-1); overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
@@ -159,7 +161,9 @@ button { font: inherit; color: inherit; }
 
 /* ---------- phone bottom bar ---------- */
 .rz-bottom { display: none; z-index: 30; background: var(--bg); border-top: 1px solid var(--border); height: 56px; align-items: stretch; }
-.rz-bottom a { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; text-decoration: none; color: var(--muted); font-size: 11px; font-weight: 500; min-width: 0; }
+.rz-bottom a { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; text-decoration: none; color: var(--muted); font: var(--text-caption); font-weight: 500; min-width: 0; }
+/* five names at the caption size fit a 320 px phone with 4 px to spare; were one too long it is cut, never the bar */
+.rz-bottom a > span { max-width: 100%; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rz-bottom a[aria-current="page"] { color: var(--text); box-shadow: inset 0 2px 0 var(--accent); }
 .rz-bottom a[aria-current="page"] .rz-icon { color: var(--accent-text); }
 
@@ -173,13 +177,13 @@ button { font: inherit; color: inherit; }
   /* the places are icons; the names stay for screen readers and in the tooltip */
   .rz-tab { justify-content: center; padding: 0; }
   .rz-tab__label, .rz-tab__qword { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .rz-rail .rz-tab .rz-tab__q { position: absolute; top: 2px; right: 2px; justify-content: center; height: 18px; min-width: 18px; padding: 0 var(--space-1); font-size: 12px; line-height: 18px; }
+  .rz-rail .rz-tab .rz-tab__q { position: absolute; top: 2px; right: 2px; justify-content: center; height: 18px; min-width: 18px; padding: 0 var(--space-1); font: var(--text-caption); font-weight: 600; line-height: 18px; }
   /* the running card is the ring alone; a run that is not running keeps its state word (never the colour alone) */
   .rz-rail__mid { align-items: stretch; margin: var(--space-2) 0 0; padding: 0; scrollbar-width: none; }
   .rz-runcard { flex-direction: column; gap: var(--space-1); padding: var(--space-2) 0; border-color: transparent; background: transparent; }
   .rz-runcard:hover { background: var(--panel); }
-  .rz-ring { width: 48px; height: 48px; }
-  .rz-ring__pct { font-size: 12px; letter-spacing: -0.02em; }
+  .rz-ring { width: 56px; height: 56px; }
+  .rz-ring__pct { letter-spacing: -0.02em; }
   .rz-runcard__text { align-items: center; flex: none; max-width: 100%; }
   .rz-runcard__name, .rz-runcard__step, .rz-runcard__eta { display: none; }
   .rz-runcard__state--plain .rz-runcard__word { display: none; }

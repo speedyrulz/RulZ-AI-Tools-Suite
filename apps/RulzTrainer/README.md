@@ -158,6 +158,13 @@ Since 4.135.0 **Datasets**, **GPUs** (your instances, Rent, Spend, Automation), 
 browser are at that scale too: a dataset's card shows its first pictures 120 px high (64 before), no text is under
 14 px, and the Send dialog's parts stand apart under larger headings. Two faults went with it: the GPUs page had worn a
 stray border and fill since 4.131.0, and the folder browser's list was cut off at the right edge of its dialog.
+Since 4.136.0 the rest is: **Settings**, the **Help** panel, **search**, the first-run guide, the picture viewer, the
+toasts and every dialog. No style sheet of the new UI sets a text size of its own any more, so nothing is under 14 px
+anywhere, the phone's bottom bar and the narrow rail included (their names and counts were 11 and 12 px). The small
+icon button (a setting's (i), an instance's **...** menu, the small buttons of Compare, Datasets, the charts and the
+toasts) is 40 px to press instead of 28 px, and the first-run guide shows Guided's three pictures on the step that
+tells Guided from All settings. One keyboard fault went with it: in the picture viewer the Tab key left the viewer for
+the page hidden under it; it stays inside now, as in every dialog.
 Since 4.84.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
 same show/hide and greyed-out rules as the classic Train tab, a summary of what will run with its problems, Start and
 Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic
