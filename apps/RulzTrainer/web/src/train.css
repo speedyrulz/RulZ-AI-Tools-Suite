@@ -302,21 +302,26 @@
 .sp-noise { width: 100%; }
 
 /* ---------- narrower windows ---------- */
-/* 1000 to 1199 px: the outline and the summary are narrower; the settings keep at least 420 px */
-@media (max-width: 1199.98px) and (min-width: 700px) {
+/* The widths here are the window's, and the page is the window less the rail (256 px from 1240 px up, 72 px below that:
+   styles.css), so each rule names the window width at which the PAGE is as wide as the rule's comment says. */
+/* Page narrower than 1200 px (any window below 1456 px): the outline and the summary are narrower; the settings keep at
+   least 420 px */
+@media (max-width: 1455.98px) and (min-width: 700px) {
   .tp-cols { grid-template-columns: 208px minmax(0, 1fr) 328px; }
   .tp-cols.tp-cols--guided { grid-template-columns: minmax(0, 1fr) 328px; }
   .tp-main__in { padding: var(--space-4); }
 }
-/* 700 to 999 px: the outline stays a column; the summary is the bar and the sheet the phone has, so Start is always on screen */
-@media (max-width: 999.98px) and (min-width: 700px) {
+/* Page narrower than 1000 px, which only happens beside the 72 px rail (windows of 700 to 1071 px; beside the wide rail
+   the page is 984 px at least, which holds the three columns): the outline stays a column; the summary is the bar and the
+   sheet the phone has, so Start is always on screen */
+@media (max-width: 1071.98px) and (min-width: 700px) {
   .tp-cols { grid-template-columns: 208px minmax(0, 1fr); }
   .tp-cols.tp-cols--guided { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* ---------- the summary bar and sheet: below 1000 px ---------- */
+/* ---------- the summary bar and sheet: a page below 1000 px (a window below 1072 px) ---------- */
 .tp-bar { display: none; }
-@media (max-width: 999.98px) {
+@media (max-width: 1071.98px) {
   .tp-bar { display: flex; align-items: center; gap: var(--space-3); flex: none; min-height: 64px; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); background: var(--panel); }
   .tp-bar__txt { flex: 1 1 auto; min-width: 0; min-height: var(--control-lg); display: flex; align-items: center; gap: var(--space-2); padding: 0; border: 0; background: transparent; color: var(--muted); font: var(--text-ui); text-align: left; cursor: pointer; }
   .tp-bar__txt--error { color: var(--danger-text); }
@@ -324,7 +329,7 @@
   .tp-bar__line { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tp-bar__more { flex: none; white-space: nowrap; }
   .tp-bar__start { flex: none; height: var(--control-lg); padding: 0 var(--space-5); }
-  .tp-sheet { position: fixed; z-index: 80; top: var(--topbar); left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; background: var(--bg); }
+  .tp-sheet { position: fixed; z-index: 80; top: var(--frame-top); left: var(--frame-left); right: 0; bottom: 0; display: flex; flex-direction: column; background: var(--bg); }
   .tp-sheet__head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4); border-bottom: 1px solid var(--border); }
   .tp-sheet__t { margin: 0; font: var(--text-card-title); }
   .tp-sheet .rz-iconbtn { width: var(--control-lg); height: var(--control-lg); }

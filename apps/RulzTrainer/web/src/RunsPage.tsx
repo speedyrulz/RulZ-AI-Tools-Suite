@@ -188,7 +188,7 @@ function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: Queu
       <td className="rn-where"><b>{r ? placeText(r) : 'This PC'}</b><span>{r?.where.detail ?? ''}</span></td>
       <td><StateBadge look={look} /><ConnBadge item={item} /></td>
       <td className="rn-steps"><Steps item={item} /></td>
-      <td className="rn-num">{r?.adapter ?? item.queue?.adapter ?? ''}</td>
+      <td className="rn-num rn-adapter">{r?.adapter ?? item.queue?.adapter ?? ''}</td>
       <td><Best item={item} /></td>
       <td className={`rn-num${r?.started ? '' : ' rz-faint'}`}>{r?.started ? whenText(r.started) : 'Not started'}</td>
       <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} onFleet={props.onFleet} />}</td>

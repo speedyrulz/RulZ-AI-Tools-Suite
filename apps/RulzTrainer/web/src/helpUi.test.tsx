@@ -173,6 +173,8 @@ async function mount(s: Server, path = '/app/train', el: ReturnType<typeof creat
 const fresh = (guide = {}) => new Server(guidedDraftFixture({ id: `h${++ids}` }, guide))
 
 beforeEach(() => {
+  // a desktop window: beside the rail the Train page keeps its summary column from 1072 px up (happy-dom starts at 1024)
+  ;(window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1280, height: 800 })
   forgetFetched()
   forgetRecipes()
   dismissNote()
@@ -407,7 +409,7 @@ describe('the Help panel', () => {
     const phone = css.slice(css.indexOf('@media (max-width: 699.98px)'))
     expect(phone).toMatch(/\.rz-panel\.hp-panel\s*\{[^}]*top: 0;[^}]*width: 100vw/)
     expect(phone).toMatch(/\.rz-phone-only\s*\{\s*display: inline-flex/)
-    expect(readFileSync('src/App.tsx', 'utf8')).toContain('aria-label="Help topics"')
+    expect(readFileSync('src/Rail.tsx', 'utf8')).toContain('aria-label="Help topics"')
   })
 })
 

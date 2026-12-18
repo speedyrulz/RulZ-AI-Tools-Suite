@@ -13,4 +13,4 @@ To change a colour, a size or a shared component: change the guide first, then c
 `node scripts/guide-tokens.mjs`, copy the changed rules into `components.css`, and rebuild (`npm run build`).
 
 The comfortable density (the `comfortable-*` tokens and the rules under `data-density="comfortable"`) is in the files
-since 4.129.2 and switched on by `index.html` from the release that brings the left rail.
+since 4.129.2 and switched on by `index.html` since 4.130.0, the release that brought the left rail.

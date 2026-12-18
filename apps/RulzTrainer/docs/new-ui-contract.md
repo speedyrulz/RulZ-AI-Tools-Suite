@@ -3,7 +3,7 @@
 The new React front end (`web/`) and the Python server talk only through what this file names. It is the contract
 between the two halves of the UI rewrite (plan: phase 1 "Foundations"). Change it here first, then on both sides.
 
-Release 1 of phase 1 ships the frame (top bar, five places, run pill, theme), the job-state move, the run address,
+Release 1 of phase 1 ships the frame (top bar, five places, run pill, theme; a left rail since 4.130.0), the job-state move, the run address,
 the API, the live connection and the safety checks. Release 2 adds the settings schema, the server-owned settings
 draft and the shared Model rules; their contract is at the end ("Release 2"). The draft's link to the classic form
 (from-classic, to-classic) and Start from the draft come in phase 3. Phase 2 (4.75.0) adds the Runs list, the run
@@ -79,7 +79,7 @@ in the worker pool, not on the event loop).
 
 ### `GET /api/v1/state`
 
-What the top bar needs. Every field is always present (null when unknown).
+What the frame needs (the rail's running card and disk line). Every field is always present (null when unknown).
 
 ```json
 {
@@ -181,25 +181,42 @@ Topics in release 1:
 Nothing is read for a topic nobody subscribed to. Phase 2 adds `run.status`, `run.log` and `run.images` for one run id,
 and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
 
-## The frame (front end, release 1)
+## The frame (front end, release 1; a left rail since 4.130.0)
 
-- Top bar, 48 px: the R mark (`mark.png` dark, `mark-light.png` light) and AI TRAINER; the five places Train, Runs,
-  Compare, Datasets, GPUs; a search box (Ctrl+K focuses it; it says search comes in a later release); the run pill;
-  the machine chip (free disk, plus the credit when `credit` is not null); help, theme and settings icon buttons.
-- **Run pill:** a dot by state (pulsing green while running, amber failed, neutral otherwise), the job name, the step
-  `1,200 / 3,000`, a thin progress bar (moving stripes while `setup` with no `setup_frac`), the time left, and
-  `2 queued` when the queue has runs. Idle: "No run yet". Clicking it opens Runs.
+- **Left rail** (`Rail.tsx`), 256 px wide, the full height of the window, with the page beside it. From the top: the
+  R mark (`mark.png` dark, `mark-light.png` light) and AI TRAINER; the five places Train, Runs, Compare, Datasets, GPUs,
+  one 52 px row each with its icon and name (the current one filled, bold, with a red bar at its left edge); the
+  running card; this machine's meters; the search box (Ctrl+K opens the search); then Help, theme and the settings
+  gear. The running card and the meters scroll between the places and the search box when the window is short; the
+  free disk space stays in sight at their foot.
+- **Running card:** what the run pill was, as a link to Runs. A 60 px ring with the percentage in it (a turning arc
+  while `setup` with no `setup_frac`), a dot and the state word (green and pulsing while running, amber failed,
+  neutral otherwise), the job name, the step `1,200 / 3,000` (the stage name while setting up) and the time left.
+  Idle: "No run yet", with no ring. `2 queued` shows as a badge on the Runs place when the queue has runs. While the
+  connection is down the card is dimmed and says "reconnecting". Its `aria-label` is the whole line (Runs, state, job,
+  step, percent, time left, queued, reconnecting).
+- **Meters:** one block per GPU (short name, load, VRAM with a little bar as wide as the VRAM in use), the PC's
+  memory with its bar, and the free disk space (plus a Credit line when `credit` is not null). They read the live
+  `gpus` topic and `machine`; nothing is drawn before the first reading. A low disk says so with a warning icon and
+  the amber or red text colour, and in its `aria-label`. On a vast.ai instance a drive icon beside Help opens
+  Settings (Downloaded models).
 - **Places:** each place page says in one line what it will hold and which release brings it, with a link to the
-  classic UI part that does it today. Runs also shows the current run's line from the pill.
-- **Narrower windows** (700 to 1,700 px): the bar gives up parts in steps so every control stays on screen, with no
-  sideways scrolling: the search box becomes an icon that opens on focus (below 1,500 px), the chip drops the credit
-  and the pill the time left (below 1,240 px), the pill drops the job name and the bar (keeping the state word of a
-  run that is not running) and AI TRAINER goes (below 1,100 px), the places become icons with a tooltip, their names kept for screen readers (below 1,000 px), and
-  the help button goes (below 800 px).
-- **Phone** (below 700 px): the five places move to a bottom bar; search, the machine chip and help are hidden; the
-  pill shrinks to the dot, the state word when the run is not running, the step (cut short with an ellipsis when it
-  does not fit; the job name when there is no step) and the time left. The pill's link has an `aria-label` with the
-  whole line (Runs, state, job, step, time left, queued, reconnecting).
+  classic UI part that does it today. Runs also shows the current run's line from the card.
+- **Narrower windows** (700 to 1,239 px): the rail is 72 px of icons. The places keep their names for screen readers
+  and as tooltips, and the queue is a small count on the Runs icon; the running card is its ring alone (a run that is
+  not running keeps its state word under it); the meters are their little bars and the disk is an icon, amber or red
+  when space is low; search, help, theme and settings are icon buttons in a column. The gear's menu opens to the right
+  of the rail (upward from the rail's foot at full width).
+- **The page beside the rail:** the page is the window less the rail, so every page rule that names a window width
+  names the width at which the *page* is as wide as intended (for a page width T: `T + 72` px below 1,240 px,
+  `T + 256` px from there up). Overlays that cover the page (`.rz-panel`, the Train summary sheet, the dataset sheet,
+  the GPUs filters) start at `--frame-top` and `--frame-left`, which `styles.css` sets for each width: 0 and the
+  rail's width on a desktop window, the top bar's height and 0 on a phone.
+- **Phone** (below 700 px): the rail is a 48 px top bar with the R mark, the run pill, and the search, help topics,
+  theme and settings buttons; the five places are a bottom bar; the GPUs and memory wrap in a strip under the top bar
+  (`GpuBarView`); the search box, the disk and help's word are hidden. The pill is the running card without its ring:
+  the dot, the state word when the run is not running, the step (cut short with an ellipsis when it does not fit; the
+  job name when there is no step) and the time left. Page and card titles use the next size down there.
 - **Theme:** dark by default; reads and writes `localStorage["rulz.theme"]` (`"light"` or `"dark"`), the classic UI's
   key, so the look carries over. The toggle is the sun/moon icon button.
 - **Back to the classic UI:** a link in the settings menu and on every empty place page, to `/`.
@@ -208,14 +225,15 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
   `tokens.json` is the guide's file byte for byte, `tokens.css` is written from it by `web/scripts/guide-tokens.mjs`,
   and `components.css` holds the guide's shared component rules. `guideTokens.test.ts` fails when `tokens.css` and
   `tokens.json` disagree, when the app reads a token that does not exist, and when a colour has no light value.
-- **Comfortable density (since 4.129.2, not switched on yet):** the guide's larger scale for the overhaul
-  (`docs/new-ui-overhaul-plan.md`): `comfortable-*` surfaces, text colours, type, control sizes, icon sizes and radii;
-  the rail's sizes (`rail-width`, `rail-width-collapsed`, `rail-row`); section tints (`tint-blue`, `-amber`, `-orange`,
-  `-violet`, `-teal`, `-pink`, `-neutral`, each a `-bg` fill and a `-fg` icon colour, on a section's icon tile only);
-  and state fills (`ok-bg`, `ok-text`, `warn-bg`, `accent-disabled-bg`, `accent-disabled-fg`). One attribute,
-  `data-density="comfortable"` on `<html>`, points the usual names (`--bg`, `--panel`, `--text`, `--control-md`,
-  `--text-body` and the rest) at the comfortable tokens; the rule is in `guide/components.css`. Nothing sets the
-  attribute until the overhaul's phase 1, so 4.129.2 looks exactly like 4.129.1.
+- **Comfortable density (in the files since 4.129.2, switched on in 4.130.0):** the guide's larger scale for the
+  overhaul (`docs/new-ui-overhaul-plan.md`): `comfortable-*` surfaces, text colours, type, control sizes, icon sizes
+  and radii; the rail's sizes (`rail-width`, `rail-width-collapsed`, `rail-row`); section tints (`tint-blue`, `-amber`,
+  `-orange`, `-violet`, `-teal`, `-pink`, `-neutral`, each a `-bg` fill and a `-fg` icon colour, on a section's icon
+  tile only); and state fills (`ok-bg`, `ok-text`, `warn-bg`, `accent-disabled-bg`, `accent-disabled-fg`). One
+  attribute, `data-density="comfortable"` on `<html>` in `web/index.html`, points the usual names (`--bg`, `--panel`,
+  `--text`, `--control-md`, `--text-body` and the rest) at the comfortable tokens; the rule is in
+  `guide/components.css`. No script sets or clears the attribute. Page rules that still name their own sizes in
+  pixels keep them until their phase of the overhaul.
 
 ## Built files
 
@@ -3542,9 +3560,9 @@ Wizard: Suggest prompts; Wizard: racer count and "what differs" grid; Train tab:
   Datasets list, a dataset's pictures and look scores, and Settings. A page draws the kept answer at once and reads
   again behind it. Hidden pages are still unmounted (live topics cost nothing for them). Not kept on purpose: caption
   edits and uploads (their own stores), unsaved Train settings, rent dialogs and search offers, the sends list, keys.
-- **The GPUs bar** (`GpuBar.tsx`): every GPU's VRAM and load and the PC's memory under the top bar on every page, from
-  the live `gpus` topic; nothing until the first reading; one scrolling line on a phone. The run Overview keeps only its
-  second-GPU note.
+- **The GPUs bar** (`GpuBar.tsx`): every GPU's VRAM and load and the PC's memory on every page, from the live `gpus`
+  topic; nothing until the first reading. Since 4.130.0 they are the meters in the left rail ("The frame" above), and
+  the bar itself shows only on a phone, wrapped under the top bar. The run Overview keeps only its second-GPU note.
 - **Save as a config file** (`TrainConfigMenu.tsx` `configSavePath`): a bare name is saved as `configs/<name>.yaml`; a
   typed folder or `.yaml` / `.yml` ending is kept; empty still means `configs/<job name>.yaml`.
 - **Switch names** (`train.css` `.tf--inline`): a switch's name keeps room for whole words in a narrow column; the

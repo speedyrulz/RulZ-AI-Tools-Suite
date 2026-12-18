@@ -14,8 +14,8 @@ new UI.
 
 | Old place | Feature | New place | Phase | Status |
 | --- | --- | --- | --- | --- |
-| Header W:20745 | Disk chip, credit chip V:1669, theme | Top bar machine chip, theme | 1 | done |
-| Run strip W:20782 | State, progress, ETA, live line | Run pill; the full line on the run page | 1 | done (run page line: phase 2) |
+| Header W:20745 | Disk chip, credit chip V:1669, theme | The rail's Disk and Credit lines (the top bar's machine chip before 4.130.0), theme | 1 | done |
+| Run strip W:20782 | State, progress, ETA, live line | The rail's running card (the run pill before 4.130.0, and still on a phone); the full line on the run page | 1 | done (run page line: phase 2) |
 | Footer W:25626 | Run on, Add to queue, Start/Send, Stop, Kill | Train summary (Start, Queue, Send); run page (Stop, Kill) | 2-3 | done (Start, Add to queue 4.84.0; Send 4.104.0) |
 | Monitor W:24506 | Stat tiles, machine tiles | Run page Overview; GPUs > This PC | 2 | done (GPUs place 4.104.0) |
 | Monitor | Loss, gradient norm, identity, likeness probes and controller chips | Run page Overview and Charts | 2 | done |
@@ -88,7 +88,7 @@ done and the owner has looked at them.
 | Phase | What | Status |
 | --- | --- | --- |
 | 0 | The design guide gains the comfortable density, section tints and state fills; copied to `web/src/guide/` | done (4.129.2) |
-| 1 | The frame: left rail in place of the top bar and the GPU strip, the comfortable density switched on | |
+| 1 | The frame: left rail in place of the top bar and the GPU strip, the comfortable density switched on | done (4.130.0) |
 | 2 | Train, Guided | |
 | 3 | Train, All settings | |
 | 4 | The run page and the Runs list | |

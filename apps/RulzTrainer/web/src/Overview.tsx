@@ -136,7 +136,7 @@ function RaceStrip({ answer, job, running }: { answer: StatusAnswer; job: string
   )
 }
 
-/** The run's own GPU note (its second GPU's job). The GPUs and memory themselves are in the bar under the top bar on every page (GpuBar.tsx). */
+/** The run's own GPU note (its second GPU's job). The GPUs and memory themselves are in the left rail on every page (Rail.tsx; a bar under the top bar on a phone). */
 function GpuStrip({ answer, isLive }: { answer: StatusAnswer; gpus: GpusData | null; isLive: boolean }) {
   const note = answer.notes?.second_gpu
   if (!isLive || !note) return null
