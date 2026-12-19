@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 // Phase 6 web through the real components: a picture that answers 202 until the relay has it, the Stop run and Clear
 // confirms, and the connection words on the run page.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -85,6 +87,21 @@ describe('the run page panel', () => {
     expect(host.textContent).toContain('the instance refused: no such job')
     await render(createElement(RemotePanel, { remote: remote({ history: 'history:h1' }) }))
     expect(host.querySelector('a[href="/app/runs/history%3Ah1"]')).not.toBeNull()
+  })
+  it('keeps the next look\'s line in place between looks, so the page under it does not jump; none once the instance is gone', async () => {
+    await render(createElement(RemotePanel, { remote: remote({ queued: true }) }))
+    const line = () => host.querySelector('.rm-wait')
+    expect(line()?.textContent).toContain('The next look at the instance is queued.')
+    expect(line()?.hasAttribute('data-empty')).toBe(false)
+    await render(createElement(RemotePanel, { remote: remote({ queued: false }) }))
+    expect(line()).not.toBeNull()
+    expect(line()?.hasAttribute('data-empty')).toBe(true)
+    expect(line()?.textContent?.trim()).toBe('')
+    await render(createElement(RemotePanel, { remote: remote({ queued: false, connection: 'instance_gone' }) }))
+    expect(line()).toBeNull()
+    const css = readFileSync(join(__dirname, 'runs.css'), 'utf8')
+    expect(css).toMatch(/\.rm-wait\[data-empty\] \{ visibility: hidden; \}/)
+    expect(css).toMatch(/\.rm-wait > span \{[^}]*white-space: nowrap/)
   })
 })
 

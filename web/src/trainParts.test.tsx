@@ -26,7 +26,7 @@ const actions: Actions = { busy: null, refusal: null, start: () => undefined, qu
 
 describe('the value of a part', () => {
   it('reads the model, the photos, the steps, the adapter and the saving from the draft', () => {
-    const d = withData(guidedDraftFixture(), { save_every: 250, every_unit: 'steps' })
+    const d = withData(guidedDraftFixture(), { save_every: 250, save_every_unit: 'steps' })
     expect(partValue('goal', d, cat)).toBe('Krea-2-Raw')
     expect(partValue('dataset', d, cat)).toBe('elena')
     expect(partValue('training', d, cat)).toBe('3,000 steps')
@@ -57,7 +57,7 @@ describe('the value of a part', () => {
   })
   it('counts saves in epochs when the draft counts in epochs, and one seed set as several seeds', () => {
     const d = guidedDraftFixture()
-    expect(partValue('previews', { ...d, values: { ...d.values, save_every: 1, every_unit: 'epochs' } })).toBe('Every 1 epoch')
+    expect(partValue('previews', { ...d, values: { ...d.values, save_every: 1, save_every_unit: 'epochs' } })).toBe('Every 1 epoch')
     expect(partValue('experiment', { ...d, run_as: { mode: 'seeds', seeds: '1-4' } })).toBe('Several seeds')
   })
 })

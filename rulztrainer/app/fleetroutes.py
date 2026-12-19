@@ -906,6 +906,33 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
 
         return once(b, "run.forget", {"key": key}, work)
 
+    @api.post("/fleet/runs/forget")
+    def api_runs_forget(body=Depends(json_body)) -> Response:
+        """{"keys": [1 to KEYS_MAX record keys], "start_key"}: Fleet.forget_run for each (Remove from the list on Runs,
+        many at once): the records go, their downloaded files stay. A run still going, or not on record, is left and
+        said. {"forgot": [keys], "failed": [text]}."""
+        b = as_dict(body)
+        only(b, {"keys", "start_key"})
+        wanted = wanted_keys(b)
+        f = fleet_()
+
+        def work():
+            forgot, failed = [], []
+            for k in wanted:
+                rec = f.load_run(k)
+                if rec is None or str(rec.get("key")) != k:
+                    failed.append(f"{k}: not on record")
+                    continue
+                try:
+                    f.forget_run(k)
+                except (rf().Refused, OSError) as e:
+                    failed.append(f"{redact(rec.get('job'), 200) or k}: {scrub(e, 300)}")
+                    continue
+                forgot.append(k)
+            return {"forgot": forgot, "failed": failed}
+
+        return once(b, "runs.forget", {"keys": wanted}, work)
+
     def remove_plan(f, wanted: list[str]) -> list[dict]:
         """What Remove would do, read now: per run the folder, the MB and why it is skipped (webui.fleet_remove_plan)."""
         mod = rf()

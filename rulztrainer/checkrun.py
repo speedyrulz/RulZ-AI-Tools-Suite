@@ -613,7 +613,8 @@ def plain_settings(base: dict, steps: int) -> dict:
         prompts = [f"a photo of {str(base.get('trigger_word') or '').strip() or 'a person'}"]
     return {
         "steps": int(steps), "warmup_steps": min(int(base.get("warmup_steps") or 0), max(0, int(steps) // 5)),
-        "every_unit": "steps",
+        "save_every_unit": "steps", "save_state_every_unit": "steps", "sample_every_unit": "steps",
+        "probe_every_unit": "steps",
         "save_every": 0, "save_state_every": 0, "sample_every": 0, "sample_before_training": False,
         "sample_prompts": prompts, "checkpoint_keep_blocks": 0, "compile_model": False,
         "probe_every": 0, "probe_checks": [], "likeness_patience": 0, "likeness_best_min_kept": 0.0,

@@ -47,7 +47,7 @@ SUMMARY_KEYS = (
     ("Steps", "steps"), ("Batch size", "batch_size"), ("Resolution", lambda c: _resolution(c)),
     ("Trigger word", "trigger_word"), ("Seed", "seed"), ("Noise levels", "timestep_sampling"),
     ("Caption dropout", "caption_dropout"), ("Weight average (EMA)", "lora_ema"),
-    ("Probes", lambda c: f"every {c.get('probe_every')} {c.get('every_unit') or 'steps'}, {c.get('probe_seeds')} seeds" if c.get("probe_every") else "off"),
+    ("Probes", lambda c: f"every {c.get('probe_every')} {c.get('probe_every_unit') or c.get('every_unit') or 'steps'}, {c.get('probe_seeds')} seeds" if c.get("probe_every") else "off"),
 )
 SWITCHES = (  # settings worth naming on the summary when they are on
     ("race", "configuration race"), ("region_watch", "region watch"), ("region_steer", "region steering"),

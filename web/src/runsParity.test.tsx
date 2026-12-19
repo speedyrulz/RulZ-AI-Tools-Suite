@@ -413,6 +413,59 @@ describe('Remove from the list', () => {
   })
 })
 
+describe('Remove with runs on vast.ai ticked (4.146.0)', () => {
+  const fleet = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `fleet:k${i}`, name: `run ${i}`, running: false, fleet: `k${i}` }))
+  async function open(s: Server, items: { id: string; name: string; running: boolean; fleet?: string }[]): Promise<{ done: ReturnType<typeof vi.fn> }> {
+    const done = vi.fn()
+    install(s)
+    await mount(createElement(RemoveDialog, { items, hasVast: false, onClose: vi.fn(), onDone: done }))
+    return { done }
+  }
+
+  it('forgets the vast.ai runs 50 at a time with a key of their own each, and the saved runs go as before', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove', (body) => ({ status: 200, body: { ok: true, removed: (body as { ids: string[] }).ids.length, skipped: [] } }))
+    s.on('POST /api/v1/fleet/runs/forget', (body) => ({ status: 200, body: { forgot: (body as { keys: string[] }).keys, failed: [] } }))
+    const { done } = await open(s, [{ id: 'history:a', name: 'Alice', running: false }, ...fleet(120)])
+    expect(dlg()).toContain('Remove 121 runs from the list?')
+    expect(dlg()).toContain('120 runs are on vast.ai: this PC forgets them')
+    await click(button('Remove'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([{ ids: ['history:a'] }]) // (never a fleet: id)
+    const sent = s.posts('/api/v1/fleet/runs/forget').map((c) => c.body as { keys: string[]; start_key: string })
+    expect(sent.map((b) => b.keys.length)).toEqual([50, 50, 20])
+    expect(sent.flatMap((b) => b.keys)).toEqual(fleet(120).map((f) => f.fleet))
+    expect(new Set(sent.map((b) => b.start_key)).size).toBe(3)
+    expect(toasts).toEqual([['121 runs are removed from the list.', undefined]])
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  it('says the vast.ai runs that stay, with the Fleet\'s reason', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/fleet/runs/forget', { status: 200, body: { forgot: ['k0'], failed: ['run 1: That run is still going.'] } })
+    await open(s, fleet(2))
+    await click(button('Remove'))
+    expect(toasts).toEqual([['1 run is removed from the list.', undefined], ['1 vast.ai run stays in the list. run 1: That run is still going.', 'error']])
+  })
+
+  it('with the files ticked: the Fleet\'s remove plan per 50, shown, then each confirmed with its own hash', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/fleet/runs/remove-plan', (body) => {
+      const keys = (body as { keys: string[] }).keys
+      return { status: 200, body: { runs: keys.map((k) => ({ key: k, job: k, instance: 1, folder: k === 'k0' ? '/dl/k0' : '', mb: k === 'k0' ? 300 : 0, skip: '' })), total_mb: 0, plan_hash: `h-${keys[0]}` } }
+    })
+    s.on('POST /api/v1/fleet/runs/remove', (body) => ({ status: 200, body: { removed: (body as { keys: string[] }).keys.map((k) => ({ key: k, job: k, mb: 0, binned: true, had_files: true })), failed: [], binned_mb: 150 } }))
+    await open(s, fleet(60))
+    await click(document.querySelector('[role="checkbox"][aria-label="Also delete the files of these runs"]')!)
+    expect(s.posts('/api/v1/fleet/runs/remove-plan').map((c) => (c.body as { keys: string[] }).keys.length)).toEqual([50, 10])
+    expect(dlg()).toContain('1 downloaded vast.ai folder (300 MB) go to the Recycle Bin.')
+    await click(button('Remove and delete 1 folder'))
+    const sent = s.posts('/api/v1/fleet/runs/remove').map((c) => c.body as { keys: string[]; plan_hash: string; confirm: boolean })
+    expect(sent.map((b) => [b.keys.length, b.plan_hash, b.confirm])).toEqual([[50, 'h-k0', true], [10, 'h-k50', true]])
+    expect(s.posts('/api/v1/fleet/runs/forget')).toHaveLength(0)
+    expect(toasts).toEqual([['60 runs are removed from the list. 300 MB of downloaded vast.ai files went to the Recycle Bin.', undefined]])
+  })
+})
+
 describe('the model helpers', () => {
   it('lists a shared upload once', () => {
     expect(distinctUploads(withFiles())).toHaveLength(1)

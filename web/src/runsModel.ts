@@ -3,7 +3,7 @@ import type { QueueInfo, QueueRow, RowRemote, RowState, RunRow } from './runType
 import type { Run } from './types'
 import { etaText, groupInt, percentOf, wholePercent } from './format'
 import { ownCountLabel, ownCountText } from './statusModel'
-import { rowRemoteLine, type FleetTopic } from './remoteModel'
+import { fleetKey, rowRemoteLine, type FleetTopic } from './remoteModel'
 
 export type GroupId = 'running' | 'queued' | 'finished' | 'problem'
 export type ChipId = 'all' | GroupId
@@ -233,13 +233,29 @@ export function moveTarget(position: number, delta: number, count: number): numb
 
 /** Ids of the shown items that can be ticked (records and job folders; queued runs are not records). */
 export function tickable(items: Item[]): Item[] {
-  return items.filter((it) => it.row != null && it.row.kind !== 'fleet') // (a run on a vast.ai instance has its own menu)
+  // (a run on a vast.ai instance too since 4.146.0: Remove forgets its record; a queued one is not a run yet)
+  return items.filter((it) => it.row != null)
+}
+
+/** A run that Remove leaves in the list: one that is running. A vast.ai run whose instance is gone is not running any
+ *  more, whatever its record says: the Fleet settles it when it is forgotten. */
+export function staysRunning(it: Item): boolean {
+  if (it.row?.state !== 'running') return false
+  return !(it.row.kind === 'fleet' && it.remote?.connection === 'instance_gone')
+}
+
+/** A ticked run as the Remove dialog needs it; a vast.ai run carries its Fleet record key. */
+export function removeItem(it: Item): RemoveItem {
+  return { id: it.id, name: it.name, running: staysRunning(it), ...(it.row?.kind === 'fleet' ? { fleet: fleetKey(it.id) } : {}) }
 }
 
 // ---------------------------------------------------------------- Remove from the list (POST /runs/remove)
 
 /** A ticked run as the Remove dialog needs it. */
-export interface RemoveItem { id: string; name: string; running: boolean }
+export interface RemoveItem { id: string; name: string; running: boolean; /** a run on a vast.ai instance: its Fleet record key */ fleet?: string }
+
+/** Fleet record keys one request takes (fleetroutes.KEYS_MAX): forget and remove go 50 at a time. */
+export const FLEET_KEYS_MAX = 50
 /** The server's answer: how many left the list, and the ones it left with its reason. */
 export interface RemoveAnswer { ok: boolean; removed: number; skipped?: { id: string; why: string }[] }
 

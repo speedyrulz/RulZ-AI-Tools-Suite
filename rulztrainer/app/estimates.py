@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable
 
 from rulztrainer import ckptnames, trainclock
+from rulztrainer.config import EVERY_KEYS
 
 from . import guide as G
 from . import seeds as S
@@ -49,7 +50,9 @@ DEFAULTS = {"transformer_quant": "auto", "batch_size": 1, "gradient_accumulation
             "network_type": "lora", "optimizer": "adamw", "finetune": False, "dora": False, "multi_gpu": "off",
             "background_kept": "all", "block_swap": 0, "lora_rank": 16, "id_loss_weight": 0.0, "resolution": 1024,
             "lokr_factor": 8, "oft_block_size": 32, "boft_stages": 2, "finetune_extract_ranks": [64],
-            "save_every": 250, "sample_every": 250, "probe_every": 0, "keep_checkpoints": 0, "keep_states": 1, "save_state": True, "save_state_every": 0, "every_unit": "steps"}
+            "save_every": 250, "sample_every": 250, "probe_every": 0, "keep_checkpoints": 0, "keep_states": 1, "save_state": True, "save_state_every": 0,
+            "save_every_unit": "steps", "sample_every_unit": "steps", "probe_every_unit": "steps",
+            "save_state_every_unit": "steps"}
 
 
 def line(text: str, level: str = "unknown", basis: str = "") -> dict:
@@ -64,6 +67,8 @@ def failed(e: BaseException) -> dict:
 def value(c: dict, key: str):
     """c[key], or the setting's default when the dict lacks the key (a record of an older version) or holds None."""
     got = c.get(key)
+    if got is None and key.endswith("_every_unit"):  # (a record before 4.146.0: one every_unit for the four)
+        got = c.get("every_unit")
     return DEFAULTS.get(key) if got is None else got
 
 
@@ -267,16 +272,16 @@ def time_comparable(cfg: dict, rec: dict, c: dict) -> bool:
     # the wall / train ratio depends on sampling, probing and saving: the same overhead, loosely
     if bool(c.get("sample_prompts")) != bool(cfg.get("sample_prompts")):
         return False
-    if value(c, "every_unit") != value(cfg, "every_unit"):  # (steps against epochs: not comparable by number)
-        return True
     for key in ("sample_every", "probe_every", "save_every"):
+        if value(c, f"{key}_unit") != value(cfg, f"{key}_unit"):  # (steps against epochs: not comparable by number)
+            continue
         if not within(value(c, key), value(cfg, key)):
             return False
     return True
 
 
 def approx_steps_per_epoch(cfg) -> int:
-    """About how many steps one epoch is (every_unit epochs): the dataset folders' pictures times their repeats (a
+    """About how many steps one epoch is (an interval counted in epochs): the dataset folders' pictures times their repeats (a
     dataset's `samples` caps it), over the pictures one step trains. A folder that cannot be read counts 20 pictures:
     an estimate, not the trainer's exact epoch (which also counts crops, regularisation pictures and the batcher's
     buckets)."""
@@ -540,9 +545,10 @@ class Estimator:
                         "Sized from your own earlier runs' folders (same model, adapter and rank); none is left that "
                         "matches.")
         steps = int(cfg.steps)
-        spe = approx_steps_per_epoch(cfg) if cfg.every_unit == "epochs" else 1  # (counts in epochs: steps = n x this)
-        save_every = cfg.every_in_steps(cfg.save_every, spe)
-        sample_every = cfg.every_in_steps(cfg.sample_every, spe)
+        # (an interval counted in epochs: steps = n x this)
+        spe = approx_steps_per_epoch(cfg) if any(getattr(cfg, u) == "epochs" for u in EVERY_KEYS.values()) else 1
+        save_every = cfg.every_in_steps("save_every", spe)
+        sample_every = cfg.every_in_steps("sample_every", spe)
         n_steps = steps // save_every if save_every > 0 else 0
         if cfg.keep_checkpoints > 0:
             n_steps = min(n_steps, cfg.keep_checkpoints)
@@ -561,7 +567,7 @@ class Estimator:
                 not_counted.insert(0, "sample pictures")
         if cfg.save_state and not cfg.race:
             if state_each:
-                every = cfg.every_in_steps(cfg.save_state_every, spe) or save_every
+                every = cfg.every_in_steps("save_state_every", spe) or save_every
                 saves = (steps // every if every > 0 else 0) + 1
                 kept = min(cfg.keep_states, saves) if cfg.keep_states > 0 else saves
                 parts.append(f"training state {kept * state_each / GIB:.2f} GB")
