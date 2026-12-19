@@ -504,15 +504,23 @@ class RunLister:
         rows += fleet_rows
         seen = {r["id"] for r in rows}
         folders: dict[str, Path] = dict(res.scan())
-        if live_folder is not None:
-            folders.setdefault(res.plain_local_id(live_folder).partition(":")[2], Path(live_folder))
-        for folder in folders.values():
+        live_token = res.plain_local_id(live_folder).partition(":")[2] if live_folder is not None else None
+        if live_token is not None:
+            folders.setdefault(live_token, Path(live_folder))
+        hidden = self.hidden_folders()
+        for token, folder in folders.items():
             try:
                 rec = res.holder(folder)
             except Exception:  # noqa: BLE001
                 rec = None
             if rec is not None:
                 continue  # it is the record's row
+            mark = hidden.get(token)
+            if mark is not None and not (alive and token == live_token):
+                from rulztrainer import history as H
+
+                if mark == H.folder_mark(folder, jobs.read_status(folder)):
+                    continue  # removed from the list by the user (actions.remove); a new run in it shows again
             row = self.local_row(folder, live_folder, alive)
             if row is not None and row["id"] not in seen:
                 rows.append(row)
@@ -521,6 +529,15 @@ class RunLister:
         queue = self.queue_view(local)
         history = self.history_info()
         return {"rev": self.rev(rows, queue, history), "runs": rows, "queue": queue, "history": history}
+
+    def hidden_folders(self) -> dict[str, str]:
+        """history.hidden_folders of this server's records folder: {`local:` token: the mark it was hidden with}."""
+        from rulztrainer import history as H
+
+        try:
+            return H.hidden_folders(Path(self.res.history_root())) if self.res.history_root else {}
+        except OSError:
+            return {}
 
     @staticmethod
     def rev(rows, queue, history) -> str:
