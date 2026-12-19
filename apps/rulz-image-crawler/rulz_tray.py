@@ -861,8 +861,10 @@ class Tray:
                     self.quit(ask=True)
             threading.Thread(target=again, name="rulz-tray-selftest", daemon=True).start()
         threading.Thread(target=self.make_icon_stop, name="rulz-tray-stop", daemon=True).start()
-        self.icon.run(setup=self.on_icon_ready)  # (the quit event is watched from on_icon_ready on)
-        self.ended.set()
+        try:
+            self.icon.run(setup=self.on_icon_ready)  # (the quit event is watched from on_icon_ready on)
+        finally:
+            self.ended.set()  # (also when it raised: make_icon_stop must not end the process under main()'s error box)
         if not self.stop_failed:
             self.stop_server()  # (a no-op unless the icon ended some other way)
         return 0
