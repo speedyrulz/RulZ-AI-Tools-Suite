@@ -2,10 +2,13 @@
 // (`rulz.zoom`, a percentage) and set on the page's root with the browser's `zoom`, which acts like the browser zoom:
 // the layout still fills the window. The window's own width does not change with it, so the narrow-window layouts
 // (the phone's bar, the folded rail) come at the same window width as before. Until a size is chosen the page is
-// drawn at ZOOM_DEFAULT (90% since 4.142.0; it was 100%), and the key is kept only for another size.
+// drawn at ZOOM_DEFAULT (90% since 4.142.0; it was 100%), and the key is kept only for another size. The range is the
+// RulZ Design Guide's, 75 to 110 (since 4.150.0; it was 50 to 100): a smaller size kept from before reads as 75.
 export const ZOOM_KEY = 'rulz.zoom'
-export const ZOOM_MIN = 50
-export const ZOOM_MAX = 100
+export const ZOOM_MIN = 75
+export const ZOOM_MAX = 110
+/** The size the page is drawn at without a zoom style. */
+export const ZOOM_NONE = 100
 export const ZOOM_STEP = 5
 export const ZOOM_DEFAULT = 90
 
@@ -40,20 +43,21 @@ export function writeZoom(percent: number, given?: Store | null): void {
 }
 
 /**
- * The focus ring's width at a page size ('' at 100, where the sheets' own 2 px stands). A browser draws an outline in
- * whole screen pixels and rounds down, so the 2 px ring was one pixel thick at every size under 100: the width grows
- * as the page shrinks (a hair over 2 px on the screen, so the rounding lands on 2).
+ * The focus ring's width at a page size ('' at 100 and above, where the sheets' own 2 px stands: at 105 and 110 it
+ * draws over 2 screen pixels). A browser draws an outline in whole screen pixels and rounds down, so the 2 px ring was
+ * one pixel thick at every size under 100: the width grows as the page shrinks (a hair over 2 px on the screen, so the
+ * rounding lands on 2).
  */
 export function ringWidth(percent: number): string {
   const p = cleanZoom(percent)
-  return p === ZOOM_MAX ? '' : `${(205 / p).toFixed(3)}px`
+  return p >= ZOOM_NONE ? '' : `${(205 / p).toFixed(3)}px`
 }
 
 /** Draw the page at this size (100 takes the style away again). index.html does the same before the first paint. */
 export function applyZoom(percent: number): void {
   const p = cleanZoom(percent)
   const style = document.documentElement.style as CSSStyleDeclaration & { zoom?: string }
-  style.zoom = p === ZOOM_MAX ? '' : String(p / 100)
+  style.zoom = p === ZOOM_NONE ? '' : String(p / 100)
   const ring = ringWidth(p)
   if (ring) style.setProperty('--rz-ring', ring)
   else style.removeProperty('--rz-ring')
