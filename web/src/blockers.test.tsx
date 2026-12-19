@@ -366,3 +366,15 @@ describe('the picker with no dataset on this PC', () => {
     expect(src).toContain('No datasets yet. Add a folder that already holds pictures below, or make one on the <AppLink href={DATASETS_HREF} className="rz-link">Datasets page</AppLink>')
   })
 })
+
+describe('a toast keeps clear of the ticket', () => {
+  it('counts in the margin of the centred Guided page, by the page\'s own width', () => {
+    const css = source('web/src/guided.css')
+    const page = /\.tp-page \{ max-width: (\d+)px; margin: 0 auto;/.exec(css)
+    expect(page).not.toBeNull()
+    // measured before this rule: at 1920 wide a toast lay 165 px over the ticket, at 2560 over Start
+    expect(css).toContain(`body:has(.tp-cols--guided .tp-sum) .rz-toasts { right: calc(max(0px, (100% - var(--frame-left) - ${page![1]}px) / 2) + 380px + var(--space-8) + var(--space-4)); }`)
+    expect(css).toContain('body:has(.tp-sum) .rz-toasts { right: calc(380px + var(--space-8) + var(--space-4)); }')
+    expect(css).toMatch(/\.tp-two \{ display: grid; grid-template-columns: minmax\(0, 1fr\) 380px;/)
+  })
+})

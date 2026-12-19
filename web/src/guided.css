@@ -279,6 +279,8 @@ button.sp-part__b:hover { background: var(--hover); }
 /* ---------- the bar and the sheet: any window that has the narrow rail (below 1240 px), and a phone ---------- */
 /* toasts keep clear of Start: beside the ticket's column; over the bar where the ticket is one; at the top while its sheet is open */
 body:has(.tp-sum) .rz-toasts { right: calc(380px + var(--space-8) + var(--space-4)); }
+/* (the Guided page is centred once the window is wider than it: the first term is that margin; a percentage here is of the window as the page size draws it) */
+body:has(.tp-cols--guided .tp-sum) .rz-toasts { right: calc(max(0px, (100% - var(--frame-left) - 1480px) / 2) + 380px + var(--space-8) + var(--space-4)); }
 body:has(.tp-bar) .rz-toasts { bottom: calc(72px + var(--space-4)); }
 body:has(.tp-sheet) .rz-toasts { top: calc(var(--frame-top) + 72px); bottom: auto; }
 .tp-bar { display: none; }

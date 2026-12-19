@@ -1255,7 +1255,7 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
   written). On a phone the sheet closes before the page moves. `blockers.test.tsx` reads `webui.py` and
   `rulztrainer/config.py` and fails when a piece of text a rule matches is gone from them.
 - **As drawn on Train since 4.145.0.** A toast never covers the ticket: on a wide page the toasts sit left of the
-  ticket's column, on a phone above the summary bar, and at the top while the sheet is open (`guided.css`, by
+  ticket's column (Guided is centred on a window wider than its 1480 px page, and the rule counts that margin in), on a phone above the summary bar, and at the top while the sheet is open (`guided.css`, by
   `body:has(...)`). The estimates' basis is folded under "How this is worked out". A row of "Your changes" for the
   datasets reads the folder's name (or "N folders"), `changeText`. A setting is named by the setting whose key is
   its first control when there is one beside it in the same group (the picker reads "Datasets"); a setting with
