@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import socket
 import sys
 from pathlib import Path
@@ -289,6 +290,12 @@ def _port_free(host: str, port: int) -> bool:
             return False
 
 
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so --open opens no browser."""
+    env = os.environ if environ is None else environ
+    return str(env.get("RULZ_BACKGROUND", "")).strip().lower() in ("1", "true", "yes", "on")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="webui.py", description=f"{APP_NAME} WebUI")
     parser.add_argument("--host", default="127.0.0.1", help="interface to listen on (default 127.0.0.1)")
@@ -329,7 +336,7 @@ def main(argv: list[str] | None = None) -> None:
         print("  WARNING: listening on the network. Anyone who can reach this port can start training runs on this "
               "computer and read its audio folders.\n")
     ui.run(host=args.host, port=args.port, title=APP_NAME, favicon=favicon(), dark=theme.saved_dark(), reload=False,
-           show=args.open, show_welcome_message=False, reconnect_timeout=10.0)
+           show=args.open and not background_mode(), show_welcome_message=False, reconnect_timeout=10.0)
 
 
 if __name__ == "__main__":
