@@ -75,6 +75,10 @@ class FakeHistory:
         self.fail_jobs = None
         self.fail_fleet = None
 
+    def unhide_folders(self):  # (4.136.1: Import old runs by hand empties the list of removed job folders first)
+        self.calls.append(("unhide", self.lock.locked()))
+        return 0
+
     def import_jobs(self):
         self.calls.append(("jobs", self.lock.locked()))
         if self.fail_jobs:
@@ -447,7 +451,8 @@ def test_import_old_runs_in_the_background_under_the_shared_lock(world):
     job = r.json()["job"]
     assert job["state"] == "done" and job["result"] == {"local": 3, "fleet": 2}
     assert job["message"] == "Imported 3 earlier run(s) from the output folder and 2 from vast.ai"
-    assert world.history.calls == [("jobs", True), ("fleet", False)]  # (the lock is held for the import, not for the sync)
+    # (the lock is held for the import, not for the sync; the removed job folders count again before the import reads)
+    assert world.history.calls == [("unhide", True), ("jobs", True), ("fleet", False)]
     assert not world.lock.locked()
     assert world.client.get(f"/api/v1/runs/import-old/jobs/{job['id']}").json()["job"] == job
     listing = world.client.get("/api/v1/runs/import-old/jobs").json()

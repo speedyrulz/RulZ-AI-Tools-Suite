@@ -31,11 +31,14 @@ export interface LoadConfig {
   moeCache: boolean
   /** Custom tensor placement rules (--override-tensor), one "pattern=buffer" per line, e.g. "exps=CPU". */
   overrideTensors: string
-  splitMode: 'auto' | 'single' | 'custom'
-  /** GPU index used when splitMode is 'single'. */
+  /** 'fill' = put as many layers as fit on GPU `mainGpu` (up to fillLimitGb), then the rest on the other GPUs, then in RAM. */
+  splitMode: 'auto' | 'single' | 'custom' | 'fill'
+  /** GPU index used when splitMode is 'single', and the one filled first when it is 'fill'. */
   mainGpu: number
   /** Proportions per GPU when splitMode is 'custom', e.g. "3,1". */
   tensorSplit: string
+  /** Most VRAM, in GB (1024^3 bytes), the model may use on GPU `mainGpu` when splitMode is 'fill'; null = as much as is safely free. */
+  fillLimitGb: number | null
   flashAttention: 'auto' | 'on' | 'off'
   cacheTypeK: KvCacheType
   cacheTypeV: KvCacheType
@@ -781,6 +784,31 @@ export interface MemoryEstimate {
   loopSplit?: LoopSplitInfo
   /** The automatic GPU cache is part of this load: the rest of the free VRAM becomes the cache (the numbers are for the base placement). */
   moeCache?: boolean
+  /** "Fill one GPU first": where the layers went (absent in the other modes, and when the load behaves like Auto). */
+  fill?: FillEstimate
+}
+
+/** What "Fill one GPU first" worked out for this load, for the form and the estimate view. */
+export interface FillEstimate {
+  /** The GPU filled first (its index). */
+  mainGpu: number
+  /** Layers on each GPU in device order (an Inkling loop model counts its physical layers). */
+  gpus: { index: number; name: string; layers: number }[]
+  /** Layers that run on the CPU, out of `layers`. */
+  cpuLayers: number
+  /** Layers of the model, the output layer included. */
+  layers: number
+  contextLength: number | null
+  /** The context was picked by the fill (the setting was left empty). */
+  autoContext: boolean
+  /** The most the model may use on the filled GPU: the cap, or 95% of what is free. */
+  limitBytes: number
+  /** The cap that was set, in GB; null = automatic. */
+  limitGb: number | null
+  /** Why layers are on the CPU: 'memory' = the GPUs are too full, 'cap' = only the limit on the filled GPU, 'none' = none are. */
+  spill: 'none' | 'cap' | 'memory'
+  /** The automatic GPU cache is on, but the whole model fits without it, so it loads without. */
+  cacheUnneeded?: boolean
 }
 
 export interface ScratchEstimate {

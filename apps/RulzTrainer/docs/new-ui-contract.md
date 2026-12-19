@@ -504,6 +504,31 @@ that read files are plain `def`, nothing under `rulztrainer/app/` imports `webui
   run route) answers for any id that names the run, and adds `"canonical"`: when the page's id is not the canonical
   one (a `local:` run whose first record was just written), the page replaces its address with the canonical one.
 
+### Removing runs from the list (since 4.136.1)
+
+`POST /api/v1/runs/remove` takes 1 to 2,000 ids (`actions.REMOVE_MAX`) of `history:` and `local:` rows and answers per
+run. Nothing in a job folder is ever touched.
+
+- A run with a record loses the record (`history.delete_runs`), and the job folder that still holds it goes on the
+  **hidden list**. So does the folder an "-imported" record was made from.
+- A job folder with no record (a `local:` row) goes on the hidden list. Before 4.136.1 such a row was refused with 409,
+  which refused every other ticked run with it.
+- The hidden list is `_hidden_folders.json` in the run records folder, beside `_hidden_vast.json`:
+  `{"<the local: token>": "<mark>"}`, no path. The mark is the folder's `status.json` `run_id` (`run:<id>`), else the
+  time its `config.yaml` was written (`cfg:<ns>`). A folder is hidden only while its mark is the one it was hidden
+  with, so a new run trained in the same folder shows again.
+- `GET /api/v1/runs` leaves a hidden `local:` folder out (the live job is never left out), and `history.import_jobs`
+  (the start-up import) makes no record of a hidden folder. The run's own address still opens.
+- Import old runs pressed by hand (`POST /runs/import-old`, the classic button) empties the hidden list first
+  (`history.unhide_folders`): every job folder on disk counts again.
+- The classic Previous Runs tab's Remove hides the same folders (`webui.removed_run_folders`), so a run removed there
+  no longer comes back at the next start either.
+- `skipped` names what stayed, by id with the reason: a run that is running now, an id that is in no list any more.
+  The page shows the run's name, never the id, and does not send a ticked run that is running.
+- Refused whole, before anything is changed: a body that is not such a list (400), a race configuration (409
+  `race_config`), a vast.ai or queue row (409 `state`: they have their own menus), a run records folder that cannot be
+  written (409 `state`).
+
 ### `GET /api/v1/runs`: the list
 
 ```json
@@ -616,7 +641,7 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | `POST /api/v1/runs/{id}/race/drop` `{"name"}` | the live race only, `name` one of its configurations: `request_race_drop`. The page asks first |
 | `POST /api/v1/runs/{id}/race/pick` `{"name"}` | a relay race waiting for a pick: `request_race_pick` |
 | `PATCH /api/v1/runs/{id}` `{"label"}` | a record only: rename (`history.set_label`; "" gives the job and date back) |
-| `POST /api/v1/runs/remove` `{"ids": [...]}` | records only: remove from the list (`history.delete_runs`); the files stay. The page asks first, with the classic text |
+| `POST /api/v1/runs/remove` `{"ids": [...]}` | Remove from the list; the files stay (since 4.136.1 a `local:` row too; see "Removing runs from the list" below). Answer `{"ok": true, "removed": N, "skipped": [{"id", "why"}]}`. The page asks first |
 | `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies |
 | `POST /api/v1/runs/{id}/report` | the run report (`runreport.generate`) into the run folder; answers the files' URLs |
 | `GET /api/v1/runs/{id}/likeness.xlsx` | the likeness spreadsheet (`likeness_export.export`), for a run with probes |

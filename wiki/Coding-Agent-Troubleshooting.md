@@ -47,6 +47,7 @@ The model's reply was cut off in the middle of a tool call, and the server rejec
 ## I don't see the GPU split or draft settings
 
 - The **GPU split** only shows with two or more GPUs.
+- **Fill GPU n first** needs RulZ LLM Suite **0.83.0 or later** and RulZ Coding Agent **0.32.0 or later** (on the phone: Android app 0.24.0).
 - The **draft** settings only show when **Speed up with a draft model** is on and the model has a draft, or there's a draft file to pick. With RulZ LLM Suite older than 0.3.9, a model whose MTP layers are built into the file shows "This model has no draft (MTP) head". Update RulZ LLM Suite to use them.
 - **Draft model** needs RulZ LLM Suite **0.3.9 or later**.
 - Both need RulZ LLM Suite **0.3.7 or later**.

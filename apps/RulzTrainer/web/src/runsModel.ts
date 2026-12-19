@@ -235,3 +235,31 @@ export function moveTarget(position: number, delta: number, count: number): numb
 export function tickable(items: Item[]): Item[] {
   return items.filter((it) => it.row != null && it.row.kind !== 'fleet') // (a run on a vast.ai instance has its own menu)
 }
+
+// ---------------------------------------------------------------- Remove from the list (POST /runs/remove)
+
+/** A ticked run as the Remove dialog needs it. */
+export interface RemoveItem { id: string; name: string; running: boolean }
+/** The server's answer: how many left the list, and the ones it left with its reason. */
+export interface RemoveAnswer { ok: boolean; removed: number; skipped?: { id: string; why: string }[] }
+
+/** The most ids the server takes in one request (actions.REMOVE_MAX). */
+export const REMOVE_MAX = 2000
+
+/** The ids in requests the server takes: a list longer than its limit goes in several, in order. */
+export function removeBatches(ids: string[], size: number = REMOVE_MAX): string[][] {
+  const out: string[][] = []
+  for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size))
+  return out
+}
+
+export const removedText = (n: number): string => `${n} ${n === 1 ? 'run is' : 'runs are'} removed from the list.`
+
+/** The runs the server left, by the names the list shows (never the id), the first three spelled out. */
+export function skippedText(skipped: { id: string; why: string }[], items: RemoveItem[]): string {
+  if (!skipped.length) return ''
+  const name = (id: string) => items.find((it) => it.id === id)?.name ?? 'A run'
+  const shown = skipped.slice(0, 3).map((s) => `${name(s.id)}: ${s.why}`)
+  const more = skipped.length - shown.length
+  return `${skipped.length} ${skipped.length === 1 ? 'run stays' : 'runs stay'} in the list. ${shown.join(' ')}${more > 0 ? ` And ${more} more.` : ''}`
+}

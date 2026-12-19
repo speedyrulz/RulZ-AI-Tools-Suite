@@ -165,6 +165,13 @@ icon button (a setting's (i), an instance's **...** menu, the small buttons of C
 toasts) is 40 px to press instead of 28 px, and the first-run guide shows Guided's three pictures on the step that
 tells Guided from All settings. One keyboard fault went with it: in the picture viewer the Tab key left the viewer for
 the page hidden under it; it stays inside now, as in every dialog.
+Since 4.136.1 **Remove** on the Runs page works on every run you tick. Before, a run that is only a job folder (no
+saved record) made the server refuse the whole request, so nothing was removed; and a removed run came back, as a
+folder row at once or as an "imported" run at the next start. Now a removed run stays out of the list (the classic
+Previous Runs tab's Remove too): its job folder and files are not touched, it shows again when a new run is trained
+in that folder, and **Import old runs** brings back every run whose folder is still there. A ticked run that is
+running stays and the dialog says so, and more than 500 runs can go at once. The **Add a training dataset** menu
+under the face and body reference boxes is no longer cut off at its left edge.
 Since 4.84.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
 same show/hide and greyed-out rules as the classic Train tab, a summary of what will run with its problems, Start and
 Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic

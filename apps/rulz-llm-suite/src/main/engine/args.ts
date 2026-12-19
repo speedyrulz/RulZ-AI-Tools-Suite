@@ -2,6 +2,7 @@ import { effectiveKvTypes } from '@shared/kv'
 import { planLoopSplit } from '@shared/loopSplit'
 import type { LoadConfig, ModelEntry } from '@shared/types'
 import { splitArgs } from './process'
+import { explicitConfig, type FillPlan } from '../models/fillSplit'
 import type { EngineOptionsPlan } from './engineOptions'
 import { PROMPT_CACHE_MIN_TOKENS, type CacheGrant } from './promptCache'
 
@@ -26,10 +27,17 @@ export interface ServerArgsInput {
   cacheDisk?: CacheGrant | null
   /** The engine options this load gets (see engineOptionsFor); absent = none, as for rentals. */
   engineOptions?: Pick<EngineOptionsPlan, 'moeCache' | 'ngramSuffix'>
+  /**
+   * "Fill one GPU first": the plan this load follows (planFill, worked out once from one reading of the free memory). Without
+   * it a fill config passes no split at all, like Auto: that is what rentals and a failed reading get.
+   */
+  fillPlan?: FillPlan | null
 }
 
 /** Turns a LoadConfig into llama-server arguments. Unset values are left to llama.cpp (incl. --fit). */
-export function buildServerArgs({ model, config: c, port, alias, adapters = [], gpus, cacheDisk, engineOptions }: ServerArgsInput): string[] {
+export function buildServerArgs({ model, config, port, alias, adapters = [], gpus, cacheDisk, engineOptions, fillPlan }: ServerArgsInput): string[] {
+  // A fill plan is passed as the equivalent custom split, so the arguments are exactly what the plan's estimate rated.
+  const c = config.splitMode === 'fill' ? (fillPlan ? explicitConfig(config, fillPlan) : { ...config, splitMode: 'auto' as const }) : config
   const args = [
     '--model', model.path,
     '--host', '127.0.0.1',
@@ -50,7 +58,8 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
   if (c.gpuLayers !== 'auto') args.push('--n-gpu-layers', String(c.gpuLayers))
 
   // The cache sizes itself from free memory and keeps the experts in RAM; --cpu-moe / --n-cpu-moe would fight it.
-  if (engineOptions?.moeCache) args.push('--moe-cache-fit', '--moe-cache-cpu-share', '0', '--endpoint-moe-cache')
+  // A fill plan that holds the whole model needs no cache, and the cache would not keep to the plan or its limit.
+  if (engineOptions?.moeCache && !(config.splitMode === 'fill' && fillPlan?.cacheUnneeded)) args.push('--moe-cache-fit', '--moe-cache-cpu-share', '0', '--endpoint-moe-cache')
   else if (c.cpuMoe === 'all') args.push('--cpu-moe')
   else if (typeof c.cpuMoe === 'number') args.push('--n-cpu-moe', String(c.cpuMoe))
   const rules = overrideTensorRules(c.overrideTensors)

@@ -276,7 +276,7 @@ interface ToolPlan {
   accepted: unknown[]
   /** `defs` go to the template in chat_template_kwargs.tools, because `accepted` has more. */
   override: boolean
-  /** The server cannot override the template: everything is listed at the start, as before 0.83.0. */
+  /** The server cannot override the template: everything is listed at the start, as before 0.84.0. */
   fallback: boolean
 }
 

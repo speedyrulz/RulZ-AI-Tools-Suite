@@ -1,4 +1,4 @@
-// On-demand tools on a model run by llama-server (0.83.0): tools loaded in the chat are described in the load result, the
+// On-demand tools on a model run by llama-server (0.84.0): tools loaded in the chat are described in the load result, the
 // prompt's list at the start stays the same, and the request's tools still hold them so the server accepts the calls.
 // A fake llama-server; no model.
 import http from 'node:http'
