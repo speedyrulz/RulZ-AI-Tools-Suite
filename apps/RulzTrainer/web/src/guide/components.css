@@ -1,7 +1,7 @@
 /* Copied from components/bundle.css of the RulZ design guide (SOURCE.md says when). Do not edit by hand: change the guide, then copy again.
    This file is exempt from the "no raw colour values" test; nothing else in web/src is. */
 /* Parts used by the frame and the Runs pages: base, Button, IconButton, Badge, ProgressBar, Checkbox, Chip, SearchField, Dialog, Menu;
-   then, unchanged from the guide's last lines, SectionIcon and the comfortable density (applied only under data-density="comfortable"). */
+   then, unchanged from the guide, SectionIcon and the comfortable density (applied only under data-density="comfortable"). */
 
 body {
   margin: 0;
