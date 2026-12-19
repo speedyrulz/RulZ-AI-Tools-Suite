@@ -185,7 +185,9 @@ Choose **Automatic GPU cache** under **MoE expert offload**. llama.cpp works out
 - Which experts the cache held is kept in a small file per model, in the `expert-cache` folder of the app's data folder. It holds no weights, only which experts were in the cache and how often and how recently each was used. The app asks the model's server to write it before it unloads the model and before the app closes; a model that crashes or is ended from Task Manager keeps the file of the time before. The server only uses a file that was written for the same model file.
 - The same file serves every load of a model, whatever its settings. With a smaller cache than last time, the experts that were used most and most recently are loaded.
 - The [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) never reads or writes the file, so every run starts with an empty cache.
-- This was tried with a small test model on a CPU only, not yet on a GPU.
+- Measured on an RTX 4000 Ada (20 GB, PCIe 4.0) with Qwen3-30B-A3B at Q8_0, which does not fit on it (the cache got 14.9 GB): reading the remembered experts added 0.6 seconds to a load of 45 to 60 seconds, the first reply started about 0.1 seconds sooner, and its first 16 tokens came up to 10% faster. After that the speed was the same, and the replies were identical with and without the file.
+- Over a fast PCIe link the cache fills within the first tokens of a reply, so the gain is small there; it should be larger on a slower link.
+- With a cache much smaller than the experts, a reply of another kind than the last ones can start a little slower, because the remembered experts are kept over the new ones at first (measured: 8% slower over 128 tokens with a 6 GB cache). Turn the switch off if your prompts change kind often and the cache is small.
 - It is not used on rentals.
 
 </details>
