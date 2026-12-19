@@ -9,6 +9,7 @@ settings:
 - resolution_step_up
 - step_up_patience
 - step_up_stop_patience
+- step_up_holdout
 replaces:
 - Training resolutions
 dropped:
@@ -33,9 +34,22 @@ If you pick several values and leave Resolution step-up off, all of them are mix
 
 These are two separate counts. Step-up replaces the early-stop patience of the likeness probes.
 
+## Step up on the held-out photos
+
+**Step up on the held-out photos** (`step_up_holdout`, off) uses the held-out photos' subject score instead of the probe likeness score for both decisions: what the model learns of the subject on photos it never trained on.
+
+- The two counts above then count held-out sweeps, not probes. A sweep runs once an epoch unless **Region sweep every** says otherwise.
+- A rise must be more than half a point to count. Each stage starts its own count with its first sweep.
+- The sweeps read every picture at the highest selected resolution for the whole run, so one score runs through every stage. A sweep costs what it would in a run at that resolution.
+- **Stop after N sweeps without a better score** is replaced by the count at the highest resolution.
+- It needs **Hold out N photos** or **Or hold out N% of photos**, and the likeness probes: if the sweeps cannot start or fail, the probes decide again and the log says so.
+- Not with **Step up resolution at each pull**, and not for LTX-2.3, LTX-2.5, Wan 2.2 A14B or Ostris MGIT.
+
+No run on a real GPU has tried it yet.
+
 ## What you need
 
-- Likeness probes with face or body references, probing every N steps. Step-up does not work without them.
+- Likeness probes with face or body references, probing every N steps. Step-up does not work without them, with or without Step up on the held-out photos.
 - Two or more resolutions selected to step up. With one, the trainer warns there is nothing to step up to, and the stop behavior still applies.
 - It is not available in a race. See [Configuration race](topic:configuration-race).
 

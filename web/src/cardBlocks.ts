@@ -108,7 +108,7 @@ export const CARD_BLOCKS: Record<string, BlockDef[]> = {
   ],
   pictures: [
     main(['resolutions', 'enable_buckets', 'flip_augment', 'crop_augment']),
-    b('resolution-step-up', 'Resolution step-up', ['step_up_patience', 'step_up_stop_patience'], 'resolution_step_up'),
+    b('resolution-step-up', 'Resolution step-up', ['step_up_patience', 'step_up_stop_patience', 'step_up_holdout'], 'resolution_step_up'),
     b('auto-crops', 'Auto crops', ['crop_augment_min_px', 'crop_face_scale', 'crop_bust_scale', 'crop_skip_face_frac', 'crop_skip_cover', 'crop_face_caption', 'crop_bust_caption', 'crop_augment_weight'])
   ],
   'race-settings': [

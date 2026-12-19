@@ -1325,6 +1325,8 @@ class Trainer(RaceParallelMixin):
         self.block_audit = None  # blockaudit.BlockAudit when block_audit_every is on
         self.holdout_items: list = []  # the photos kept out of training (holdout_images)
         self.holdout_stop = False  # the held-out subject score went holdout_patience sweeps without a new best
+        self.su_queue: list = []  # step_up_holdout: held-out sweeps waiting for the loop, (the step read, the row)
+        self.su_stop = False  # ... and the stop was the step-up's (step_up_stop_patience sweeps at the highest)
         # Keel's lookahead on the held-out score and its timestep switches (config.lookahead_*; _la_* methods)
         self.ts_stage = 0  # 0 = cfg.timestep_sampling, 1 / 2 = after the 1st / 2nd pull's switch (cfg itself never changes)
         self.ts_draw_cfg = None  # the config sigmas are drawn with: a copy at the stage's sampling (None: cfg)
@@ -2583,7 +2585,12 @@ class Trainer(RaceParallelMixin):
             self.controller.enter_stage(self.res_stage)
             if self.person_likeness is not None:
                 self.person_likeness.enter_stage(self.res_stage)
-            if cfg.lookahead_steps_up():
+            if cfg.step_up_by_holdout():
+                log.info("Resolution step-up: %s; next resolution after %d held-out sweep(s) without a better subject "
+                         "score, stop after %d at the highest (step_up_holdout: the sweeps read at %g MP for the "
+                         "whole run, whatever the stage)", describe_sides(cfg), cfg.step_up_patience,
+                         cfg.step_up_stop_patience, side_to_mp(self.sides[-1]))
+            elif cfg.lookahead_steps_up():
                 log.info("Resolution step-up: %s; next resolution at each Keel lookahead pull "
                          "(keel_lookahead_step_up), stop after %d probe(s) without improvement at the highest",
                          describe_sides(cfg), cfg.step_up_stop_patience)
@@ -2644,6 +2651,7 @@ class Trainer(RaceParallelMixin):
         self._setup_remote_render()
         self._setup_maps(cfg, step)
         self._setup_sweep(cfg, step)
+        self._su_setup(step)
         self._la_setup(cfg, optimizer, step)
         self._setup_probe_worker()  # (after the maps and the sweep: maps_async / sweep_async send it their pictures)
         if self.maps is not None and self.maps.due(step):  # the baseline (or a resumed run's starting point)
@@ -3376,6 +3384,7 @@ class Trainer(RaceParallelMixin):
                 self._side_job(f"Region sweep at step {step}", lambda: self._run_sweep(model, injected, step))
                 model.train()
             self._la_tick(step, optimizer)  # (Keel's lookahead on the held-out score: the sweeps that are in)
+            self._su_tick(step)  # (step_up_holdout: the same sweeps step the resolution up, or stop at the highest)
             racing = self._race_running()
             final_too = self.race is not None and self.race.schedule.keeps_all  # scored at the end like the others
             last = step >= cfg.steps and not racing  # the final LoRA's own score, whatever probe_every
@@ -3432,8 +3441,13 @@ class Trainer(RaceParallelMixin):
                 self.save_state(step, injected, optimizer, scheduler, gen, rng)  # (a race keeps no states)
             if self.holdout_stop and step < cfg.steps:
                 best = self.sweep.best if self.sweep is not None and self.sweep.best else (0.0, 0)
-                log.info("Held-out pictures: no better subject score for %d sweeps (best %.1f%% at step %d), stopping "
-                         "at step %d", cfg.holdout_patience, 100 * best[0], best[1], step)
+                if getattr(self, "su_stop", False):
+                    log.info("Held-out pictures: no better subject score for %d sweep(s) at the highest resolution "
+                             "(best %.1f%% at step %d), stopping at step %d", cfg.step_up_stop_patience,
+                             100 * best[0], best[1], step)
+                else:
+                    log.info("Held-out pictures: no better subject score for %d sweeps (best %.1f%% at step %d), "
+                             "stopping at step %d", cfg.holdout_patience, 100 * best[0], best[1], step)
                 break
             if self.stop_file.exists():
                 log.info("Stop requested at step %d", step)
@@ -6286,10 +6300,21 @@ class Trainer(RaceParallelMixin):
                     out.append(it)
             return out
 
+        pinned = Trainer._sweep_side(self, cfg)
+        if pinned is not None:  # (step_up_holdout: one resolution for the whole run, not the stage's)
+            every = list(getattr(self, "all_items", None) or []) + list(getattr(self, "reg_items", None) or [])
+            train_items = [it for it in every or train_items if it.side == pinned]
         train = [] if cfg.region_sweep_pictures < 0 else unique(train_items)
-        side = train[0].side if train else (train_items[0].side if train_items else 0)
+        side = pinned or (train[0].side if train else (train_items[0].side if train_items else 0))
         held = unique([it for it in self.holdout_items if it.side == side] or self.holdout_items)
         return train, held
+
+    def _sweep_side(self, cfg) -> int | None:
+        """The one resolution (side) the sweeps read at when the run's own changes: with step_up_holdout the highest of
+        the run's, from the first step to the last, so every reading stays against a first sweep at that size. None:
+        the batcher's pictures, as without it."""
+        sides = list(getattr(self, "sides", None) or [])
+        return int(sides[-1]) if cfg.step_up_by_holdout() and sides else None
 
     def _make_sweep(self, cfg, resume: bool = False, tag: str = "", extra: dict | None = None, label: str = "",
                     copies: int | None = None):
@@ -6319,9 +6344,13 @@ class Trainer(RaceParallelMixin):
             every = cfg.sweep_every_epochs() * self._maps_epoch_steps(copies)[0]
             # (a race's sweeps are report only: no patience, so none of them ever asks to stop)
             levels = regionsweep.LOOKAHEAD_SIGMAS if not tag and cfg.lookahead_holdout_on() else regionsweep.SIGMAS
+            staged = not tag and cfg.step_up_by_holdout()  # (its stop replaces holdout_patience, as the probes' does
+            #                                                  likeness_patience; never in a race, which refuses it)
             sweep = regionsweep.RegionSweep(self.job_dir, probes, every, rotate=max(0, cfg.region_sweep_pictures),
-                                            resume=resume, patience=0 if tag else cfg.holdout_patience, tag=tag,
-                                            extra=extra, sigmas=levels, reader=reader)
+                                            resume=resume,
+                                            patience=0 if tag or staged else cfg.holdout_patience, tag=tag,
+                                            extra=extra, sigmas=levels, reader=reader,
+                                            side=self._sweep_side(cfg) if staged else None, stages=staged)
             missing = len(probes) - len(sweep.probes)
             log.info("Region sweep on%s: %d training pictures%s and %d held-out, every %d steps%s at %d fixed %ss%s%s",
                      f" for {label}" if label else "", len([p for p in sweep.probes if not p["held"]]),
@@ -6330,6 +6359,11 @@ class Trainer(RaceParallelMixin):
                      len(sweep.sigmas), reader.level_noun,
                      f"; {missing} without a parts map left out" if missing else "",
                      "; no saved state for this resume, so it counts from here" if sweep.late else "")
+            if staged:
+                log.info("Region sweep: every picture is read at %g MP, the highest resolution, at every stage "
+                         "(step_up_holdout)%s", side_to_mp(sweep.side),
+                         "; holdout_patience is replaced by step_up_stop_patience at the highest resolution"
+                         if cfg.holdout_patience > 0 else "")
             return sweep if sweep.probes else None
         except Exception as e:  # noqa: BLE001
             log.warning("Region sweeps%s could not start; training goes on without them (%s: %s)",
@@ -6602,6 +6636,8 @@ class Trainer(RaceParallelMixin):
                     lora_mod.mirror_lora(lora_mod.lora_snapshots(live), injected)
         if row["stop"]:
             self.holdout_stop = True
+        if row.get("stage_counts"):  # step_up_holdout follows this: the loop acts on it (_su_tick)
+            self.su_queue.append((step, row))
         if getattr(self, "la_source", "probes") == "holdout":  # Keel's lookahead follows this: the loop acts on it
             self.la_queue.append((step, row, state))  # (with the live weights in place, not here)
 
@@ -8933,6 +8969,80 @@ class Trainer(RaceParallelMixin):
         self.status.update(timestep_stage=self._ts_status())
         self._save_switch_lora(self.ts_stage, frm, to)
         return frm, to
+
+    # ------------------------------------------------------------ the resolution step-up on the held-out score
+    def _su_alive(self) -> bool:
+        """step_up_holdout has sweeps to follow: asked for, not in a race, and the sweeps run and have held-out
+        pictures to read."""
+        cfg, sweep = getattr(self, "cfg", None), getattr(self, "sweep", None)
+        return bool(cfg is not None and cfg.step_up_by_holdout() and getattr(self, "race", None) is None
+                    and sweep is not None and not sweep.failed and getattr(sweep, "stages", False)
+                    and any(p["held"] for p in sweep.probes))
+
+    def _su_setup(self, step: int = 0) -> None:
+        """Who steps the resolution up and stops the run at the highest, told to the controller (sweeps_step_up): the
+        held-out sweeps with step_up_holdout, while there are some to follow; else the probes, as without it, so a
+        run whose sweeps could not start is not kept at its lowest resolution."""
+        cfg = self.cfg
+        self.su_queue, self.su_stop = [], False
+        if not cfg.step_up_by_holdout() or getattr(self, "race", None) is not None:
+            return
+        owns = self._su_alive()
+        if owns:
+            last = self.res_stage >= len(self.sides) - 1
+            if self.sweep.stage_after > step:  # a resume from before the saved sweeps' stage began: this stage's
+                self.sweep.new_stage(step, last=last)  # count starts here
+            self.sweep.last_stage = last  # (a resumed run: the stage it is in)
+        else:
+            log.warning("Resolution step-up: the held-out sweeps are not running, so the held-out score cannot step "
+                        "the resolution up (step_up_holdout): the likeness probes do, after %d probe(s) without "
+                        "improvement, and stop the run after %d at the highest", cfg.step_up_patience,
+                        cfg.step_up_stop_patience)
+        if self.controller is not None:
+            self.controller.sweeps_step_up = owns
+
+    def _su_tick(self, step: int) -> None:
+        """Once a step, after the sweep section (step_up_holdout): the held-out sweeps that are in step the resolution
+        up when their subject score has gone step_up_patience sweeps of this stage without a rise, or stop the run
+        after step_up_stop_patience such sweeps at the highest resolution. A sweep read before the stage began counts
+        nothing for it (the sweep leaves it out, and so does this). Sweeps that failed hand both decisions back to
+        the probes. Nothing at or after the last step, nor once the run is stopping."""
+        cfg = self.cfg
+        if not cfg.step_up_by_holdout() or getattr(self, "race", None) is not None:
+            return
+        ctl = getattr(self, "controller", None)
+        if not self._su_alive():
+            self.su_queue = []
+            if ctl is not None and ctl.sweeps_step_up:
+                log.warning("Resolution step-up: the held-out sweeps failed, so from here the likeness probes step "
+                            "the resolution up (after %d probe(s) without improvement) and stop the run (after %d "
+                            "at the highest)", cfg.step_up_patience, cfg.step_up_stop_patience)
+                ctl.sweeps_step_up = False
+                ctl.enter_stage(ctl.stage)  # (the next probe is this stage's baseline: no old count acts at once)
+            return
+        queue, self.su_queue = self.su_queue, []
+        if not queue or step >= cfg.steps or self.holdout_stop:
+            return
+        sweep, last = self.sweep, len(self.sides) - 1
+        for sstep, row in queue:
+            if sstep <= sweep.stage_after:  # read before this stage began (a step-up earlier in this loop)
+                continue
+            since, mark = int(row.get("stage_since") or 0), row.get("stage_mark")
+            if self.res_stage < last:
+                if since < cfg.step_up_patience:
+                    continue
+                new = self.res_stage + 1
+                log.info("Resolution step-up: the held-out subject score stalled for %d sweep(s) at stage %d (stage "
+                         "best %s)", since, self.res_stage + 1, "-" if mark is None else f"{100 * float(mark):.1f}%")
+                if ctl is not None:
+                    ctl.enter_stage(new)
+                if getattr(self, "person_likeness", None) is not None:
+                    self.person_likeness.enter_stage(new)  # every person enters the stage the run does
+                sweep.new_stage(step, last=new >= last)
+                self._enter_stage(new, step)
+            elif since >= cfg.step_up_stop_patience and not sweep.hold_stop and sstep > sweep.count_after:
+                self.holdout_stop = self.su_stop = True
+                return
 
     # ------------------------------------------------------------ Keel's lookahead: the resolution step-up at a pull
     def _la_steps_up(self) -> bool:

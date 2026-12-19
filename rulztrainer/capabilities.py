@@ -229,6 +229,8 @@ _LTX2 = [
     _only("holdout_percent", f"held-out pictures are read by the region sweeps: {_LTX_CELLS}", 0.0),
     _only("keel_lookahead_holdout", f"the lookahead's held-out score is read by the region sweeps: {_LTX_CELLS}", False,
           when=("keel_lookahead", (True,))),
+    _only("step_up_holdout", f"the step-up's held-out score is read by the region sweeps: {_LTX_CELLS}", False,
+          when=("resolution_step_up", (True,))),
     _only("reward_steps", "reward fine-tuning renders on a 16 px latent grid; LTX-2.3's is 32 px", 0),
     _only("train_text_embedder", "LTX-2.3's text projection (its connectors) runs while the captions are cached, "
                                  "outside the transformer", False),
@@ -273,6 +275,8 @@ _WAN22_14B = [
     _only("holdout_percent", f"held-out pictures are read by the region sweeps: {_WAN14_CELLS}", 0.0),
     _only("keel_lookahead_holdout", f"the lookahead's held-out score is read by the region sweeps: {_WAN14_CELLS}",
           False, when=("keel_lookahead", (True,))),
+    _only("step_up_holdout", f"the step-up's held-out score is read by the region sweeps: {_WAN14_CELLS}", False,
+          when=("resolution_step_up", (True,))),
     _only("keel_lookahead_switch1", _WAN14_SWITCH, "", when=("keel_lookahead", (True,))),
     _only("keel_lookahead_switch2", _WAN14_SWITCH, "", when=("keel_lookahead", (True,))),
     _only("reward_steps", "reward fine-tuning renders through one model; the expert pair swaps", 0),
@@ -386,6 +390,8 @@ _MGIT = [
     _only("holdout_patience", "it stops the run on the held-out score, " + _MGIT_WATCH_ONLY, 0),
     _only("keel_lookahead_holdout", "Keel's lookahead would follow the held-out score, " + _MGIT_WATCH_ONLY, False,
           when=("keel_lookahead", (True,))),
+    _only("step_up_holdout", "the resolution step-up would follow the held-out score, " + _MGIT_WATCH_ONLY, False,
+          when=("resolution_step_up", (True,))),
     _only("lora_init", "the EVA start runs the model on noised pictures to pick each LoRA's starting directions, which "
                        "Ostris MGIT does not have; use default", "default"),
     _only("resolution_shift", "Ostris MGIT's hidden share is not an image-size noise level, which no shift moves", False,
