@@ -19,7 +19,7 @@ export interface OrderedGpus {
   gpus: GpuStat[]
   /** The list to remember from now on: the very same array when nothing changed. */
   remembered: RememberedGpu[] | null
-  /** CUDA_VISIBLE_DEVICES for llama.cpp, or null when nvidia-smi's order is the app's order. Goes with `gpus`: use both or neither. */
+  /** CUDA_VISIBLE_DEVICES for llama.cpp, or null when the app does not number the cards itself. Goes with `gpus`: use both or neither. */
   visibleDevices: string | null
 }
 
@@ -46,7 +46,7 @@ export function orderGpus(rows: readonly GpuRow[], remembered: RememberedGpu[] |
   const added = rows.filter((r) => !known.some((k) => k.uuid === r.uuid))
   const list = added.length ? [...known, ...added.map((r) => ({ uuid: r.uuid!, name: r.name }))] : known
   const ordered = list.flatMap((k) => rows.filter((r) => r.uuid === k.uuid))
-  if (ordered.every((r, i) => r === rows[i])) return { gpus: asListed(rows), remembered: list, visibleDevices: null }
+  // Also when the order is nvidia-smi's: whether CUDA would list the cards the same way by itself is not certain.
   return { gpus: ordered.map((r, index) => ({ ...toStat(r), index })), remembered: list, visibleDevices: ordered.map((r) => r.uuid).join(',') }
 }
 

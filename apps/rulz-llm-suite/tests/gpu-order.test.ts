@@ -88,11 +88,11 @@ describe('orderGpus', () => {
     expect(r.visibleDevices).toBe(ids(A, B))
   })
 
-  it('sets no variable and changes no list when the order is the same', () => {
+  it('names the cards to llama.cpp also when the order is the same, and changes no list', () => {
     const remembered = list(A, B)
     const r = orderGpus(rows(A, B), remembered, {})
     expect(numbered(r.gpus)).toEqual([[0, A.name], [1, B.name]])
-    expect(r.visibleDevices).toBeNull()
+    expect(r.visibleDevices).toBe(ids(A, B))
     expect(r.remembered).toBe(remembered)
   })
 
@@ -191,7 +191,7 @@ describe('GpuOrderStore', () => {
 
   it("seeds in nvidia-smi's order without a fitting benchmark", async () => {
     const path = join(tempDir(), 'gpu-order.json')
-    expect((await newStore(path).number(rows(B, A)))!.visibleDevices).toBeNull()
+    expect((await newStore(path).number(rows(B, A)))!.visibleDevices).toBe(ids(B, A))
     await saved(path, [B, A])
   })
 
@@ -243,7 +243,7 @@ describe('GpuOrderStore', () => {
     const store = newStore(path, async () => {
       throw new Error('locked')
     })
-    expect((await store.number(rows(B, A)))!.visibleDevices).toBeNull()
+    expect((await store.number(rows(B, A)))!.visibleDevices).toBe(ids(B, A))
     // Kept for this run, though.
     expect((await store.number(rows(A, B)))!.visibleDevices).toBe(ids(B, A))
     await sleep(60)
@@ -296,11 +296,11 @@ describe('HardwareMonitor with the GPU order', () => {
     expect(told).toEqual([ids(A, B)])
     expect(JSON.stringify(hw.snapshot())).not.toContain('GPU-')
     expect(smi.query).toMatch(/,uuid$/)
-    // Back in the app's order: the variable goes again.
+    // Back in the app's order: llama.cpp is still told, and does not have to agree with nvidia-smi.
     answers(csv(A, B))
     await hw.refresh()
     expect(numbered(hw.snapshot().gpus)).toEqual([[0, A.name], [1, B.name]])
-    expect(engineEnv()).not.toHaveProperty('CUDA_VISIBLE_DEVICES')
+    expect(engineEnv().CUDA_VISIBLE_DEVICES).toBe(ids(A, B))
   })
 
   it('keeps the last numbering and environment when nvidia-smi fails later on', async () => {
@@ -316,6 +316,16 @@ describe('HardwareMonitor with the GPU order', () => {
     // With nvidia-smi gone, later snapshots show no GPUs (as before this numbering); the saved choices still reach their cards.
     expect(await hw.readFresh()).toBe(false)
     expect(hw.snapshot().gpus).toEqual([])
+    expect(engineEnv().CUDA_VISIBLE_DEVICES).toBe(ids(A, B))
+  })
+
+  it('an empty answer after a good reading changes nothing', async () => {
+    answers(csv(B, A))
+    const hw = new HardwareMonitor(() => undefined, undefined, remembered(A, B))
+    await hw.refresh()
+    answers('')
+    expect(await hw.readFresh()).toBe(false)
+    expect(numbered(hw.snapshot().gpus)).toEqual([[0, A.name], [1, B.name]])
     expect(engineEnv().CUDA_VISIBLE_DEVICES).toBe(ids(A, B))
   })
 
@@ -498,7 +508,7 @@ describe('loads', () => {
       }
       answers(csv(A, B))
       const before = await start()
-      expect(before.visible).toBeUndefined()
+      expect(before.visible).toBe(ids(A, B))
       await saved(path, [A, B])
       answers(csv(B, A))
       const after = await start()

@@ -36,6 +36,8 @@ export class GpuOrderStore {
       if (!this.ordering) return { gpus: asListed(rows), remembered: this.remembered, visibleDevices: null }
       if (!can) return null
     }
+    // An empty answer after a good one: like a failed reading.
+    if (!rows.length && this.ordering) return null
     if (!can) return orderGpus(rows, this.remembered, env)
     if (!this.loaded) {
       try {

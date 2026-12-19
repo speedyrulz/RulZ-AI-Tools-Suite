@@ -60,7 +60,7 @@ Child processes get `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so CUDA lists the cards in t
 Since 0.84.1 the app remembers your cards, and "GPU0" and "GPU1" in RulZ stay the same cards even when Windows lists them in another order after a restart. Your saved GPU choices and custom splits keep pointing at the right card.
 
 - The numbers in RulZ can then differ from the ones in `nvidia-smi` or Task Manager. Go by the card's name.
-- llama.cpp gets the cards in RulZ's order through `CUDA_VISIBLE_DEVICES`, set only when that order differs from `nvidia-smi`'s.
+- llama.cpp gets the cards in RulZ's order through `CUDA_VISIBLE_DEVICES`, when there are two or more.
 - The first time, the order comes from your newest [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) that names the same cards, else from `nvidia-smi`.
 - A new card gets the next number. A card you take out gets its old place back when it returns.
 - The order is kept in `gpu-order.json` in the app's data folder. To start over, close the app and delete that file.
