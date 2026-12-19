@@ -324,6 +324,7 @@ def test_restart_monitor_starts_a_new_monitor(tmp_path, monkeypatch):
 
 
 def _main_env(monkeypatch, tmp_path, port):
+    monkeypatch.delenv("RULZ_BACKGROUND", raising=False)  # a coding agent's shell sets it: these tests are about the normal start
     monkeypatch.setattr(rulz_tray, "take_mutex", lambda name: (object(), False))
     monkeypatch.setattr(rulz_tray, "create_quit_event", lambda name: 1)  # no real named event in tests
     opened, boxes, ran = [], [], []
@@ -341,6 +342,18 @@ def test_main_opens_the_browser_when_our_app_answers(tmp_path, monkeypatch):
         argv, opened, boxes, ran = _main_env(monkeypatch, tmp_path, srv.server_address[1])
         assert rulz_tray.main(argv) == 0
         assert opened == [rulz_tray.local_url(srv.server_address[1])] and boxes == [] and ran == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_main_opens_no_browser_in_background_mode(tmp_path, monkeypatch):
+    srv = _serve(200, json.dumps({"busy": False, "what": "", "urls": []}).encode())
+    try:
+        argv, opened, boxes, ran = _main_env(monkeypatch, tmp_path, srv.server_address[1])
+        monkeypatch.setenv("RULZ_BACKGROUND", "1")
+        assert rulz_tray.main(argv) == 0
+        assert opened == [] and boxes == [] and ran == []
     finally:
         srv.shutdown()
         srv.server_close()

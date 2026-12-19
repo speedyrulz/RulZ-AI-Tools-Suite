@@ -29259,6 +29259,12 @@ def new_ui_hooks():
                  key_stores=_key_stores())
 
 
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so --open opens no browser."""
+    env = os.environ if environ is None else environ
+    return str(env.get("RULZ_BACKGROUND", "")).strip().lower() in ("1", "true", "yes", "on")
+
+
 if __name__ in {"__main__", "__mp_main__"}:
     from fastapi import Request
 
@@ -29326,5 +29332,5 @@ if __name__ in {"__main__", "__mp_main__"}:
     # the runs from before the history existed: the classic Previous Runs page starts this when it is built, so a
     # WebUI used only through the new UI would never import them; once per process, in its own thread (a no-op later)
     start_history_import()
-    ui.run(host=a.host, port=port, title="RulZ AI Trainer", show=a.open, reload=False, dark=True,
+    ui.run(host=a.host, port=port, title="RulZ AI Trainer", show=a.open and not background_mode(), reload=False, dark=True,
            favicon=ASSETS / "icon.png")
