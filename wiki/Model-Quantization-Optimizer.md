@@ -7,6 +7,8 @@ this PC or on a rented vast.ai GPU and follows each one live.
 
 ## Recent versions
 
+- **0.3.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the app then opens no window by itself. Started the usual way, nothing changes.
 - **0.2.0**: first release in the suite (launcher 1.46.0), in the **Models** category, installed from source. The app:
   New job, Jobs, vast.ai and Settings pages, in the RulZ look with dark and light themes.
 
