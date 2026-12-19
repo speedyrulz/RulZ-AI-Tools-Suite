@@ -9,9 +9,9 @@
   {
     "file": "rulzmusic/common/ema.py",
     "source": "apps/RulzTrainer/rulztrainer/ema.py",
-    "source_version": "4.71.0",
+    "source_version": "4.129.1",
     "status": "same",
-    "source_sha256": "5a8a569d877df5d35289bf7b8d10edf41c9733aae01b175432c3a1e1536682f6"
+    "source_sha256": "2c335854b605b175c01fa621318ebe5d8dbf234f132fc5b80dee0f1f7b7c45d5"
   },
   {
     "file": "rulzmusic/common/checkpointing.py",
@@ -23,9 +23,9 @@
   {
     "file": "rulzmusic/common/oom_recovery.py",
     "source": "apps/RulzTrainer/rulztrainer/oom_recovery.py",
-    "source_version": "4.33.0",
+    "source_version": "4.124.0",
     "status": "adapted",
-    "source_sha256": "af820a75e8136b52ec63dbece2b88c3b407ff424141ed5f18a5644ab2c151594"
+    "source_sha256": "9ffc8a660f4af38638ab0b1ef6b1e020924905ed060bd4c6e01fa3900ddc16f0"
   },
   {
     "file": "rulzmusic/common/machine.py",
@@ -37,9 +37,9 @@
   {
     "file": "rulzmusic/common/lora.py",
     "source": "apps/RulzTrainer/rulztrainer/lora.py",
-    "source_version": "4.122.0",
+    "source_version": "4.127.0",
     "status": "adapted",
-    "source_sha256": "1c4fc71bc967d4658358c7eb7bfb0562c9b7aca8b41d2bdb39b5e65da5ce63f7"
+    "source_sha256": "4a84ae160bec52103cf01884bc07222fccd1c3c9eeafaac6d80693e366059126"
   },
   {
     "file": "rulzmusic/common/optimizers/__init__.py",
@@ -79,15 +79,15 @@
   {
     "file": "rulzmusic/common/quant.py",
     "source": "apps/RulzTrainer/rulztrainer/quant.py",
-    "source_version": "4.71.0",
+    "source_version": "4.127.0",
     "status": "adapted",
-    "source_sha256": "df5147f12529fb1e972c8684d54c4e9644fcf66214fd8f841b996d2baa484cdf"
+    "source_sha256": "b6c13eb57d8e2664a8dcabd784528392fcec78cf3c9aff60434c1edd34ef2479"
   },
   {
     "file": "rulzmusic/common/finetune.py",
     "source": "apps/RulzTrainer/rulztrainer/finetune.py",
-    "source_version": "4.71.0",
+    "source_version": "4.127.0",
     "status": "adapted",
-    "source_sha256": "4a55ec950a9bdf46bea21b28a62aa4005482cd383f079c80afad7d618d9c55c2"
+    "source_sha256": "d8538bbd29edc01763df953ccc1c6ffae2f3a2826de89cc13e2bf73e8d18364e"
   }
 ]
