@@ -4179,7 +4179,8 @@ they and the Train page's head took all but a quarter of a phone's screen. No ro
 - `every_unit` is gone. Each interval has its own unit, `steps` (default) or `epochs`: `save_every_unit`,
   `save_state_every_unit`, `sample_every_unit`, `probe_every_unit` (`config.EVERY_KEYS`), and
   `training_maps_every_unit` (outside EVERY_KEYS: 0 is "each epoch" in either unit, and the old `every_unit` never
-  counted the training maps). The trainer turns an epochs interval into steps from the first batcher
+  counted the training maps) and `region_sweep_every_unit` (default `epochs`, what the sweeps always counted;
+  `TrainConfig.region_sweep_steps` / `region_sweep_text`). The trainer turns an epochs interval into steps from the first batcher
   (`Trainer._every_to_steps`, `TrainConfig.training_maps_steps`). A race needs `probe_every_unit: steps`.
 - **What came before** goes through `TrainConfig.upgrade` in one place: `from_dict` and `parse_report` / `load_report`
   give each of the four units the old `every_unit` where the data does not hold that unit already, and drop
@@ -4187,8 +4188,10 @@ they and the Train page's head took all but a quarter of a phone's screen. No ro
   `draft.upgrade_origins`: whoever owned `every_unit` owns each unit) and for a recipe's settings
   (`apply_recipe_checked`). A run record or config of an older version is read the same way by the estimates
   (`estimates.value`) and the OOM recovery (`oom_recovery.state_interval`).
-- An instance's Trainer older than 4.146.0 drops the new names (as with any new setting) and counts steps: update it
-  before sending a run counted in epochs.
+- An instance's Trainer older than 4.146.0 drops the new names of a sent config. So the Fleet sends each unit that
+  differs from what such a Trainer would count as `--set <key>=<value>` too (`rulz_fleet.unit_overrides`, in
+  `Fleet.start_args`): a new Trainer takes it either way, an older one refuses it ("A setting is invalid"), and
+  `check_entries` words that refusal as "too old to read (before 4.146.0): update it first".
 
 ### The new UI
 
@@ -4210,6 +4213,9 @@ they and the Train page's head took all but a quarter of a phone's screen. No ro
   With *Also delete the files* ticked it reads `POST /fleet/runs/remove-plan` per 50 too, shows the downloaded folders
   and MB, and confirms each batch with `POST /fleet/runs/remove` and that batch's `plan_hash`.
 - Compare reads runs saved on this PC: with a vast.ai run ticked it is off and says to untick it.
+- `POST /fleet/runs/forget` also puts each forgotten run on the run records' hidden list (`history.delete_runs` of
+  `vast-<key>`), and `runlist.fleet_rows` leaves out the Fleet row of an ended run on that list: a run removed on Runs
+  (its downloaded record, or its Fleet row) stays out of the list when the Fleet records it again.
 
 ### A vast.ai run's page
 

@@ -2118,7 +2118,13 @@
   ]
  },
  "region_sweep_every": {
-  "long": "Experimental. Runs the model again on the training pictures at three fixed noise levels with fixed noise, so a picture's learned share is measured against its own first sweep: a cleaner reading than the region watch's. Default: 0, which is off (with held-out photos, a sweep runs every epoch). The cost is 3 forward passes per picture per sweep, so sweeping every picture every epoch about doubles the training time; the first sweep takes all of them (all training pictures included in the sweep). In a race the sweeps only report. Not with the resolution step-up, unless [Step up on the held-out photos](setting:step_up_holdout) is on. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Limit the cost with [Pictures per sweep](setting:region_sweep_pictures).",
+  "long": "Experimental. Runs the model again on the training pictures at three fixed noise levels with fixed noise, so a picture's learned share is measured against its own first sweep: a cleaner reading than the region watch's. N counts epochs, or steps when [Region sweep every: counted in](setting:region_sweep_every_unit) is Steps. Default: 0, which is off (with held-out photos, a sweep runs every epoch). The cost is 3 forward passes per picture per sweep, so sweeping every picture every epoch about doubles the training time; the first sweep takes all of them (all training pictures included in the sweep). In a race the sweeps only report. Not with the resolution step-up, unless [Step up on the held-out photos](setting:step_up_holdout) is on. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Limit the cost with [Pictures per sweep](setting:region_sweep_pictures).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_sweep_every_unit": {
+  "long": "Whether Region sweep every N counts epochs (a pass over the dataset; the default, as before 4.146.0) or steps. With held-out photos and N at 0, a sweep runs every epoch either way.",
   "topics": [
    "likeness-probes"
   ]

@@ -393,6 +393,7 @@
    "region_steer_strength": 1.0,
    "region_steer_subject_ahead": 0.0,
    "region_sweep_every": 0,
+   "region_sweep_every_unit": "epochs",
    "region_sweep_pictures": 0,
    "region_watch": false,
    "region_weights": false,

@@ -169,3 +169,18 @@ def test_the_training_maps_interval_has_its_own_unit():
         TrainConfig(training_maps_every_unit="days").validate()
     # (the old every_unit never counted the training maps: an old file keeps them in steps)
     assert TrainConfig.from_dict({"every_unit": "epochs", "training_maps_every": 5}).training_maps_every_unit == "steps"
+
+
+def test_the_region_sweeps_count_epochs_or_steps():
+    """Region sweep every N: epochs by default (as before 4.146.0), or steps; 0 with held-out photos is one epoch."""
+    assert TrainConfig().region_sweep_every_unit == "epochs"
+    cfg = TrainConfig(region_sweep_every=3)
+    assert cfg.region_sweep_steps(40) == 120 and cfg.region_sweep_text() == "3 epochs"
+    cfg = TrainConfig(region_sweep_every=300, region_sweep_every_unit="steps")
+    assert cfg.region_sweep_steps(40) == 300 and cfg.region_sweep_text() == "300 steps"
+    cfg = TrainConfig(region_sweep_every=0, region_sweep_every_unit="steps")
+    assert cfg.region_sweep_steps(40) == 40 and cfg.region_sweep_text() == "1 epoch"
+    with pytest.raises(ValueError, match="region_sweep_every_unit"):
+        TrainConfig(region_sweep_every_unit="hours").validate()
+    # (an old config, every_unit included, keeps its sweeps in epochs)
+    assert TrainConfig.from_dict({"every_unit": "steps", "region_sweep_every": 2}).region_sweep_every_unit == "epochs"

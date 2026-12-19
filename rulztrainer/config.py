@@ -1790,7 +1790,8 @@ class TrainConfig:
     #                                    improving on those, is turned down in every picture; 0 = off
     # --- region sweep (regionsweep.py): the loss per region at fixed noise, and photos kept out of training.
     #     Experimental, never run in a real training; 3 forward passes per picture per sweep ---
-    region_sweep_every: int = 0  # epochs between sweeps; 0 = off (with holdout_images: every epoch)
+    region_sweep_every: int = 0  # epochs (or steps) between sweeps; 0 = off (with holdout_images: every epoch)
+    region_sweep_every_unit: str = "epochs"  # epochs | steps: what region_sweep_every counts (since 4.146.0)
     region_sweep_pictures: int = 0  # training pictures per sweep: 0 = all, K = K in turn, -1 = none (held-out only)
     holdout_images: int = 0  # photos kept out of training and swept: what is learned of the subject, not of the photos
     holdout_percent: float = 0.0  # or hold out this % of the photos (0 = off): at least 10, at most a fifth of the set
@@ -2725,6 +2726,8 @@ class TrainConfig:
             raise ValueError("training_maps_images must be 1 to 12 (each picture adds 3-9 forwards per capture)")
         if self.training_maps_every < 0:
             raise ValueError("training_maps_every must be 0 (once an epoch) or a number of steps or epochs")
+        if self.region_sweep_every_unit not in EVERY_UNITS:
+            raise ValueError(f"region_sweep_every_unit must be steps or epochs, got {self.region_sweep_every_unit!r}")
         if self.training_maps_every_unit not in EVERY_UNITS:
             raise ValueError(f"training_maps_every_unit must be steps or epochs, got {self.training_maps_every_unit!r}")
         if not 0.0 <= self.likeness_curriculum_framing <= 1.0:
@@ -3679,6 +3682,23 @@ class TrainConfig:
 
     def sweep_every_epochs(self) -> int:
         return max(1, int(self.region_sweep_every))
+
+    def region_sweep_steps(self, steps_per_epoch: int) -> int:
+        """Steps between region sweeps: region_sweep_every epochs of steps_per_epoch steps, or that many steps when its
+        unit is steps; 0 (a sweep for the held-out photos alone) is one epoch in either unit."""
+        spe = max(1, int(steps_per_epoch))
+        n = int(self.region_sweep_every or 0)
+        if n > 0 and self.region_sweep_every_unit == "steps":
+            return n
+        return self.sweep_every_epochs() * spe
+
+    def region_sweep_text(self) -> str:
+        """How often the region sweeps run, as words: "2 epochs", "1 epoch", "300 steps"."""
+        n = int(self.region_sweep_every or 0)
+        if n > 0 and self.region_sweep_every_unit == "steps":
+            return f"{n} step{'' if n == 1 else 's'}"
+        n = self.sweep_every_epochs()
+        return f"{n} epoch{'' if n == 1 else 's'}"
 
     def wants_region_watch(self) -> bool:
         """The region watch runs: asked for, or needed by region steering."""

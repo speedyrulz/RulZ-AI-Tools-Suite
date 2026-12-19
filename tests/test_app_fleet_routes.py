@@ -838,3 +838,20 @@ def test_many_runs_are_forgotten_at_once_and_a_running_one_is_left(env):
     assert [a for a, _ in called(env, "forget_run")] == [(done["key"],), (live["key"],)]
     for bad in ({"keys": []}, {"keys": "a"}, {"keys": [1]}, {"keys": ["../x"]}, {"keys": [str(i) for i in range(51)]}):
         assert post(env, "/fleet/runs/forget", bad, key=new_key()).status_code == 400, bad
+
+
+def test_one_run_the_fleet_cannot_forget_costs_the_others_nothing(env, monkeypatch):
+    """A lost instance while a record is settled (Unreachable, SystemExit) is that run's failure, not the batch's."""
+    a, b = downloaded_run(env, "one"), downloaded_run(env, "two")
+    real = env.fleet.forget_run
+
+    def flaky(key):
+        if key == a["key"]:
+            raise rulz_fleet.remote.Unreachable("lost")
+        return real(key)
+
+    monkeypatch.setattr(env.fleet, "forget_run", flaky)
+    r = post(env, "/fleet/runs/forget", {"keys": [a["key"], b["key"]]}, key=new_key())
+    assert r.status_code == 200, r.text
+    assert r.json()["forgot"] == [b["key"]] and len(r.json()["failed"]) == 1
+    assert env.fleet.load_run(a["key"]) is not None and env.fleet.load_run(b["key"]) is None
