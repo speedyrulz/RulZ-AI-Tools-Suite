@@ -367,6 +367,7 @@ async function main(): Promise<void> {
     engine,
     promptCache,
     engineOptions,
+    moeCacheDir: join(userData, 'expert-cache'),
     launcher: remote.launcher,
     cloud,
     onUse: (instance, by, what) => (instance.host ? remote.rentals.use(instance.host.rentalId, what, by) : () => undefined),

@@ -15,7 +15,7 @@ import { addMoeCache, estimateMemory } from '../src/main/models/estimate'
 import { applyRemoteLoadPatch, parseRemoteLoadPatch, remoteLoadView } from '../src/main/server/helpers'
 import { buildRemoteArgs } from '../src/main/remote/remoteArgs'
 import { parseLoadConfig } from '../src/main/settings/schema'
-import { moeCacheAdvice, moeCacheState, moeCacheToast, ngramSuffixState } from '../src/renderer/src/lib/engineOptions'
+import { moeCacheAdvice, moeCacheKeepState, moeCacheState, moeCacheToast, ngramSuffixState } from '../src/renderer/src/lib/engineOptions'
 import { baseSummary } from '../src/renderer/src/lib/bench'
 
 const FORK_HELP = `----- common params -----
@@ -28,6 +28,7 @@ const FORK_HELP = `----- common params -----
 --moe-cache-fit                         size the MoE expert cache from free memory
 --moe-cache-cpu-share N                 share of the cache kept on the CPU
 --endpoint-moe-cache                    enable the /moe-cache endpoint
+--moe-cache-file FNAME                  file that keeps which experts the MoE cache holds
 --threads N                             number of threads
 `
 const OLD_HELP = `-h,    --help, --usage    print usage and exit
@@ -50,18 +51,23 @@ const moeModel: ModelEntry = {
 const dense: ModelEntry = { ...moeModel, id: 'Q/dense.gguf', info: { architecture: 'llama', blockCount: 32, headCountKv: 8, keyLength: 128, valueLength: 128, hasChatTemplate: true } }
 const withDraft: ModelEntry = { ...moeModel, draft: { path: 'C:\\LLM\\Q\\mtp.gguf', sizeBytes: 2e8, kind: 'mtp' } }
 const cfg = (over: Partial<LoadConfig> = {}): LoadConfig => ({ ...DEFAULT_LOAD_CONFIG, ...over })
-const yes: EngineSupport = { moeCache: 'yes', ngramSuffix: 'yes' }
+const yes: EngineSupport = { moeCache: 'yes', moeCacheFile: 'yes', ngramSuffix: 'yes' }
+/** A build of the fork from before the cache could be remembered. */
+const FORK_HELP_NO_FILE = FORK_HELP.replace(/^--moe-cache-file .*\n/m, '')
 const args = (model: ModelEntry, config: Partial<LoadConfig>, engineOptions?: { moeCache: boolean; ngramSuffix: boolean }): string[] =>
   buildServerArgs({ model, config: cfg(config), port: 1, alias: 'm', engineOptions })
 
 describe('the help text of a build', () => {
   it('knows the fork by its three cache options and ngram-suffix as a --spec-type value', () => {
-    expect(parseEngineHelp(FORK_HELP)).toEqual({ moeCache: 'yes', ngramSuffix: 'yes' })
+    expect(parseEngineHelp(FORK_HELP)).toEqual({ moeCache: 'yes', moeCacheFile: 'yes', ngramSuffix: 'yes' })
+    expect(parseEngineHelp(FORK_HELP_NO_FILE)).toEqual({ moeCache: 'yes', moeCacheFile: 'no', ngramSuffix: 'yes' })
+    // The file is written through the cache's endpoint: without the cache the option is no use.
+    expect(parseEngineHelp(`${OLD_HELP}--moe-cache-file FNAME\n`).moeCacheFile).toBe('no')
   })
 
   it('says no to an older build, and does not take --spec-ngram-suffix-n for the type', () => {
-    expect(parseEngineHelp(OLD_HELP)).toEqual({ moeCache: 'no', ngramSuffix: 'no' })
-    expect(parseEngineHelp('--spec-ngram-suffix-n N')).toEqual({ moeCache: 'no', ngramSuffix: 'no' })
+    expect(parseEngineHelp(OLD_HELP)).toEqual({ moeCache: 'no', moeCacheFile: 'no', ngramSuffix: 'no' })
+    expect(parseEngineHelp('--spec-ngram-suffix-n N')).toEqual({ moeCache: 'no', moeCacheFile: 'no', ngramSuffix: 'no' })
   })
 
   it('needs every cache flag, exactly', () => {
@@ -97,7 +103,7 @@ describe('EngineOptions.support', () => {
     try {
       const capture = vi.fn(async () => ({ code: null as number | null, output: '[timed out]' }))
       const eo = new EngineOptions({ capture })
-      expect(await eo.support(exe)).toEqual({ moeCache: 'failed', ngramSuffix: 'failed' })
+      expect(await eo.support(exe)).toEqual({ moeCache: 'failed', moeCacheFile: 'failed', ngramSuffix: 'failed' })
       await eo.support(exe)
       expect(capture).toHaveBeenCalledTimes(1)
       vi.setSystemTime(Date.now() + 10 * 60_000 + 1)
@@ -115,8 +121,8 @@ describe('EngineOptions.support', () => {
   })
 
   it('shows a failed ask to the form as unknown', () => {
-    expect(toOptionSupport({ moeCache: 'failed', ngramSuffix: 'no' })).toEqual({ moeCache: 'unknown', ngramSuffix: 'no' })
-    expect(toOptionSupport(null)).toEqual({ moeCache: 'unknown', ngramSuffix: 'unknown' })
+    expect(toOptionSupport({ moeCache: 'failed', moeCacheFile: 'failed', ngramSuffix: 'no' })).toEqual({ moeCache: 'unknown', moeCacheFile: 'unknown', ngramSuffix: 'no' })
+    expect(toOptionSupport(null)).toEqual({ moeCache: 'unknown', moeCacheFile: 'unknown', ngramSuffix: 'unknown' })
   })
 })
 
@@ -139,9 +145,9 @@ describe('extra arguments that decide instead', () => {
 describe('moeCacheForEstimate', () => {
   it('follows the build, the caller while the build has not said, and an argument or variable that rules the cache out', () => {
     expect(moeCacheForEstimate(cfg(), yes, {}, 'no')).toBe('yes')
-    expect(moeCacheForEstimate(cfg(), { moeCache: 'no', ngramSuffix: 'no' }, {}, 'yes')).toBe('no')
+    expect(moeCacheForEstimate(cfg(), { moeCache: 'no', moeCacheFile: 'no', ngramSuffix: 'no' }, {}, 'yes')).toBe('no')
     expect(moeCacheForEstimate(cfg(), null, {}, 'yes')).toBe('yes')
-    expect(moeCacheForEstimate(cfg(), { moeCache: 'failed', ngramSuffix: 'failed' }, {}, 'no')).toBe('no')
+    expect(moeCacheForEstimate(cfg(), { moeCache: 'failed', moeCacheFile: 'failed', ngramSuffix: 'failed' }, {}, 'no')).toBe('no')
     expect(moeCacheForEstimate(cfg({ extraArgs: '--cpu-moe' }), yes, {}, 'yes')).toBe('no')
     expect(moeCacheForEstimate(cfg(), yes, { LLAMA_ARG_N_CPU_MOE: '3' }, 'yes')).toBe('no')
   })
@@ -149,22 +155,22 @@ describe('moeCacheForEstimate', () => {
 
 describe('engineOptionsFor', () => {
   it('gives both options to a MoE model on a build that has them', () => {
-    expect(engineOptionsFor(cfg({ moeCache: true, ngramSuffix: true }), moeModel, yes, {})).toEqual({ moeCache: true, ngramSuffix: true, notes: [] })
-    expect(engineOptionsFor(cfg(), moeModel, yes, {})).toEqual({ moeCache: false, ngramSuffix: false, notes: [] })
+    expect(engineOptionsFor(cfg({ moeCache: true, ngramSuffix: true }), moeModel, yes, {})).toEqual({ moeCache: true, moeCacheFile: true, ngramSuffix: true, notes: [] })
+    expect(engineOptionsFor(cfg(), moeModel, yes, {})).toEqual({ moeCache: false, moeCacheFile: false, ngramSuffix: false, notes: [] })
   })
 
   it('leaves out the cache for a dense model without a word, but still gives the speed-up', () => {
-    expect(engineOptionsFor(cfg({ moeCache: true, ngramSuffix: true }), dense, yes, {})).toEqual({ moeCache: false, ngramSuffix: true, notes: [] })
-    expect(engineOptionsFor(cfg({ moeCache: true }), { info: null }, yes, {})).toEqual({ moeCache: false, ngramSuffix: false, notes: [] })
+    expect(engineOptionsFor(cfg({ moeCache: true, ngramSuffix: true }), dense, yes, {})).toEqual({ moeCache: false, moeCacheFile: false, ngramSuffix: true, notes: [] })
+    expect(engineOptionsFor(cfg({ moeCache: true }), { info: null }, yes, {})).toEqual({ moeCache: false, moeCacheFile: false, ngramSuffix: false, notes: [] })
   })
 
   it('says why a wanted option is left out: an old build, a failed ask, no GPU layers', () => {
-    const old = engineOptionsFor(cfg({ moeCache: true, ngramSuffix: true }), moeModel, { moeCache: 'no', ngramSuffix: 'no' }, {})
+    const old = engineOptionsFor(cfg({ moeCache: true, ngramSuffix: true }), moeModel, { moeCache: 'no', moeCacheFile: 'no', ngramSuffix: 'no' }, {})
     expect(old).toMatchObject({ moeCache: false, ngramSuffix: false })
     expect(old.notes).toHaveLength(2)
     expect(old.notes[0]).toMatch(/^\[option skipped\] Automatic GPU cache: .*does not have it/)
     expect(old.notes[1]).toMatch(/^\[option skipped\] Faster repeated text: /)
-    const failed = engineOptionsFor(cfg({ moeCache: true }), moeModel, { moeCache: 'failed', ngramSuffix: 'failed' }, {})
+    const failed = engineOptionsFor(cfg({ moeCache: true }), moeModel, { moeCache: 'failed', moeCacheFile: 'failed', ngramSuffix: 'failed' }, {})
     expect(failed.notes).toEqual([expect.stringContaining('could not be read')])
     const cpu = engineOptionsFor(cfg({ moeCache: true, gpuLayers: 0 }), moeModel, yes, {})
     expect(cpu).toMatchObject({ moeCache: false, notes: [expect.stringContaining('no layers go to the GPU')] })
@@ -180,6 +186,66 @@ describe('engineOptionsFor', () => {
     expect(env.notes.join('\n')).toMatch(/environment variable LLAMA_ARG_N_CPU_MOE[^\n]*\n.*environment variable llama_arg_spec_type/)
     expect(engineOptionsFor(cfg({ moeCache: true }), moeModel, yes, { LLAMA_ARG_MOE_CACHE_FIT: '1' }).moeCache).toBe(false)
     expect(engineOptionsFor(cfg({ moeCache: true, ngramSuffix: true, extraArgs: '-v --threads 4' }), moeModel, yes, { LLAMA_ARG_THREADS: '4' }).notes).toEqual([])
+  })
+})
+
+describe('remembering the cached experts (0.88.0)', () => {
+  const oldFork: EngineSupport = { moeCache: 'yes', moeCacheFile: 'no', ngramSuffix: 'yes' }
+  const FILE = 'C:\\Data\\expert-cache\\0123.bin'
+  const withFile = (config: Partial<LoadConfig>, engineOptions: { moeCache: boolean; ngramSuffix: boolean }, moeCacheFile: string | null = FILE, fillPlan?: Parameters<typeof buildServerArgs>[0]['fillPlan']): string[] =>
+    buildServerArgs({ model: moeModel, config: cfg(config), port: 1, alias: 'm', engineOptions, moeCacheFile, fillPlan })
+
+  it('is on by default and goes with the cache: a load without the cache gets no file and no note', () => {
+    expect(DEFAULT_LOAD_CONFIG.moeCacheKeep).toBe(true)
+    expect(engineOptionsFor(cfg({ moeCache: true }), moeModel, yes, {})).toEqual({ moeCache: true, moeCacheFile: true, ngramSuffix: false, notes: [] })
+    expect(engineOptionsFor(cfg({ moeCache: true, moeCacheKeep: false }), moeModel, yes, {})).toEqual({ moeCache: true, moeCacheFile: false, ngramSuffix: false, notes: [] })
+    for (const c of [cfg(), cfg({ moeCache: true, gpuLayers: 0 }), cfg({ moeCache: true, extraArgs: '--cpu-moe' })]) {
+      const plan = engineOptionsFor(c, moeModel, yes, {})
+      expect(plan.moeCacheFile).toBe(false)
+      expect(plan.notes.join('\n')).not.toMatch(/Remember/)
+    }
+    expect(engineOptionsFor(cfg({ moeCache: true }), dense, yes, {})).toMatchObject({ moeCacheFile: false, notes: [] })
+  })
+
+  it('a build of the fork without the option still gets the cache, with one line that says what is left out', () => {
+    const plan = engineOptionsFor(cfg({ moeCache: true }), moeModel, oldFork, {})
+    expect(plan).toMatchObject({ moeCache: true, moeCacheFile: false })
+    expect(plan.notes).toEqual(['[option skipped] Remember the cached experts: this llama.cpp build does not have it'])
+    expect(engineOptionsFor(cfg({ moeCache: true, moeCacheKeep: false }), moeModel, oldFork, {}).notes).toEqual([])
+    // A build that could not be asked gets neither, and says so once.
+    const failed = engineOptionsFor(cfg({ moeCache: true }), moeModel, { moeCache: 'failed', moeCacheFile: 'failed', ngramSuffix: 'failed' }, {})
+    expect(failed).toMatchObject({ moeCache: false, moeCacheFile: false })
+    expect(failed.notes).toHaveLength(1)
+  })
+
+  it('passes the file right after the cache flags, and only with them', () => {
+    const a = withFile({ moeCache: true }, { moeCache: true, ngramSuffix: false })
+    expect(a.join(' ')).toContain(`--moe-cache-fit --moe-cache-cpu-share 0 --endpoint-moe-cache --moe-cache-file ${FILE}`)
+    expect(a.filter((x) => x === '--moe-cache-file')).toHaveLength(1)
+    expect(withFile({ moeCache: true }, { moeCache: true, ngramSuffix: false }, null).join(' ')).not.toContain('--moe-cache-file')
+    // The cache was wanted and left out: the saved offload applies and no file is passed.
+    const left = withFile({ moeCache: true, cpuMoe: 'all' }, { moeCache: false, ngramSuffix: false })
+    expect(left).toContain('--cpu-moe')
+    expect(left.join(' ')).not.toMatch(/moe-cache/)
+    expect(buildServerArgs({ model: moeModel, config: cfg({ moeCache: true }), port: 1, alias: 'm', moeCacheFile: FILE }).join(' ')).not.toMatch(/moe-cache/)
+  })
+
+  it('is kept in the settings, replaced when it has the wrong type, and an old settings file gets it switched on', () => {
+    const { moeCacheKeep: _k, ...old } = DEFAULT_LOAD_CONFIG
+    expect(parseLoadConfig(old).moeCacheKeep).toBe(true)
+    expect(parseLoadConfig({ moeCacheKeep: false }).moeCacheKeep).toBe(false)
+    expect(parseLoadConfig({ moeCacheKeep: 'no' }).moeCacheKeep).toBe(true)
+    const saved = parseLoadConfig({ moeCache: true, moeCacheKeep: false })
+    expect(parseLoadConfig(JSON.parse(JSON.stringify(saved)))).toEqual(saved)
+  })
+
+  it('can be set over the API, and a benchmark combination leaves it as it is saved', () => {
+    expect(parseRemoteLoadPatch({ moeCacheKeep: false })).toMatchObject({ ok: true, patch: { moeCacheKeep: false } })
+    expect(parseRemoteLoadPatch({ moeCacheKeep: 'off' })).toMatchObject({ ok: false })
+    expect(applyRemoteLoadPatch(cfg({ moeCache: true }), { moeCacheKeep: false })).toMatchObject({ moeCache: true, moeCacheKeep: false })
+    expect(remoteLoadView(cfg({ moeCache: true }), moeModel)).toMatchObject({ moeCacheKeep: true })
+    expect(comboConfig(cfg({ moeCache: true, moeCacheKeep: false }), { cpuMoe: 'cache' }).moeCacheKeep).toBe(false)
+    expect(comboConfig(cfg({ moeCache: true }), { contextLength: 4096 }).moeCacheKeep).toBe(true)
   })
 })
 
@@ -340,6 +406,10 @@ describe('the memory estimate with the automatic GPU cache', () => {
     const { moeCache: _m, ngramSuffix: _n, ...old } = plainCfg
     expect(calibrate(plain, plainCfg, moeModel, [sample(old as LoadConfig)], gpus, 'b1').calibration?.kind).toBe('measured')
     expect(calibrate(plain, { ...plainCfg, ngramSuffix: true }, moeModel, [sample(plainCfg)], gpus, 'b1').calibration?.kind).toBe('measured')
+    // Remembering the cached experts changes no memory: a run with the other value, or saved before 0.88.0 without it, still counts.
+    expect(calibrate(plain, { ...plainCfg, moeCacheKeep: false }, moeModel, [sample(plainCfg)], gpus, 'b1').calibration?.kind).toBe('measured')
+    const { moeCacheKeep: _k, ...before088 } = plainCfg
+    expect(calibrate(plain, plainCfg, moeModel, [sample(before088 as LoadConfig)], gpus, 'b1').calibration?.kind).toBe('measured')
   })
 })
 
@@ -379,11 +449,20 @@ describe('addMoeCache', () => {
 
 describe('what the load form says', () => {
   it('tells the build and the extra arguments apart', () => {
-    expect(moeCacheState({ extraArgs: '' }, { moeCache: 'no', ngramSuffix: 'yes' })).toEqual({ missing: true, extraArg: null })
-    expect(moeCacheState({ extraArgs: '--cpu-moe' }, { moeCache: 'yes', ngramSuffix: 'yes' })).toEqual({ missing: false, extraArg: '--cpu-moe' })
+    expect(moeCacheState({ extraArgs: '' }, { moeCache: 'no', moeCacheFile: 'no', ngramSuffix: 'yes' })).toEqual({ missing: true, extraArg: null })
+    expect(moeCacheState({ extraArgs: '--cpu-moe' }, { moeCache: 'yes', moeCacheFile: 'yes', ngramSuffix: 'yes' })).toEqual({ missing: false, extraArg: '--cpu-moe' })
     expect(moeCacheState({ extraArgs: '' }, null).missing).toBe(false)
-    expect(moeCacheState({ extraArgs: '' }, { moeCache: 'unknown', ngramSuffix: 'unknown' }).missing).toBe(false)
-    expect(ngramSuffixState({ extraArgs: '--spec-type ngram-mod' }, { moeCache: 'yes', ngramSuffix: 'no' })).toEqual({ missing: true, extraArg: '--spec-type' })
+    expect(moeCacheState({ extraArgs: '' }, { moeCache: 'unknown', moeCacheFile: 'unknown', ngramSuffix: 'unknown' }).missing).toBe(false)
+    expect(ngramSuffixState({ extraArgs: '--spec-type ngram-mod' }, { moeCache: 'yes', moeCacheFile: 'yes', ngramSuffix: 'no' })).toEqual({ missing: true, extraArg: '--spec-type' })
+  })
+
+  it('greys out remembering the cache only on a fork build that has the cache and not the file', () => {
+    expect(moeCacheKeepState({ moeCache: 'yes', moeCacheFile: 'no', ngramSuffix: 'yes' }).missing).toBe(true)
+    expect(moeCacheKeepState({ moeCache: 'yes', moeCacheFile: 'yes', ngramSuffix: 'yes' }).missing).toBe(false)
+    // A build without the cache greys out the cache itself, and a build that could not be asked greys out nothing.
+    expect(moeCacheKeepState({ moeCache: 'no', moeCacheFile: 'no', ngramSuffix: 'no' }).missing).toBe(false)
+    expect(moeCacheKeepState({ moeCache: 'unknown', moeCacheFile: 'unknown', ngramSuffix: 'unknown' }).missing).toBe(false)
+    expect(moeCacheKeepState(null).missing).toBe(false)
   })
 
   it('has one line of advice, only when something applies', () => {

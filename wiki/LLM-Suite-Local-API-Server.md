@@ -227,6 +227,7 @@ curl http://127.0.0.1:1234/v1/models/YOUR-MODEL-NAME/load-config -H "Content-Typ
 | `parallel` | 1 to 64 |
 | `cpuMoe` (0.14.0+) | `"off"`, `"all"` (every expert on the CPU), or a number N (the experts of the first N layers) |
 | `moeCache` (0.69.0+) | `true` / `false`: the [automatic GPU cache](LLM-Suite-Loading-Models#automatic-gpu-cache-0690). Sending `cpuMoe` without it turns it off. |
+| `moeCacheKeep` (0.88.0+) | `true` / `false`: with the automatic GPU cache, start it with the experts it held when the model was last unloaded. |
 | `ngramSuffix` (0.69.0+) | `true` / `false`: [Faster repeated text](LLM-Suite-Loading-Models#faster-repeated-text-0690) |
 | `mmprojOnCpu` (0.10.0+) | `true` / `false`: **Keep vision projector on CPU** |
 | `useDraft` | `true` / `false` |
