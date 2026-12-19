@@ -663,7 +663,7 @@ def test_a_refused_use_changes_nothing(webui):
 
 
 def test_a_recipe_from_before_4_146_with_the_one_every_unit_applies_to_each_interval(webui):
-    """A recipe saved before 4.147.0 holds every_unit: each interval takes that unit, and nothing is reported as not a
+    """A recipe saved before 4.148.0 holds every_unit: each interval takes that unit, and nothing is reported as not a
     setting of this version."""
     r = Replay(webui, "one_24")
     r.patch({"model_preset": "Krea-2-Raw"})

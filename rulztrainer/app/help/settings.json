@@ -1788,7 +1788,7 @@
   ]
  },
  "probe_every_unit": {
-  "long": "What **Probe every N** counts: steps (the default) or epochs. Since 4.147.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step. A race counts its probe rounds in steps: it refuses epochs here.",
+  "long": "What **Probe every N** counts: steps (the default) or epochs. Since 4.148.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step. A race counts its probe rounds in steps: it refuses epochs here.",
   "topics": [
    "likeness-probes",
    "identity-training"
@@ -2124,7 +2124,7 @@
   ]
  },
  "region_sweep_every_unit": {
-  "long": "Whether Region sweep every N counts epochs (a pass over the dataset; the default, as before 4.147.0) or steps. With held-out photos and N at 0, a sweep runs every epoch either way.",
+  "long": "Whether Region sweep every N counts epochs (a pass over the dataset; the default, as before 4.148.0) or steps. With held-out photos and N at 0, a sweep runs every epoch either way.",
   "topics": [
    "likeness-probes"
   ]
@@ -2314,7 +2314,7 @@
   ]
  },
  "sample_every_unit": {
-  "long": "What **Sample every N** counts: steps (the default) or epochs. Since 4.147.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
+  "long": "What **Sample every N** counts: steps (the default) or epochs. Since 4.148.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "getting-started"
   ]
@@ -2456,7 +2456,7 @@
   ]
  },
  "save_every_unit": {
-  "long": "What **Save every N** counts: steps (the default) or epochs. Since 4.147.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
+  "long": "What **Save every N** counts: steps (the default) or epochs. Since 4.148.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "getting-started"
   ]
@@ -2474,7 +2474,7 @@
   ]
  },
  "save_state_every_unit": {
-  "long": "What **State every N** counts: steps (the default) or epochs. Since 4.147.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
+  "long": "What **State every N** counts: steps (the default) or epochs. Since 4.148.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "training-states"
   ]
