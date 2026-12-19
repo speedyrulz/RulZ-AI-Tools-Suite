@@ -22,11 +22,12 @@ def main():
         theme.apply(app, s["theme"])
     else:  # first launch: ask once, remember the answer
         theme.apply(app, theme.DARK)
-        dlg = ChooseLookDialog()
-        dlg.exec()
-        s["theme"] = dlg.result_theme()
-        config.save_settings(s)
-        theme.apply(app, s["theme"])
+        if not config.background_mode():   # an agent testing: Dark for this run, nothing asked or saved
+            dlg = ChooseLookDialog()
+            dlg.exec()
+            s["theme"] = dlg.result_theme()
+            config.save_settings(s)
+            theme.apply(app, s["theme"])
     w = MainWindow()
     w.showMinimized() if config.background_mode() else w.show()
     w.start_receiving()  # folders other RulZ apps hand over (Send to); only here, once the window is up

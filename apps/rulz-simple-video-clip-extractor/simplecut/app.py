@@ -49,7 +49,7 @@ except ImportError as _e:  # OpenCV missing (a source install whose .venv predat
     RepairExport = RepairSettings = RepairState = describe_repair = orient = None
     REPAIR_UNAVAILABLE = (f"Distortion repair needs OpenCV ({_e}). Install it with:\n"
                           f"    .venv\\Scripts\\python -m pip install -r requirements.txt")
-from .defaults import (ASPECT_PRESETS, PRESET_LABELS, AUDIO_LABELS, AUDIO_KEYS, settings,
+from .defaults import (background_mode, ASPECT_PRESETS, PRESET_LABELS, AUDIO_LABELS, AUDIO_KEYS, settings,
                        parse_aspect, load_export_defaults, load_ui_defaults, DefaultsDialog,
                        PreferencesDialog, load_quick_defaults, prefer_lossless,
                        quick_lossless_when_possible, save_theme, ensure_theme_chosen)
@@ -3537,12 +3537,6 @@ class MainWindow(QMainWindow):
             self.dec.close()
         self._close_end_view()
         super().closeEvent(e)
-
-
-def background_mode() -> bool:
-    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
-    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
-    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def main():

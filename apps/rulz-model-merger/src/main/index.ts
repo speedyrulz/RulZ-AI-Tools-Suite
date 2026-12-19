@@ -11,7 +11,7 @@ import type { MergeJob } from '@shared/merge'
 import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
-import { isBackgroundMode } from './backgroundMode'
+import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { normalizeServerUrl } from './comfy/parse'
 import { DiffService } from './diffmap/service'
 import { DiffStore } from './diffmap/store'
@@ -42,7 +42,7 @@ import { SettingsStore } from './settings'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
-const isPrimaryInstance = app.requestSingleInstanceLock()
+const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
 if (!isPrimaryInstance) app.quit()
 
 let mainWindow: BrowserWindow | null = null
@@ -614,9 +614,9 @@ async function main(): Promise<void> {
   // vast.ai rentals of earlier sessions whose destroy mqo did not confirm: asked through the API, listed when not gone.
   void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
 
-  app.on('second-instance', () => {
-    // RULZ_BACKGROUND: a second launch must not bring the window to the front.
-    if (!mainWindow || isBackgroundMode()) return
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
+    if (!mainWindow || sentInBackground(data)) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
     mainWindow.focus()

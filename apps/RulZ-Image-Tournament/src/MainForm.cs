@@ -87,6 +87,8 @@ namespace RulZ.ImageTournament
         //   damaged and couldn't be moved aside); null for one kept for later. AddFound shows it before replacing it.
         // _deleteConfirmed: "Delete permanently" was confirmed in this session.
         // _busy: a pick is being carried out (see Choose); _closeWhenDone: the window was closed meanwhile.
+        bool _themeUnchosen;      // a background start with no saved look: the default is used and not saved
+        bool _resumeDeferred;     // a background start: the "Resume?" question waits until the window is first restored
         bool _resuming, _holdState, _deleteConfirmed, _busy, _closeWhenDone;
         string _heldNote;
         // _stateDue: tournament.txt has changes to write (the save timer writes them, and retries a failed write).
@@ -127,7 +129,9 @@ namespace RulZ.ImageTournament
         public MainForm(string[] startupPaths)
         {
             _startupPaths = startupPaths;
-            if (!_settings.Has("theme"))
+            // RULZ_BACKGROUND: no question and nothing saved, so the user is still asked the first time they start the app.
+            _themeUnchosen = !_settings.Has("theme") && BackgroundMode.IsOn();
+            if (!_settings.Has("theme") && !_themeUnchosen)
             {
                 // First launch: ask once, before the main window appears, and remember the answer.
                 _settings.Set("theme", ChooseLookDialog.Ask().IsLight ? "light" : "dark");
@@ -247,6 +251,7 @@ namespace RulZ.ImageTournament
         {
             if (light == Theme.IsLight) { _layout.ShowOptions(); return; }
             Theme.Current = PaletteFor(_newUi, light);
+            _themeUnchosen = false;
             _settings.Set("theme", light ? "light" : "dark");
             SaveSettings();
             ApplyTheme();
@@ -348,8 +353,34 @@ namespace RulZ.ImageTournament
         {
             base.OnShown(e);
             if (!BackgroundMode.IsOn()) _view.Focus();
+            if (BackgroundMode.IsOn() && WindowState == FormWindowState.Minimized)
+            {
+                // RULZ_BACKGROUND: the "Resume your previous tournament?" question would pop up in front of the user's
+                // work. Until the window is first restored it is treated as open: tournament.txt is left alone and
+                // adds wait, exactly as while the question is on screen.
+                _resumeDeferred = _holdState = _resuming = true;
+                SizeChanged += RestoredAfterBackgroundStart;
+                return;
+            }
+            await StartUp();
+        }
+
+        async void RestoredAfterBackgroundStart(object sender, EventArgs e)
+        {
+            if (WindowState == FormWindowState.Minimized || !_resumeDeferred) return;
+            SizeChanged -= RestoredAfterBackgroundStart;
+            _resumeDeferred = _holdState = _resuming = false;
+            if (IsDisposed || _closing) return;
+            await StartUp();
+        }
+
+        // The resume question, then the paths from the command line, then those that arrived meanwhile.
+        async Task StartUp()
+        {
             await OfferResume();
-            if (_startupPaths.Length > 0 && !IsDisposed && !_closing) AddPaths(_startupPaths);
+            if (IsDisposed || _closing) return;
+            if (_startupPaths.Length > 0) AddPaths(_startupPaths);
+            else AddPendingPaths();
         }
 
         // The window is closing, or closes as soon as the pick or undo under way is done: nothing new starts (a
@@ -467,7 +498,7 @@ namespace RulZ.ImageTournament
             _settings.Set("shuffle", _shuffle);
             _settings.Set("keepZoom", _keepZoom);
             _settings.Set("viewMode", _view.Mode);
-            _settings.Set("theme", Theme.IsLight ? "light" : "dark");
+            if (!_themeUnchosen) _settings.Set("theme", Theme.IsLight ? "light" : "dark");
         }
 
         // Options are saved as soon as they change (not only on a clean close), so after a crash losers still
@@ -523,7 +554,9 @@ namespace RulZ.ImageTournament
         public bool AddFromAnotherLaunch(string[] paths)
         {
             if (IsDisposed || _closing || _closeWhenDone) return false;
-            if (!BackgroundMode.IsOn()) // RULZ_BACKGROUND: take the paths but stay where the window is
+            // The launch that sent these paths says whether it was started in the background (an agent testing the
+            // app): then the window stays where it is. Any other launch brings it forward, whatever started this copy.
+            if (!SingleInstance.LaunchIsBackground)
             {
                 if (WindowState == FormWindowState.Minimized) NativeMethods.Restore(Handle); // back to maximized if it was
                 Activate();

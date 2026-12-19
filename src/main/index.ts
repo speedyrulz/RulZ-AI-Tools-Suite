@@ -23,7 +23,7 @@ import type { SendQuestion } from '@shared/sendTo'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
-import { isBackgroundMode } from './backgroundMode'
+import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
 import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
 import { createKeyStores } from './keys'
@@ -62,12 +62,12 @@ const trayArg = parseTrayArg(process.argv)
 // A second copy hands over to the first (see 'second-instance') and does nothing else. The app to start goes as
 // additionalData: Chromium adds and reorders switches in the argv the first copy receives.
 const primary = launchAtStart
-  ? app.requestSingleInstanceLock({ launch: launchAtStart } satisfies LaunchData)
+  ? app.requestSingleInstanceLock({ launch: launchAtStart, ...backgroundLockData() } satisfies LaunchData)
   : sendAtStart
-    ? app.requestSingleInstanceLock(sendAtStart)
+    ? app.requestSingleInstanceLock({ ...sendAtStart, ...backgroundLockData() })
     : trayArg
-      ? app.requestSingleInstanceLock({ tray: true } satisfies TrayData)
-      : app.requestSingleInstanceLock()
+      ? app.requestSingleInstanceLock({ tray: true, ...backgroundLockData() } satisfies TrayData)
+      : app.requestSingleInstanceLock(backgroundLockData())
 if (!primary) app.quit()
 
 // Listening from the start: a jump list click that arrives while this copy is still starting is held until it is ready.
@@ -76,7 +76,7 @@ const requests = new LaunchRequests()
 if (primary) {
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     if (isSendData(data)) requests.request({ send: true })
-    else if (!isTrayData(data)) requests.request(cleanLaunchData(data))
+    else if (!isTrayData(data)) requests.request(cleanLaunchData(data), sentInBackground(data))
   })
 }
 
@@ -1004,8 +1004,6 @@ async function main(): Promise<void> {
       openWindow,
       hasWindow: () => !!mainWindow && !mainWindow.isDestroyed(),
       showWindow: () => {
-        // RULZ_BACKGROUND: a second launch or jump list click must not bring the window to the front.
-        if (isBackgroundMode()) return
         const win = mainWindow
         if (!win || win.isDestroyed() || !windowShown) return
         // Brought back: a close-on-launch still waiting must not hide or quit it now.

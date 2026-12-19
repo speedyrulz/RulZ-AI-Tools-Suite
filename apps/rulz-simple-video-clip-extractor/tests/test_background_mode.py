@@ -19,3 +19,16 @@ def test_other_values_are_off(monkeypatch, value):
 def test_unset_is_off(monkeypatch):
     monkeypatch.delenv("RULZ_BACKGROUND", raising=False)
     assert background_mode() is False
+
+
+def test_first_run_theme_is_not_asked_or_saved_in_background_mode(monkeypatch):
+    from simplecut import defaults, theme
+
+    def boom(*a, **k):
+        raise AssertionError("must not ask or save")
+
+    monkeypatch.setattr(defaults, "stored_theme", lambda: None)
+    monkeypatch.setattr(defaults, "ChooseLookDialog", boom)
+    monkeypatch.setattr(defaults, "save_theme", boom)
+    monkeypatch.setenv("RULZ_BACKGROUND", "1")
+    assert defaults.ensure_theme_chosen(None) == theme.DARK

@@ -292,6 +292,7 @@ static class TournamentTests
         LaunchInboxTests();
         BecomeFirstTests();
         LockSecurityTests();
+        LaunchFlagTests();
         SendToTests.Run(Check);
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
@@ -606,6 +607,31 @@ static class TournamentTests
     // A copy running as administrator created the lock with a security that left the normal user out: a normal
     // launch couldn't wait for it and ran a second window when the hand-off failed. The lock now lets the user
     // wait on it and release it, and one this copy can't open at all counts as taken.
+    // A launch started with RULZ_BACKGROUND tells the running copy so (it then doesn't bring its window forward); a
+    // launch without it doesn't, whatever the running copy's own environment says.
+    static void LaunchFlagTests()
+    {
+        string name = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        using (var first = new SingleInstance(@"Local\" + name, name))
+        {
+            var seen = new List<string>();
+            first.Listen(paths => { seen.Add(Path.GetFileName(paths[0]) + ":" + SingleInstance.LaunchIsBackground); return true; });
+            string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+            try
+            {
+                using (var later = new SingleInstance(@"Local\" + name, name))
+                {
+                    Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                    Check(later.SendToFirst(new[] { "a" }), "a background launch is taken by the running copy");
+                    Environment.SetEnvironmentVariable("RULZ_BACKGROUND", null);
+                    Check(later.SendToFirst(new[] { "b" }), "a normal launch is taken by the running copy");
+                }
+            }
+            finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
+            Check(seen.Count == 2 && seen[0] == "a:True" && seen[1] == "b:False", "the running copy hears whether each launch was a background one (" + string.Join(",", seen) + ")");
+        }
+    }
+
     static void LockSecurityTests()
     {
         var me = System.Security.Principal.WindowsIdentity.GetCurrent().User;

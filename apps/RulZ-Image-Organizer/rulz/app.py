@@ -221,7 +221,7 @@ def main() -> int:
     if lock is None:
         _tell(config.APP_NAME, problem)
         return 0 if problem == ALREADY_OPEN else 1
-    if theme.env_override() is None and theme.saved_choice() is None:
+    if theme.env_override() is None and theme.saved_choice() is None and not config.background_mode():
         from .ui.dialogs import choose_theme_first_run
 
         choose_theme_first_run()

@@ -174,7 +174,8 @@ def main(argv: list[str] | None = None) -> int:
         pass
     lock = QLockFile(str(config_path.with_name(config_path.name + ".lock")))
     lock.setStaleLockTime(0)
-    if not _take_lock(lock, server_name, quiet=quiet, log_folder=config_path.parent):
+    # A second launcher started by an agent (background mode) never asks the running one to show itself.
+    if not _take_lock(lock, server_name, quiet=quiet or background_mode(), log_folder=config_path.parent):
         return 0
 
     _install_crash_log(config_path.parent)
@@ -193,8 +194,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # The local socket: "show your window" from a second launcher, and commands from rcl.
     server = ControlServer(server_name, lambda request: control.handle(window, request, control.SOURCE_RCL), app)
-    # A second launcher asks this one to show itself; in background mode (tests by an agent) it does not.
-    server.show_requested.connect(lambda: None if background_mode() else window.show_and_raise())
+    server.show_requested.connect(window.show_and_raise)
     if not server.listen():
         _log_error(config_path.parent, f"The local socket could not be opened ({server.error_string()}); "
                                        "rcl cannot reach this launcher.")

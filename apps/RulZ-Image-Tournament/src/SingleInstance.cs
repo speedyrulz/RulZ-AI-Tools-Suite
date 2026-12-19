@@ -30,6 +30,14 @@ namespace RulZ.ImageTournament
         const int AnswerTimeoutMs = 60000;
         const int ASFW_ANY = -1;
         const int PollMs = 250;
+        // Bit 30 of the message's length: the launch that sent it runs with RULZ_BACKGROUND (an agent testing the app),
+        // so the running copy takes the paths without coming to the front. A copy from before this was added turns
+        // such a launch away (the length is too big), which is then left to run itself, as for any unanswered launch.
+        const int BackgroundBit = 1 << 30;
+
+        // Whether the launch whose paths the running copy is taking now was started in the background. Set on the
+        // listening thread right before the paths are handed on; the pipe serves one launch at a time.
+        internal static volatile bool LaunchIsBackground;
 
         enum LockState { Have, Denied, Missing }
 
@@ -129,10 +137,11 @@ namespace RulZ.ImageTournament
                             if (TryBecomeFirst(0) || waited.ElapsedMilliseconds >= ConnectTimeoutMs) return false;
                         }
                     }
-                    AllowSetForegroundWindow(ASFW_ANY); // let the running copy bring its window forward
+                    bool background = BackgroundMode.IsOn();
+                    if (!background) AllowSetForegroundWindow(ASFW_ANY); // let the running copy bring its window forward
                     byte[] data = Encoding.UTF8.GetBytes(string.Join("\n", paths));
                     var message = new byte[4 + data.Length];
-                    BitConverter.GetBytes(data.Length).CopyTo(message, 0);
+                    BitConverter.GetBytes(background ? data.Length | BackgroundBit : data.Length).CopyTo(message, 0);
                     data.CopyTo(message, 4);
                     // The pipe has no buffer: the write waits until the running copy reads it, which a frozen copy
                     // never does. Without a time limit this launch hung, invisibly, for good.
@@ -172,10 +181,13 @@ namespace RulZ.ImageTournament
                         pipe.WaitForConnection();
                         byte[] size = ReadExactly(pipe, 4);
                         int length = size == null ? -1 : BitConverter.ToInt32(size, 0);
+                        bool background = length >= 0 && (length & BackgroundBit) != 0;
+                        if (background) length &= ~BackgroundBit;
                         if (length < 0 || length > MaxMessage) continue;
                         byte[] data = ReadExactly(pipe, length);
                         if (data == null) continue;
                         string[] paths = Encoding.UTF8.GetString(data).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                        LaunchIsBackground = background;
                         if (!received(paths)) continue; // no answer: the launch runs itself
                         pipe.WriteByte(Accepted);
                         pipe.Flush();

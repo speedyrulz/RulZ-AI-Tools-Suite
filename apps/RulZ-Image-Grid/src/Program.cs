@@ -39,7 +39,8 @@ namespace RulZImageGrid
 
             // First run asks for Dark or Light; after that the choice is remembered.
             var settings = Settings.Load();
-            bool firstRun = !settings.Has("theme");
+            // RULZ_BACKGROUND: no question and nothing saved, so the user is still asked the first time they start the app.
+            bool firstRun = !settings.Has("theme") && !BackgroundMode.IsOn();
             Theme.Init(app, settings.Get("theme", "dark") == "light" ? Palette.Light : Palette.Dark);
             if (firstRun)
             {
