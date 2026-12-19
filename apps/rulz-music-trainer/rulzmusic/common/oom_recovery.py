@@ -112,10 +112,13 @@ def lighter(cfg: dict, n_blocks: int) -> tuple[dict | None, str]:
 
 
 def state_interval(cfg: dict, status: dict | None = None) -> int:
-    """Steps between the training states. every_unit epochs: times the run's steps per epoch (the trainer put it in the
-    status when it converted); 0 (unknown) before that."""
-    n = int(cfg.get("save_state_every") or 0) or int(cfg.get("save_every") or 0)
-    if n > 0 and cfg.get("every_unit") == "epochs":
+    """Steps between the training states. An interval counted in epochs (its own unit, or the one every_unit of a
+    config before 4.149.0): times the run's steps per epoch (the trainer put it in the status when it converted); 0
+    (unknown) before that."""
+    old = cfg.get("every_unit") or "steps"
+    key = "save_state_every" if int(cfg.get("save_state_every") or 0) > 0 else "save_every"
+    n = int(cfg.get(key) or 0)
+    if n > 0 and (cfg.get(f"{key}_unit") or old) == "epochs":
         return n * int((status or {}).get("steps_per_epoch") or 0)
     return n
 
