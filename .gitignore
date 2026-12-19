@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+runs/
+captures/
+*.safetensors
+*.part
+.claude/settings.local.json
