@@ -721,7 +721,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         reason = f"half of your images are under {med:.2f} MP; training above their size only upscales them"
     if qwen and target >= 0.5:
         target, reason = 0.5, ("Fizgig's sweet spot for Qwen-Image 2.1: quicker than 1 MP, and a LoRA pulls less of the "
-                               "model's sharpness toward the photos'")
+                               "model's sharpness toward the photos'"
+                               + ("; community character trainers instead credit mixed 512 + 768 + 1024 buckets "
+                                  "(three people; 2048 alone failed), which Fizgig's measurement was not compared "
+                                  "with" if character else ""))
     if zimage and target >= 1.0:
         reason += ("; Fizgig's Z-Image presets train at 0.5 MP (about 0.9 s a step at 1 MP), and 0.5 MP uses less "
                    "memory than the 1 MP the memory figures here are for")
@@ -741,12 +744,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                       "in RulZ AI Trainer; 0.5 MP stands in for 768 px)"
                       + (f"; sizes above your photos' {data['median_mp']:.2f} MP are left out"
                          if data and data.get("median_mp") and data["median_mp"] < 0.9 else ""))
-    if ideo46_character:  # 512-768 px buckets (0.25-0.5 MP), capped at the photos' size by the rule above
-        sizes = [mp for mp in (0.25, 0.5) if mp <= target + 1e-9] or [0.25]
-        reason = ("512 and 768 px buckets (0.25 and 0.5 MP) are a fast starting size for one person; Ideogram's "
-                  "own recipe trains larger. Not compared with larger buckets in RulZ AI Trainer yet"
-                  + (f"; sizes above your photos' {data['median_mp']:.2f} MP are left out"
-                     if data and data.get("median_mp") and data["median_mp"] < 0.9 else ""))
+    if ideo46_character and target >= 1.0:  # the generic 1 MP (a small card or small photos keep their pick)
+        reason = ("1024 px, as the best community Ideogram 4.6 characters trained (two \"dead on\" real-person runs at "
+                  "1024 only); 512 alone was called terrible, and 512+768+1024 reached 80%+ face matches. Not "
+                  "compared in RulZ AI Trainer")
     r["resolutions"] = (sizes, reason)
     r["enable_buckets"] = (True, "keeps every image's aspect ratio instead of cropping it square")
     if character:
@@ -836,6 +837,30 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         else:
             r["steps"] = (4000, "community reports: about 200 steps per picture, 3000 to 8000 in all; check your photos "
                                 "for a number that fits. Tattoos and fine marks needed 5500-7000")
+    if ideo46_character:  # at 1e-5 the community's best characters ran 5000-6500 steps without overbaking
+        if n:
+            steps = int(min(7000, max(4000, round(per_epoch * 150, -2))))
+            r["steps"] = (steps, "community runs on Ideogram 4.6 at 1e-5: no overbaking at 5000 steps, \"dead on\" at "
+                                 f"6500; here {epochs_reason(steps, per_epoch, 150, per_step)} ({n} images), 4000 to "
+                                 "7000. The likeness probes can stop it earlier")
+        else:
+            r["steps"] = (5000, "community runs on Ideogram 4.6 at 1e-5: no overbaking at 5000 steps, \"dead on\" at "
+                                "6500")
+    if character and zimage and not zi_turbo and not cfg.finetune:
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". Z-Image Base learns a face slowly: community runs at 1e-4 "
+                                                     "needed 4000-5000 steps for 30 pictures, and a Base LoRA needs "
+                                                     "about 1.5-2x strength on Turbo (train Turbo-bound LoRAs on "
+                                                     "Turbo, with its adapter)")
+    if character and cfg.arch_name() == "minimax_h3":
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". On H3, Ref2VA learned a face far better than FL2VA from the "
+                                                     "same data (about 99% at 50 epochs); photos teach the face and "
+                                                     "video clips the voice, and many photos in a voice run lost the "
+                                                     "voice (community runs)")
+    if character and klein:
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". Community: at the same settings FLUX 3 Klein learned a "
+                                                     "person's identity less well than FLUX.2 Klein (several people), "
+                                                     "and a Base-trained LoRA transfers less well to the distilled "
+                                                     "model")
     style_key = ("zimage_turbo" if zi_turbo else "zimage_base") if zimage else cfg.arch_name()
     if goal == "style" and not cfg.finetune and style_key in STYLE_STEPS:
         lo, hi, why = STYLE_STEPS[style_key]
@@ -892,14 +917,26 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             if zimage and cfg.network_type == "lora":
                 r["learning_rate"] = (1e-4, "Fizgig's Z-Image LoRA recipe: 1e-4 to 2e-4 at rank 16 (ai-toolkit also "
                                             "uses 1e-4; OneTrainer's 3e-4 is for rank 16 with alpha 1)" + zi_note)
+                if character and not zi_turbo:
+                    r["learning_rate"] = (2e-4, "the top of Fizgig's Z-Image range (1e-4 to 2e-4 at rank 16): on Base "
+                                                "at least eight community trainers found 1e-4 never locked a face on "
+                                                "or needed 1.5-3x strength, and the fixes all trained harder (higher "
+                                                "rates, more steps). Not compared in RulZ AI Trainer")
             if klein2 and cfg.network_type == "lora":
                 r["learning_rate"] = (1e-4, "Fizgig's Klein 9B full-model recipe (\"Old Reliable\")" + k2_note)
-            if ideo46 and cfg.network_type == "lora":
+            if ideo46_character and cfg.network_type == "lora":
+                r["learning_rate"] = (1e-5, "community runs on Ideogram 4.6: AdamW8bit at 1e-4 \"burns/distorts the "
+                                            "character very quickly\"; the best real-person LoRA trained AdamW at 1e-5, "
+                                            "rank 128, as Ideogram's own recipe (no overbaking at 5000 steps). Not "
+                                            "tested in RulZ AI Trainer yet")
+            elif ideo46 and cfg.network_type == "lora":
                 r["learning_rate"] = (1e-4, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 at 1e-4 to 2e-4: "
                                             "the low end. Ideogram's own recipe is AdamW at 1e-5 with batch 48 on 8 "
                                             "GPUs. Not tested in RulZ AI Trainer yet")
         r["network_type"] = ("oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; "
-                                    "loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"
+                                    "loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. "
+                                    "Community OFT characters on Krea 2 were trained and used on Raw: one trainer "
+                                    "found OFT breaks Krea 2 Turbo"
                              ) if character and krea else (
                              "lora", "reached likeness much sooner than LoKr in RulZ AI Trainer's tests so far, and "
                                      "loads everywhere (ComfyUI and diffusers)")
@@ -932,7 +969,13 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                 rank = 16
                 r["lora_rank"] = (rank, "Fizgig's Klein 9B full-model recipe (\"Old Reliable\"): rank 16, alpha 16"
                                   + k2_note)
-            if ideo46:
+            if ideo46_character:
+                rank = 128
+                r["lora_rank"] = (rank, "community runs on Ideogram 4.6: three trainers' characters used rank 128 (two "
+                                        "\"dead on\" at 5000-6500 steps; rank 32-64 got about 40% for another), as "
+                                        "Ideogram's own recipe trains 128-256; alpha 128. A file of about 0.8 GB. Not "
+                                        "tested in RulZ AI Trainer yet")
+            elif ideo46:
                 rank = 16
                 r["lora_rank"] = (rank, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 (Ideogram's own "
                                         "recipe is rank 256 on 8 GPUs, batch 48); alpha 16. Not tested in RulZ AI "
@@ -1002,7 +1045,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["learning_rate"] = (5e-5, "community reports on Ideogram 4: 1e-4 is borderline (it burnt characters) and "
                                         "2e-4 destroyed a model by step 1500, so an object starts at 5e-5 too; a car "
                                         "LoRA had 90% of its detail by 500 steps")
-    if ideo46 and not cfg.finetune:
+    if ideo46_character and (vram is None or vram >= 22):  # (a 24 GB card reports a little under 24)
+        r["optimizer"] = ("adamw", "plain AdamW (not 8-bit), as Ideogram's 4.6 recipe and the best community "
+                                   "character run trained at 1e-5 (8-bit state rounds such small steps more); it "
+                                   "takes more memory, so a card under 22 GB keeps adamw8bit. Not tested in RulZ AI Trainer yet")
+    elif ideo46 and not cfg.finetune:
         r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state, as Ideogram's recipe uses AdamW and Fizgig's Fast preset "
                                        "trained Ideogram 4.6 at 1e-4 to 2e-4; not tested in RulZ AI Trainer yet")
     if moss and not cfg.finetune and cfg.optimizer not in AUTOMAGIC:  # AdamW-style decay: a fine-tune has none

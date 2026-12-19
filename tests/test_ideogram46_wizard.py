@@ -1,6 +1,7 @@
 """The wizard's and the web UI's Ideogram 4.6 setup (Ideogram's recipe and Fizgig's values, not run in RulZ AI Trainer):
-LoRA rank 16 / alpha 16, AdamW8bit at 1e-4, Ideogram's reference timesteps, 512 + 768 px buckets for a character, batch 1,
-previews of 12 steps at CFG 1 without a turbo LoRA; Ideogram 4's community values and warnings do not apply."""
+LoRA rank 16 / alpha 16, AdamW8bit at 1e-4, Ideogram's reference timesteps, batch 1, previews of 12 steps at CFG 1
+without a turbo LoRA; Ideogram 4's community values and warnings do not apply. A character (since 4.147.0, the community's
+4.6 character runs): rank 128 / alpha 128, plain AdamW at 1e-5 (adamw8bit under 22 GB), 1024 px, 4000-7000 steps."""
 import re
 import sys
 from pathlib import Path
@@ -33,14 +34,15 @@ def test_the_family_is_found_from_the_preset_and_the_repo():
     assert "Ideogram-4.6" in webui.MODEL_NOTES and "Ideogram-4" in webui.MODEL_NOTES
 
 
-def test_character_defaults_are_a_rank_16_lora_at_1e4_with_ideograms_timesteps():
+def test_character_defaults_are_a_rank_128_lora_at_1e5_with_ideograms_timesteps():
     r = _rec(data={"images": 30})
     assert r["network_type"][0] == "lora" and "lokr_factor" not in r
-    assert (r["lora_rank"][0], r["lora_alpha"][0]) == (16, 16.0)
-    assert (r["optimizer"][0], r["learning_rate"][0]) == ("adamw8bit", 1e-4)
+    assert (r["lora_rank"][0], r["lora_alpha"][0]) == (128, 128.0)
+    assert (r["optimizer"][0], r["learning_rate"][0]) == ("adamw", 1e-5)
+    assert 4000 <= r["steps"][0] <= 7000 and "6500" in r["steps"][1]
     assert r["timestep_sampling"][0] == "reference" and r["timestep_shift"][0] == 1.0
     assert "resolution_shift" not in r  # the reference timesteps shift by size themselves
-    assert r["resolutions"][0] == [0.25, 0.5]
+    assert r["resolutions"][0] == [1.0]
     assert r["batch_size"][0] == 1
     assert "turbo_mode" not in r  # no turbo LoRA to switch off
     for key in ("lora_rank", "lora_alpha", "optimizer", "learning_rate", "timestep_sampling", "resolutions",
@@ -55,8 +57,11 @@ def test_ideogram4_values_do_not_leak_into_46():
 
 
 def test_reasons_say_whose_value_it_is_and_that_it_is_untested_here():
+    style = _rec(goal="style")
+    assert "Fizgig" in style["lora_rank"][1] and "Fizgig" in style["learning_rate"][1]
     r = _rec()
-    assert "Fizgig" in r["lora_rank"][1] and "Fizgig" in r["learning_rate"][1]
+    assert "community" in r["lora_rank"][1] and "community" in r["learning_rate"][1]
+    assert "Ideogram's own recipe" in r["lora_rank"][1] and "Ideogram's own recipe" in r["learning_rate"][1]
     assert "Ideogram" in r["timestep_sampling"][1] and "Ideogram" in r["sample_steps"][1]
     for key in ("lora_rank", "learning_rate", "optimizer"):
         assert "not tested in rulz ai trainer" in r[key][1].lower(), key
@@ -82,10 +87,17 @@ def test_style_and_object_keep_the_46_recipe_but_not_the_character_buckets():
         assert (r["sample_steps"][0], r["sample_cfg"][0]) == (12, 1.0)
 
 
-def test_resolutions_follow_the_photos_and_stay_small():
+def test_resolutions_are_1024_and_follow_the_photos_and_the_card():
     assert _rec(data={"median_mp": 0.3})["resolutions"][0] == [0.25]
-    assert _rec(gpus=[{"total": 12288}])["resolutions"][0] == [0.25, 0.5]
-    assert "512 and 768 px" in _rec()["resolutions"][1]
+    assert _rec(gpus=[{"total": 12288}])["resolutions"][0] == [1.0]
+    assert _rec(gpus=[{"total": 8000}])["resolutions"][0] == [0.5]  # a small card keeps the generic smaller pick
+    assert "1024 px" in _rec()["resolutions"][1]
+
+
+def test_a_smaller_card_keeps_adamw8bit_for_a_character():
+    r = _rec(gpus=[{"total": 16384}])
+    assert (r["optimizer"][0], r["learning_rate"][0]) == ("adamw8bit", 1e-5)
+    assert _rec(goal="style")["optimizer"][0] == "adamw8bit"
 
 
 def test_quantization_by_card_is_ideogram_4s_rule():
@@ -171,8 +183,8 @@ def test_follow_model_auto_applies_the_46_setup_and_gives_back_what_it_displaced
 
     wz.refresh = refresh
     wz.refresh()
-    assert {k: w.value for k, w in wz.w.items()} == {"lora_rank": 16, "lora_alpha": 16.0, "optimizer": "adamw8bit",
-                                                    "learning_rate": 1e-4, "timestep_sampling": "reference",
+    assert {k: w.value for k, w in wz.w.items()} == {"lora_rank": 128, "lora_alpha": 128.0, "optimizer": "adamw",
+                                                    "learning_rate": 1e-5, "timestep_sampling": "reference",
                                                     "timestep_shift": 1.0}
     state["family"] = "krea2"
     wz.refresh()

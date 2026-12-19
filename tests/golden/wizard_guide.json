@@ -4579,7 +4579,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -5213,7 +5213,7 @@
      "block_swap": [7, "the model and a step's memory do not fit 16 GB: 7 blocks' frozen weights (3.4 GB) wait in system RAM and stream in as each block runs"],
      "dp_balance": "<gone>",
      "multi_gpu": ["model_split", "2 GPUs of 16 GB: split, the 12B model trains in int8; a full copy on each card would only fit in nvfp4"],
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -7806,7 +7806,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -8855,7 +8855,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -9198,7 +9198,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -10300,7 +10300,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -10651,7 +10651,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -11069,7 +11069,7 @@
    {
     "recs": {
      "adapter_mode": ["none", "Z-Image Base is not distilled: it needs no training adapter"],
-     "learning_rate": [0.0001, "Fizgig's Z-Image LoRA recipe: 1e-4 to 2e-4 at rank 16 (ai-toolkit also uses 1e-4; OneTrainer's 3e-4 is for rank 16 with alpha 1) (Fizgig's measurement, not RulZ's)"],
+     "learning_rate": [0.0002, "the top of Fizgig's Z-Image range (1e-4 to 2e-4 at rank 16): on Base at least eight community trainers found 1e-4 never locked a face on or needed 1.5-3x strength, and the fixes all trained harder (higher rates, more steps). Not compared in RulZ AI Trainer"],
      "lora_alpha": [16.0, "alpha equal to rank keeps the adapter's scale at 1"],
      "lora_rank": [16, "Fizgig's and OneTrainer's Z-Image rank 16 (ai-toolkit uses 32), alpha 16 (Fizgig's measurement, not RulZ's)"],
      "probe_cfg": [4.0, "without a turbo LoRA a probe needs normal guidance"],
@@ -11078,6 +11078,7 @@
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at; Fizgig's Z-Image presets train at 0.5 MP (about 0.9 s a step at 1 MP), and 0.5 MP uses less memory than the 1 MP the memory figures here are for"],
      "sample_cfg": [4.0, "the Z-Image template's CFG 4 for Base, with a negative prompt"],
      "sample_steps": [30, "AI Toolkit's Z-Image Base template samples 30 steps and users run 30-40 with a LoRA (ComfyUI's template 25; Tongyi's own run 28-50)"],
+     "steps": [4000, "about 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier. Z-Image Base learns a face slowly: community runs at 1e-4 needed 4000-5000 steps for 30 pictures, and a Base LoRA needs about 1.5-2x strength on Turbo (train Turbo-bound LoRAs on Turbo, with its adapter)"],
      "text_encoder_quant": ["auto", "Qwen3-4B (bf16 8 GB) runs as it is from 12 GB, else int8 ConvRot (half)"],
      "timestep_sampling": ["reference", "logit-normal draws with Z-Image's own shift of 3 built in (Fizgig; ai-toolkit and Tongyi use shift 3 too)"],
      "timestep_shift": [1.0, "leave it at 1: the reference timesteps already carry Z-Image's shift of 3, and this setting would be applied on top of it"],
@@ -11089,7 +11090,7 @@
     },
     "rows": {
      "adapter_mode": "Recommended: None. Z-Image Base is not distilled: it needs no training adapter.",
-     "learning_rate": "Fizgig's Z-Image LoRA recipe: 1e-4 to 2e-4 at rank 16 (ai-toolkit also uses 1e-4; OneTrainer's 3e-4 is for rank 16 with alpha 1) (Fizgig's measurement, not RulZ's).",
+     "learning_rate": "Recommended: 0.0002. The top of Fizgig's Z-Image range (1e-4 to 2e-4 at rank 16): on Base at least eight community trainers found 1e-4 never locked a face on or needed 1.5-3x strength, and the fixes all trained harder (higher rates, more steps). Not compared in RulZ AI Trainer.",
      "lora_alpha": "Recommended: 16. Alpha equal to rank keeps the adapter's scale at 1.",
      "lora_rank": "Recommended: 16. Fizgig's and OneTrainer's Z-Image rank 16 (ai-toolkit uses 32), alpha 16 (Fizgig's measurement, not RulZ's).",
      "probe_cfg": "Recommended: 4. Without a turbo LoRA a probe needs normal guidance.",
@@ -11097,6 +11098,7 @@
      "resolutions": "Recommended: 1 MP. 1 MP (1024x1024) is the size the model was trained at; Fizgig's Z-Image presets train at 0.5 MP (about 0.9 s a step at 1 MP), and 0.5 MP uses less memory than the 1 MP the memory figures here are for.",
      "sample_cfg": "The Z-Image template's CFG 4 for Base, with a negative prompt.",
      "sample_steps": "AI Toolkit's Z-Image Base template samples 30 steps and users run 30-40 with a LoRA (ComfyUI's template 25; Tongyi's own run 28-50).",
+     "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier. Z-Image Base learns a face slowly: community runs at 1e-4 needed 4000-5000 steps for 30 pictures, and a Base LoRA needs about 1.5-2x strength on Turbo (train Turbo-bound LoRAs on Turbo, with its adapter).",
      "text_encoder_quant": "Qwen3-4B (bf16 8 GB) runs as it is from 12 GB, else int8 ConvRot (half).",
      "transformer_quant": "Z-Image (bf16 12.3 GB) picks for the memory it runs in: bf16 from 24 GB (a 1 MP LoRA step peaked at 17.2 GB), int8 (6.2 GB; peak 12.3 GB) from 11 GB with block swap on a 12 GB card, else nvfp4 (Fizgig's measurement, not RulZ's)."
     },
@@ -11585,7 +11587,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -11887,7 +11889,7 @@
      "lokr_factor": "<gone>",
      "lora_alpha": [32.0, "alpha equal to rank keeps the adapter's scale at 1"],
      "lora_rank": [32, "the usual pick for a person: room for a face's detail"],
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "optimizer": ["adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory"],
      "probe_cfg": [1.0, "turbo models sample without guidance"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
@@ -11984,7 +11986,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -12184,43 +12186,49 @@
    {
     "recs": {
      "batch_size": [1, "small batches with more steps beat large batches for LoRAs; Ideogram's own 4.6 recipe uses batch 48 on 8 GPUs, which one card cannot do"],
-     "learning_rate": [0.0001, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 at 1e-4 to 2e-4: the low end. Ideogram's own recipe is AdamW at 1e-5 with batch 48 on 8 GPUs. Not tested in RulZ AI Trainer yet"],
-     "lora_alpha": [16.0, "alpha equal to rank keeps the adapter's scale at 1"],
-     "lora_rank": [16, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 (Ideogram's own recipe is rank 256 on 8 GPUs, batch 48); alpha 16. Not tested in RulZ AI Trainer yet"],
+     "block_swap": [0, "the model fits 24 GB as it is (counting 4.6 GB more for the rank-128 LoRA, its gradients and adamw state and weight average than a default rank-16 LoRA's); swapping only slows the steps"],
+     "learning_rate": [1e-05, "community runs on Ideogram 4.6: AdamW8bit at 1e-4 \"burns/distorts the character very quickly\"; the best real-person LoRA trained AdamW at 1e-5, rank 128, as Ideogram's own recipe (no overbaking at 5000 steps). Not tested in RulZ AI Trainer yet"],
+     "lora_alpha": [128.0, "alpha equal to rank keeps the adapter's scale at 1"],
+     "lora_rank": [128, "community runs on Ideogram 4.6: three trainers' characters used rank 128 (two \"dead on\" at 5000-6500 steps; rank 32-64 got about 40% for another), as Ideogram's own recipe trains 128-256; alpha 128. A file of about 0.8 GB. Not tested in RulZ AI Trainer yet"],
      "network_type": ["lora", "reached likeness much sooner than LoKr in RulZ AI Trainer's tests so far, and loads everywhere (ComfyUI and diffusers)"],
-     "optimizer": ["adamw8bit", "AdamW with 8-bit state, as Ideogram's recipe uses AdamW and Fizgig's Fast preset trained Ideogram 4.6 at 1e-4 to 2e-4; not tested in RulZ AI Trainer yet"],
+     "optimizer": ["adamw", "plain AdamW (not 8-bit), as Ideogram's 4.6 recipe and the best community character run trained at 1e-5 (8-bit state rounds such small steps more); it takes more memory, so a card under 22 GB keeps adamw8bit. Not tested in RulZ AI Trainer yet"],
      "probe_cfg": [1.0, "without a turbo LoRA a probe needs normal guidance"],
      "probe_steps": [12, "without a turbo LoRA a probe needs the full sampler steps"],
      "resolution_shift": "<gone>",
-     "resolutions": [[0.25, 0.5], "512 and 768 px buckets (0.25 and 0.5 MP) are a fast starting size for one person; Ideogram's own recipe trains larger. Not compared with larger buckets in RulZ AI Trainer yet"],
+     "resolutions": [[1.0], "1024 px, as the best community Ideogram 4.6 characters trained (two \"dead on\" real-person runs at 1024 only); 512 alone was called terrible, and 512+768+1024 reached 80%+ face matches. Not compared in RulZ AI Trainer"],
      "sample_cfg": [1.0, "Ideogram samples 4.6 without guidance (CFG 1): the negative prompt is not used at CFG 1"],
      "sample_steps": [12, "Ideogram samples Ideogram 4.6 in 12 steps (its V4_6_TURBO_12 preset); no turbo LoRA exists, the model is already few-step"],
+     "steps": [7000, "community runs on Ideogram 4.6 at 1e-5: no overbaking at 5000 steps, \"dead on\" at 6500; here about 80 epochs (capped at 7000 steps) (40 images), 4000 to 7000. The likeness probes can stop it earlier"],
      "target_attn_gate": "<gone>",
      "target_text_fusion": "<gone>",
      "timestep_sampling": ["reference", "Ideogram's official 4.6 recipe (diffusers' trainer): logit-normal, mean 1 shifted by the picture's size, std 1. Not compared with other samplers in RulZ AI Trainer"],
      "timestep_shift": [1.0, "leave it at 1: the reference timesteps already shift by the picture's size, and this setting would be applied on top of it"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 16 / alpha 16"], ["Model", "Ideogram-4.6 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 16, alpha 16"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, plain model"], ["Options", "reference timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["warning", "Learning rate 1e-05 is well outside the usual 5e-05 to 0.0002 for a LoRA: expect it to learn very slowly."], ["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, adamw, LoRA rank 128 / alpha 128"], ["Model", "Ideogram-4.6 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 128, alpha 128"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, plain model"], ["Options", "reference timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs; Ideogram's own 4.6 recipe uses batch 48 on 8 GPUs, which one card cannot do.",
-     "learning_rate": "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 at 1e-4 to 2e-4: the low end. Ideogram's own recipe is AdamW at 1e-5 with batch 48 on 8 GPUs. Not tested in RulZ AI Trainer yet.",
-     "lora_rank": "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 (Ideogram's own recipe is rank 256 on 8 GPUs, batch 48); alpha 16. Not tested in RulZ AI Trainer yet.",
+     "block_swap": "The model fits 24 GB as it is (counting 4.6 GB more for the rank-128 LoRA, its gradients and adamw state and weight average than a default rank-16 LoRA's); swapping only slows the steps.",
+     "learning_rate": "Community runs on Ideogram 4.6: AdamW8bit at 1e-4 \"burns/distorts the character very quickly\"; the best real-person LoRA trained AdamW at 1e-5, rank 128, as Ideogram's own recipe (no overbaking at 5000 steps). Not tested in RulZ AI Trainer yet.",
+     "lora_rank": "Community runs on Ideogram 4.6: three trainers' characters used rank 128 (two \"dead on\" at 5000-6500 steps; rank 32-64 got about 40% for another), as Ideogram's own recipe trains 128-256; alpha 128. A file of about 0.8 GB. Not tested in RulZ AI Trainer yet.",
      "probe_cfg": "Without a turbo LoRA a probe needs normal guidance.",
      "probe_steps": "Recommended: 12. Without a turbo LoRA a probe needs the full sampler steps.",
-     "resolutions": "Recommended: 0.25 MP, 0.5 MP. 512 and 768 px buckets (0.25 and 0.5 MP) are a fast starting size for one person; Ideogram's own recipe trains larger. Not compared with larger buckets in RulZ AI Trainer yet.",
+     "resolutions": "1024 px, as the best community Ideogram 4.6 characters trained (two \"dead on\" real-person runs at 1024 only); 512 alone was called terrible, and 512+768+1024 reached 80%+ face matches. Not compared in RulZ AI Trainer.",
      "sample_cfg": "Ideogram samples 4.6 without guidance (CFG 1): the negative prompt is not used at CFG 1.",
      "sample_steps": "Ideogram samples Ideogram 4.6 in 12 steps (its V4_6_TURBO_12 preset); no turbo LoRA exists, the model is already few-step.",
+     "steps": "Recommended: 7000. Community runs on Ideogram 4.6 at 1e-5: no overbaking at 5000 steps, \"dead on\" at 6500; here about 80 epochs (capped at 7000 steps) (40 images), 4000 to 7000. The likeness probes can stop it earlier.",
      "target_attn_gate": "<gone>",
      "target_text_fusion": "<gone>"
     },
     "step": "model Ideogram-4.6",
     "values": {
-     "lora_alpha": 16.0,
-     "lora_rank": 16,
+     "learning_rate": 1e-05,
+     "lora_alpha": 128.0,
+     "lora_rank": 128,
      "model_preset": "Ideogram-4.6",
+     "optimizer": "adamw",
      "sample_steps": 12,
      "target_attn_gate": false,
      "target_text_fusion": false,
@@ -12241,10 +12249,10 @@
      "gpus": ["cuda:0"],
      "kind_set": [],
      "model_auto_applied": {
-      "learning_rate": 0.0001,
-      "lora_alpha": 16.0,
-      "lora_rank": 16,
-      "optimizer": "adamw8bit",
+      "learning_rate": 1e-05,
+      "lora_alpha": 128.0,
+      "lora_rank": 128,
+      "optimizer": "adamw",
       "timestep_sampling": "reference",
       "timestep_shift": 1.0
      },
@@ -12265,10 +12273,11 @@
    {
     "recs": {
      "batch_size": [1, "small batches with more steps beat large batches for LoRAs"],
+     "block_swap": [0, "the model fits 24 GB as it is; swapping only slows the steps"],
      "learning_rate": [0.0001, "the usual LoRA learning rate; go lower (5e-5) if samples look burnt or noisy"],
      "lora_alpha": [32.0, "alpha equal to rank keeps the adapter's scale at 1"],
      "lora_rank": [32, "the usual pick for a person: room for a face's detail"],
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "optimizer": ["adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory"],
      "probe_cfg": [1.0, "turbo models sample without guidance"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
@@ -12276,6 +12285,7 @@
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
      "sample_cfg": [1.0, "a turbo LoRA samples without guidance"],
      "sample_steps": [8, "what krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for"],
+     "steps": [4000, "about 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier"],
      "target_attn_gate": [true, "Krea's own LoRAs train the attention output gate too"],
      "target_text_fusion": [true, "the attention + feed-forward recipe leaves Krea's text fusion under-trained: Fizgig measured 2-7 likeness points from boosting it on finished LoRAs"],
      "timestep_sampling": "<gone>",
@@ -12287,6 +12297,7 @@
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs.",
+     "block_swap": "The model fits 24 GB as it is; swapping only slows the steps.",
      "learning_rate": "The usual LoRA learning rate; go lower (5e-5) if samples look burnt or noisy.",
      "lora_rank": "The usual pick for a person: room for a face's detail.",
      "probe_cfg": "Turbo models sample without guidance.",
@@ -12294,14 +12305,17 @@
      "resolutions": "1 MP (1024x1024) is the size the model was trained at.",
      "sample_cfg": "A turbo LoRA samples without guidance.",
      "sample_steps": "What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
+     "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier.",
      "target_attn_gate": "Krea's own LoRAs train the attention output gate too.",
      "target_text_fusion": "The attention + feed-forward recipe leaves Krea's text fusion under-trained: Fizgig measured 2-7 likeness points from boosting it on finished LoRAs."
     },
     "step": "model Krea-2-Raw",
     "values": {
+     "learning_rate": 0.0001,
      "lora_alpha": 32.0,
      "lora_rank": 32,
      "model_preset": "Krea-2-Raw",
+     "optimizer": "adamw8bit",
      "sample_steps": 8,
      "target_attn_gate": true,
      "target_text_fusion": true,
@@ -12353,7 +12367,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -12553,43 +12567,49 @@
    {
     "recs": {
      "batch_size": [1, "small batches with more steps beat large batches for LoRAs; Ideogram's own 4.6 recipe uses batch 48 on 8 GPUs, which one card cannot do"],
-     "learning_rate": [0.0001, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 at 1e-4 to 2e-4: the low end. Ideogram's own recipe is AdamW at 1e-5 with batch 48 on 8 GPUs. Not tested in RulZ AI Trainer yet"],
-     "lora_alpha": [16.0, "alpha equal to rank keeps the adapter's scale at 1"],
-     "lora_rank": [16, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 (Ideogram's own recipe is rank 256 on 8 GPUs, batch 48); alpha 16. Not tested in RulZ AI Trainer yet"],
+     "block_swap": [0, "the model fits 24 GB as it is (counting 4.6 GB more for the rank-128 LoRA, its gradients and adamw state and weight average than a default rank-16 LoRA's); swapping only slows the steps"],
+     "learning_rate": [1e-05, "community runs on Ideogram 4.6: AdamW8bit at 1e-4 \"burns/distorts the character very quickly\"; the best real-person LoRA trained AdamW at 1e-5, rank 128, as Ideogram's own recipe (no overbaking at 5000 steps). Not tested in RulZ AI Trainer yet"],
+     "lora_alpha": [128.0, "alpha equal to rank keeps the adapter's scale at 1"],
+     "lora_rank": [128, "community runs on Ideogram 4.6: three trainers' characters used rank 128 (two \"dead on\" at 5000-6500 steps; rank 32-64 got about 40% for another), as Ideogram's own recipe trains 128-256; alpha 128. A file of about 0.8 GB. Not tested in RulZ AI Trainer yet"],
      "network_type": ["lora", "reached likeness much sooner than LoKr in RulZ AI Trainer's tests so far, and loads everywhere (ComfyUI and diffusers)"],
-     "optimizer": ["adamw8bit", "AdamW with 8-bit state, as Ideogram's recipe uses AdamW and Fizgig's Fast preset trained Ideogram 4.6 at 1e-4 to 2e-4; not tested in RulZ AI Trainer yet"],
+     "optimizer": ["adamw", "plain AdamW (not 8-bit), as Ideogram's 4.6 recipe and the best community character run trained at 1e-5 (8-bit state rounds such small steps more); it takes more memory, so a card under 22 GB keeps adamw8bit. Not tested in RulZ AI Trainer yet"],
      "probe_cfg": [1.0, "without a turbo LoRA a probe needs normal guidance"],
      "probe_steps": [12, "without a turbo LoRA a probe needs the full sampler steps"],
      "resolution_shift": "<gone>",
-     "resolutions": [[0.25, 0.5], "512 and 768 px buckets (0.25 and 0.5 MP) are a fast starting size for one person; Ideogram's own recipe trains larger. Not compared with larger buckets in RulZ AI Trainer yet"],
+     "resolutions": [[1.0], "1024 px, as the best community Ideogram 4.6 characters trained (two \"dead on\" real-person runs at 1024 only); 512 alone was called terrible, and 512+768+1024 reached 80%+ face matches. Not compared in RulZ AI Trainer"],
      "sample_cfg": [1.0, "Ideogram samples 4.6 without guidance (CFG 1): the negative prompt is not used at CFG 1"],
      "sample_steps": [12, "Ideogram samples Ideogram 4.6 in 12 steps (its V4_6_TURBO_12 preset); no turbo LoRA exists, the model is already few-step"],
+     "steps": [7000, "community runs on Ideogram 4.6 at 1e-5: no overbaking at 5000 steps, \"dead on\" at 6500; here about 80 epochs (capped at 7000 steps) (40 images), 4000 to 7000. The likeness probes can stop it earlier"],
      "target_attn_gate": "<gone>",
      "target_text_fusion": "<gone>",
      "timestep_sampling": ["reference", "Ideogram's official 4.6 recipe (diffusers' trainer): logit-normal, mean 1 shifted by the picture's size, std 1. Not compared with other samplers in RulZ AI Trainer"],
      "timestep_shift": [1.0, "leave it at 1: the reference timesteps already shift by the picture's size, and this setting would be applied on top of it"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 16 / alpha 16"], ["Model", "Ideogram-4.6 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 16, alpha 16"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, plain model"], ["Options", "reference timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["warning", "Learning rate 1e-05 is well outside the usual 5e-05 to 0.0002 for a LoRA: expect it to learn very slowly."], ["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, adamw, LoRA rank 128 / alpha 128"], ["Model", "Ideogram-4.6 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 128, alpha 128"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, plain model"], ["Options", "reference timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs; Ideogram's own 4.6 recipe uses batch 48 on 8 GPUs, which one card cannot do.",
-     "learning_rate": "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 at 1e-4 to 2e-4: the low end. Ideogram's own recipe is AdamW at 1e-5 with batch 48 on 8 GPUs. Not tested in RulZ AI Trainer yet.",
-     "lora_rank": "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 (Ideogram's own recipe is rank 256 on 8 GPUs, batch 48); alpha 16. Not tested in RulZ AI Trainer yet.",
+     "block_swap": "The model fits 24 GB as it is (counting 4.6 GB more for the rank-128 LoRA, its gradients and adamw state and weight average than a default rank-16 LoRA's); swapping only slows the steps.",
+     "learning_rate": "Community runs on Ideogram 4.6: AdamW8bit at 1e-4 \"burns/distorts the character very quickly\"; the best real-person LoRA trained AdamW at 1e-5, rank 128, as Ideogram's own recipe (no overbaking at 5000 steps). Not tested in RulZ AI Trainer yet.",
+     "lora_rank": "Community runs on Ideogram 4.6: three trainers' characters used rank 128 (two \"dead on\" at 5000-6500 steps; rank 32-64 got about 40% for another), as Ideogram's own recipe trains 128-256; alpha 128. A file of about 0.8 GB. Not tested in RulZ AI Trainer yet.",
      "probe_cfg": "Without a turbo LoRA a probe needs normal guidance.",
      "probe_steps": "Recommended: 12. Without a turbo LoRA a probe needs the full sampler steps.",
-     "resolutions": "Recommended: 0.25 MP, 0.5 MP. 512 and 768 px buckets (0.25 and 0.5 MP) are a fast starting size for one person; Ideogram's own recipe trains larger. Not compared with larger buckets in RulZ AI Trainer yet.",
+     "resolutions": "1024 px, as the best community Ideogram 4.6 characters trained (two \"dead on\" real-person runs at 1024 only); 512 alone was called terrible, and 512+768+1024 reached 80%+ face matches. Not compared in RulZ AI Trainer.",
      "sample_cfg": "Ideogram samples 4.6 without guidance (CFG 1): the negative prompt is not used at CFG 1.",
      "sample_steps": "Ideogram samples Ideogram 4.6 in 12 steps (its V4_6_TURBO_12 preset); no turbo LoRA exists, the model is already few-step.",
+     "steps": "Recommended: 7000. Community runs on Ideogram 4.6 at 1e-5: no overbaking at 5000 steps, \"dead on\" at 6500; here about 80 epochs (capped at 7000 steps) (40 images), 4000 to 7000. The likeness probes can stop it earlier.",
      "target_attn_gate": "<gone>",
      "target_text_fusion": "<gone>"
     },
     "step": "model Ideogram-4.6",
     "values": {
-     "lora_alpha": 16.0,
-     "lora_rank": 16,
+     "learning_rate": 1e-05,
+     "lora_alpha": 128.0,
+     "lora_rank": 128,
      "model_preset": "Ideogram-4.6",
+     "optimizer": "adamw",
      "sample_steps": 12,
      "target_attn_gate": false,
      "target_text_fusion": false,
@@ -12610,10 +12630,10 @@
      "gpus": ["cuda:0"],
      "kind_set": [],
      "model_auto_applied": {
-      "learning_rate": 0.0001,
-      "lora_alpha": 16.0,
-      "lora_rank": 16,
-      "optimizer": "adamw8bit",
+      "learning_rate": 1e-05,
+      "lora_alpha": 128.0,
+      "lora_rank": 128,
+      "optimizer": "adamw",
       "timestep_sampling": "reference",
       "timestep_shift": 1.0
      },
@@ -12632,13 +12652,17 @@
     }
    },
    {
+    "recs": {
+     "block_swap": [0, "the model fits 24 GB as it is (counting 0.4 GB more for the rank-24 LoRA, its gradients and adamw state and weight average than a default rank-16 LoRA's); swapping only slows the steps"]
+    },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 24 / alpha 24"], ["Model", "Ideogram-4.6 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 24, alpha 24"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, plain model"], ["Options", "reference timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "issues": [["warning", "Learning rate 1e-05 is well outside the usual 5e-05 to 0.0002 for a LoRA: expect it to learn very slowly."], ["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, adamw, LoRA rank 24 / alpha 24"], ["Model", "Ideogram-4.6 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 24, alpha 24"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, plain model"], ["Options", "reference timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
-     "lora_alpha": "Recommended: 16. Alpha equal to rank keeps the adapter's scale at 1.",
-     "lora_rank": "Recommended: 16. Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 (Ideogram's own recipe is rank 256 on 8 GPUs, batch 48); alpha 16. Not tested in RulZ AI Trainer yet."
+     "block_swap": "The model fits 24 GB as it is (counting 0.4 GB more for the rank-24 LoRA, its gradients and adamw state and weight average than a default rank-16 LoRA's); swapping only slows the steps.",
+     "lora_alpha": "Recommended: 128. Alpha equal to rank keeps the adapter's scale at 1.",
+     "lora_rank": "Recommended: 128. Community runs on Ideogram 4.6: three trainers' characters used rank 128 (two \"dead on\" at 5000-6500 steps; rank 32-64 got about 40% for another), as Ideogram's own recipe trains 128-256; alpha 128. A file of about 0.8 GB. Not tested in RulZ AI Trainer yet."
     },
     "step": "lora_rank=24 (typed)",
     "values": {
@@ -12660,10 +12684,10 @@
      "gpus": ["cuda:0"],
      "kind_set": [],
      "model_auto_applied": {
-      "learning_rate": 0.0001,
-      "lora_alpha": 16.0,
-      "lora_rank": 16,
-      "optimizer": "adamw8bit",
+      "learning_rate": 1e-05,
+      "lora_alpha": 128.0,
+      "lora_rank": 128,
+      "optimizer": "adamw",
       "timestep_sampling": "reference",
       "timestep_shift": 1.0
      },
@@ -12684,10 +12708,11 @@
    {
     "recs": {
      "batch_size": [1, "small batches with more steps beat large batches for LoRAs"],
+     "block_swap": [0, "the model fits 24 GB as it is; swapping only slows the steps"],
      "learning_rate": [0.0001, "the usual LoRA learning rate; go lower (5e-5) if samples look burnt or noisy"],
      "lora_alpha": [32.0, "alpha equal to rank keeps the adapter's scale at 1"],
      "lora_rank": [32, "the usual pick for a person: room for a face's detail"],
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "optimizer": ["adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory"],
      "probe_cfg": [1.0, "turbo models sample without guidance"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
@@ -12695,6 +12720,7 @@
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
      "sample_cfg": [1.0, "a turbo LoRA samples without guidance"],
      "sample_steps": [8, "what krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for"],
+     "steps": [4000, "about 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier"],
      "target_attn_gate": [true, "Krea's own LoRAs train the attention output gate too"],
      "target_text_fusion": [true, "the attention + feed-forward recipe leaves Krea's text fusion under-trained: Fizgig measured 2-7 likeness points from boosting it on finished LoRAs"],
      "timestep_sampling": "<gone>",
@@ -12706,6 +12732,7 @@
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs.",
+     "block_swap": "The model fits 24 GB as it is; swapping only slows the steps.",
      "learning_rate": "The usual LoRA learning rate; go lower (5e-5) if samples look burnt or noisy.",
      "lora_alpha": "Recommended: 32. Alpha equal to rank keeps the adapter's scale at 1.",
      "lora_rank": "Recommended: 32. The usual pick for a person: room for a face's detail.",
@@ -12714,12 +12741,15 @@
      "resolutions": "1 MP (1024x1024) is the size the model was trained at.",
      "sample_cfg": "A turbo LoRA samples without guidance.",
      "sample_steps": "What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
+     "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier.",
      "target_attn_gate": "Krea's own LoRAs train the attention output gate too.",
      "target_text_fusion": "The attention + feed-forward recipe leaves Krea's text fusion under-trained: Fizgig measured 2-7 likeness points from boosting it on finished LoRAs."
     },
     "step": "model Krea-2-Raw",
     "values": {
+     "learning_rate": 0.0001,
      "model_preset": "Krea-2-Raw",
+     "optimizer": "adamw8bit",
      "sample_steps": 8,
      "target_attn_gate": true,
      "target_text_fusion": true,
@@ -12771,7 +12801,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -13175,7 +13205,7 @@
      "lokr_factor": "<gone>",
      "lora_alpha": [32.0, "alpha equal to rank keeps the adapter's scale at 1"],
      "lora_rank": [32, "the usual pick for a person: room for a face's detail"],
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "optimizer": ["adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory"],
      "probe_cfg": [1.0, "turbo models sample without guidance"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
@@ -13272,7 +13302,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -13622,7 +13652,7 @@
      "lokr_factor": "<gone>",
      "lora_alpha": [32.0, "alpha equal to rank keeps the adapter's scale at 1"],
      "lora_rank": [32, "the usual pick for a person: room for a face's detail"],
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "optimizer": ["adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory"],
      "probe_cfg": [1.0, "turbo models sample without guidance"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
@@ -13718,7 +13748,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -13984,7 +14014,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -14063,7 +14093,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -14403,7 +14433,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -14482,7 +14512,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -14852,7 +14882,7 @@
      "lokr_factor": "<gone>",
      "lora_alpha": [32.0, "alpha equal to rank keeps the adapter's scale at 1"],
      "lora_rank": [32, "the usual pick for a person: room for a face's detail"],
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "optimizer": ["adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory"],
      "probe_cfg": [1.0, "turbo models sample without guidance"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
@@ -14949,7 +14979,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
@@ -15252,7 +15282,7 @@
    },
    {
     "recs": {
-     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"],
+     "network_type": ["oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. Community OFT characters on Krea 2 were trained and used on Raw: one trainer found OFT breaks Krea 2 Turbo"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "resolution_shift": [true, "shifts the noise levels by the picture's size, as the model's sampler does: OneTrainer's community finds 1024 px learns slowly without a higher shift, and BFL's samplers shift by size too"],
      "resolutions": [[1.0], "1 MP (1024x1024) is the size the model was trained at"],
