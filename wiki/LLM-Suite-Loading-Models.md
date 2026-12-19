@@ -218,6 +218,8 @@ Use this when one of your cards is faster than the other. Under **GPUs**, pick *
 - It needs at least two GPUs. With one GPU, on a rental, or when the free memory can't be read, the model loads like **Split across all GPUs**.
 - The setting is saved per model. Models you already set up keep the split they have.
 
+Not yet tried on a real GPU.
+
 </details>
 
 ### Inkling 2 loop models

@@ -576,7 +576,8 @@ function estimateFill(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adap
     autoContext: plan.autoContext,
     limitBytes: plan.limitBytes,
     limitGb: plan.limitGb,
-    spill: plan.spill
+    spill: plan.spill,
+    ...(plan.cacheUnneeded ? { cacheUnneeded: true } : {})
   }
   const marked = plan.cacheOn ? { moeCache: true as const } : {}
   const costs = plan.loop ? null : fillCosts(model, run, plan.contextLength, adapterBytes)

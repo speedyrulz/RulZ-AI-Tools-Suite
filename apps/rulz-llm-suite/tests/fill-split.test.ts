@@ -12,6 +12,8 @@ import { loopShape, placePositions } from '@shared/loopSplit'
 import type { GgufInfo, LoadConfig, MemoryEstimate, ModelEntry } from '@shared/types'
 import { buildServerArgs } from '../src/main/engine/args'
 import type { EngineService } from '../src/main/engine/engine'
+import type { EngineOptions } from '../src/main/engine/engineOptions'
+import { leftOutOptions } from '../src/main/bench/runner'
 import { InstanceManager, LoadNeedsUnloadError } from '../src/main/engine/instances'
 import { estimateMemory, fitsPerGpu, planFill, type FreeMemory, type GpuFree } from '../src/main/models/estimate'
 import { apportion, explicitConfig, positionsOf, solveFill, type FillCosts, type FillPlan } from '../src/main/models/fillSplit'
@@ -646,7 +648,7 @@ interface Harness {
   logOf: (modelId: string) => string[]
 }
 
-function harness(o: { unloadPrevious?: boolean; refresh?: (n: number, h: Harness) => boolean; fit?: (id: string, freed: readonly string[], h: Harness) => MemoryEstimate; config?: Partial<LoadConfig> } = {}): Harness {
+function harness(o: { unloadPrevious?: boolean; refresh?: (n: number, h: Harness) => boolean; fit?: (id: string, freed: readonly string[], h: Harness) => MemoryEstimate; config?: Partial<LoadConfig>; plan?: Partial<FillPlan>; cacheBuild?: boolean } = {}): Harness {
   const h: Harness = {
     mgr: null!,
     spawned: [],
@@ -659,7 +661,7 @@ function harness(o: { unloadPrevious?: boolean; refresh?: (n: number, h: Harness
   }
   h.mgr = new InstanceManager({
     engine: { resolveExe: async () => 'C:\\llama\\llama-server.exe' } as unknown as EngineService,
-    getModel: (id) => entry(id),
+    getModel: (id) => (o.cacheBuild ? { ...entry(id), info: { architecture: 'm', expertCount: 8, hasChatTemplate: true } as GgufInfo } : entry(id)),
     draftFor: () => undefined,
     getDefaults: () => ({ ...DEFAULT_LOAD_CONFIG, splitMode: 'fill', mainGpu: 0, ...(o.config ?? {}) }),
     unloadPreviousOnLoad: () => !!o.unloadPrevious,
@@ -669,8 +671,9 @@ function harness(o: { unloadPrevious?: boolean; refresh?: (n: number, h: Harness
     },
     fillPlan: () => {
       h.fillCalls.push({ free: { ...h.free } })
-      return fakePlan()
+      return { ...fakePlan(), ...o.plan }
     },
+    ...(o.cacheBuild ? { engineOptions: { support: async () => ({ moeCache: 'yes', ngramSuffix: 'yes' }) } as unknown as EngineOptions } : {}),
     gpuReading: () => Object.entries(h.free).map(([i, f]) => ({ index: Number(i), freeBytes: f, totalBytes: 16 * G })),
     fitEstimate: o.fit ? (model, _cfg, freed) => o.fit!(model.id, freed, h) : undefined,
     refreshHardware: async () => {
@@ -710,6 +713,20 @@ describe('launch', () => {
     expect(inst.config.splitMode).toBe('fill')
     expect(inst.config.contextLength).toBeNull()
     expect(h.fillCalls).toHaveLength(1)
+  })
+
+  it('says in the log when the automatic GPU cache is not needed, so a benchmark does not count the load as a cache run', async () => {
+    const config: Partial<LoadConfig> = { moeCache: true }
+    const h = harness({ cacheBuild: true, config, plan: { cacheUnneeded: true } })
+    await h.mgr.load('a', null)
+    expect(h.spawned[0]).not.toContain('--moe-cache-fit')
+    expect(leftOutOptions(h.logOf('a'), { cpuMoe: 'cache' })).toContain('Automatic GPU cache was left out (the whole model fits')
+    expect(leftOutOptions(h.logOf('a'), {})).toBe('')
+
+    const on = harness({ cacheBuild: true, config, plan: { cacheOn: true } })
+    await on.mgr.load('a', null)
+    expect(on.spawned[0]).toContain('--moe-cache-fit')
+    expect(leftOutOptions(on.logOf('a'), { cpuMoe: 'cache' })).toBe('')
   })
 
   it('leaves the other modes with no new reading and no plan', async () => {
@@ -862,30 +879,41 @@ const solveList = (sizes: number[], budgets: number[], main: number) =>
     costs: () => listCosts(sizes)
   })
 
-describe('three GPUs with layers of very different sizes', () => {
-  it('finds the split that fits instead of leaving layers on the CPU', () => {
-    const r = solveList([1, 9, 1, 9], [10, 2, 18], 0)
-    expect(r.gpuLayers).toBe(4)
-    expect(r.feasible).toBe(true)
-    expect(r.spill).toBe('none')
+describe('layers of different sizes on several GPUs', () => {
+  it('finds a split on four GPUs that moving single layers around does not reach', () => {
+    const r = solveList([1, 1, 1, 1, 1, 1, 4], [4, 3, 4, 3], 0)
+    expect(r).toMatchObject({ gpuLayers: 7, feasible: true, spill: 'none' })
   })
 
-  it('never misses a whole-model split when the filled GPU is the first or the last one', () => {
-    let seed = 7
+  it('puts the whole model on the GPUs exactly when some split can, whichever GPU is filled first', () => {
+    // A filled GPU in the middle: layers of one size and an output layer of another, as real models have (see bestFor).
+    let seed = 11
     const rnd = (n: number): number => (seed = (seed * 48271) % 2147483647) % n
-    let possible = 0
-    for (let t = 0; t < 400; t++) {
-      const sizes = Array.from({ length: 6 }, () => 1 + rnd(9))
-      const budgets = [4 + rnd(18), 4 + rnd(18), 4 + rnd(18)]
-      const main = rnd(2) * 2
+    const n = 7
+    const canFit = (sizes: number[], budgets: number[]): boolean => {
       const costs = listCosts(sizes)
-      let any = false
-      for (let a = 0; a <= 6; a++) for (let b = 0; a + b <= 6; b++) any ||= costs.bytes([a, b, 6 - a - b]).every((v, i) => v <= budgets[i])
-      const r = solveList(sizes, budgets, main)
-      if (any) possible++
-      expect(r.feasible && r.gpuLayers === 6, JSON.stringify({ sizes, budgets, main, r })).toBe(any)
+      const go = (c: number[], left: number): boolean =>
+        c.length === budgets.length - 1
+          ? costs.bytes([...c, left]).every((v, i) => v <= budgets[i])
+          : Array.from({ length: left + 1 }, (_, k) => k).some((k) => go([...c, k], left - k))
+      return go([], n)
     }
-    expect(possible).toBeGreaterThan(50)
+    for (const g of [3, 4])
+      for (let main = 0; main < g; main++) {
+        let possible = 0
+        for (let t = 0; t < 300; t++) {
+          const middle = main > 0 && main < g - 1
+          const layer = 1 + rnd(6)
+          const sizes = Array.from({ length: n }, (_, i) => (!middle ? 1 + rnd(9) : i === n - 1 ? layer + rnd(5) : layer))
+          const most = Math.ceil(sizes.reduce((a, b) => a + b, 0) / (g - 1.3))
+          const budgets = Array.from({ length: g }, () => 1 + rnd(most))
+          const any = canFit(sizes, budgets)
+          if (any) possible++
+          const r = solveList(sizes, budgets, main)
+          expect(r.feasible && r.gpuLayers === n, JSON.stringify({ sizes, budgets, main, counts: r.counts })).toBe(any)
+        }
+        expect(possible).toBeGreaterThan(5)
+      }
   })
 })
 
@@ -906,7 +934,11 @@ describe('fill with the automatic GPU cache', () => {
     const args = argsFor(plan)
     expect(args).not.toContain('--moe-cache-fit')
     expect(args).not.toContain('--cpu-moe')
-    expect(estimateMemory(moe, config, free(22), 0, 'yes', plan).moeCache).toBeUndefined()
+    const est = estimateMemory(moe, config, free(22), 0, 'yes', plan)
+    expect(est.moeCache).toBeUndefined()
+    expect(est.fill?.cacheUnneeded).toBe(true)
+    // A build without the cache: not the same thing, and the model may well spill.
+    expect(estimateMemory(moe, config, free(8), 0, 'no').fill?.cacheUnneeded).toBeUndefined()
   })
 
   it('keeps the cache when the model does not fit without it', () => {

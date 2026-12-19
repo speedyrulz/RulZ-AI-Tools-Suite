@@ -803,6 +803,8 @@ export interface FillEstimate {
   limitGb: number | null
   /** Why layers are on the CPU: 'memory' = the GPUs are too full, 'cap' = only the limit on the filled GPU, 'none' = none are. */
   spill: 'none' | 'cap' | 'memory'
+  /** The automatic GPU cache is on, but the whole model fits without it, so it loads without. */
+  cacheUnneeded?: boolean
 }
 
 export interface ScratchEstimate {

@@ -824,6 +824,8 @@ export class InstanceManager {
         const made = await this.planFillLaunch(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no', gone, before)
         fillPlan = made.plan
         if (made.note) fillNotes.push(made.note)
+        // Same form as the other left-out options: the benchmark skips a combination that asked for the cache and did not get it.
+        if (engineOptions.moeCache && fillPlan?.cacheUnneeded) fillNotes.push('[option skipped] Automatic GPU cache: the whole model fits on the GPUs without it')
       }
       args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk, engineOptions, fillPlan })
       handle = startLocalServer({

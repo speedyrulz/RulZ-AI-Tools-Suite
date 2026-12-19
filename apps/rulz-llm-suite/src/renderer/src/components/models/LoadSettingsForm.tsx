@@ -649,9 +649,9 @@ function FillSettings({
         </p>
       )}
       {estimate && !fill && <p className="text-xs text-muted">This needs two GPUs, the chosen one included, and layers on the GPU. The model loads like the split by free memory.</p>}
-      {cacheOn && (
+      {cacheOn && (fill?.cacheUnneeded || estimate?.moeCache) && (
         <p className="text-[11px] text-faint">
-          {fill && !estimate?.moeCache
+          {fill?.cacheUnneeded
             ? 'The whole model fits, so it loads without the automatic GPU cache.'
             : 'The automatic GPU cache takes the free VRAM itself, so this limit does not apply to it.'}
         </p>

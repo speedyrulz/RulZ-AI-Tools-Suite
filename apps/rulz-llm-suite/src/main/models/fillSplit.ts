@@ -131,7 +131,7 @@ export function fillBudgets(freeBytes: number[], main: number, capBytes: number 
 /**
  * `n` positions with `k` of them on the filled GPU: the rest goes to the other GPUs by free memory, then positions move
  * from an over-full GPU to the one with the most room until each fits (or nothing more can move). Layers can differ a lot in
- * size, so when that does not settle, the other GPUs are packed one after the other instead (packOthers).
+ * size, so when that does not settle (seen with four GPUs), the other GPUs are packed one after the other instead (packOthers).
  */
 function allocate(costs: FillCosts, free: number[], budgets: number[], main: number, n: number, k: number): Allocation {
   const g = budgets.length
@@ -161,7 +161,7 @@ function allocate(costs: FillCosts, free: number[], budgets: number[], main: num
 }
 
 /**
- * Three or more GPUs: places the `n - k` positions that are not on the filled GPU by packing each other GPU as full as it
+ * Places the `n - k` positions that are not on the filled GPU by packing each other GPU as full as it
  * goes, in device order (the runs are consecutive, so this finds a placement whenever there is one for that split around the
  * filled GPU). Every way to divide them between the GPUs before and after the filled one is tried. Null when none fits.
  */
@@ -210,7 +210,11 @@ function packOthers(costs: FillCosts, budgets: number[], main: number, n: number
   return null
 }
 
-/** `n` positions on the GPUs: as many on the filled GPU as fit, and whether the rest fits on the others. */
+/**
+ * `n` positions on the GPUs: as many on the filled GPU as fit, and whether the rest fits on the others. Known limit: with four
+ * or more GPUs, a filled GPU in the middle and layers of very different sizes, fewer layers on the filled GPU could be what
+ * makes the rest fit; that is not searched, and a layer may then stay on the CPU without need.
+ */
 function bestFor(costs: FillCosts, free: number[], budgets: number[], main: number, n: number): Allocation {
   let lo = 0
   let hi = n
