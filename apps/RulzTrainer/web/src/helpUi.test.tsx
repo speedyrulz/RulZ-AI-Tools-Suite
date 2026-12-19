@@ -283,6 +283,24 @@ describe('the Help panel: the review fixes', () => {
     expect(document.activeElement).toBe(tabbable[tabbable.length - 1])
   })
 
+  it('All settings on a phone scrolls the title, the switch and the search away with the settings', async () => {
+    localStorage.setItem(VIEW_KEY, 'all')
+    await mount(fresh({ set_up: true }), '/app/train', undefined, '.tp-head')
+    // a desktop window: the head stays above the columns, which scroll on their own
+    expect(document.querySelector('.tp > .tp-head')).not.toBeNull()
+    expect(document.querySelector('.tp-cols .tp-head')).toBeNull()
+    await act(async () => { root!.unmount() })
+    host!.remove()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }))
+    await mount(fresh({ set_up: true }), '/app/train', undefined, '.tp-head')
+    // a phone: the head is the first thing inside the part that scrolls
+    expect(document.querySelector('.tp > .tp-head')).toBeNull()
+    const cols = document.querySelector('.tp-cols--all')!
+    expect(cols.firstElementChild?.classList.contains('tp-head')).toBe(true)
+    expect(cols.querySelector('.tp-head .tp-find')).not.toBeNull()
+    expect(document.querySelectorAll('.tp-head')).toHaveLength(1)
+  })
+
   it('moves the focus to the title once it is drawn, with no timer', async () => {
     await mount(fresh({ set_up: true }), '/app/train', createElement(Shell, { train: false }), '')
     await act(async () => { openTopic('lora') })
