@@ -11,6 +11,8 @@ import { BufferedBox, KeyText, Switch, TickBox, useHold, useKeepRows, useReset, 
 import type { DatasetInfo, MergeRow } from './trainTypes'
 import { DatasetSidePanel } from './DatasetPage'
 import { BrowseButton } from './PathBrowse'
+import { AppLink } from './components'
+import { DATASETS_HREF } from './route'
 import { HfDialog, type HfAnswer } from './HfDialog'
 import { useLocalViewer } from './useDatasets'
 import { RaceGrid, RaceLength, type GridMode } from './RaceGrid'
@@ -206,7 +208,7 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
     <div className="tf-ds">
       {ds.loading && !ds.list && <p className="tf__hint">Looking at your datasets...</p>}
       {ds.unavailable && <p className="tf__note"><I.Info className="rz-icon" aria-hidden />The list of known datasets is not available from this server; the ticked ones are shown.</p>}
-      {!ds.loading && all.length === 0 && <p className="tf__hint">No datasets yet. Add a folder below.</p>}
+      {!ds.loading && all.length === 0 && <p className="tf__hint">No datasets yet. Add a folder that already holds pictures below, or make one on the <AppLink href={DATASETS_HREF} className="rz-link">Datasets page</AppLink> and add pictures to it there.</p>}
       <ul className="tf-ds__list" ref={list}>
         {all.map((d, at) => {
           const row = rows.find((r) => normPath(String(r.path ?? '')) === normPath(d.path))

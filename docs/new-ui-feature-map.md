@@ -93,7 +93,7 @@ done and the owner has looked at them.
 | 3 | Train, All settings: the section strip, groups as tabs, setting tiles, drawn controls, "Find a setting" | done (4.132.0) |
 | 4 | The run page (a band with a progress ring and key-number tiles, views as pills, newest pictures, charts side by side) and the Runs list (card rows, a ring for a running run) | done (4.133.0) |
 | 5 | The other pages (Compare, Datasets, GPUs, Settings, Help, Search) at the new scale, same layout | Compare, Blind compare, Your votes and Test LoRAs done (4.134.0); Datasets, GPUs and vast.ai, Send and the folder browser done (4.135.0); Settings, the dialogs, toasts, help, search, first run and the viewer done (4.136.0) |
-| 6 | Light theme and polish | The light theme pass (4.143.0) and the keyboard and screen-reader pass (4.144.0) done; the first-time pass over Guided and the pictures are still to do |
+| 6 | Light theme and polish | The light theme pass (4.143.0), the keyboard and screen-reader pass (4.144.0) and the first-time pass over Guided (4.145.0) done; the pictures are still to do |
 | 7 | 5.0.0: the new UI becomes the default | |
 
 ## Routes and stored keys that must keep working

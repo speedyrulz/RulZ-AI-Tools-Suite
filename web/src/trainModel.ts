@@ -90,7 +90,12 @@ export function valueText(v: unknown): string {
   if (typeof v === 'boolean') return v ? 'on' : 'off'
   if (typeof v === 'number') return Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(6)))
   if (typeof v === 'string') return v === '' ? '(empty)' : v
-  if (Array.isArray(v)) return `${v.length} item${v.length === 1 ? '' : 's'}`
+  if (Array.isArray(v)) {
+    // a short list of plain values reads as its values ("0.25, 0.5, 1"); an empty one as "none"; rows are counted
+    if (v.length === 0) return 'none'
+    if (v.length <= 4 && v.every((x) => typeof x === 'number' || typeof x === 'string')) return v.map((x) => valueText(x)).join(', ')
+    return `${v.length} item${v.length === 1 ? '' : 's'}`
+  }
   return JSON.stringify(v)
 }
 
@@ -219,7 +224,10 @@ export function buildLayout(schema: Schema): Layout {
     controls.forEach((k) => claimed.add(k))
     const composite: Composite | undefined = s.key === 'lora_targets' ? 'targets' : controls[0] === 'datasets' ? 'datasets' : controls[0] === 'race_configs' ? 'race' : controls[0] === 'merge_loras' ? 'merge' : undefined
     const owner = ownerSetting(s, schema.settings)
-    const item: Item = { id: s.key, setting: s, controls, composite, owner: owner?.form_key ?? owner?.form_keys[0], experimental: s.level === 'experimental' }
+    // a control that several settings write is named by its namesake: the Datasets picker by `datasets` ("Datasets"), not by
+    // `dataset_dir` ("Dataset folder: the folder of pictures when only one dataset is used"), which only comes first
+    const face = settings.find((t) => t !== s && t.key === controls[0] && t.form_keys.includes(controls[0]) && t.section_order === s.section_order && t.subgroup === s.subgroup && t.level === s.level) ?? s
+    const item: Item = { id: s.key, setting: face, controls, composite, owner: owner?.form_key ?? owner?.form_keys[0], experimental: s.level === 'experimental' }
     if (inSummary) {
       summaryItems.push(item)
       for (const k of controls) byControl.set(k, item)
