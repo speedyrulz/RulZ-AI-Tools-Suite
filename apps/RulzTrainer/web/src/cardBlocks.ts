@@ -12,7 +12,21 @@ export interface BlockDef {
   owner?: string
   /** Setting keys, in the order they are drawn. The owner's own setting is not listed. */
   keys: string[]
+  /** A switch of another card that these settings only work with: the block says so, and whether it is on now. */
+  needs?: BlockNeed
 }
+
+export interface BlockNeed {
+  /** The control (a switch) the block's settings need on. */
+  control: string
+  /** Where that switch is, as the person reads it: "Lookahead (the pull back), in Training > Optimizer". */
+  where: string
+  /** The folded line while the switch is off: "Needs Lookahead on". */
+  short: string
+}
+
+/** Keel's Lookahead: at a pull the weights go back toward the best-scoring ones. The timestep switches happen at its pulls. */
+const LOOKAHEAD: BlockNeed = { control: 'keel_lookahead', where: 'Lookahead (the pull back), in Training > Optimizer', short: 'Needs Lookahead on' }
 
 const b = (id: string, name: string, keys: string[], owner?: string): BlockDef => (owner ? { id, name, keys, owner } : { id, name, keys })
 const main = (keys: string[]): BlockDef => b('main', 'Main', keys)
@@ -31,7 +45,6 @@ export const CARD_BLOCKS: Record<string, BlockDef[]> = {
     b('keel-gradient', 'Keel gradient', ['keel_gauge', 'keel_gauge_eps', 'keel_cautious', 'keel_pair_sigma', 'keel_bands', 'keel_band_weights']),
     b('keel-consensus', 'Keel consensus', ['keel_consensus', 'keel_consensus_power', 'keel_consensus_mode']),
     b('lookahead', 'Lookahead', ['keel_lookahead_pullback', 'keel_lookahead_lr', 'keel_lookahead_lr_to', 'keel_lookahead_lock', 'keel_lookahead_grace', 'keel_lookahead_holdout', 'keel_lookahead_holdout_band', 'keel_lookahead_step_up'], 'keel_lookahead'),
-    b('timestep-switches', 'Timestep switches after a pull', ['keel_lookahead_switch1', 'keel_lookahead_switch1_lr', 'keel_lookahead_stage1_min', 'keel_lookahead_stage1_max', 'keel_lookahead_switch2', 'keel_lookahead_switch2_lr', 'keel_lookahead_stage2_min', 'keel_lookahead_stage2_max']),
     b('face-and-body-gain', 'Face and body gain', ['keel_face_gain', 'keel_face_gain_max', 'keel_face_gain_beta', 'keel_body_weight']),
     b('hull-regions', 'Hull regions', ['hull_regions', 'hull_gain_body'])
   ],
@@ -89,7 +102,9 @@ export const CARD_BLOCKS: Record<string, BlockDef[]> = {
     main(['timestep_sampling', 'timestep_shift', 'loss_weighting', 'loss_type', 'resolution_shift']),
     b('noise-curve', 'Noise curve', ['logit_mean', 'logit_std', 'sigmoid_scale', 'logsnr_mean', 'logsnr_std', 'content_power']),
     b('noise-range', 'Noise range and slices', ['sigma_min', 'sigma_max', 'timestep_buckets', 'clean_share']),
-    b('smaller-latents', 'Smaller latents on high-noise steps', ['high_noise_downscale', 'high_noise_sigma', 'high_noise_from'])
+    b('smaller-latents', 'Smaller latents on high-noise steps', ['high_noise_downscale', 'high_noise_sigma', 'high_noise_from']),
+    // (moved here from the Optimizer card in 4.138.0: they change the timestep sampling; `needs` says what turns them on)
+    { ...b('timestep-switches', 'Timestep switches at a Lookahead pull', ['keel_lookahead_switch1', 'keel_lookahead_switch1_lr', 'keel_lookahead_stage1_min', 'keel_lookahead_stage1_max', 'keel_lookahead_switch2', 'keel_lookahead_switch2_lr', 'keel_lookahead_stage2_min', 'keel_lookahead_stage2_max']), needs: LOOKAHEAD }
   ],
   pictures: [
     main(['resolutions', 'enable_buckets', 'flip_augment', 'crop_augment']),
@@ -192,8 +207,22 @@ export function blockIdOf(group: Group, item: Item, layout: Layout): string | nu
   return MORE_ID
 }
 
+/** What a block says about the switch it needs: null when it needs none. `on` is whether that switch is on in the draft. */
+export function blockNeed(def: BlockDef, draft: Draft): { on: boolean; text: string } | null {
+  if (!def.needs) return null
+  const on = isOn(draft.values[def.needs.control])
+  return {
+    on,
+    text: on
+      ? `These are used at each pull of ${def.needs.where}. It is on.`
+      : `These only work with ${def.needs.where}. It is off now, so they do nothing: turn it on there first.`
+  }
+}
+
 /** One line for a folded block: "off" while its switch is off, else up to three of its values. */
 export function blockSummary(view: BlockView, draft: Draft, layout: Layout, schema: Schema | null): string {
+  const need = blockNeed(view.def, draft)
+  if (need && !need.on) return (view.def.needs as BlockNeed).short
   if (view.owner) {
     const k = view.def.owner as string
     if (!isOn(draft.values[k])) return 'Off'

@@ -215,6 +215,42 @@ def test_saved_files_and_zip(world):
     assert get(world, f"/runs/{rid}/zip/%2e%2e").status_code == 404
 
 
+def test_a_best_file_shows_the_step_and_score_its_own_header_holds(world):
+    """A best file has no step in its name, so the Step and Likeness columns were empty for all four. The trainer
+    writes both into the file's header: the table reads them, and says what a part score is of."""
+    import torch
+    from safetensors.torch import save_file
+
+    from rulztrainer.app import runview
+
+    rid = world.info["runs"]["finished"]["id"]
+    folder = Path(world.info["runs"]["finished"]["folder"])
+    job = folder.name
+    made = {f"{job}_best.safetensors": {"ss_steps": "40", "likeness_best": "25.13"},
+            f"{job}_best_face.safetensors": {"ss_steps": "60", "likeness_best_face": "24.80"},
+            f"{job}_best_body.safetensors": {"ss_steps": "100", "likeness_best_body": "34.90"},
+            f"{job}_holdout_best.safetensors": {"ss_steps": "80", "holdout_best": "0.4321"}}
+    for name, meta in made.items():
+        save_file({"w": torch.zeros(1)}, str(folder / name), metadata=meta)
+    files = {f["name"]: f for g in get(world, f"/runs/{rid}/saved").json()["groups"] for f in g["files"]}
+    got = {n: (files[n]["step"], files[n]["likeness"], files[n]["likeness_of"], files[n]["best"]) for n in made}
+    assert got == {f"{job}_best.safetensors": (40, 25.1, None, True),
+                   f"{job}_best_face.safetensors": (60, 24.8, "face", True),
+                   f"{job}_best_body.safetensors": (100, 34.9, "body", True),
+                   f"{job}_holdout_best.safetensors": (80, 43.2, "held-out", True)}
+    # written again at a new best: the next answer has the new step (the header is read again when the file changed)
+    save_file({"w": torch.zeros(2)}, str(folder / f"{job}_best.safetensors"),
+              metadata={"ss_steps": "120", "likeness_best": "31.00"})
+    files = {f["name"]: f for g in get(world, f"/runs/{rid}/saved").json()["groups"] for f in g["files"]}
+    assert (files[f"{job}_best.safetensors"]["step"], files[f"{job}_best.safetensors"]["likeness"]) == (120, 31.0)
+    # a file that is no safetensors file, or has no such header: no step and no score, and no error
+    (folder / f"{job}_best_face.safetensors").write_bytes(b"not a LoRA")
+    assert runview.best_file_facts(folder / f"{job}_best_face.safetensors", "best_face") == (None, None)
+    files = {f["name"]: f for g in get(world, f"/runs/{rid}/saved").json()["groups"] for f in g["files"]}
+    assert files[f"{job}_best_face.safetensors"]["step"] is None
+    assert files[f"{job}_best_face.safetensors"]["likeness_of"] is None
+
+
 def test_copy_to_comfyui_says_what_it_copied(world, tmp_path):
     """The answer names the files it wrote (`copied`), so the page can say "Copied X to <folder>" or "Already in
     ComfyUI" as the classic Files box does; Keep both writes a new name and says so."""

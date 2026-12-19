@@ -2670,8 +2670,10 @@ class Trainer(RaceParallelMixin):
         self._setup_checkpointing(items, backprop)
         if self.ft is not None:
             self._ft_mark_peak(optimizer)
-        self.status.update(stage="training", step=step)
         start = time.time()
+        # train_started: when this launch began its training steps (after the setup and the step-0 probe). The Monitor
+        # counts the elapsed time from it; `elapsed` below is only written at a step, so it stands still in a probe.
+        self.status.update(stage="training", step=step, train_started=start)
         start_step = step
         self.run_start_step = step  # what pruning counts as the run this one carries on (0: a fresh run)
         compute_done = 0  # optimizer steps of every configuration (a race trains several)

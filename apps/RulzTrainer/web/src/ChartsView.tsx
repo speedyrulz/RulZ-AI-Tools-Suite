@@ -14,6 +14,7 @@ import { runPath } from './api'
 import { XSwitch } from './ui'
 import { basisText, useXMode, XMode } from './xaxis'
 import type { StatusAnswer } from './runTypes'
+import { FoldCard, foldSlug } from './FoldCard'
 
 const SMOOTH_KEY = 'rulz.smoothing'
 
@@ -65,14 +66,10 @@ function Chips({ list }: { list: { label: string; value: string; warn?: boolean 
 
 function Section(props: { title: string; sub?: string; right?: React.ReactNode; children: React.ReactNode; id?: string }) {
   return (
-    <section className="rp-card cv-sec" aria-label={props.title} id={props.id}>
-      <div className="rp-card__h">
-        <h2>{props.title}</h2>
-        {props.right}
-      </div>
+    <FoldCard fold={`charts:${foldSlug(props.title)}`} title={props.title} className="cv-sec" id={props.id} head={props.right}>
       {props.sub && <p className="cv-hint">{props.sub}</p>}
       {props.children}
-    </section>
+    </FoldCard>
   )
 }
 

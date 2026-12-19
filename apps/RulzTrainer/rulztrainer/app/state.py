@@ -168,7 +168,7 @@ class Hooks:
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,
-            "eta_seconds": None, "setup": False, "setup_frac": None, "activity": None}
+            "eta_seconds": None, "elapsed_seconds": None, "setup": False, "setup_frac": None, "activity": None}
 
 
 def _num(value) -> float | None:
@@ -187,6 +187,19 @@ def _safe(fn, fallback):
     except Exception as e:  # noqa: BLE001  (one broken reader must not break the whole answer)
         print(f"[new ui] {getattr(fn, '__name__', 'reader')}: {type(e).__name__}: {e}", flush=True)
         return fallback() if callable(fallback) else fallback
+
+
+def elapsed_seconds(st: dict, now: float) -> int | None:
+    """How long this launch has been training, in seconds: from the trainer's `train_started` (when its training steps
+    began, after the setup; a Continue counts from when it continued), else, for a trainer that does not write it,
+    its `elapsed` (the same count, written at each step). None before the training steps begin."""
+    if st.get("done") or st.get("error"):  # an earlier launch's status, still on disk while a new one loads
+        return None
+    began = _num(st.get("train_started"))
+    if began is not None and 0 < began <= now + 60:  # (a clock that jumped back gives 0, not a negative time)
+        return max(0, int(round(now - began)))
+    old = _num(st.get("elapsed"))
+    return int(round(old)) if old is not None and old > 0 else None
 
 
 def instance_view(hooks: Hooks) -> dict | None:
@@ -211,10 +224,12 @@ def run_view(hooks: Hooks, run_id: Callable[[Any], str | None], now: float | Non
         cpu = hooks.job_cpu_percent() if hooks.job_cpu_percent is not None else None
         act = hooks.run_activity(job_dir, st, time.time() if now is None else now, cpu)
     setup = act is not None and step == 0 and not str(st.get("stage") or "").startswith("training")
+    elapsed = elapsed_seconds(st, time.time() if now is None else now) if running else None
     return {"id": run_id(job_dir) if shown else None, "job": job_dir.name if shown else "", "state": state,
             "stage": stage, "step": int(step), "total": int(total) or None,
             "frac": min(1.0, step / total) if total else None,
             "eta_seconds": int(round(eta)) if running and stage == "training" and eta and eta > 0 else None,
+            "elapsed_seconds": elapsed,
             "setup": bool(setup), "setup_frac": _num(act.get("frac")) if setup else None,
             "activity": {"text": str(act.get("text") or ""), "line": str(act.get("line") or ""),
                          "stale": bool(act.get("stale"))} if act is not None else None}

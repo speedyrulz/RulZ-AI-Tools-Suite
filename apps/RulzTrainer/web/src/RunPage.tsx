@@ -101,7 +101,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   const where = answer ? whereText(answer.where, row) : { cloud: false, text: '' }
   const activity = liveRun?.activity ?? answer?.activity ?? null
   const startsLine = queueRow && list.data ? startsText(queueRow, list.data.queue, current) : 'Starts when the GPU is free'
-  const band = state ? bandModel({ state, interrupted: answer?.interrupted ?? false, step, total, live: isLive ? liveRun : null, eta: remote?.summary.eta ?? (typeof answer?.status?.eta === 'number' ? answer.status.eta : null) }) : null
+  const band = state ? bandModel({ state, interrupted: answer?.interrupted ?? false, step, total, live: isLive ? liveRun : null, eta: remote?.summary.eta ?? (typeof answer?.status?.eta === 'number' ? answer.status.eta : null), elapsed: remote ? remote.summary.elapsed ?? null : null }) : null
   const wholeOverview = view === 'overview' && !(remote && !showsInstanceData(remote))
 
   const call = async (what: 'stop' | 'kill') => {

@@ -12,6 +12,9 @@
       try {
         var t = localStorage.getItem('rulz.theme')
         document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark')
+        // the page size (src/zoom.ts, Settings > Display): 50 to 100 percent, kept for this browser
+        var z = Number(localStorage.getItem('rulz.zoom'))
+        if (z >= 50 && z < 100) document.documentElement.style.zoom = String(z / 100)
       } catch (e) {}
     </script>
     <script type="module" src="/src/main.tsx"></script>
