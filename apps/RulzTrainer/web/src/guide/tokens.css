@@ -15,7 +15,7 @@
   --muted: #a3a3ab; /* Secondary text: taglines, descriptions, dialog descriptions, ghost-button labels, the top bar's AI TOOLS SUITE label. */
   --faint: #82828c; /* Small labels, version text, hints, placeholders, the Ctrl K hint. Chosen for at least 4.5:1 on panel and panel-2 (was 3.8:1 before). */
   --accent: #ed000d; /* RulZ red, the logo's red, in both themes. Primary buttons, active chips, checked checkboxes and switches, progress fill, focus ring, list markers, the slanted h2 tick. */
-  --accent-hover: #ff2633; /* Primary button hover: lighter on dark, darker on light. */
+  --accent-hover: #ff2633; /* Primary button hover: lighter on dark, darker on light. In the new look the dark theme does not use it (white on it is 3.8:1): the button darkens to 86% accent over the page instead. */
   --accent-soft: rgba(237, 0, 13, 0.13); /* Translucent red wash behind accent badges, the highlighted Updates chip and outline-button hover. */
   --accent-fg: #ffffff; /* Text and icons on accent fills (white on #ed000d is 4.6:1). */
   --accent-text: #ff6b72; /* Red text on bg, panel and accent-soft: accent badges, the hero's AI TOOLS SUITE eyebrow, the highlighted chip. */
@@ -28,12 +28,12 @@
   --warn: #fbbf24; /* Warning badges (Files missing, Setup incomplete) and their icons; text on panel. */
   --warn-text: #fcd679; /* Longer warning copy on panel and bg. */
   --ok: #4ade80; /* Installed and Running badges, the running pulse dot; text on panel. Told apart from danger by its word and icon, not only by hue. */
-  --chart-1: #338ced; /* Data line 1 (Compare run slot 1; slot 7 again in the second chart row). Colour only on the line, dot and swatch, never on text; never red. */
-  --chart-2: #e76624; /* Data line 2. */
-  --chart-3: #00a888; /* Data line 3. */
-  --chart-4: #9887ef; /* Data line 4. */
-  --chart-5: #d28e05; /* Data line 5. */
-  --chart-6: #e24d8b; /* Data line 6. */
+  --chart-1: #338ced; /* Run colour 1 (blue): the first run's line, dot and chip mark when several runs share a chart. Marks only, never text. Also the fill of memory and VRAM meters, and of drawings on picture cards. */
+  --chart-2: #e76624; /* Run colour 2 (orange). Marks only; the run's name beside it is in text or muted. */
+  --chart-3: #00a888; /* Run colour 3 (aqua). Marks only. */
+  --chart-4: #9887ef; /* Run colour 4 (violet). Marks only. */
+  --chart-5: #d28e05; /* Run colour 5 (yellow). Marks only; not the warn amber, which always comes with a word and an icon. */
+  --chart-6: #e24d8b; /* Run colour 6 (magenta). Marks only. A seventh run gets no new colour: fold it into a second chart. */
   --banner-bg: rgba(42, 7, 9, 0.8); /* Background of the red notice banner (self-update, errors across the top). */
   --banner-text: #ffb3b6; /* Text on banner-bg. */
   --code-bg: #0a0a0c; /* Code blocks (pre) in README text and the install log. */

@@ -113,8 +113,9 @@ Goal: every value the Rail look needs exists as a token, in dark and light. No s
   on the page and on panels.
 - Every new text and icon colour was checked by script in both themes (4.5:1 for text, 3:1 for marks and outlines).
   The light values are a first pass; phase 6 tunes them on a real screen.
-- The guide had no `chart-1` to `chart-6`, although the app's copy did. They were added to the guide with the app's
-  values.
+- The comfortable set, the section tints and the state fills were in the app's copy from this release, but did not reach
+  the live guide until 2026-12-19, when the guide took this UI as the standard look for every app. `chart-1` to
+  `chart-6` were already in the guide, with the same values (since 2026-12-11).
 - The guide's page produces `tokens.css` only when a person saves there, so the copy is now made from the guide's
   `tokens.json` by `web/scripts/guide-tokens.mjs` (it reproduces the 2026-12-06 export exactly), and
   `guideTokens.test.ts` checks the result.

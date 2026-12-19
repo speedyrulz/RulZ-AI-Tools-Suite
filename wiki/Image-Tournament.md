@@ -25,11 +25,14 @@
 - **Synced zoom and pan:** the mouse wheel zooms both images together, and dragging moves both, so you're always looking at the same spot in each.
 - **Undo, and resume where you left off:** progress is saved a moment after every pick.
 - **Dark and light looks:** black and red by default, or a white look if you prefer.
+- **The new RulZ look, as a preview:** **Try the new UI** at the right end of the toolbar switches to it, and back. See [Controls and Shortcuts](Image-Tournament-Controls-and-Shortcuts#the-new-look-preview).
 
 ## Recent versions
 
 | Version | What changed |
 | --- | --- |
+| 1.7.0 | New look: **Page size** in Settings is now a slider from 75% to 110% in 5% steps, and the new look opens at 90% until you choose another size (it was 100%; 115% becomes 110%). Arrow keys, Page Up/Down, Home and End move it; the window is redrawn once you let go. |
+| 1.6.0 | A preview of the new RulZ look: **Try the new UI** at the right end of the toolbar switches to it at once, and **Back to the old UI** in its Settings switches back; your tournament and options stay. The new look has a side bar with a progress ring, a header that says what happens to the image you don't keep, large **Keep left** / **Keep right** buttons, Settings and Help panels, a page size (90, 100 or 115%) and the app's own dialogs. The old look is unchanged and still opens by default. See [the new look](Image-Tournament-Controls-and-Shortcuts#the-new-look-preview). |
 | 1.5.0 | When the tournament is decided, **Send to Image Preparer** beside **Show in Explorer** hands the champion to RulZ Image Preparer. Needs launcher 1.44.0 or newer, which asks first. See [Send to](Settings-and-Launcher-Updates#send-to). |
 | 1.4.2 | Pictures sent to the app before its window appears (for example during the first-start *Choose your look* question) are kept even if the app is ended or crashes before the window opens: the next start adds them. If Windows shuts down or the app crashes right after a pick moved, recycled or deleted its losing image, resuming records that pick instead of asking about a missing image. A copy of the app started as administrator is now recognised by a normal launch, so the two can't both run and overwrite the saved tournament. |
 | 1.4.1 | A second launch can no longer open a second window that overwrites the first one's saved tournament: pictures sent during the first-start *Choose your look* question now arrive, and if the open window doesn't respond for a minute the new launch says so instead. Picks no longer freeze the window while a large file moves to another drive or a network drive wakes up. If saving fails (another program holds the file, a read-only or full folder), the app keeps trying and tells you. After a Windows shutdown that another program cancels, the app finishes closing; your tournament is saved. |

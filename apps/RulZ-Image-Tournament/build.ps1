@@ -29,9 +29,11 @@ if ($Test) {
     /win32icon:assets\app.ico /win32manifest:app.manifest `
     "/resource:assets\logo.png,RulZ.ImageTournament.logo.png" `
     "/resource:assets\logo-light.png,RulZ.ImageTournament.logo-light.png" `
+    "/resource:assets\mark.png,RulZ.ImageTournament.mark.png" `
+    "/resource:assets\mark-light.png,RulZ.ImageTournament.mark-light.png" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll `
-    src\*.cs
+    /recurse:src\*.cs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($Test) {
     # Run in its own process, so the check doesn't keep the .exe open in this PowerShell session.
