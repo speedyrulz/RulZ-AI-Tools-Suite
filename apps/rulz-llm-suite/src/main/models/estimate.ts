@@ -21,6 +21,9 @@ export const KV_BYTES: Record<KvCacheType, number> = {
   iq4_nl: 18 / 32
 }
 
+/** The fixed state a linear-attention layer keeps per parallel slot: 16 heads x 128 x 128 f32 in the Qwen hybrids (llama_hparams::n_embd_s). */
+const RECURRENT_STATE_BYTES = MiB
+
 export function kvCacheBytes(model: ModelEntry, cfg: LoadConfig, ctx: number): number | null {
   const i = model.info
   if (!i?.blockCount || !i.headCountKv || !i.keyLength || !i.valueLength) return null
@@ -36,7 +39,7 @@ export function kvCacheBytes(model: ModelEntry, cfg: LoadConfig, ctx: number): n
   if (i.recurrentLayers) {
     let tokens = 0
     for (let l = 0; l < i.blockCount; l++) tokens += layerContext(i, cfg, ctx, l)
-    return perToken * tokens
+    return perToken * tokens + i.recurrentLayers.filter(Boolean).length * RECURRENT_STATE_BYTES * Math.max(1, cfg.parallel)
   }
   const swa = i.slidingWindow && i.slidingWindowFraction ? i.slidingWindowFraction : 0
   const swaCtx = Math.min(ctx, (i.slidingWindow ?? ctx) + (cfg.ubatchSize ?? 512))
@@ -150,7 +153,9 @@ export const PER_GPU_BYTES = 600 * MiB
  */
 function draftContextBytes(model: ModelEntry, cfg: LoadConfig, ctx: number | null): number {
   const i = model.info
-  if (!cfg.useDraft || model.draft?.kind !== 'mtp' || !i?.recurrentLayers || cfg.draftGpu === 'cpu') return 0
+  if (!cfg.useDraft || model.draft?.kind !== 'mtp' || !i?.recurrentLayers) return 0
+  // llama-server takes no placement for a built-in draft (see buildServerArgs).
+  if (cfg.draftGpu === 'cpu' && !model.draft.builtIn) return 0
   const kv = effectiveKvTypes(cfg)
   const perToken = (i.headCountKv ?? 0) * ((i.keyLength ?? 0) * KV_BYTES[kv.draftK] + (i.valueLength ?? 0) * KV_BYTES[kv.draftV]) + (i.indexerCacheLength ?? 0) * KV_BYTES[kv.draftK]
   return PER_GPU_BYTES + (model.draft.builtIn ? 0 : perToken * (ctx ?? 0))
@@ -407,7 +412,7 @@ function fillCosts(model: ModelEntry, cfg: LoadConfig, ctx: number | null, adapt
   if (ctx && info.headCountKv && info.keyLength && info.valueLength) {
     const k = effectiveKvTypes(cfg)
     const perToken = info.headCountKv * (info.keyLength * KV_BYTES[k.k] + info.valueLength * KV_BYTES[k.v]) + (info.indexerCacheLength ?? 0) * KV_BYTES[k.k]
-    for (let l = 0; l < n; l++) kv[l] = perToken * layerContext(info, cfg, ctx, l)
+    for (let l = 0; l < n; l++) kv[l] = info.recurrentLayers?.[l] ? RECURRENT_STATE_BYTES * Math.max(1, cfg.parallel) : perToken * layerContext(info, cfg, ctx, l)
   }
   const draftBytes = cfg.useDraft && model.draft?.kind ? model.draft.sizeBytes : 0
   const spread = adapterBytes + Math.max(0, model.sizeBytes - override.total) * 0.03 + (cfg.draftGpu === 'cpu' ? 0 : draftBytes) + draftContextBytes(model, cfg, ctx) + beyond

@@ -49,9 +49,11 @@ describe('which layers have a KV cache', () => {
 })
 
 describe('the estimate of a hybrid model', () => {
-  it('counts the KV cache of the full-attention layers and the index', () => {
+  it('counts the KV cache of the full-attention layers, the index, and the fixed state of the others per slot', () => {
     // 10 layers x 262144 tokens x (2 heads x (256 + 256) + 256 index) elements of 34/32 bytes.
-    expect(kvCacheBytes(qwen4, cfg(), 262144)).toBe(10 * 262144 * 1280 * (34 / 32))
+    const kv = 10 * 262144 * 1280 * (34 / 32)
+    expect(kvCacheBytes(qwen4, cfg({ parallel: 1 }), 262144)).toBe(kv + 30 * M)
+    expect(kvCacheBytes(qwen4, cfg({ parallel: 4 }), 262144)).toBe(kv + 120 * M)
   })
   it('is close to a real Qwen4 load (23 and 18 layers: 10576 and 8908 MiB)', () => {
     const c = cfg()
@@ -79,6 +81,9 @@ describe('the estimate of a hybrid model', () => {
     const plain = onGpus(c, drafted)[0]
     expect(onGpus({ ...c, useDraft: true, draftCacheTypeK: 'q8_0', draftCacheTypeV: 'q8_0' }, drafted)[0] - plain).toBeCloseTo(1145 + 600 + 340, 0)
     expect(onGpus({ ...c, useDraft: true, draftGpu: 'cpu' }, drafted)[0]).toBeCloseTo(plain, 3)
+    // A built-in draft: its layer is one of the model's, and it cannot be kept on the CPU.
+    const builtIn = { ...qwen4, draft: { kind: 'mtp', path: '', sizeBytes: 0, builtIn: true } } as ModelEntry
+    expect(onGpus({ ...c, useDraft: true, draftGpu: 'cpu' }, builtIn)[0] - plain).toBeCloseTo(600, 3)
   })
 })
 
