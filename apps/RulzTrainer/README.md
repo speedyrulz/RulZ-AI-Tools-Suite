@@ -249,7 +249,8 @@ only about a quarter of the screen scrolled). The GPUs and memory under the top 
 1.2/16 GB · Mem 20/96 GB"); tap it for every GPU's own line, and the browser remembers that it is open. The Start bar
 is lower, and the Runs list scrolls its filters away with the runs. Nothing changed in a wider window.
 Since 4.138.0 the new UI has seven changes asked for while testing it. **Settings > Display > Page size** draws the
-whole page at 50 to 100%, in this browser only (90% until you choose, since 4.142.0): smaller shows more at once on a
+whole page at 75 to 110% (the RulZ design guide's range, since 4.150.0; it was 50 to 100%), in this browser only (90%
+until you choose, since 4.142.0): smaller shows more at once on a
 large monitor, like the browser's own zoom, and the page comes up at that size from its first moment. A run's **Pictures** tab has a **Picture size** slider
 (100 to 640 px a tile; it replaces "Pictures per row"), and a picture that is not square is shown whole instead of
 being cut to a square. Every card of a run's page (Overview, Charts, Pictures, LoRA files, Settings) has a small arrow

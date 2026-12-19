@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -27,17 +28,17 @@ namespace RulZImageGrid
         readonly Canvas canvas = new Canvas { Focusable = true, ClipToBounds = true };
         readonly ScaleTransform zoomT = new ScaleTransform(1, 1);
         readonly Border canvasHolder;
-        readonly ScrollViewer scroller;
-        readonly FrameworkElement emptyHint;
-        readonly Slider zoomSlider;
-        readonly TextBlock zoomText = new TextBlock { Width = 48, VerticalAlignment = VerticalAlignment.Center };
-        readonly TextBlock infoText = Ui.Dim(new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 20 });
-        readonly TextBlock statusText = Ui.Dim(new TextBlock { Margin = new Thickness(12, 5, 12, 5), TextTrimming = TextTrimming.CharacterEllipsis });
-        readonly Image logoImage = new Image { Height = 22, Margin = new Thickness(2, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-        readonly Image hintLogo = new Image { Height = 40, Opacity = 0.9, Margin = new Thickness(0, 0, 0, 18), HorizontalAlignment = HorizontalAlignment.Center };
+        internal readonly ScrollViewer scroller;
+        internal Slider zoomSlider;
+        internal TextBlock zoomText;
+        internal readonly TextBlock statusText = Ui.Dim(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis });
         readonly List<Image> tileImages = new List<Image>();
         Rectangle selRect, dropMarker, fileDropMarker;
         Image ghost;
+        double zoom = 1; // 1 = an image pixel per screen pixel (at Windows' 100%), whatever the page size
+
+        // The toolbar, panels and status bar: the old look or the new one (src/OldUi, src/NewUi).
+        UiLayout ui;
 
         // Sharper copies of the tiles on screen, for when they're shown bigger than their small preview.
         readonly Dictionary<ImageItem, BitmapSource> sharp = new Dictionary<ImageItem, BitmapSource>();
@@ -48,11 +49,11 @@ namespace RulZImageGrid
         // Loads the full-size copies for the worker; a test swaps in a slow stand-in.
         internal static Func<string, int, int, BitmapSource> SharpenLoad = ImageLoader.Load;
 
-        // settings controls
-        IntBox columnsBox, paddingBox, captionFontBox, labelFontBox;
-        CheckBox captionsCheck, colLabelsCheck, rowLabelsCheck, upscaleCheck, lightCheck;
-        TextBox colLabelsBox, rowLabelsBox;
-        ComboBox bgCombo, textColorCombo;
+        // settings controls: made again from S for each look, and laid out by it
+        internal IntBox columnsBox, paddingBox, captionFontBox, labelFontBox;
+        internal CheckBox captionsCheck, colLabelsCheck, rowLabelsCheck, upscaleCheck;
+        internal TextBox colLabelsBox, rowLabelsBox;
+        internal ComboBox bgCombo, textColorCombo;
 
         // state
         int selected = -1;
@@ -70,6 +71,9 @@ namespace RulZImageGrid
             ("Transparent (PNG)", Colors.Transparent, true),
         };
 
+        internal const string StartHint =
+            "Drag images onto the window or click Add Images… Drag tiles to rearrange. Double-click a header to label it.";
+
         public MainWindow(Settings settings)
         {
             this.settings = settings;
@@ -82,81 +86,9 @@ namespace RulZImageGrid
             MinHeight = 500;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             AllowDrop = true;
+            statusText.Text = StartHint;
 
-            var root = new DockPanel();
-
-            // ── toolbar ──
-            var toolbar = new DockPanel { Margin = new Thickness(12, 8, 12, 8), LastChildFill = false };
-            var left = new StackPanel { Orientation = Orientation.Horizontal };
-            logoImage.Source = Theme.LoadLogo(Theme.Current);
-            RenderOptions.SetBitmapScalingMode(logoImage, BitmapScalingMode.HighQuality);
-            left.Children.Add(logoImage);
-            left.Children.Add(Ui.Dim(new TextBlock
-            {
-                Text = "I M A G E   G R I D",
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center,
-            }));
-            left.Children.Add(Ui.Divider());
-            left.Children.Add(Ui.Button("Add Images…", (s, e) => BrowseForImages(), true));
-            left.Children.Add(Ui.Button("Remove", (s, e) => RemoveSelected()));
-            left.Children.Add(Ui.Button("Sort A–Z", (s, e) => SortByName()));
-            left.Children.Add(Ui.Button("Clear All", (s, e) => ClearAll()));
-            left.Children.Add(Ui.Divider());
-            left.Children.Add(Ui.Button("Export Image…", (s, e) => ShowExport(), true));
-            toolbar.Children.Add(left);
-
-            var right = new StackPanel { Orientation = Orientation.Horizontal };
-            right.Children.Add(new TextBlock { Text = "Zoom", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 8, 0) });
-            zoomSlider = new Slider
-            {
-                Width = 130,
-                Minimum = Math.Log(0.01),
-                Maximum = Math.Log(4),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            zoomSlider.ValueChanged += (s, e) => { if (!suppressZoom) SetZoom(Math.Exp(zoomSlider.Value), true); };
-            right.Children.Add(zoomSlider);
-            right.Children.Add(new Border { Width = 8 });
-            right.Children.Add(zoomText);
-            right.Children.Add(Ui.Button("Fit", (s, e) => { autoFit = true; FitZoom(); }));
-            right.Children.Add(Ui.Button("100%", (s, e) => SetZoom(1, true)));
-            right.Children.Add(Ui.Divider());
-            lightCheck = Check("Light mode", Theme.IsLight, SetLightMode);
-            lightCheck.ToolTip = "Switch between the dark and light look";
-            right.Children.Add(lightCheck);
-            DockPanel.SetDock(right, Dock.Right);
-            toolbar.Children.Add(right);
-            var toolbarBar = Ui.Res(new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = toolbar }, Border.BackgroundProperty, "Panel");
-            toolbarBar.SetResourceReference(Border.BorderBrushProperty, "Border");
-            DockPanel.SetDock(toolbarBar, Dock.Top);
-            root.Children.Add(toolbarBar);
-
-            // ── status bar ──
-            var status = Ui.Res(new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = statusText }, Border.BackgroundProperty, "Panel");
-            status.SetResourceReference(Border.BorderBrushProperty, "Border");
-            DockPanel.SetDock(status, Dock.Bottom);
-            root.Children.Add(status);
-            statusText.Text = "Drag images onto the window or click Add Images… Drag tiles to rearrange. Double-click a header to label it.";
-
-            // ── settings panel ──
-            var side = new Border
-            {
-                Width = 296,
-                BorderThickness = new Thickness(0, 0, 1, 0),
-                Child = new ScrollViewer
-                {
-                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    Content = BuildSettingsPanel(),
-                },
-            };
-            side.SetResourceReference(Border.BackgroundProperty, "Panel");
-            side.SetResourceReference(Border.BorderBrushProperty, "Border");
-            DockPanel.SetDock(side, Dock.Left);
-            root.Children.Add(side);
-
-            // ── canvas area ──
+            // ── canvas area (both looks place this scroller) ──
             canvasHolder = new Border
             {
                 LayoutTransform = zoomT,
@@ -170,6 +102,7 @@ namespace RulZImageGrid
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Content = canvasHolder,
+                Focusable = false,
             };
             scroller.SetResourceReference(BackgroundProperty, "Workspace");
             scroller.SizeChanged += (s, e) => { if (autoFit) FitZoom(); };
@@ -178,30 +111,6 @@ namespace RulZImageGrid
             sharpenTimer.Tick += (s, e) => RefreshSharpness();
             scroller.ScrollChanged += (s, e) => ScheduleSharpen(); // scrolling, zooming and resizing all land here
             DpiChanged += (s, e) => ScheduleSharpen();
-
-            // A dashed drop zone with the logo, shown until images are added.
-            var dash = new Rectangle { StrokeThickness = 2, StrokeDashArray = new DoubleCollection { 4, 3 }, RadiusX = 12, RadiusY = 12 };
-            dash.SetResourceReference(Shape.StrokeProperty, "Border");
-            var hintStack = new StackPanel { Margin = new Thickness(64, 40, 64, 40), HorizontalAlignment = HorizontalAlignment.Center };
-            RenderOptions.SetBitmapScalingMode(hintLogo, BitmapScalingMode.HighQuality);
-            hintLogo.Source = logoImage.Source;
-            hintStack.Children.Add(hintLogo);
-            hintStack.Children.Add(new TextBlock { Text = "Drop images here", FontSize = 22, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
-            hintStack.Children.Add(Ui.Dim(new TextBlock { Text = "or click  Add Images…", FontSize = 15, Margin = new Thickness(0, 4, 0, 0), HorizontalAlignment = HorizontalAlignment.Center }));
-            var hintGrid = new Grid
-            {
-                IsHitTestVisible = false,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            hintGrid.Children.Add(dash);
-            hintGrid.Children.Add(hintStack);
-            emptyHint = hintGrid;
-            var center = new Grid();
-            center.Children.Add(scroller);
-            center.Children.Add(emptyHint);
-            root.Children.Add(center);
-            Content = root;
 
             canvas.MouseLeftButtonDown += Canvas_MouseLeftButtonDown;
             canvas.MouseMove += Canvas_MouseMove;
@@ -222,41 +131,101 @@ namespace RulZImageGrid
                 sharpenCancel?.Cancel();
             };
 
-            SetZoom(1, false);
-            Rebuild();
+            BuildUi();
         }
 
-        void OnThemeChanged()
+        /// <summary>The look in use (for the tests and the layouts).</summary>
+        internal UiLayout CurrentLayout => ui;
+
+        /// <summary>
+        /// Builds the window's content in the look in use: the old toolbar and side panel, or the new rail, header and
+        /// panels. The grid, its images, the selection, the zoom and every setting carry over.
+        /// </summary>
+        void BuildUi()
         {
-            logoImage.Source = hintLogo.Source = Theme.LoadLogo(Theme.Current);
-            if (lightCheck != null && lightCheck.IsChecked != Theme.IsLight) lightCheck.IsChecked = Theme.IsLight;
+            UiLayout.Detach(scroller);
+            UiLayout.Detach(statusText);
+            ui?.Teardown();
+            Content = null;
+            FontSize = Theme.NewLook ? 16 : 14;
+            ui = Theme.NewLook ? (UiLayout)new NewLayout(this) : new OldLayout(this);
+            MakeZoomControls();
+            MakeSettingControls();
+            Content = ui.Build();
+            Theme.ScaleContent(this);
+            ApplyZoom();
+            Rebuild();
+            ui.OnSelectionChanged(selected >= 0);
+            ui.OnLoadingChanged(loading > 0);
+            if (autoFit) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitZoom));
         }
 
-        void SetLightMode(bool light)
+        /// <summary>Switches to the new look or back to the old one, and remembers the choice.</summary>
+        internal void SwitchLook(bool newLook)
+        {
+            if (newLook == Theme.NewLook) return;
+            settings.Set("ui", newLook ? "new" : "old");
+            settings.Save();
+            Theme.SetLook(newLook);
+            BuildUi();
+        }
+
+        /// <summary>The new look's page size, in percent (75 to 110). 90% is the default and is not stored.</summary>
+        internal void SetPageSize(int percent)
+        {
+            percent = Program.CleanPageSize(percent);
+            if (percent == Program.PageDefault) settings.Remove("pageSize");
+            else settings.Set("pageSize", percent);
+            settings.Save();
+            if (Math.Abs(Theme.Page - percent / 100.0) < 0.001) return;
+            Theme.Page = percent / 100.0;
+            Theme.ScaleContent(this);
+            ApplyZoom();
+            if (autoFit) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitZoom));
+        }
+
+        void MakeZoomControls()
+        {
+            zoomSlider = new Slider
+            {
+                Width = Theme.NewLook ? 160 : 130,
+                Minimum = Math.Log(0.01),
+                Maximum = Math.Log(4),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            AutomationProperties.SetName(zoomSlider, "Zoom");
+            zoomSlider.ValueChanged += (s, e) => { if (!suppressZoom) SetZoom(Math.Exp(zoomSlider.Value), true); };
+            zoomText = new TextBlock { Width = Theme.NewLook ? 60 : 48, VerticalAlignment = VerticalAlignment.Center };
+        }
+
+        void OnThemeChanged() => ui?.OnThemeChanged();
+
+        internal void SetLightMode(bool light)
         {
             if (light == Theme.IsLight) return;
-            Theme.Apply(light ? Palette.Light : Palette.Dark);
+            Theme.Apply(Theme.PaletteFor(light));
             settings.Set("theme", light ? "light" : "dark");
             settings.Save();
         }
 
-        // ───────────────────────── settings panel ─────────────────────────
+        // ───────────────────────── settings controls ─────────────────────────
 
-        UIElement BuildSettingsPanel()
+        /// <summary>
+        /// Makes the layout controls from the current settings (so switching the look keeps them) and wires them up.
+        /// The layout in use arranges them.
+        /// </summary>
+        void MakeSettingControls()
         {
-            var p = new StackPanel { Margin = new Thickness(16, 0, 16, 16) };
-
-            p.Children.Add(Ui.Section("Grid"));
+            int step = 2;
             columnsBox = new IntBox(S.Columns, 1, 100);
             columnsBox.ValueChanged += v => { S.Columns = v; RequestRebuild(); };
-            p.Children.Add(Ui.Row("Columns", columnsBox));
-            paddingBox = new IntBox(S.Padding, 0, 5000, 2);
+            paddingBox = new IntBox(S.Padding, 0, 5000, step);
             paddingBox.ValueChanged += v => { S.Padding = v; userSized = true; RequestRebuild(); };
-            p.Children.Add(Ui.Row("Padding (px)", paddingBox));
 
-            bgCombo = new ComboBox { Width = 150 };
+            bgCombo = new ComboBox { Width = Theme.NewLook ? 168 : 150 };
             foreach (var b in Backgrounds) bgCombo.Items.Add(b.Name);
-            bgCombo.SelectedIndex = 0;
+            int bg = Array.FindIndex(Backgrounds, b => b.Transparent == S.Transparent && (S.Transparent || b.Color == S.Background));
+            bgCombo.SelectedIndex = Math.Max(0, bg);
             bgCombo.SelectionChanged += (s, e) =>
             {
                 var b = Backgrounds[bgCombo.SelectedIndex];
@@ -264,59 +233,35 @@ namespace RulZImageGrid
                 S.Transparent = b.Transparent;
                 RequestRebuild();
             };
-            p.Children.Add(Ui.Row("Background", bgCombo));
 
-            textColorCombo = new ComboBox { Width = 150 };
+            textColorCombo = new ComboBox { Width = Theme.NewLook ? 168 : 150 };
             foreach (var t in new[] { "Auto", "Black", "White", "Gray" }) textColorCombo.Items.Add(t);
-            textColorCombo.SelectedIndex = 0;
+            textColorCombo.SelectedIndex = Math.Max(0, Math.Min(3, S.TextColorMode));
             textColorCombo.SelectionChanged += (s, e) => { S.TextColorMode = textColorCombo.SelectedIndex; RequestRebuild(); };
-            p.Children.Add(Ui.Row("Text color", textColorCombo));
 
             upscaleCheck = Check("Enlarge smaller images to fill tiles", S.Upscale, v => { S.Upscale = v; RequestRebuild(); });
-            p.Children.Add(upscaleCheck);
-
-            p.Children.Add(Ui.Section("File names"));
             captionsCheck = Check("Show file name under each image", S.ShowCaptions, v => { S.ShowCaptions = v; RequestRebuild(); });
-            p.Children.Add(captionsCheck);
-            captionFontBox = new IntBox((int)S.CaptionFont, 4, 2000, 2);
+            captionFontBox = new IntBox((int)S.CaptionFont, 4, 2000, step);
             captionFontBox.ValueChanged += v => { S.CaptionFont = v; userSized = true; RequestRebuild(); };
-            p.Children.Add(Ui.Row("File name size (px)", captionFontBox));
-
-            p.Children.Add(Ui.Section("Row & column labels"));
             colLabelsCheck = Check("Show column labels", S.ShowColLabels, v => { S.ShowColLabels = v; RequestRebuild(); });
-            p.Children.Add(colLabelsCheck);
             rowLabelsCheck = Check("Show row labels", S.ShowRowLabels, v => { S.ShowRowLabels = v; RequestRebuild(); });
-            p.Children.Add(rowLabelsCheck);
-            labelFontBox = new IntBox((int)S.LabelFont, 4, 2000, 2);
+            labelFontBox = new IntBox((int)S.LabelFont, 4, 2000, step);
             labelFontBox.ValueChanged += v => { S.LabelFont = v; userSized = true; RequestRebuild(); };
-            p.Children.Add(Ui.Row("Label size (px)", labelFontBox));
 
-            p.Children.Add(new TextBlock { Text = "Column labels (one per line, left → right)", Margin = new Thickness(0, 8, 0, 3) });
-            colLabelsBox = LabelsBox();
+            colLabelsBox = LabelsBox(S.ColLabels);
             colLabelsBox.TextChanged += (s, e) => { S.ColLabels = SplitLines(colLabelsBox.Text); RequestRebuild(); };
-            p.Children.Add(colLabelsBox);
-            p.Children.Add(new TextBlock { Text = "Row labels (one per line, top → bottom)", Margin = new Thickness(0, 8, 0, 3) });
-            rowLabelsBox = LabelsBox();
+            rowLabelsBox = LabelsBox(S.RowLabels);
             rowLabelsBox.TextChanged += (s, e) => { S.RowLabels = SplitLines(rowLabelsBox.Text); RequestRebuild(); };
-            p.Children.Add(rowLabelsBox);
-            p.Children.Add(Ui.Dim(new TextBlock
-            {
-                Text = "Tip: double-click a label on the grid to edit it. Labels left empty take no space in the saved image.",
-                FontSize = 12,
-                Margin = new Thickness(0, 4, 0, 0),
-                TextWrapping = TextWrapping.Wrap,
-            }));
-
-            var auto = Ui.Button("Auto-size text & padding", (s, e) => { AutoSize(); RequestRebuild(); });
-            auto.Margin = new Thickness(0, 14, 0, 0);
-            p.Children.Add(auto);
-
-            p.Children.Add(Ui.Section("Output"));
-            p.Children.Add(infoText);
-            return p;
         }
 
-        static CheckBox Check(string text, bool value, Action<bool> changed)
+        /// <summary>Auto-size text &amp; padding: the button in both looks.</summary>
+        internal void AutoSizeNow()
+        {
+            AutoSize();
+            RequestRebuild();
+        }
+
+        internal static CheckBox Check(string text, bool value, Action<bool> changed)
         {
             var c = new CheckBox { Content = text, IsChecked = value, Margin = new Thickness(0, 4, 0, 4) };
             c.Checked += (s, e) => changed(true);
@@ -324,12 +269,14 @@ namespace RulZImageGrid
             return c;
         }
 
-        static TextBox LabelsBox() => new TextBox
+        static TextBox LabelsBox(List<string> lines) => new TextBox
         {
             AcceptsReturn = true,
-            Height = 96,
+            Height = Theme.NewLook ? 120 : 96,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Padding = new Thickness(3),
+            Padding = Theme.NewLook ? new Thickness(10, 8, 10, 8) : new Thickness(3),
+            VerticalContentAlignment = VerticalAlignment.Top,
+            Text = string.Join(Environment.NewLine, lines),
         };
 
         static List<string> SplitLines(string text) =>
@@ -378,7 +325,7 @@ namespace RulZImageGrid
             ScheduleSharpen();
 
             bool empty = items.Count == 0;
-            emptyHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+            ui.EmptyHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             canvasHolder.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             UpdateInfo();
             if (empty) return;
@@ -496,25 +443,49 @@ namespace RulZImageGrid
         {
             if (items.Count == 0)
             {
-                infoText.Text = "No images yet.";
+                ui.ShowInfo(null);
                 return;
             }
             // The saved image can be smaller than the editor's canvas: empty label sets take no space in it.
             var saved = GridLayout.Compute(S.ForExport(items.Count), items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
-            infoText.Text =
-                $"{items.Count} image{(items.Count == 1 ? "" : "s")} · {layout.Cols} × {layout.Rows} grid\n" +
-                $"Tile: {layout.CellW:0} × {layout.CellH:0} px\n" +
-                $"Full-size output: {Math.Round(saved.Width):N0} × {Math.Round(saved.Height):N0} px";
+            ui.ShowInfo(new GridInfo
+            {
+                Count = items.Count,
+                Cols = layout.Cols,
+                Rows = layout.Rows,
+                CellW = layout.CellW,
+                CellH = layout.CellH,
+                SavedW = saved.Width,
+                SavedH = saved.Height,
+            });
         }
 
         // ───────────────────────── zoom ─────────────────────────
 
-        double Zoom => zoomT.ScaleX;
+        double Zoom => zoom;
+
+        /// <summary>
+        /// The new look draws the whole window at its page size, so the grid's own scale makes up for it: 100% stays
+        /// one image pixel per screen pixel (at Windows' 100%) in both looks.
+        /// </summary>
+        static double PageScale => Theme.NewLook ? Theme.Page : 1;
+
+        void ApplyZoom()
+        {
+            zoomT.ScaleX = zoomT.ScaleY = zoom / PageScale;
+            suppressZoom = true;
+            zoomSlider.Value = Math.Log(zoom);
+            suppressZoom = false;
+            zoomText.Text = $"{zoom * 100:0.#}%";
+            UpdateStrokes();
+            ScheduleSharpen();
+        }
 
         void SetZoom(double z, bool fromUser)
         {
             z = Math.Max(0.01, Math.Min(4, z));
-            zoomT.ScaleX = zoomT.ScaleY = z;
+            zoom = z;
+            zoomT.ScaleX = zoomT.ScaleY = z / PageScale;
             suppressZoom = true;
             zoomSlider.Value = Math.Log(z);
             suppressZoom = false;
@@ -524,12 +495,24 @@ namespace RulZImageGrid
             ScheduleSharpen();
         }
 
+        /// <summary>Fit: the whole grid in view, and kept so as the window changes size.</summary>
+        internal void FitNow()
+        {
+            autoFit = true;
+            FitZoom();
+        }
+
+        /// <summary>100%: one image pixel per screen pixel.</summary>
+        internal void ZoomActualSize() => SetZoom(1, true);
+
+        internal bool HasImages => items.Count > 0;
+
         void FitZoom()
         {
             if (layout == null || items.Count == 0 || scroller.ActualWidth <= 0) return;
             double vw = scroller.ActualWidth - 64, vh = scroller.ActualHeight - 64;
             if (vw <= 0 || vh <= 0) return;
-            SetZoom(Math.Min(1, Math.Min(vw / layout.Width, vh / layout.Height)), false);
+            SetZoom(Math.Min(1, Math.Min(vw / layout.Width, vh / layout.Height) * PageScale), false);
         }
 
         void Scroller_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
@@ -668,6 +651,7 @@ namespace RulZImageGrid
 
         void UpdateSelection()
         {
+            ui?.OnSelectionChanged(selected >= 0);
             if (selected < 0)
             {
                 if (selRect != null) selRect.Visibility = Visibility.Collapsed;
@@ -825,7 +809,7 @@ namespace RulZImageGrid
 
         // ───────────────────────── adding / removing images ─────────────────────────
 
-        void BrowseForImages()
+        internal void BrowseForImages()
         {
             var dlg = new OpenFileDialog
             {
@@ -898,14 +882,16 @@ namespace RulZImageGrid
                 {
                     statusText.Text = $"Loading {files.Count} image{(files.Count == 1 ? "" : "s")}…";
                     int step = Math.Max(1, files.Count / 50); // about 50 progress updates at most
+                    bool readDone = false; // a progress update that arrives after the load has finished is dropped
                     var result = await ImageLoader.ReadInfoMany(files, done =>
                     {
                         if (done % step == 0 && done < files.Count)
                             Dispatcher.BeginInvoke(new Action(() =>
                             {
-                                if (generation == loadGeneration) statusText.Text = $"Loading images… {done} of {files.Count}";
+                                if (generation == loadGeneration && !readDone) statusText.Text = $"Loading images… {done} of {files.Count}";
                             }));
                     });
+                    readDone = true;
                     ok = result.ok;
                     failed.AddRange(result.failed);
                 }
@@ -934,9 +920,10 @@ namespace RulZImageGrid
                     : $"Added {ok.Count} image{(ok.Count == 1 ? "" : "s")}." +
                       (failed.Count > 0 ? $" {failed.Count} could not be opened." : "");
                 if (failed.Count > 0)
-                    MessageBox.Show(this, "These could not be opened:\n\n" + string.Join("\n", failed.Take(15)) +
+                    Dialogs.Show(this, failed.Count == 1 ? "An image could not be opened" : "Some images could not be opened",
+                        "These could not be opened:\n\n" + string.Join("\n", failed.Take(15)) +
                         (failed.Count > 15 ? $"\n…and {failed.Count - 15} more" : ""),
-                        "RulZ Image Grid", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally { LoadingEnded(); }
         }
@@ -948,14 +935,16 @@ namespace RulZImageGrid
         void LoadingStarted()
         {
             if (loading++ == 0 && dragIndex < 0) Cursor = Cursors.Wait;
+            if (loading == 1) ui?.OnLoadingChanged(true);
         }
 
         void LoadingEnded()
         {
             if (--loading == 0 && dragIndex < 0) Cursor = null;
+            if (loading == 0) ui?.OnLoadingChanged(false);
         }
 
-        void RemoveSelected()
+        internal void RemoveSelected()
         {
             if (selected < 0 || selected >= items.Count) return;
             var name = items[selected].Name;
@@ -965,7 +954,7 @@ namespace RulZImageGrid
             statusText.Text = $"Removed \"{name}\".";
         }
 
-        void SortByName()
+        internal void SortByName()
         {
             var sel = selected >= 0 ? items[selected] : null;
             var sorted = items.OrderBy(i => i.Name, new NaturalComparer()).ToList();
@@ -975,7 +964,7 @@ namespace RulZImageGrid
             Rebuild();
         }
 
-        void ClearAll()
+        internal void ClearAll()
         {
             if (items.Count == 0)
             {
@@ -983,8 +972,9 @@ namespace RulZImageGrid
                 if (loading > 0) ClearAllNow();
                 return;
             }
-            if (MessageBox.Show(this, "Remove all images from the grid?", "RulZ Image Grid",
-                    MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+            if (Dialogs.Show(this, "Remove all images?",
+                    Theme.NewLook ? "Every image comes off the grid. The image files themselves are not touched." : "Remove all images from the grid?",
+                    MessageBoxButton.OKCancel, MessageBoxImage.Question, "Remove all", danger: true) != MessageBoxResult.OK) return;
             ClearAllNow();
         }
 
@@ -998,11 +988,11 @@ namespace RulZImageGrid
             statusText.Text = "Cleared.";
         }
 
-        void ShowExport()
+        internal void ShowExport()
         {
             if (items.Count == 0)
             {
-                MessageBox.Show(this, "Add some images first.", "RulZ Image Grid", MessageBoxButton.OK, MessageBoxImage.Information);
+                Dialogs.Show(this, "Nothing to export", "Add some images first.", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             var win = new ExportWindow(this, S.ForExport(items.Count), items.ToList());
@@ -1016,6 +1006,7 @@ namespace RulZImageGrid
             if (ctrl && e.Key == Key.O) { BrowseForImages(); e.Handled = true; return; }
             if (ctrl && e.Key == Key.E) { ShowExport(); e.Handled = true; return; }
             if (e.Key == Key.Escape && dragIndex >= 0) { EndDrag(); Rebuild(); e.Handled = true; return; }
+            if (ui.OnKey(e)) { e.Handled = true; return; }
             if (Keyboard.FocusedElement is TextBox) return;
             if (e.Key == Key.Delete)
             {

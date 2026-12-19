@@ -35,6 +35,69 @@ static class WindowTests
         ClearAllDuringLoad(dir, files);
         SharpenWorkers(files);
         SharpenKeepsFinishedDecode(files);
+        SwitchLooks(files);
+    }
+
+    // The new look's preview: switching both ways keeps the images, every layout setting, the selection and the
+    // zoom; the page size is stored only when it is not 90%; every icon's shape parses.
+    static void SwitchLooks(List<string> files)
+    {
+        foreach (var name in Icons.Shapes.Keys)
+        {
+            var b = Icons.Geometry(name).Bounds;
+            Check(!b.IsEmpty && b.Left >= -0.5 && b.Top >= -0.5 && b.Right <= 24.5 && b.Bottom <= 24.5, $"icon {name} parses inside its 24-unit box ({b})");
+        }
+        Check(Program.CleanPageSize(50) == 75 && Program.CleanPageSize(93) == 95 && Program.CleanPageSize(200) == 110
+            && Program.CleanPageSize(90) == 90, "page sizes are clamped to 75-110% and rounded to 5%");
+
+        var w = ShowWindow();
+        var items = Get<List<ImageItem>>(w, "items");
+        var S = Get<GridSettings>(w, "S");
+        var settings = Get<Settings>(w, "settings");
+        w.AddFiles(files);
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        Check(w.CurrentLayout is OldLayout && !Theme.NewLook, "the old look is the default");
+
+        w.columnsBox.Value = 2;
+        w.bgCombo.SelectedIndex = 3;
+        w.textColorCombo.SelectedIndex = 2;
+        w.captionsCheck.IsChecked = false;
+        w.colLabelsBox.Text = "Left" + Environment.NewLine + "Right";
+        Call(w, "Select", 1);
+        Call(w, "SetZoom", 0.5, true);
+        Pump(100);
+
+        w.SwitchLook(true);
+        Pump(200);
+        Check(Theme.NewLook && w.CurrentLayout is NewLayout && settings.Get("ui", "") == "new", "Try the new UI switches to the new look and remembers it");
+        Check(items.Count == files.Count, "the images stay after the switch");
+        Check(w.columnsBox.Value == 2 && S.Columns == 2, "the columns stay");
+        Check(w.bgCombo.SelectedIndex == 3 && S.Background == Colors.Black && w.textColorCombo.SelectedIndex == 2, "the background and text colour stay");
+        Check(w.captionsCheck.IsChecked == false && !S.ShowCaptions, "the file-name switch stays");
+        Check(w.colLabelsBox.Text.Replace("\r", "") == "Left\nRight" && S.ColLabels.Count == 2, "the column labels stay: " + w.colLabelsBox.Text);
+        Check(Get<int>(w, "selected") == 1, "the selection stays");
+        Check(Math.Abs(Get<double>(w, "zoom") - 0.5) < 1e-9, "the zoom stays");
+        var zoomT = Get<ScaleTransform>(w, "zoomT");
+        Check(Math.Abs(zoomT.ScaleX - 0.5 / 0.9) < 1e-6, $"100% stays one image pixel per screen pixel at the 90% page size ({zoomT.ScaleX})");
+        var scroller = Get<ScrollViewer>(w, "scroller");
+        var status = Get<TextBlock>(w, "statusText");
+        Check(scroller.IsVisible && status.IsVisible, "the grid and the status line are placed in the new look");
+        Check(((FrameworkElement)w.Content).LayoutTransform is ScaleTransform st && Math.Abs(st.ScaleX - 0.9) < 1e-9, "the new look is drawn at 90% by default");
+
+        w.SetPageSize(110);
+        Pump(100);
+        Check(Math.Abs(Theme.Page - 1.1) < 1e-9 && settings.Get("pageSize", "") == "110", "a page size of 110% is applied and stored");
+        Check(Math.Abs(zoomT.ScaleX - 0.5 / 1.1) < 1e-6, "the grid's scale makes up for the page size");
+        w.SetPageSize(90);
+        Check(!settings.Has("pageSize"), "90% is the default, so it is not stored");
+
+        w.SwitchLook(false);
+        Pump(200);
+        Check(!Theme.NewLook && w.CurrentLayout is OldLayout && settings.Get("ui", "") == "old", "Back to the old UI switches back and remembers it");
+        Check(items.Count == files.Count && w.columnsBox.Value == 2 && w.bgCombo.SelectedIndex == 3, "the images and settings stay on the way back");
+        Check(Math.Abs(zoomT.ScaleX - 0.5) < 1e-6, "the old look is drawn at 100%");
+        Check(((FrameworkElement)w.Content).LayoutTransform == null || ((FrameworkElement)w.Content).LayoutTransform.Value.IsIdentity, "with no page scaling");
+        w.Close();
     }
 
     // Clear All while images are still loading: they must not appear when the load ends.
