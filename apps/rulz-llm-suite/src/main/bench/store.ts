@@ -36,6 +36,7 @@ function cleanResult(raw: unknown): BenchResult | null {
   const e = raw.estimate
   if (isObj(e) && num(e.gpuBytes) !== undefined && num(e.totalBytes) !== undefined && typeof e.verdict === 'string' && VERDICTS.includes(e.verdict)) {
     r.estimate = {
+      ...(typeof e.version === 'number' ? { version: e.version } : {}),
       gpuBytes: e.gpuBytes as number,
       totalBytes: e.totalBytes as number,
       verdict: e.verdict as MemoryEstimate['verdict'],
