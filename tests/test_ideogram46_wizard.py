@@ -94,6 +94,13 @@ def test_resolutions_are_1024_and_follow_the_photos_and_the_card():
     assert "1024 px" in _rec()["resolutions"][1]
 
 
+def test_the_start_check_does_not_call_the_character_rate_slow():
+    ok = TrainConfig(model_path=IDEO46, optimizer="adamw", learning_rate=1e-5, lora_rank=128, lora_alpha=128.0)
+    assert not [w for w in webui.start_warnings(ok) if "Learning rate" in w]
+    other = TrainConfig(model_path=IDEO4, optimizer="adamw", learning_rate=1e-5)
+    assert [w for w in webui.start_warnings(other) if "Learning rate" in w]  # only 4.6's own rate is let through
+
+
 def test_a_smaller_card_keeps_adamw8bit_for_a_character():
     r = _rec(gpus=[{"total": 16384}])
     assert (r["optimizer"][0], r["learning_rate"][0]) == ("adamw8bit", 1e-5)

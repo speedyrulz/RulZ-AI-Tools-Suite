@@ -481,6 +481,9 @@ ZIMAGE_FINETUNE_LR = 5e-5
 # after Fizgig: MiniMax-H3-Image's fine-tune preset (families/minimax_image.py ft_learning_rate=5e-5, Adafactor): its pod
 # test (53-photo person set, 0.25 MP) found 3e-5 kept quality but barely moved the face by epoch 6. Untested here.
 H3_IMAGE_FINETUNE_LR = 5e-5
+# Ideogram 4.6's character LoRA rate (since 4.147.0): the community's best real-person runs and Ideogram's own recipe
+# (AdamW at 1e-5, rank 128); the start check does not warn about it on that model. Untested here.
+IDEO46_CHARACTER_LR = 1e-5
 # after Fizgig's Style presets: CAME at a fixed 5e-5 on these models (his test on an 8-picture papercut style set; the
 # per-family evidence is in the text below). Z-Image Base is the exception: it keeps Muon at 1.5e-4. Untested here.
 STYLE_CAME_LR = 5e-5
@@ -925,7 +928,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             if klein2 and cfg.network_type == "lora":
                 r["learning_rate"] = (1e-4, "Fizgig's Klein 9B full-model recipe (\"Old Reliable\")" + k2_note)
             if ideo46_character and cfg.network_type == "lora":
-                r["learning_rate"] = (1e-5, "community runs on Ideogram 4.6: AdamW8bit at 1e-4 \"burns/distorts the "
+                r["learning_rate"] = (IDEO46_CHARACTER_LR, "community runs on Ideogram 4.6: AdamW8bit at 1e-4 \"burns/distorts the "
                                             "character very quickly\"; the best real-person LoRA trained AdamW at 1e-5, "
                                             "rank 128, as Ideogram's own recipe (no overbaking at 5000 steps). Not "
                                             "tested in RulZ AI Trainer yet")
