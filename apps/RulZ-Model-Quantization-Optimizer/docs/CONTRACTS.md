@@ -199,8 +199,12 @@ the destroy happens even if these copies fail. Cap, signal and API-error paths c
 `vast.fetch_calibration` (default `true`): when `false`, the instance's `results/calibration` folder is deleted just
 before the results are copied, so the large capture files are not transferred (best effort).
 
-Secrets never appear in any JSON file. They come from the environment or a git-ignored
-`.env` in the project root: `VAST_API_KEY`, `HF_TOKEN`, `CIVITAI_TOKEN`.
+Secrets never appear in any JSON file. They come from the environment, then a git-ignored `.env` in the project
+root, then the files RulZ AI Tools Suite's launcher saves (`mqo/config.py` lists them): `VAST_API_KEY`, `HF_TOKEN`,
+`CIVITAI_TOKEN`. A key set at one place wins, even when it is empty. A rental gets `HF_TOKEN` and `CIVITAI_TOKEN`
+(with `vast.send_tokens`, default true) only when they come from the environment or `.env`: a token only the launcher
+holds stays on this PC, the source check before renting runs without it, and `build.upload` is refused before renting
+when that is the only Hugging Face token.
 
 ## Compare jobs: `compare` block, `compare.json`, `result.json`
 

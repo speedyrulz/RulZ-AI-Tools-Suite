@@ -22,10 +22,16 @@ running jobs carry on and show again when you open the app. With nothing running
 
 ## Keys
 
-vast.ai jobs need `VAST_API_KEY`; gated Hugging Face models need `HF_TOKEN`, and most Civitai downloads
-`CIVITAI_TOKEN`. Put them in a `.env` file in the app's install folder, or set them as environment variables. The keys
-saved in the launcher's **Settings** are not read by this app yet. The **Settings** page shows which keys are set, never
-their values.
+vast.ai jobs need the vast.ai API key; gated Hugging Face models need a Hugging Face token, and most Civitai
+downloads a Civitai token. Save them once in the launcher's **Settings > Keys** and the app uses them. A `.env` file in
+the app's install folder (`VAST_API_KEY`, `HF_TOKEN`, `CIVITAI_TOKEN`) or environment variables win over the
+launcher's keys; `HF_TOKEN=` with nothing after it keeps the launcher's token out of this app. The **Settings** page
+shows where each key comes from, never its value.
+
+The launcher's Hugging Face and Civitai tokens are used on your PC only. A vast.ai run copies tokens to the rented
+machine only when they are in `.env` or the environment (and the job does not set `vast.send_tokens` to `false`), so
+for a gated model on vast.ai put `HF_TOKEN` in `.env`, ideally a token limited to what the job needs. The check before
+renting says so when a model needs a token the rental would not get.
 
 ## Pages
 

@@ -317,7 +317,8 @@ function cleanupNotice(c) {
   if (c.state === 'done') return `<div class="notice notice--ok">${icon('check')}<div>Ended at once. ${ids ? `Destroyed vast.ai instance ${esc(ids)}.` : 'No vast.ai instance of this job was found.'} The <b>vast.ai</b> page shows what is left on your account.</div></div>`;
   return `<div class="notice notice--danger">${icon('alert')}<div>Ended at once, but the check for its vast.ai instance did not finish${c.error ? ` (${esc(c.error)})` : ''}. Destroy it on the <b>vast.ai</b> page if it is there.</div></div>`;
 }
-const vastRent = (limit, hours) => `<p>This rents a vast.ai GPU. It costs at most ${limit != null ? money(limit) : 'the job\'s spend limit'}${hours != null ? ` and runs at most ${esc(hours)} hours` : ''}; the instance is destroyed when the job ends or is stopped.</p>`;
+const vastRent = (limit, hours) => `<p>This rents a vast.ai GPU. It costs at most ${limit != null ? money(limit) : 'the job\'s spend limit'}${hours != null ? ` and runs at most ${esc(hours)} hours` : ''}; the instance is destroyed when the job ends or is stopped.</p>` +
+  `<p>Hugging Face and Civitai tokens from the environment or .env are copied to the instance for its downloads, unless the job sets <code>vast.send_tokens</code> to false. Tokens saved only in the launcher stay on this PC.</p>`;
 const tile = (label, value, sub, cls = '') => `<div class="tile ${cls}"><div class="tile__label">${esc(label)}</div><div class="tile__value" title="${esc(value)}">${esc(value)}</div>${sub ? `<div class="tile__sub">${esc(sub)}</div>` : ''}</div>`;
 
 function jobAction(d, a, btn) {
@@ -517,7 +518,8 @@ function renderSettings(v) {
   const st = S.state;
   if (!st) return;
   const s = st.settings, sec = st.secrets;
-  const keyRow = (k, what) => `<div class="file">${icon('key')}<span class="file__name">${k}</span><span class="caption">${what}</span>${sec[k] ? `<span class="rz-badge rz-badge--ok">${icon('check')}Set</span>` : `<span class="rz-badge">${icon('xCircle')}Not set</span>`}</div>`;
+  const FROM = { environment: 'from the environment', '.env': 'from .env', launcher: "from the launcher's Settings" };
+  const keyRow = (k, what) => `<div class="file">${icon('key')}<span class="file__name">${k}</span><span class="caption">${what}${sec[k] ? ` · ${esc(FROM[sec[k]] || sec[k])}` : ''}</span>${sec[k] ? `<span class="rz-badge rz-badge--ok">${icon('check')}Set</span>` : `<span class="rz-badge">${icon('xCircle')}Not set</span>`}</div>`;
   v.innerHTML = `<div class="page-head"><div><h1>Settings</h1><p class="lead">Kept in ${esc(st.data)}.</p></div></div>
   <div class="two-col"><div class="stack">
     <section class="card card-pad section"><div class="section-head"><span class="rz-tint rz-tint--teal">${icon('terminal')}</span><h2>Running jobs</h2></div>
@@ -529,7 +531,7 @@ function renderSettings(v) {
         <span class="hint">Local runs share the GPU and the RAM, so more wait in the queue. Dry runs and vast.ai jobs never wait.</span></div>
       <div class="btn-row"><button class="rz-btn rz-btn--primary" id="st-save">Save</button><span class="hint" id="st-msg"></span></div></section>
     <section class="card card-pad section"><div class="section-head"><span class="rz-tint rz-tint--amber">${icon('key')}</span><h2>Keys</h2></div>
-      <p class="hint" style="margin-top:0">Read from the environment or from the .env file in the program folder. The app never shows them.</p>
+      <p class="hint" style="margin-top:0">Read from the environment, then the .env file in the program folder, then the keys saved in the launcher's Settings. A key set in .env, even to nothing, wins over the launcher's. The app never shows them.</p>
       <div class="files">${keyRow('VAST_API_KEY', 'vast.ai jobs')}${keyRow('HF_TOKEN', 'gated Hugging Face models')}${keyRow('CIVITAI_TOKEN', 'Civitai downloads')}</div>
       <div class="btn-row" style="margin-top:16px"><button class="rz-btn rz-btn--secondary" id="st-env">${icon('folder')}Open program folder</button></div></section>
   </div>

@@ -806,7 +806,7 @@ export const CATALOG: CatalogApp[] = [
     notes: [
       'Needs a Windows ComfyUI install with its own venv (C:\\ai\\ComfyUI by default; another one can be set in Settings). The app installs nothing into it.',
       'Launch opens the app in its own window. It keeps running in the background while a job runs; Quit (the power button) stops it, and jobs keep running without it.',
-      'vast.ai jobs need VAST_API_KEY in a .env file in the install folder (or the environment); gated Hugging Face models need HF_TOKEN, and most Civitai downloads CIVITAI_TOKEN. The keys saved in the launcher\'s Settings are not read by this app yet.',
+      'It uses the vast.ai, Hugging Face and Civitai keys saved in Settings > Keys; a .env file in the install folder wins over them. The saved Hugging Face and Civitai tokens stay on this PC: a vast.ai run gets only tokens put in .env.',
       'Local jobs that use the graphics card wait in a queue, one at a time. A large model also needs a lot of RAM: close other memory-heavy programs first.',
       'Its job list, logs and settings are kept in %LOCALAPPDATA%\\RulZ Model Quantization Optimizer, separate from the program.'
     ],

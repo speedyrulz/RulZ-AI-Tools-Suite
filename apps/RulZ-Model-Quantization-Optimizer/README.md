@@ -114,14 +114,19 @@ so run local jobs when it is idle. Large models (20B+) offload to system RAM and
 
 ## vast.ai runs
 
-Set `"target": "vast"`. Put secrets in a `.env` file in the project root (git-ignored, see
-`.env.example`):
+Set `"target": "vast"`. The keys come from the environment, then a `.env` file in the project root (git-ignored,
+see `.env.example`), then the keys saved in RulZ AI Tools Suite's launcher (**Settings > Keys**):
 
 ```
 VAST_API_KEY=...
 HF_TOKEN=...        # for gated/private Hugging Face repos
 CIVITAI_TOKEN=...   # most Civitai downloads need it
 ```
+
+A key set in `.env` wins, even when it is empty: `HF_TOKEN=` keeps the launcher's token out of mqo. A vast.ai run
+copies `HF_TOKEN` and `CIVITAI_TOKEN` from the environment or `.env` to the instance, unless the job sets
+`vast.send_tokens` to `false`. A token saved only in the launcher is used on this PC but never sent to a rental, like
+in the suite's Training Captioner: to send one, put it in `.env`.
 
 The runner rents the cheapest matching offer (default RTX 5090, Blackwell only, under
 `max_dph`), clones `speedyrulz/ComfyUI` on it, downloads `hf:`/`civitai:` files directly on

@@ -292,7 +292,9 @@ class VastPreCheckTests(unittest.TestCase):
         self.job = {"name": "j", "model": {"source": HF}, "workflow": "workflow.json",
                     "vast": {"max_total_usd": 10, "max_hours": 4}, "output": {"model_dir": str(self.root / "models")}}
         self.offer = MagicMock(side_effect=AssertionError("_offer must not be reached"))
-        for p in (patch.object(vast, "load_secrets", return_value=SECRETS), patch.object(vast, "_offer", self.offer)):
+        self.held = set()
+        for p in (patch.object(vast, "load_secrets", return_value=SECRETS), patch.object(vast, "_offer", self.offer),
+                  patch.object(vast, "launcher_only", side_effect=lambda: set(self.held))):
             p.start()
             self.addCleanup(p.stop)
 
@@ -339,7 +341,21 @@ class VastPreCheckTests(unittest.TestCase):
     def test_denied_with_tokens_has_no_token_note(self):
         exc, probes = self.run_vast(self.answer({HF: ("denied", "gated: accept the licence")}))
         self.assertNotIn("no tokens", str(exc))
-        self.assertIs(probes.call_args.kwargs["use_tokens"], True)
+        self.assertNotIn("saved in the launcher", str(exc))
+        # the probe uses exactly the tokens the rental will get
+        self.assertEqual(probes.call_args.kwargs["use_tokens"], {"HF_TOKEN": TOKEN, "CIVITAI_TOKEN": CTOKEN})
+
+    def test_a_launcher_only_token_is_not_used_for_the_check_and_the_denial_says_why(self):
+        self.held = {"HF_TOKEN"}
+        exc, probes = self.run_vast(self.answer({HF: ("denied", "gated: accept the licence")}))
+        self.assertEqual(probes.call_args.kwargs["use_tokens"], {"HF_TOKEN": "", "CIVITAI_TOKEN": CTOKEN})
+        self.assertIn("the HF_TOKEN saved in the launcher is not sent to a rental: put HF_TOKEN in the .env file", str(exc))
+
+    def test_probe_takes_the_tokens_it_is_given(self):
+        _, call = probe(HF, head(200), use_tokens={"HF_TOKEN": "given"})
+        self.assertEqual(call.call_args.kwargs["headers"], {"Authorization": "Bearer given"})
+        _, call = probe(HF, head(200), use_tokens={"HF_TOKEN": ""})
+        self.assertEqual(call.call_args.kwargs["headers"], {})
 
     def test_unreachable_prints_and_goes_on(self):
         self.offer.side_effect = None
