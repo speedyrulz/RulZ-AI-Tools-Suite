@@ -53,7 +53,7 @@ The **Thinking** section of the chat settings panel controls how much a reasonin
 | Setting | What it does |
 | --- | --- |
 | **Thinking** | **Auto** keeps the model's own behaviour; **On** or **Off** asks the chat template to think or skip thinking (the template's `enable_thinking` switch). |
-| **Reasoning effort** | **Minimal** through **Max**, for models whose template takes an effort level (gpt-oss, for example). **Model's default** sends nothing. |
+| **Reasoning effort** | **Minimal** through **Max**, for models whose template takes an effort level (gpt-oss, for example). **Model's default** sends nothing. Since 0.86.0 a level the model's template does not have is sent as the nearest one it has, where before the reply failed. |
 | **Thinking budget** | The most tokens the model may spend thinking before it has to answer. Empty = unlimited; 0 skips thinking. |
 | **Budget message** | Shown once a budget is set: text added when the budget runs out, such as "Okay, time to give the answer." |
 

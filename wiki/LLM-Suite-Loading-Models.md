@@ -36,7 +36,7 @@ New in 0.57.0. The model's thinking default, set when it loads, for every reques
 | Setting | What it does |
 | --- | --- |
 | **Thinking** | **Auto** (the model's template decides), **On** or **Off**. Passed as `--reasoning on` / `--reasoning off`; Auto adds nothing. |
-| **Reasoning effort** | **Default** (nothing sent) or a level, passed as `--reasoning-effort`. The model's template must accept the level or every request fails: Qwen4, for example, takes low, high and xhigh. Hidden when Thinking is Off. |
+| **Reasoning effort** | **Default** (nothing sent) or a level, passed as `--reasoning-effort`. The model's template must accept the level or every request fails: Qwen4, for example, takes low, high and xhigh. (A level in a single request is different: since 0.86.0 one the template does not have is sent as the nearest one it has.) Hidden when Thinking is Off. |
 | **Thinking budget** | The most tokens it may think before the answer is forced (`--reasoning-budget`, 0 to 1,000,000); empty = unlimited. Hidden when Thinking is Off. |
 
 Writing and Adventure always send their requests with thinking off, so on those modes' load screens a note says these settings only affect other programs that use the model. Since 0.57.0 those requests also work when the model was loaded with a reasoning effort (here or as `--reasoning-effort` in **Extra llama-server arguments**).
@@ -97,7 +97,7 @@ Below the settings, an estimate shows what the load is expected to need: the **w
 - **Likely out of memory**
 - **VRAM unknown** — `nvidia-smi` isn't available
 
-In hybrid models such as Qwen4, Qwen3.5 and Qwen3-Next, only some layers (often one in four) keep a KV cache that grows with the context. Since 0.85.1 the estimate counts only those. Corrections from [benchmarks](LLM-Suite-Model-Library#benchmarking-load-settings) made before 0.85.1 are not used for these models; a benchmark of exactly the same settings still is.
+In hybrid models such as Qwen4, Qwen3.5 and Qwen3-Next, only some layers (often one in four) keep a KV cache that grows with the context. Since 0.86.1 the estimate counts only those. Corrections from [benchmarks](LLM-Suite-Model-Library#benchmarking-load-settings) made before 0.86.1 are not used for these models; a benchmark of exactly the same settings still is.
 
 Under the totals, each GPU the model would use gets its own line: its share of the model, the estimated VRAM it needs against the VRAM it has free, and a bar that turns red when that GPU would overflow. **Fits in VRAM** only appears when *every* GPU fits on its own, so a split that overloads a smaller card is flagged even if the cards have enough room in total.
 

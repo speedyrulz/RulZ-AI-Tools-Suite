@@ -214,6 +214,13 @@ export function DeveloperPage() {
             </Field>
             <Field
               inline
+              label="Leave room for the answer"
+              hint="A model that thinks can use a reply's whole token limit for thinking and never answer. On: thinking stops while a quarter of the limit (at least 512 tokens, at most half) is left for the answer. A request that sets a smaller thinking budget itself keeps it"
+            >
+              <Switch checked={s.answerRoom !== false} onCheckedChange={(v) => set('answerRoom', v)} />
+            </Field>
+            <Field
+              inline
               label="Answer any model name"
               hint="A request for a model you don't have (like Claude Code asking for a Claude model) gets the loaded model, or the default model below, instead of an error"
             >

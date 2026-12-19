@@ -137,7 +137,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     idleUnloadMinutes: 10,
     defaultModelId: '',
     unknownModelFallback: true,
-    autoUnloadIdle: false
+    autoUnloadIdle: false,
+    answerRoom: true
   },
   promptCache: { enabled: true, maxGB: 50 },
   re: DEFAULT_RE_SETTINGS,
