@@ -79,6 +79,7 @@ Everything the app saves is in `%APPDATA%\RulZ LLM Suite` (usually `C:\Users\<yo
 | `model-defaults.json` | Saved load settings for individual models |
 | `model-mode-defaults.json` | Saved settings per mode for individual models (load settings, sampling, system prompt) |
 | `model-labels.json` | The [labels](LLM-Suite-Model-Library#labels-and-filters-0480) you gave your models: name, tags and colour (0.48.0+) |
+| `gpu-order.json` | Which card is GPU0, GPU1 and so on (0.84.1+), see [GPU numbering](LLM-Suite-Building-the-Engine#gpu-numbering) |
 | `benchmarks.json` | The runs of the [load-settings benchmark](LLM-Suite-Model-Library#benchmarking-load-settings), newest 100 |
 | `adventures\` | Your [Adventure](LLM-Suite-Adventure-Mode) stories, one file each |
 | `writing-bench\` | Runs and prompts of the [Writing benchmark](LLM-Suite-Writing-Mode#writing-benchmark) |
