@@ -69,4 +69,14 @@ Some style and object values follow runs that people trained and showed results 
 
 Pick the best checkpoint from the samples either way.
 
+### What the community found for characters (since 4.147.0)
+
+The character set-up was checked against the same logs. Most defaults held up; nothing there contradicted a value RulZ AI Trainer or Fizgig measured. What changed or was added:
+
+- **Ideogram 4.6** trains a character at rank 128 with plain AdamW at 1e-5 and 1024 px, for 4000 to 7000 steps. AdamW8bit at 1e-4 burnt the character quickly.
+- **Z-Image Base** trains a character at 2e-4, the top of Fizgig's range. At least eight trainers found 1e-4 never locked a face on.
+- On **MiniMax H3**, Ref2VA learned a face far better than FL2VA. Photos teach the face and video clips the voice.
+- **FLUX 3 Klein** learned identity less well than FLUX.2 Klein at the same settings.
+- OFT on **Krea 2** was trained and used on Raw: one trainer found it breaks Krea 2 Turbo.
+
 See also [Quick start](topic:quick-start) and [Identity training](topic:identity-training).
