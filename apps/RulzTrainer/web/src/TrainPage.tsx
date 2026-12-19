@@ -199,11 +199,16 @@ export function TrainPage() {
   const say = useAnnounce(snap, sum)
 
   // an opened section starts at the top: on a phone the columns' box scrolls, else the middle column. Not when a jump has
-  // just landed on a setting of the section (it is already scrolled to and focused; this effect runs after that)
+  // just landed on a setting of the section (it is already scrolled to and focused; this effect runs after that). On a
+  // phone the page's head is inside that box, above the section: the section itself goes to the top, not the head
   useEffect(() => {
     const found = document.querySelector<HTMLElement>('.tf--found')
+    const c = cols.current
     if (found) found.scrollIntoView?.({ block: 'center' })
-    else (phone ? cols.current : main.current)?.scrollTo?.(0, 0)
+    else if (phone && sectionId && c && main.current) {
+      const down = (main.current.getBoundingClientRect().top - c.getBoundingClientRect().top) / scaleOf(c) + c.scrollTop
+      c.scrollTo?.(0, Math.max(0, Math.round(down)))
+    } else (phone ? c : main.current)?.scrollTo?.(0, 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sectionId])
   // a phone: an opened section moves the focus to its title, going back to that section's row in the list
@@ -384,7 +389,8 @@ export function TrainPage() {
       <div className={`tp${phone ? ' tp--phone' : ''}`} data-busy={snap.busy || undefined}>
         <div className="rz-sr tp-live" role="status" aria-live="polite" aria-atomic="true">{say}</div>
         <NoteBar />
-        {!guided && head}
+        {/* a phone scrolls the title, the switch and the search away with the settings (they took a third of its screen) */}
+        {!guided && !phone && head}
         <div className={`tp-cols${view === 'guided' ? ' tp-cols--guided' : ' tp-cols--all'}`} ref={cols}>
           {guided ? (
             <div className="tp-page">
@@ -401,6 +407,7 @@ export function TrainPage() {
             </div>
           ) : (
             <>
+              {phone && head}
               {view === 'all' && (!phone || !sectionId) && <Strip sections={layout.sections} current={sectionId} counts={counts} sizes={sizes} onPick={pick} />}
               {view === 'all' && (!phone || sectionId) && mainView}
               {ticket}

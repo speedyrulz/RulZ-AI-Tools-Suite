@@ -320,8 +320,9 @@ button.sp-part__b:hover { background: var(--hover); }
   .gv-overlay.rz-overlay { align-items: flex-end; padding: 0; }
   .gv-overlay.rz-overlay .gv-what.rz-dialog { width: 100%; max-width: none; max-height: 85vh; border-radius: var(--radius-xl) var(--radius-xl) 0 0; border-bottom: 0; }
   .ra__seg { align-self: stretch; }
-  .tp-bar { padding: var(--space-2) var(--space-3); }
-  .tp-bar__start { padding: 0 var(--space-5); }
+  /* slimmer on a phone: with the top bar and the places it is always on the screen */
+  .tp-bar { min-height: 60px; padding: var(--space-1\.5) var(--space-3); }
+  .tp-bar .tp-bar__start { height: 48px; min-height: 48px; padding: 0 var(--space-5); }
   /* the bar's line may take two lines beside the larger Start; how many more there are is in the sheet (and in the button's name) */
   .tp-bar__line { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font: var(--text-ui); }
   .tp-bar__more { display: none; }

@@ -165,6 +165,11 @@ icon button (a setting's (i), an instance's **...** menu, the small buttons of C
 toasts) is 40 px to press instead of 28 px, and the first-run guide shows Guided's three pictures on the step that
 tells Guided from All settings. One keyboard fault went with it: in the picture viewer the Tab key left the viewer for
 the page hidden under it; it stays inside now, as in every dialog.
+Since 4.139.0 the new UI leaves more of a phone's screen to the page. In All settings on the Train page the title,
+the Guided / All settings switch and the search box scroll away with the settings (they stayed put, so with two GPUs
+only about a quarter of the screen scrolled). The GPUs and memory under the top bar are one line ("VRAM 0.0/16 ·
+1.2/16 GB · Mem 20/96 GB"); tap it for every GPU's own line, and the browser remembers that it is open. The Start bar
+is lower, and the Runs list scrolls its filters away with the runs. Nothing changed in a wider window.
 Since 4.138.0 the new UI has seven changes asked for while testing it. **Settings > Display > Page size** draws the
 whole page at 50 to 100%, in this browser only: smaller shows more at once on a large monitor, like the browser's own
 zoom, and the page comes up at that size from its first moment. A run's **Pictures** tab has a **Picture size** slider

@@ -5,7 +5,7 @@
    Train class (trainCss.test.ts). A section's tint colours its icon tile only; red marks the section that is open. */
 
 /* ---------- the frame: the strip across the page, then the section beside the ticket ---------- */
-.tp > .tp-head { border-bottom: 0; padding-bottom: 0; }
+.tp > .tp-head, .tp-cols--all > .tp-head { border-bottom: 0; padding-bottom: 0; }
 .tp-cols--all { grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: auto minmax(0, 1fr); gap: var(--space-5) var(--space-6); padding: var(--space-5) var(--space-8) var(--space-6); }
 .tp-cols--all > .tp-outline { grid-column: 1 / -1; }
 .tp-cols--all > .tp-main { min-height: 0; overflow: auto; scrollbar-gutter: stable; }
