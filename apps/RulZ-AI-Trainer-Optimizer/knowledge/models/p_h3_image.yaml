@@ -3,7 +3,7 @@
 id: p_h3_image
 name: P-H3-Image (Pruna)
 kind: image
-updated: 2026-11-16
+updated: 2026-12-19
 summary: >-
   There is no proven recipe for a person on this model: Pruna documents no LoRA trainer for it, and the community
   evidence is one developer adding direct training with a training adapter, one reporter's about-100-image test where
@@ -34,6 +34,9 @@ facts:
   - text: "Everything else for H3-Image that may transfer (rank 16 at 1e-4, 1 MP, close-ups, saving often because the family burns early) is evidence for the sibling models, not for this one. Do not copy H3-Image's six head sigmas, 1024 crop, rank or epoch count as if they were tested here."
     confidence: GUESS
     sources: []
+  - text: "Later reports add little for a person: one user trained on defaults with about 100 images (no settings or result given), another said a concept LoRA on the P-H3 base was going very well and worked with both reference-to-image and text-to-image, and a third found P-H3 LoRAs had no effect on a pruned model while working on the base. No character recipe and no full fine-tune were reported. Community reports, not measured here."
+    confidence: REP
+    sources: [ph3_loras_2026_11]
 base:
   network_type:
     value: lora
@@ -295,6 +298,13 @@ sources:
     people: 2
     url: null
     note: "Existing H3 LoRAs work in P-H3 editing at low strength; P-H3's own LoRA loaded first, then the user's."
+  ph3_loras_2026_11:
+    kind: community
+    where: "AI Toolkit Discord #new_models and #minimax_h3"
+    date: "2026-11"
+    people: 3
+    url: null
+    note: "A test on defaults with about 100 images (no details); a concept LoRA on the P-H3 base going well with reference-to-image and text-to-image; P-H3 LoRAs without effect on a pruned model. No character settings, no fine-tune."
   web_pruna_docs_2026:
     kind: official
     where: "Pruna AI documentation, P-Image LoRA trainers"

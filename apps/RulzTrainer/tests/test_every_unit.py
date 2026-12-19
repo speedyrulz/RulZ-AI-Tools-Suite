@@ -123,7 +123,7 @@ def test_the_state_interval_of_a_restart_follows_its_own_unit():
     assert oom_recovery.state_interval({**cfg, "save_state_every": 3, "save_state_every_unit": "epochs"},
                                        {"steps_per_epoch": 30}) == 90
     assert oom_recovery.state_interval(cfg, {}) == 0
-    # a run started before 4.147.0: its config has the one unit
+    # a run started before 4.148.0: its config has the one unit
     assert oom_recovery.state_interval({"save_every": 2, "every_unit": "epochs"}, {"steps_per_epoch": 30}) == 60
 
 
@@ -159,7 +159,7 @@ def test_an_old_record_reads_its_one_unit_for_each_interval():
 
 
 def test_the_training_maps_interval_has_its_own_unit():
-    """Training maps' Every N: steps, or epochs of the dataset; 0 is one epoch in either unit (since 4.147.0)."""
+    """Training maps' Every N: steps, or epochs of the dataset; 0 is one epoch in either unit (since 4.148.0)."""
     assert TrainConfig().training_maps_every_unit == "steps"
     assert TrainConfig(training_maps_every=7).training_maps_steps(40) == 7
     assert TrainConfig(training_maps_every=2, training_maps_every_unit="epochs").training_maps_steps(40) == 80
@@ -172,7 +172,7 @@ def test_the_training_maps_interval_has_its_own_unit():
 
 
 def test_the_region_sweeps_count_epochs_or_steps():
-    """Region sweep every N: epochs by default (as before 4.147.0), or steps; 0 with held-out photos is one epoch."""
+    """Region sweep every N: epochs by default (as before 4.148.0), or steps; 0 with held-out photos is one epoch."""
     assert TrainConfig().region_sweep_every_unit == "epochs"
     cfg = TrainConfig(region_sweep_every=3)
     assert cfg.region_sweep_steps(40) == 120 and cfg.region_sweep_text() == "3 epochs"

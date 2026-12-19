@@ -168,14 +168,14 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
-Since 4.147.0 each "every N" setting has **its own Steps / Epochs choice**, in place of the one *Count saves, samples
+Since 4.148.0 each "every N" setting has **its own Steps / Epochs choice**, in place of the one *Count saves, samples
 and probes in* for all of them: *Save every N* (`save_every_unit`), *State every N* (`save_state_every_unit`),
 *Sample every N* (`sample_every_unit`), *Probe every N* (`probe_every_unit`) and, new, the training maps' *Every N*
 (`training_maps_every_unit`) and *Region sweep every N* (`region_sweep_every_unit`, which counts epochs by default, as
 before). In the new UI the choice is two buttons inside the setting's tile; on the classic page
 a *Counted in* list beside the box. A config, draft or recipe from before keeps working: its one `every_unit` becomes
 each interval's unit (the training maps stay in steps and the region sweeps in epochs, as they were). An instance
-whose Trainer is older than 4.147.0 does not know the new names: a run that counts an interval in a unit such a Trainer
+whose Trainer is older than 4.148.0 does not know the new names: a run that counts an interval in a unit such a Trainer
 would not is refused there with "update it first", never started counting the wrong thing.
 On **Runs**, runs on vast.ai can be ticked too, so *Tick all* and **Remove** clear them with the rest: they are
 forgotten 50 at a time (the files you downloaded stay unless *Also delete the files* is ticked; nothing on an instance
@@ -184,6 +184,13 @@ comes straight back as its Fleet's row ("Instance gone"), and one removed while 
 when the Fleet records it again. A run on vast.ai cannot be compared until it is downloaded,
 so Compare says to untick it. And on a vast.ai run's page the line "The next look at the instance is queued." no
 longer pushes the page down and back up each time it comes and goes: its place is kept.
+Since 4.147.0 the **character** set-up was checked against the same community logs (runs people trained and
+showed results for). Most defaults held up, the measured ones included; three changed: **Ideogram 4.6** trains a
+character at rank 128 with plain AdamW at 1e-5 and 1024 px for 4000-7000 steps (was rank 16, AdamW8bit 1e-4, 512 +
+768 px), and **Z-Image Base** at 2e-4, the top of Fizgig's 1e-4 to 2e-4 range (at least eight trainers found 1e-4
+never locked a face on). The reasons also say what the community found on H3 (Ref2VA learned a face far better than
+FL2VA; photos teach the face, clips the voice), FLUX 3 Klein (weaker identity than FLUX.2 Klein), Krea 2's OFT (one
+trainer found it breaks Turbo) and Qwen-Image 2.1's buckets. Not measured in RulZ AI Trainer.
 Since 4.146.0 the **Style** and **Object** set-ups (the Wizard, Guided and the built-in recipes) follow what the
 training community reported for styles and objects in its Discord channels: a **style's steps** now stay where people
 kept their style checkpoints on each model (Krea 2 1000-1500, MOSS-Image 1000-2000, FIBO 2 400-800, Z-Image Turbo up to
@@ -1886,7 +1893,7 @@ over, and the log says so. The image order, the per-image loss watch and the ide
 
 ## Checkpoints to keep (`keep_checkpoints`)
 
-`save_every` writes a LoRA or LoKr file every N steps, or every N epochs with `save_every_unit: epochs` (since 4.147.0
+`save_every` writes a LoRA or LoKr file every N steps, or every N epochs with `save_every_unit: epochs` (since 4.148.0
 each interval has its own unit: `save_state_every_unit`, `sample_every_unit`, `probe_every_unit`; the log says how many
 steps the epochs come to; a race counts its probes in steps)
 (`<job>_000250.safetensors`, and `_r<rank>` files beside it for a
@@ -5846,7 +5853,11 @@ Editing (before / after pair) training is not in this release, nor are slider Lo
   logit-normal, mean 1 shifted by the picture's size, std 1.
 - **Wizard setup** (Ideogram's recipe and Fizgig's values; none has been run in RulZ AI Trainer yet): LoRA rank 16,
   alpha 16, AdamW8bit at 1e-4 (Fizgig's tested Fast preset used rank 16 at 1e-4 to 2e-4; Ideogram's own recipe is rank
-  256, AdamW at 1e-5, batch 48 on 8 GPUs), `reference` timesteps, 512 + 768 px buckets for a character, batch size 1.
+  256, AdamW at 1e-5, batch 48 on 8 GPUs), `reference` timesteps, batch size 1. A **character** (since 4.147.0, after
+  the community's 4.6 character runs, not run here either) trains a rank-128 / alpha-128 LoRA with plain AdamW at
+  1e-5 (adamw8bit on a card under 22 GB) at 1024 px for 4000-7000 steps: AdamW8bit at 1e-4 burnt and distorted a
+  character very quickly, and the best real-person runs used rank 128 at 1e-5 at 1024 px only, with no overbaking at
+  5000 steps.
 - **Samples** are 12 steps at CFG 1 (Ideogram's V4_6_TURBO_12 sampling): one pass per step, no unconditional model, so
   the negative prompt is not used. There is no turbo LoRA.
 - **Training adapter.** On by default since 4.83.0: `training_adapter: auto` downloads Fizgig's

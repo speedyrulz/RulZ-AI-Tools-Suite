@@ -96,7 +96,7 @@ from rulztrainer.app.guide import (adapter_extra_gb, ADAPTER_NAMES, adapter_over
                                    _same, same_card, _show, STEP_HEADROOM_GB, STYLE_CAME_CAVEAT, STYLE_CAME_EVIDENCE,  # noqa: F401
                                    STYLE_CAME_FAMILIES, STYLE_CAME_LR, suggested_prompts, thinning_extra_gb,  # noqa: F401
                                    turbo_lora_applies, WIZARD_AUTO, WIZARD_BASICS, WIZARD_FOCUS, WIZARD_GOALS,  # noqa: F401
-                                   ZIMAGE_FINETUNE_LR, zimage_variant_of, Guide)  # noqa: F401
+                                   ZIMAGE_FINETUNE_LR, IDEO46_CHARACTER_LR, zimage_variant_of, Guide)  # noqa: F401
 from rulztrainer.app import guide as wizard_guide
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
@@ -12306,6 +12306,9 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         elif (cfg.finetune and cfg.arch_name() == "minimax_h3_image"
               and abs(cfg.learning_rate - H3_IMAGE_FINETUNE_LR) < 1e-12):
             pass  # the wizard's own H3 Image fine-tune rate (Fizgig's preset), not a mistake
+        elif (not cfg.finetune and cfg.arch_name() == "ideogram46"
+              and abs(cfg.learning_rate - IDEO46_CHARACTER_LR) < 1e-12):
+            pass  # the wizard's own Ideogram 4.6 character rate (Ideogram's recipe), not a mistake
         elif not lo / 3 <= cfg.learning_rate <= hi * 3:
             usual = f"{lo:g}" if lo == hi else f"{lo:g} to {hi:g}"
             out.append(f"Learning rate {cfg.learning_rate:g} is well outside the usual {usual} for "

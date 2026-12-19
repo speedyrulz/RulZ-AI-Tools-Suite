@@ -818,7 +818,7 @@ def test_a_folder_that_changed_after_the_confirm_is_never_deleted(env):
 
 
 def test_many_runs_are_forgotten_at_once_and_a_running_one_is_left(env):
-    """Remove from the list on Runs with vast.ai rows ticked (4.147.0): one call forgets up to 50 records; their
+    """Remove from the list on Runs with vast.ai rows ticked (4.148.0): one call forgets up to 50 records; their
     downloaded files stay; a run still going and a key not on record are left and said."""
     done = downloaded_run(env, "old")
     folder = env.fleet.run_folder(done)

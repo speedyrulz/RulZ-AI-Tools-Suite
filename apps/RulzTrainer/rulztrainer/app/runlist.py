@@ -472,7 +472,7 @@ class RunLister:
             key = str(rec.get("key") or "")
             held = index.by_vast_key.get(key)
             # a run the user removed from the list (its downloaded record went with Remove): its Fleet record does not
-            # bring it back (since 4.147.0), unless it runs again
+            # bring it back (since 4.148.0), unless it runs again
             if held is None and rec.get("state") != "running" and VAST_ID + re.sub(r"[^A-Za-z0-9._-]+", "_", key) in removed:
                 continue
             if held is not None and fleet_settled(rec, held):

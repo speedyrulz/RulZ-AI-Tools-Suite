@@ -276,6 +276,26 @@ thinnest first. Aim a test run at the gaps that teach most.
 
 The knowledge changes with the models. The Knowledge tab shows exactly what the recommendation used.
 
+**Community training logs (0.35.0).** The knowledge was checked against a large set of the training community's
+Discord logs (AI Toolkit, OneTrainer and banodoco, to December 2026) for character LoRAs and full fine-tunes on every
+model, and follows RulZ AI Trainer 4.147.0 and 4.148.0:
+
+- **Ideogram 4.6** has its own recipe now: rank 128, plain AdamW at 1e-5 (adamw8bit under 22 GB), 1024 px, 4000 to
+  7000 steps, after the community's best real-person runs and Ideogram's own recipe (AdamW8bit at 1e-4 burnt a
+  character quickly).
+- **Z-Image Base** trains at 2e-4 (Turbo keeps 1e-4) and about 100 steps per photo: many trainers found 1e-4 never
+  locked a face on Base.
+- **FLUX.2 Klein**: LoRA or LoKr 4 is now Disputed, with a race row for LoKr 4. **Qwen-Image 2.1**: the size-based
+  timestep shift is Disputed (two A/Bs favoured no shift), with a race row. **LTX-2.3** trains for 1000 to 3000
+  steps.
+- **MiniMax H3**: Ref2VA learned a face far better than FL2VA from the same data, so its comparison is Confirmed.
+  Photos teach the face and clips the voice.
+- New facts on every model (close-ups for marks and tattoos, no flip, abrupt overcooking) and on full fine-tunes
+  (plain bf16 weights lose small updates; fine-tune rates far below a LoRA's, FLUX.2 Klein at 1e-6 to 2e-6; extracted
+  LoRAs lose detail on a large fine-tune). The AI helper reads them.
+
+Every new value is a community report, not measured here: the chips say so.
+
 **Alpha and learning rate (0.3.6).** A plain LoRA's update is scaled by alpha / rank, so alpha only changes the
 effective learning rate. RulZ AI Trainer keeps alpha = rank (scale 1). OneTrainer's presets use rank 16, alpha 1 and
 3e-4, which acts like 3e-4 x 1/16 = 1.9e-5 at alpha = rank. A knowledge entry that quotes a rate from a source trained
