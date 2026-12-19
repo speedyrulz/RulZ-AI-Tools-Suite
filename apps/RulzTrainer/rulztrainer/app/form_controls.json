@@ -66,6 +66,7 @@
   {"key": "resolution_step_up", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Resolution step-up", "value": false},
   {"key": "step_up_patience", "in": "w", "kind": "number", "ui_kind": "number", "label": "Probes w/o improvement before next resolution", "min": 1, "value": 1},
   {"key": "step_up_stop_patience", "in": "w", "kind": "number", "ui_kind": "number", "label": "Probes w/o improvement at the highest before stopping", "min": 1, "value": 1},
+  {"key": "step_up_holdout", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Step up on the held-out photos", "value": false},
   {"key": "enable_buckets", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Aspect-ratio buckets", "value": true},
   {"key": "flip_augment", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Horizontal flip augment", "value": false},
   {"key": "folder_repeats", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Repeats from folder names", "value": false},

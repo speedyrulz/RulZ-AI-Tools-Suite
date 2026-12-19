@@ -318,10 +318,14 @@ class RegionSweep:
     embeds [1, S, D], mask [1, S])}]. every: steps between sweeps. rotate: training pictures per sweep (0 = all); the
     first sweep and the held-out pictures always take all. tag / extra (a race configuration's sweep): the tag
     picks the file names (file_names) and the extra keys are added to every summary row. reader: how the family's
-    model is read (readings.py; None: the flow-matching families' noise)."""
+    model is read (readings.py; None: the flow-matching families' noise). side: the one resolution every picture is
+    read at when the run's own changes (resolution_step_up with step_up_holdout: the highest); None when the pictures
+    are the batcher's. A saved state read at another side is not carried on. stages: the held-out subject score is
+    also counted per resolution stage (new_stage starts one), which a row then carries as stage_since / stage_mark."""
 
     def __init__(self, job_dir, probes: list[dict], every: int, rotate: int = 0, resume: bool = False,
-                 patience: int = 0, tag: str = "", extra: dict | None = None, sigmas=SIGMAS, reader=None):
+                 patience: int = 0, tag: str = "", extra: dict | None = None, sigmas=SIGMAS, reader=None,
+                 side: int | None = None, stages: bool = False):
         from .readings import DEFAULT
 
         self.reader = reader or DEFAULT
@@ -350,6 +354,13 @@ class RegionSweep:
         self.since_best = 0  # sweeps since that rise (what holdout_patience counts)
         self.held_best: dict[str, float] = {}  # region -> its best held-out learned share before the last sweep
         self.held_flat: dict[str, int] = {}  # region -> sweeps in a row without a new best on the held-out pictures
+        self.side = None if side is None else int(side)
+        self.stages = bool(stages)
+        self.stage_mark: float | None = None  # the held-out subject score at its last rise of more than STALL in
+        #                                       this resolution stage
+        self.stage_since = 0  # sweeps of this stage since that rise (what step_up_holdout's patiences count)
+        self.stage_after = -1  # the step this stage began at: a sweep of that step or earlier is no count for it
+        self.last_stage = False  # the highest resolution: a stall here is the run's early stop (count_after applies)
         if resume:
             self.late = not self._load()
         else:
@@ -367,6 +378,9 @@ class RegionSweep:
             saved = tuple(float(x) for x in (data.get("sigmas") or SIGMAS))  # (a state without them: the three)
             if saved != self.sigmas:
                 return False  # read at other noise levels: the readings are not comparable, start again
+            side = data.get("side")  # (a state without one: the batcher's pictures, as before step_up_holdout)
+            if (None if side is None else int(side)) != self.side:
+                return False  # read at another resolution: not comparable either
             self.base = {k: v for k, v in data["base"].items() if k in keys}
             self.latest = {k: v for k, v in (data.get("latest") or {}).items() if k in keys}
             self.cursor, self.late = int(data.get("cursor", 0)), bool(data.get("late"))
@@ -378,6 +392,10 @@ class RegionSweep:
             self.since_best = int(data.get("since_best", 0))
             self.held_best = {str(k): float(v) for k, v in (data.get("held_best") or {}).items()}
             self.held_flat = {str(k): int(v) for k, v in (data.get("held_flat") or {}).items()}
+            mark = data.get("stage_mark")
+            self.stage_mark = None if mark is None else float(mark)
+            self.stage_since = int(data.get("stage_since", 0))
+            self.stage_after = int(data.get("stage_after", -1))
             if self.history:
                 self.next_step = int(self.history[-1]["step"]) + self.every
         except (OSError, ValueError, KeyError, TypeError, IndexError):
@@ -389,6 +407,10 @@ class RegionSweep:
                 "held": [p["key"] for p in self.probes if p["held"]], "history": self.history[-400:],
                 "best": list(self.best) if self.best else None, "mark": self.mark, "since_best": self.since_best,
                 "held_best": self.held_best, "held_flat": self.held_flat}
+        if self.side is not None:
+            data["side"] = self.side
+        if self.stages:
+            data.update(stage_mark=self.stage_mark, stage_since=self.stage_since, stage_after=self.stage_after)
         from .atomic import writing  # here, not at the top: atomic loads PyTorch, which this module leaves to callers
 
         with contextlib.suppress(OSError), writing(self.job_dir / self.state_name) as tmp:  # whole: a resumed run reads it
@@ -439,8 +461,17 @@ class RegionSweep:
         return chosen
 
     def restart_patience(self) -> None:
-        """The sweeps without a better score count from zero again, in the saved state too (a resume reads it)."""
+        """The sweeps without a better score count from zero again, in the saved state too (a resume reads it): the
+        run's count and the resolution stage's (the last timestep type began: the early stops count from here)."""
         self.since_best = 0
+        self.stage_since = 0
+        self._save()
+
+    def new_stage(self, step: int, last: bool = False) -> None:
+        """A resolution stage begins at `step` (step_up_holdout): its mark and its count start over, in the saved
+        state too, and a sweep read at `step` or earlier (one that comes in late) counts nothing for it. last: it is
+        the highest resolution."""
+        self.stage_mark, self.stage_since, self.stage_after, self.last_stage = None, 0, int(step), bool(last)
         self._save()
 
     def fail(self, step: int, e) -> None:
@@ -520,6 +551,11 @@ class RegionSweep:
                 self.mark, self.since_best = score, 0
             elif step > self.count_after:
                 self.since_best += 1
+            if self.stages and step > self.stage_after:  # the same rise, counted from the stage's own start
+                if self.stage_mark is None or score > self.stage_mark + STALL:
+                    self.stage_mark, self.stage_since = score, 0
+                elif not self.last_stage or step > self.count_after:  # (a step-up is no early stop)
+                    self.stage_since += 1
         for c in REGIONS:  # per region: has the held-out reading stopped getting better?
             v = held.get(c)
             if v is None or first:
@@ -534,7 +570,10 @@ class RegionSweep:
                 "new_best": new_best, "best": list(self.best) if self.best else None, "since_best": self.since_best,
                 "flat": dict(self.held_flat), "late": self.late,
                 "stop": bool(self.patience and self.best is not None and self.since_best >= self.patience
-                             and not self.hold_stop and step > self.count_after)}
+                             and not self.hold_stop and step > self.count_after),
+                **({"stage_since": self.stage_since, "stage_mark": self.stage_mark,
+                    "stage_counts": bool(score is not None and not first and step > self.stage_after)}
+                   if self.stages else {})}
 
     # ------------------------------------------------------------ for the region watch and its steering
     def contrasts(self) -> dict[str, dict[str, float]]:

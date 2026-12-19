@@ -94,6 +94,8 @@ MGIT_BAD = [
     ("region_class_weights", "person:2", {}), ("element_boost", True, {}),
     ("holdout_track_best", True, {"holdout_images": 2}), ("holdout_patience", 3, {"holdout_images": 2}),
     ("keel_lookahead_holdout", True, {"keel_lookahead": True, "optimizer": "keel", "holdout_images": 2}),
+    ("step_up_holdout", True, {"resolution_step_up": True, "resolutions": [0.25, 1.0], "probe_every": 50,
+                               "face_refs": ["face.png"]}),
     ("lora_init", "eva", {}), ("train_text_embedder", True, {}),
     ("sample_frames", 4, {}), ("probe_frames", 4, {}), ("train_frames", 4, {}), ("background_kept", "half", {}),
 ]

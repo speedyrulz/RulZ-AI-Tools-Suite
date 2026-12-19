@@ -4170,6 +4170,7 @@ class Form:
             datasets=self.w["datasets"].value, dataset_dir=(self.w["datasets"].selected or [""])[0],
             resolutions=sorted(float(x) for x in (v("resolutions") or [1.0])),
             resolution_step_up=bool(v("resolution_step_up")), step_up_patience=int(v("step_up_patience")),
+            step_up_holdout=bool(v("step_up_holdout")),
             step_up_stop_patience=int(v("step_up_stop_patience")),
             enable_buckets=bool(v("enable_buckets")), flip_augment=bool(v("flip_augment")),
             folder_repeats=bool(v("folder_repeats")), caption_lines=bool(v("caption_lines")),
@@ -23184,7 +23185,8 @@ def build_page(local: bool = True):
                                          "stops improving, move to the next selected resolution; when it stops "
                                          "improving at the highest one, stop training and save the final LoRA. Needs "
                                          "likeness probes (face/body references, probe every N steps) and replaces "
-                                         "their early-stop patience.")
+                                         "their early-stop patience. With Step up on the held-out photos the held-out "
+                                         "photos' score decides both instead.")
                         with fields().bind_visibility_from(w["resolution_step_up"], "value"):
                             w["step_up_patience"] = ui.number("Probes w/o improvement before next resolution",
                                                               value=d.step_up_patience, min=1, precision=0) \
@@ -23192,6 +23194,19 @@ def build_page(local: bool = True):
                             w["step_up_stop_patience"] = ui.number("Probes w/o improvement at the highest before "
                                                                    "stopping", value=d.step_up_stop_patience, min=1,
                                                                    precision=0).classes("w-96")
+                            w["step_up_holdout"] = ui.switch("Step up on the held-out photos",
+                                                             value=d.step_up_holdout) \
+                                .tooltip("The step-up, and the stop at the highest resolution, follow the held-out "
+                                         "photos' subject score (from the region sweeps) instead of the probe "
+                                         "likeness score: what the model learns of the subject on photos it never "
+                                         "trained on. The two counts above then count sweeps (one an epoch unless "
+                                         "Region sweep every says otherwise), not probes. Needs Hold out N photos or "
+                                         "Or hold out N% of photos. The sweeps read every picture at the highest "
+                                         "selected resolution for the whole run, so one score runs through every "
+                                         "stage; a sweep costs what it would in a run at that resolution. Stop after "
+                                         "N sweeps without a better score is replaced by the count at the highest "
+                                         "resolution. The likeness probes are still needed: they take over if the "
+                                         "sweeps fail. Not with Step up resolution at each pull.")
                         with fields():
                             w["enable_buckets"] = ui.switch("Aspect-ratio buckets", value=True) \
                                 .tooltip("On: each picture trains at the size nearest its own shape, at about the "
@@ -24027,8 +24042,8 @@ def build_page(local: bool = True):
                                              "best file and the held-out steering rule read the mean over four "
                                              "levels, and their scores are not comparable with runs on three. "
                                              "Turn on Pull lowers Max lr to keep the rate from climbing back after "
-                                             "a pull. Not with Step up resolution at each pull (held-out photos "
-                                             "cannot run with Resolution step-up).")
+                                             "a pull. Not with Step up resolution at each pull. With Resolution "
+                                             "step-up it needs Step up on the held-out photos.")
                                 w["keel_lookahead_holdout_band"] = ui.number(
                                     "Held-out gain to count (points)", value=d.keel_lookahead_holdout_band, min=0,
                                     max=10, step=0.1, format="%.2f").classes("w-32") \
@@ -27965,7 +27980,9 @@ without re-encoding whatever it is combined with. A config file lists them as `d
 selected area with its aspect ratio kept and latents are cached per resolution. Several values are mixed in every
 epoch, or, with *Resolution step-up* (next to the resolutions), trained lowest first: when the probe likeness score
 stops improving for *N probes* the next resolution starts, and at the highest resolution *N probes* without
-improvement end training (two separate counts, default 1 each). Step-up needs probes (face/body references).
+improvement end training (two separate counts, default 1 each). Step-up needs probes (face/body references). With
+*Step up on the held-out photos* the held-out photos' subject score decides both instead, the two counts count sweeps,
+and the sweeps read at the highest resolution for the whole run (it needs *Hold out N photos*).
 
 ## Training states
 *Save training state* (LoRA, Advanced; on by default) also writes `state_XXXXXX/` folders (LoRA in fp32 + optimizer +

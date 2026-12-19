@@ -773,6 +773,7 @@ VISIBLE: dict[str, dict] = {
     # ---- Data
     "step_up_patience": _T("resolution_step_up"),
     "step_up_stop_patience": _T("resolution_step_up"),
+    "step_up_holdout": _T("resolution_step_up"),
     "high_noise_sigma": _HIGH_NOISE_ON,
     "high_noise_from": _HIGH_NOISE_ON,
     "train_frames": _VIDEO,

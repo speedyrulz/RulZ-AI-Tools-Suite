@@ -65,6 +65,7 @@
   "resolution_step_up": ["resolution_step_up"],
   "step_up_patience": ["step_up_patience"],
   "step_up_stop_patience": ["step_up_stop_patience"],
+  "step_up_holdout": ["step_up_holdout"],
   "high_noise_downscale": ["high_noise_downscale"],
   "high_noise_sigma": ["high_noise_sigma"],
   "high_noise_from": ["high_noise_from"],

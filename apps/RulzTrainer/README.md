@@ -165,6 +165,9 @@ icon button (a setting's (i), an instance's **...** menu, the small buttons of C
 toasts) is 40 px to press instead of 28 px, and the first-run guide shows Guided's three pictures on the step that
 tells Guided from All settings. One keyboard fault went with it: in the picture viewer the Tab key left the viewer for
 the page hidden under it; it stays inside now, as in every dialog.
+Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
+on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
+resolutions and resolution step-up" below.
 Since 4.140.0 a job name that is taken no longer stops a run: the run is numbered. *Start*, *Add to queue* and
 *Send to vast.ai* give it the next free name (`my_lora_001`, `my_lora_002`, ...) and say so, where they used to refuse
 it ("... already exists and holds an earlier run's files: pick a new job name"). The earlier run's folder is never
@@ -1714,6 +1717,35 @@ learning-rate control, curriculum and best-checkpoint actions keep working acros
 resolution and stage are logged, shown in the monitor line and written to `likeness.jsonl` (`stage`,
 `stage_best`, `stage_since_improve`) and to training states, so a resumed run continues at the same stage.
 
+**Step up on the held-out photos** (`step_up_holdout: true`, since 4.141.0; off by default, experimental) has the
+held-out photos decide instead of the probes. It needs `holdout_images` or `holdout_percent` (see "Region sweeps and
+held-out photos"), which without it are still refused beside `resolution_step_up`:
+
+* the score is the held-out photos' subject score from the region sweeps: what the model learns of the subject on
+  photos it never trained on. A rise counts when it is more than half a point (the same band as `holdout_patience`);
+* `step_up_patience` and `step_up_stop_patience` then count sweeps, not probes: one sweep an epoch unless
+  `region_sweep_every` says otherwise. A stage's first sweep is its baseline, as a stage's first probe is. With the
+  default of 1 a stage lasts at least two sweeps;
+* the sweeps read every picture (held-out and training) at the highest resolution for the whole run, whatever stage
+  is training. One score therefore runs through every stage, `<job>_holdout_best.safetensors` compares like with
+  like, and a sweep's reading is still against its own first sweep at one resolution. A sweep costs what it would in
+  a run at the highest resolution, also while the run trains at the lowest, and the gap between training and
+  held-out pictures stays small until the last stage (the training pictures are not trained at that size before it);
+* `holdout_patience` is replaced by `step_up_stop_patience` at the highest resolution, as `likeness_patience` is in
+  the probes' mode; the log says so. The stop still waits while a Keel timestep switch is pending;
+* the likeness probes are still required. If the sweeps cannot start (no parts maps) or fail during the run, the
+  probes decide the step-up and the stop as they do without the setting, from a fresh baseline, and the log says so;
+* a sweep that comes in late (read on the second GPU before a step-up) counts nothing for the new stage;
+* a resume keeps the stage (the training state) and the stage's count (`region_sweep.json`, with the resolution the
+  sweeps read at: a state read at another one is not carried on);
+* not with `keel_lookahead_step_up` (one of the two steps the resolution up), not in a race, and not for LTX-2.3,
+  LTX-2.5, Wan 2.2 A14B or Ostris MGIT. Keel's lookahead on the held-out photos (`keel_lookahead_holdout`) runs
+  beside it and reads the same sweeps. Without `resolution_step_up` the setting is ignored.
+
+The log names each decision: "Resolution step-up: the held-out subject score stalled for 1 sweep(s) at stage 1 (stage
+best 31.2%)", and at the end "Held-out pictures: no better subject score for 1 sweep(s) at the highest resolution".
+No run on a real GPU has tried this setting yet: it is tested on small stand-in models only.
+
 ## Training states
 
 `save_state` (on by default) writes `output/<job>/state_XXXXXX/` folders (fp32 LoRA, optimizer, LR scheduler, RNG
@@ -2361,7 +2393,8 @@ dataset folders; a photo not on this PC shows a placeholder with its name and sc
 
 Like the training maps, a sweep changes nothing about training (no gradients, eval mode and back, the RNG restored, the
 weight average used), and a failed sweep turns the sweeps off for the rest of the run (in a race: of that configuration).
-They are measured against a first sweep at one resolution, so not with `resolution_step_up`. A resumed run reads
+They are measured against a first sweep at one resolution, so not with `resolution_step_up`, unless `step_up_holdout`
+(4.141.0) has the step-up follow the held-out photos: the sweeps then read at the highest resolution throughout. A resumed run reads
 `region_sweep.json` back; without one its first sweep is of the already trained model and the log says so. Output:
 `region_sweep.jsonl` (one line per sweep), the Monitor's Region watch section (a sweep line, and the sweeps' contrast
 beside the training steps' in the table).
