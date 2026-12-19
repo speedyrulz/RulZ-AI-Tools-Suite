@@ -12,7 +12,7 @@ namespace RulZ.ImageTournament
     static class NM
     {
         public static float Dpi = 1f;   // DeviceDpi / 96
-        public static float Page = 1f;  // the page-size setting: 0.9, 1 or 1.15
+        public static float Page = 0.9f; // the page-size setting: 0.75 to 1.1, 0.9 until one is chosen
 
         public static float K { get { return Dpi * Page; } }
         public static int Px(float v) { return (int)Math.Round(v * K); }
@@ -834,6 +834,180 @@ namespace RulZ.ImageTournament
                 x -= gap;
             }
             Controls[0].Bounds = new Rectangle(0, 0, Math.Max(10, x), Height);
+        }
+    }
+
+    // A slider in steps, like the browser's range input the Trainer uses: a red track up to a round red thumb, the
+    // rest of the track in border, and the value at the right. Arrows move one step, Page Up and Down two, Home and
+    // End to the ends. ValueChanged fires as it moves; Committed once the user lets go (mouse up, or half a second
+    // after the last key), for a change that is costly to apply.
+    sealed class NSlider : Control
+    {
+        int _min, _max = 100, _step = 1, _value;
+        bool _dragging;
+        readonly Timer _keyTimer = new Timer { Interval = 500 };
+
+        public event EventHandler ValueChanged, Committed;
+        public string Unit = "%";
+
+        public NSlider()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                     | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            TabStop = true;
+            AccessibleRole = AccessibleRole.Slider;
+            _keyTimer.Tick += delegate { _keyTimer.Stop(); Commit(); };
+        }
+
+        public void SetRange(int min, int max, int step) { _min = min; _max = max; _step = Math.Max(1, step); Value = _value; }
+
+        public int Value
+        {
+            get { return _value; }
+            set
+            {
+                int v = Math.Max(_min, Math.Min(_max, _min + (int)Math.Round((value - _min) / (double)_step) * _step));
+                if (v == _value) return;
+                _value = v;
+                AccessibilityNotifyClients(AccessibleEvents.ValueChange, -1);
+                Invalidate();
+                var h = ValueChanged; if (h != null) h(this, EventArgs.Empty);
+            }
+        }
+
+        void Commit() { var h = Committed; if (h != null) h(this, EventArgs.Empty); }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            return new Size(proposedSize.Width > 0 ? proposedSize.Width : NM.Px(320), NM.Px(48));
+        }
+
+        int LabelWidth { get { return TextRenderer.MeasureText(_max + Unit, NM.Semi(16)).Width + NM.Px(12); } }
+        float Thumb { get { return NM.Px(20); } }
+        RectangleF Track
+        {
+            get
+            {
+                float t = Thumb;
+                return new RectangleF(t / 2 + NM.Px(2), Height / 2f - NM.Px(3), Math.Max(10, Width - LabelWidth - t - NM.Px(4)), NM.Px(6));
+            }
+        }
+
+        float Fraction { get { return _max > _min ? (_value - _min) / (float)(_max - _min) : 0; } }
+
+        void SetFromX(int x)
+        {
+            var t = Track;
+            float f = Math.Max(0, Math.Min(1, (x - t.Left) / t.Width));
+            Value = (int)Math.Round(_min + f * (_max - _min));
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            Focus();
+            _dragging = true;
+            Capture = true;
+            SetFromX(e.X);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_dragging) SetFromX(e.X);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (!_dragging) return;
+            _dragging = false;
+            Capture = false;
+            Commit();
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            switch (keyData)
+            {
+                case Keys.Left: case Keys.Right: case Keys.Up: case Keys.Down:
+                case Keys.Home: case Keys.End: case Keys.PageUp: case Keys.PageDown:
+                    return true;
+            }
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            int v = _value;
+            switch (e.KeyCode)
+            {
+                case Keys.Left: case Keys.Down: v -= _step; break;
+                case Keys.Right: case Keys.Up: v += _step; break;
+                case Keys.PageDown: v -= 2 * _step; break;
+                case Keys.PageUp: v += 2 * _step; break;
+                case Keys.Home: v = _min; break;
+                case Keys.End: v = _max; break;
+                default: return;
+            }
+            e.Handled = true;
+            if (Math.Max(_min, Math.Min(_max, v)) == _value) return;
+            Value = v;
+            _keyTimer.Stop();
+            _keyTimer.Start();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            if (_keyTimer.Enabled) { _keyTimer.Stop(); Commit(); }
+            Invalidate();
+        }
+
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _keyTimer.Dispose();
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var p = Theme.Current;
+            var g = e.Graphics;
+            g.Clear(NM.Under(this));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var t = Track;
+            float x = t.Left + t.Width * Fraction;
+            using (var b = new SolidBrush(p.Border)) g.FillRectangle(b, t);
+            using (var b = new SolidBrush(Enabled ? p.Accent : p.BorderStrong)) g.FillRectangle(b, t.Left, t.Top, x - t.Left, t.Height);
+            float th = Thumb;
+            var thumb = new RectangleF(x - th / 2, Height / 2f - th / 2, th, th);
+            using (var b = new SolidBrush(Enabled ? p.Accent : p.BorderStrong)) g.FillEllipse(b, thumb);
+            if (Focused && ShowFocusCues)
+            {
+                var ring = RectangleF.Inflate(thumb, NM.Px(4), NM.Px(4));
+                using (var pen = new Pen(p.Accent, Math.Max(2f, NM.Px(2)))) g.DrawEllipse(pen, ring);
+            }
+            TextRenderer.DrawText(g, _value + Unit, NM.Semi(16), new Rectangle(Width - LabelWidth, 0, LabelWidth, Height), p.Text,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+
+        protected override AccessibleObject CreateAccessibilityInstance() { return new SliderAccessible(this); }
+
+        sealed class SliderAccessible : ControlAccessibleObject
+        {
+            readonly NSlider _s;
+            public SliderAccessible(NSlider s) : base(s) { _s = s; }
+            public override AccessibleRole Role { get { return AccessibleRole.Slider; } }
+            public override string Value
+            {
+                get { return _s._value + " percent"; }
+                set { int v; if (int.TryParse((value ?? "").Trim().TrimEnd('%').Trim(), out v)) { _s.Value = v; _s.Commit(); } }
+            }
         }
     }
 }

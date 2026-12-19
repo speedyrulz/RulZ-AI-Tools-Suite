@@ -98,7 +98,8 @@ The guide calls this app **one screen**, so it gets the **72px icon rail** at ev
 - **Pick bar** at the bottom: **Keep left** and **Keep right** as 58px buttons, the file names between them.
 - **Settings panel** (side panel from the gear): *Loser* (the four choices as ChoiceCards, Delete permanently in
   the danger style with its warning printed), the Losers folder field with *Browse*, *Subfolders*, *Shuffle*,
-  *Light mode*, a **page size** (90 / 100 / 115%), **New tournament** (danger), and **Back to the old UI**.
+  *Light mode*, a **page size** (90 / 100 / 115%; from 1.7.0 a 75% to 110% slider, 90% by default, as the guide now
+  asks), **New tournament** (danger), and **Back to the old UI**.
   Every option prints its hint under it instead of only in a tooltip.
 - **Empty state**: a short welcome with one primary **Add images** button and the drop hint.
 - **Champion state**: the champion large, title "Champion: name", line "Decided in 63 matches", buttons
@@ -169,5 +170,6 @@ built, ready to paste into the guide's Navigation section:
   ghost close button, a scrolling body. Esc closes and gives focus back to the rail button that opened it.
 - **Equal pair of main actions** (Keep left / Keep right): two 58px outline buttons that fill on hover and while
   their key is pressed, an exception to "one primary per view" because neither choice is preferred.
-- **Page size** setting: 90 / 100 / 115%, applied on top of Windows scaling.
+- **Page size** setting: a slider from 75% to 110% in 5% steps, 90% until the user chooses another (the guide's
+  rule since 2026-12-19), applied on top of Windows scaling. Image Tournament follows it from 1.7.0.
 - **Which look to use**: RulZ Image Tournament: comfortable, one screen, 72px rail (preview from 1.6.0).

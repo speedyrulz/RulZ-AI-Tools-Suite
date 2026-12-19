@@ -23,9 +23,9 @@
   {
     "file": "rulzmusic/common/oom_recovery.py",
     "source": "apps/RulzTrainer/rulztrainer/oom_recovery.py",
-    "source_version": "4.124.0",
+    "source_version": "4.149.1",
     "status": "adapted",
-    "source_sha256": "9ffc8a660f4af38638ab0b1ef6b1e020924905ed060bd4c6e01fa3900ddc16f0"
+    "source_sha256": "e9403c8b090b23b3cce207dcf73e6868e3ef09c1633fadf38ea9ab2e75d8af55"
   },
   {
     "file": "rulzmusic/common/machine.py",
