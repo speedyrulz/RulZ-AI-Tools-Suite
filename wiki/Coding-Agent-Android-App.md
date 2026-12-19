@@ -200,6 +200,7 @@ Most of the app works with RulZ Coding Agent 0.6.0 or later on the computer. The
 | Feature | Needs on the computer |
 | --- | --- |
 | Model settings | RulZ Coding Agent 0.8.0; GPU split, draft tuning and the memory estimate also need RulZ LLM Suite 0.3.7 |
+| **Fill GPU n first** in the GPU split (phone app 0.24.0) | RulZ Coding Agent 0.8.0 and RulZ LLM Suite 0.83.0 |
 | Choosing the draft model | RulZ Coding Agent 0.9.2 and RulZ LLM Suite 0.3.9 |
 | Thinking box and Drafts | RulZ Coding Agent 0.10.0 |
 | Keep thinking open after the answer | RulZ Coding Agent 0.11.0 |

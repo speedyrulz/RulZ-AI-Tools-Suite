@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { DEFAULT_MAX_OUTPUT_TOKENS, KV_CACHE_TYPES, REASONING_EFFORTS, recommendedSampling } from '@shared/defaults'
 import { CLOUD_CONTEXT_NOTE, MODE_LABEL } from '@shared/modes'
-import { parseTensorSplit, rebalanceSplit, toPercents } from '@shared/split'
+import { clampFillLimit, fillChoices, fillSummary, MAX_FILL_GB, MIN_FILL_GB, parseTensorSplit, rebalanceSplit, splitChoice, splitChoicePatch, toPercents } from '@shared/split'
 import type { AgentMode, KvCacheType, LoadEstimate, LoadSettings, ModelLoadInfo, ModelModes, ReasoningEffort, SamplingSettings } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { cn, formatBytes, formatTokens } from '../lib/format'
@@ -238,7 +238,7 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
 }
 
 /** Only the settings that differ, so an older RulZ LLM Suite is never sent fields it doesn't know. */
-function changes(draft: LoadSettings, saved: LoadSettings): Partial<LoadSettings> {
+export function changes(draft: LoadSettings, saved: LoadSettings): Partial<LoadSettings> {
   return Object.fromEntries(
     Object.entries(draft).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(saved[k as keyof LoadSettings]))
   ) as Partial<LoadSettings>
@@ -290,22 +290,68 @@ function CacheTypes({ keys, labels, draft, change }: { keys: readonly [keyof Loa
   )
 }
 
-function GpuSplit({ info, draft, estimate, change }: { info: ModelLoadInfo; draft: LoadSettings; estimate?: LoadEstimate; change: (p: Partial<LoadSettings>) => void }) {
+/** Under "Fill GPU n first": the limit, what Auto does and what the fill comes to (the wording of RulZ LLM Suite's own form). */
+function FillSettings({ info, draft, estimate, change }: { info: ModelLoadInfo; draft: LoadSettings; estimate?: LoadEstimate; change: (p: Partial<LoadSettings>) => void }) {
+  const gpu = draft.mainGpu ?? 0
+  const label = `Most VRAM to use on GPU${gpu} (GB)`
+  const fill = estimate?.fill
+  return (
+    <div className="space-y-2 rounded-lg border border-border p-3">
+      <Field label={label} hint={info.gpus.find((g) => g.index === gpu)?.name} inline>
+        <NumberBox
+          label={label}
+          value={draft.fillLimitGb ?? null}
+          placeholder="Auto"
+          min={MIN_FILL_GB}
+          max={MAX_FILL_GB}
+          step={0.5}
+          onChange={(v) => change({ fillLimitGb: clampFillLimit(v) })}
+        />
+      </Field>
+      <p className="text-[12px] text-faint">
+        Auto fills GPU{gpu} with as many layers as fit in its free memory, leaving a 5% margin. Whole layers go there first, the rest on
+        the other GPUs, and what is still left runs from system RAM.
+      </p>
+      {fill && (
+        <p className="text-[13px] text-muted">
+          {fillSummary(fill)}
+          {fill.cpuLayers > 0 && fill.spill === 'cap' && ' (the limit keeps these off the GPU)'}
+          {fill.autoContext && fill.contextLength ? `. Context ${formatTokens(fill.contextLength)}, chosen to fit.` : ''}
+        </p>
+      )}
+      {estimate && !fill && (
+        <p className="text-[13px] text-muted">This needs two GPUs, the chosen one included, and layers on the GPU. The model loads like the split by free memory.</p>
+      )}
+      {(fill?.cacheUnneeded || estimate?.moeCache) && (
+        <p className="text-[12px] text-faint">
+          {fill?.cacheUnneeded
+            ? 'The whole model fits, so it loads without the automatic GPU cache.'
+            : 'The automatic GPU cache takes the free VRAM itself, so this limit does not apply to it.'}
+        </p>
+      )}
+    </div>
+  )
+}
+
+export function GpuSplit({ info, draft, estimate, change }: { info: ModelLoadInfo; draft: LoadSettings; estimate?: LoadEstimate; change: (p: Partial<LoadSettings>) => void }) {
   const gpus = info.gpus
   // With no split saved yet, start in proportion to each card's memory.
   const totalMiB = gpus.reduce((sum, g) => sum + g.memTotalMiB, 0) || 1
   const percents = toPercents(parseTensorSplit(draft.tensorSplit ?? '', gpus.length) ?? gpus.map((g) => g.memTotalMiB / totalMiB))
-  const setMode = (mode: LoadSettings['splitMode']): void =>
-    change(mode === 'custom' && !draft.tensorSplit?.trim() ? { splitMode: mode, tensorSplit: percents.join(',') } : { splitMode: mode })
 
   return (
     <>
       <SubHeading>GPU split</SubHeading>
       <div className="space-y-3 pt-1">
         <Field label="Use the graphics cards">
-          <Select aria-label="GPU split" value={draft.splitMode} onChange={(e) => setMode(e.target.value as LoadSettings['splitMode'])}>
+          <Select aria-label="GPU split" value={splitChoice(draft)} onChange={(e) => change(splitChoicePatch(e.target.value, draft, percents))}>
             <option value="auto">All, automatically</option>
             <option value="single">One GPU only</option>
+            {fillChoices(draft, gpus).map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
             <option value="custom">Custom split</option>
           </Select>
         </Field>
@@ -320,6 +366,7 @@ function GpuSplit({ info, draft, estimate, change }: { info: ModelLoadInfo; draf
             </Select>
           </Field>
         )}
+        {draft.splitMode === 'fill' && <FillSettings info={info} draft={draft} estimate={estimate} change={change} />}
         {draft.splitMode === 'custom' &&
           gpus.map((g, i) => {
             const est = estimate?.perGpu.find((p) => p.index === g.index)
