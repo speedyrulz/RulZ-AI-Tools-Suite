@@ -867,6 +867,40 @@ def test_an_ended_fleet_run_with_a_record_goes_by_the_record(world):
     assert get(world, f"/runs/history:{rec_id}/status").json()["canonical"] == f"history:{rec_id}"
 
 
+# ---------------------------------------------------------------- a run whose instance left the Fleet
+
+
+def test_a_run_left_running_after_its_instance_left_the_fleet_can_be_forgotten(world):
+    """The row said "Running" and "Instance gone" for good: nothing looked at the instance any more, and Forget and
+    Remove refuse a run that is still going."""
+    key = world.live.split(":", 1)[1]
+    with world.fleet.edit() as st:  # (as an earlier version's "Remove from the Fleet" left it)
+        st["instances"].pop("4242")
+    world.ui.relay.forget_read()
+    assert world.fleet.load_run(key)["state"] == "running"
+    row = {r["id"]: r for r in get(world, "/runs").json()["runs"]}[world.live]
+    assert row["state"] == "stopped" and row["remote"]["connection"] == "instance_gone"
+    assert world.fleet.load_run(key)["state"] == "lost"
+    st = get(world, f"/runs/{world.live}/status").json()
+    assert st["state"] == "stopped" and st["remote"]["actions"] == {"stop": False, "download": False}
+    other = world.old.split(":", 1)[1]
+    assert world.fleet.load_run(other)["state"] != "lost"  # (its instance is in the Fleet: left as it is)
+    r = post(world, f"/fleet/runs/{key}/forget", {"start_key": "press-000001"})
+    assert r.status_code == 200 and r.json()["forgot"] == key
+    assert world.live not in [r["id"] for r in get(world, "/runs").json()["runs"]]
+
+
+def test_a_list_read_closes_nothing_while_every_instance_is_in_the_fleet(world):
+    key = world.live.split(":", 1)[1]
+    called = []
+    real = world.fleet.settle_orphans
+    world.fleet.settle_orphans = lambda *a, **k: called.append(a) or real(*a, **k)
+    for _ in range(3):
+        assert {r["id"]: r for r in get(world, "/runs").json()["runs"]}[world.live]["state"] == "running"
+        world.ui.relay.forget_read()  # (the records are read again)
+    assert called == [] and world.fleet.load_run(key)["state"] == "running"
+
+
 # ---------------------------------------------------------------- topics, instance mode, rule 5
 
 

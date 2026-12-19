@@ -168,6 +168,18 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
+Since 4.142.0 the new UI is drawn at **90%** until you choose another size in **Settings > Display > Page size**
+(it was 100%; a size you chose before is kept, and 100% can be chosen like any other). An instance card on the GPUs
+page whose instance is **not on the account** any more (destroyed, or the rental ended) says why it is still listed
+and has a **Remove from this list** button (only once your account was read without an error well after the instance
+joined the Fleet; until then the card keeps the plain *Remove from the Fleet* in its menu). The card's **...** menu had never shown two of its entries, *Favorite this
+machine* and *Remove from the Fleet*: each was drawn as a dividing line only, so an instance could not be taken out of
+the Fleet from the new UI; both are there now. And a vast.ai run no longer stays **Running** with **Instance gone**
+on the Runs page for good: a run on record as running whose instance is out of the Fleet, or gone, had nothing looking
+at it any more, while *Forget* and *Remove with downloaded files* refuse a run that is still going. Such a run is now
+listed as stopped and can be forgotten or removed; one already stuck is put right the next time the list is read.
+A chart's hover line and tooltip are under the mouse at every page size: below 100% they landed to the left of it,
+further the smaller the page.
 Since 4.140.0 a job name that is taken no longer stops a run: the run is numbered. *Start*, *Add to queue* and
 *Send to vast.ai* give it the next free name (`my_lora_001`, `my_lora_002`, ...) and say so, where they used to refuse
 it ("... already exists and holds an earlier run's files: pick a new job name"). The earlier run's folder is never
@@ -178,8 +190,8 @@ only about a quarter of the screen scrolled). The GPUs and memory under the top 
 1.2/16 GB · Mem 20/96 GB"); tap it for every GPU's own line, and the browser remembers that it is open. The Start bar
 is lower, and the Runs list scrolls its filters away with the runs. Nothing changed in a wider window.
 Since 4.138.0 the new UI has seven changes asked for while testing it. **Settings > Display > Page size** draws the
-whole page at 50 to 100%, in this browser only: smaller shows more at once on a large monitor, like the browser's own
-zoom, and the page comes up at that size from its first moment. A run's **Pictures** tab has a **Picture size** slider
+whole page at 50 to 100%, in this browser only (90% until you choose, since 4.142.0): smaller shows more at once on a
+large monitor, like the browser's own zoom, and the page comes up at that size from its first moment. A run's **Pictures** tab has a **Picture size** slider
 (100 to 640 px a tile; it replaces "Pictures per row"), and a picture that is not square is shown whole instead of
 being cut to a square. Every card of a run's page (Overview, Charts, Pictures, LoRA files, Settings) has a small arrow
 beside its title that folds the card away; a folded card stays folded on every run until you open it. The run's
@@ -899,7 +911,7 @@ python scripts/vast/rulz_fleet.py webui 1234 --open        # its own WebUI in th
 
 | Command | What it does |
 |---|---|
-| `instances --refresh`, `add ID`, `remove ID` | The fleet's instances. `disable` / `enable ID` stop and resume looking at one; `hold` / `accept ID` keep the queue's runs off it or let them back |
+| `instances --refresh`, `add ID`, `remove ID` | The fleet's instances. `disable` / `enable ID` stop and resume looking at one; `hold` / `accept ID` keep the queue's runs off it or let them back. `remove ID` changes nothing on vast.ai; since 4.142.0 a run still going there is recorded as lost (nothing watches it any more) and is taken up again if the instance is added back while it goes |
 | `status`, `metrics` | Everything in one look; the numbers a watch can read, with each instance's values now |
 | `queue`, `queue add`, `queue remove ID`, `queue move ID --delta N`, `queue pause` / `resume` / `clear` | The fleet's queue. `add` takes `--job`, `--config FILE` or `--from JOB[@INSTANCE]`, `--set KEY=VALUE`, `--preset`, `--instance ID`, `--push FOLDER`, `--split [PARTS]`, `--download KIND=RULE`, `--overwrite`, `--upload-local-files` (send the files of this computer the run names, after printing their paths, kinds and sizes, which the JSON answer also lists under `uploads`; without it a run that would upload any is refused with that list). It runs the trainer's own checks on a reachable instance first (`--no-check` skips them) |
 | `runs`, `run NAME`, `group NAME` | The history (`--state`, `--job`, `--instance`, `--group`); one run (`--full` with settings and loss, `--forget` drops it); a split race's parts, best first |

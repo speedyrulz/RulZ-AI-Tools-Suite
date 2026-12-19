@@ -1,20 +1,22 @@
 // The page size: the new UI drawn smaller than the browser's own zoom gives it, for a large monitor. Kept per browser
 // (`rulz.zoom`, a percentage) and set on the page's root with the browser's `zoom`, which acts like the browser zoom:
 // the layout still fills the window. The window's own width does not change with it, so the narrow-window layouts
-// (the phone's bar, the folded rail) come at the same window width as before.
+// (the phone's bar, the folded rail) come at the same window width as before. Until a size is chosen the page is
+// drawn at ZOOM_DEFAULT (90% since 4.142.0; it was 100%), and the key is kept only for another size.
 export const ZOOM_KEY = 'rulz.zoom'
 export const ZOOM_MIN = 50
 export const ZOOM_MAX = 100
 export const ZOOM_STEP = 5
+export const ZOOM_DEFAULT = 90
 
 interface Store { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem?(k: string): void }
 
 const store = (given?: Store | null): Store | null => given ?? (typeof localStorage === 'undefined' ? null : localStorage)
 
-/** A percentage inside the range, on a step; 100 for anything that is no number. */
+/** A percentage inside the range, on a step; the default for anything that is no number. */
 export function cleanZoom(v: unknown): number {
   const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
-  if (!Number.isFinite(n)) return ZOOM_MAX
+  if (!Number.isFinite(n)) return ZOOM_DEFAULT
   return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(n / ZOOM_STEP) * ZOOM_STEP))
 }
 
@@ -22,7 +24,7 @@ export function readZoom(given?: Store | null): number {
   try {
     return cleanZoom(store(given)?.getItem(ZOOM_KEY))
   } catch {
-    return ZOOM_MAX
+    return ZOOM_DEFAULT
   }
 }
 
@@ -30,7 +32,7 @@ export function writeZoom(percent: number, given?: Store | null): void {
   try {
     const s = store(given)
     const p = cleanZoom(percent)
-    if (p === ZOOM_MAX && s?.removeItem) s.removeItem(ZOOM_KEY)
+    if (p === ZOOM_DEFAULT && s?.removeItem) s.removeItem(ZOOM_KEY)
     else s?.setItem(ZOOM_KEY, String(p))
   } catch {
     /* storage can be blocked; the size still applies for this page */

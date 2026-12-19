@@ -673,6 +673,25 @@ def test_a_download_runs_as_a_job_and_refuses_what_the_fleet_would(env):
     assert gone.status_code == 409 and "gone" in gone.json()["message"]
 
 
+def test_a_run_left_running_by_an_instance_out_of_the_fleet_is_closed_by_the_list_and_removed(env):
+    env.world.machines["2"].run("a")
+    env.world.tick()
+    rec = env.fleet.find_run("a")
+    with env.fleet.edit() as st:  # (as an earlier version's Remove from the Fleet left it)
+        st["instances"].pop("2")
+    assert env.fleet.load_run(rec["key"])["state"] == "running"
+    plan = post(env, "/fleet/runs/remove-plan", {"keys": [rec["key"]]}, key=False).json()
+    assert plan["runs"][0]["skip"] == "still going"  # (a plan changes nothing)
+    [row] = get(env, "/fleet/runs").json()["runs"]
+    assert row["key"] == rec["key"] and row["state"] == "lost"
+    assert get(env, "/fleet/runs?state=running").json()["runs"] == []
+    plan = post(env, "/fleet/runs/remove-plan", {"keys": [rec["key"]]}, key=False).json()
+    assert plan["runs"][0]["skip"] == ""
+    r = post(env, "/fleet/runs/remove", {"keys": [rec["key"]], "plan_hash": plan["plan_hash"], "confirm": True})
+    assert r.status_code == 200 and [x["key"] for x in r.json()["removed"]] == [rec["key"]], r.text
+    assert get(env, "/fleet/runs").json()["runs"] == []
+
+
 def test_a_report_downloads_what_is_missing_then_serves_only_its_own_files(env):
     rec = finished_run(env)
     assert get(env, f"/fleet/runs/{rec['key']}/report/image").status_code == 404  # (none made yet)

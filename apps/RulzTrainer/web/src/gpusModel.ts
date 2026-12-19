@@ -56,6 +56,8 @@ export interface VastInstance {
   up: boolean
   stopped: boolean
   on_account: boolean
+  /** not on the account, and the account's list can be believed on that (a whole read made well after it joined the Fleet) */
+  left_account?: boolean
   in_fleet: boolean
   fleet: FleetLine | null
   mark: Mark
@@ -512,6 +514,19 @@ export type MenuId = 'stop' | 'start' | 'reboot' | 'update' | 'favorite' | 'igno
 
 export interface MenuEntry { id: MenuId; label: string; danger?: boolean; disabled: boolean; note?: string; sep?: boolean }
 
+/** A card the Fleet still remembers of an instance that is not on the vast.ai account any more (destroyed, or its
+ *  rental ended): nothing can be done with it but taking it off the list, so the card says so and offers it. Only
+ *  when the server says the account's list can be believed (left_account): with no key, before the first read of the
+ *  account, after a failed one or just after a rental, an instance missing from the list may well be alive. */
+export function leftover(i: VastInstance): boolean {
+  return !i.on_account && !!i.left_account && i.in_fleet && !i.placeholder && i.actions.remove_from_fleet
+}
+
+/** What taking an instance out of the Fleet is called: for a leftover card it is simply taking it off the list. */
+export function removeLabel(i: VastInstance): string {
+  return leftover(i) ? 'Remove from this list' : 'Remove from the Fleet'
+}
+
 /** The card's menu: every action, the ones that cannot be taken greyed with the reason (never silently left out). */
 export function instanceMenu(i: VastInstance, local: boolean, render: RenderView | null): MenuEntry[] {
   const lo = localGate(local)
@@ -526,7 +541,7 @@ export function instanceMenu(i: VastInstance, local: boolean, render: RenderView
     off('render', render?.running ? 'Stop rendering on this PC' : 'Render on this PC', i.in_fleet && !!render, !i.in_fleet ? 'It is not in the Fleet.' : 'Rendering on this PC is not available here.'),
     { id: 'favorite', label: i.mark === 'favorite' ? 'Remove from favorite machines' : 'Favorite this machine', disabled: !i.actions.favorite, note: i.actions.favorite ? undefined : 'Its machine is not known.', sep: true },
     { id: 'ignore', label: i.mark === 'ignored' ? 'Stop ignoring this machine' : 'Ignore this machine', disabled: !i.actions.ignore, note: i.actions.ignore ? undefined : 'Its machine is not known.' },
-    off('fleet_remove', 'Remove from the Fleet', i.actions.remove_from_fleet, 'It is not in the Fleet.', { sep: true }),
+    off('fleet_remove', removeLabel(i), i.actions.remove_from_fleet, 'It is not in the Fleet.', { sep: true }),
     off('destroy', 'Destroy', i.actions.destroy && !localOnly('destroy'), localOnly('destroy') ? LOCAL_REASON : 'It is not on the account.', { danger: true })
   ]
   return out

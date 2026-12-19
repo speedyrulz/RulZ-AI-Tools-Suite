@@ -233,6 +233,157 @@ def test_a_removed_instance_stays_out_until_it_is_added_again(world):
     assert world.fleet.read()["instances"]["2"]["label"] == "spare"
 
 
+def test_a_run_going_on_an_instance_taken_out_of_the_fleet_does_not_stay_running(world):
+    """Nothing looks at an instance that left the fleet, so its run would say "running" for good and could never be
+    forgotten or removed (the Runs page: "Running", "Instance gone")."""
+    world.machines["2"].run("a")
+    world.tick()
+    key = world.fleet.runs(instance=2)[0]["key"]
+    world.fleet.remove_instance(2)
+    rec = world.fleet.load_run(key)
+    assert rec["state"] == "lost" and rec["error"] == fleet_module.ORPHAN_NOTE and rec["ended"] and not rec["final_pull"]
+    assert world.kinds("run_lost") == []  # (nothing happened to the run: no alert)
+    world.tick()
+    assert world.fleet.load_run(key)["state"] == "lost" and world.starts(1) == []  # (not continued anywhere either)
+    world.fleet.forget_run(key)
+    assert world.fleet.load_run(key) is None
+
+
+def test_an_instance_that_comes_back_into_the_fleet_brings_its_run_back(world):
+    world.machines["2"].run("a")
+    world.tick()
+    key = world.fleet.runs(instance=2)[0]["key"]
+    world.fleet.remove_instance(2)
+    world.fleet.add_instance(2)
+    world.tick()
+    rec = world.fleet.load_run(key)
+    assert rec["state"] == "running" and "error" not in rec  # (the same run still goes: looked at again)
+    world.machines["2"].finish(best=71.0)
+    world.tick()
+    assert world.fleet.load_run(key)["state"] == "done"
+    assert [e["run"] for e in world.kinds("run_done")] == [key]
+    # taken out while it went and back in after it ended: closed like any run that ended while nobody looked
+    world.machines["1"].run("b")
+    world.tick()
+    other = world.fleet.runs(instance=1)[0]["key"]
+    world.fleet.remove_instance(1)
+    world.machines["1"].finish()
+    world.fleet.add_instance(1)
+    world.tick()
+    assert world.fleet.load_run(other)["state"] == "done"
+    assert [e["run"] for e in world.kinds("run_done")] == [key, other]
+
+
+def test_a_record_left_running_by_an_earlier_version_is_closed_and_can_be_removed(world):
+    world.machines["1"].run("b")
+    world.machines["2"].run("a")
+    world.tick()
+    stuck, fine = world.fleet.runs(instance=2)[0]["key"], world.fleet.runs(instance=1)[0]["key"]
+    with world.fleet.edit() as st:  # (what remove_instance left behind before: the instance out, its run "running")
+        st["instances"].pop("2")
+        st["ignored"] = ["2"]
+    assert world.fleet.load_run(stuck)["state"] == "running"
+    world.listed = lambda: (_ for _ in ()).throw(remote.Unreachable("no api key"))  # (vast.ai need not be asked)
+    assert world.fleet.settle_orphans() == [stuck]
+    assert world.fleet.load_run(stuck)["state"] == "lost" and world.fleet.load_run(fine)["state"] == "running"
+    assert world.fleet.settle_orphans() == []
+    world.fleet.delete_run(stuck)
+    assert world.fleet.load_run(stuck) is None and world.fleet.load_run(fine)["state"] == "running"
+
+
+def test_a_look_closes_such_a_record(world):
+    world.machines["2"].run("a")
+    world.tick()
+    key = world.fleet.runs(instance=2)[0]["key"]
+    with world.fleet.edit() as st:
+        st["instances"].pop("2")
+    world.tick()
+    assert world.fleet.load_run(key)["state"] == "lost" and world.kinds("run_lost") == []
+
+
+def test_forget_and_remove_close_such_a_record_themselves(world):
+    world.machines["2"].run("a")
+    world.tick()
+    world.machines["2"].finish()
+    world.machines["2"].run("c")
+    world.tick()
+    a, c = sorted(r["key"] for r in world.fleet.runs(instance=2))
+    with world.fleet.edit() as st:
+        st["instances"].pop("2")
+    assert world.fleet.load_run(c)["state"] == "running"
+    world.fleet.forget_run(c)  # (no look and no list read came first)
+    assert world.fleet.load_run(c) is None and world.fleet.load_run(a)["state"] == "done"
+
+
+def test_a_record_that_says_running_on_an_instance_marked_gone_is_closed_too(world):
+    """discover closes a gone instance's runs itself; a record that says running all the same is as stuck as one
+    whose instance left the fleet (the Runs page shows "Instance gone" for both)."""
+    world.machines["2"].run("a")
+    world.tick()
+    key = world.fleet.runs(instance=2)[0]["key"]
+    with world.fleet.edit() as st:
+        st["instances"]["2"].update(gone=world.fleet.now(), status="exited")
+    assert world.fleet.load_run(key)["state"] == "running"
+    assert world.fleet.settle_orphans() == [key]
+    rec = world.fleet.load_run(key)
+    assert rec["state"] == "lost" and rec["error"] == "the instance is exited" and rec["lost_intended"] is None
+    assert world.kinds("run_lost") == []
+    world.fleet.forget_run(key)
+
+
+def test_a_destroyed_instance_still_loses_its_run_with_the_alert(world):
+    world.machines["2"].run("a")
+    world.tick()
+    world.listed = lambda: listing([world.machines["1"]])
+    world.tick()  # (the look settles first, then asks vast.ai: the run is lost by discover, with its event)
+    world.fleet.discover()
+    lost = world.fleet.runs(instance=2)[0]
+    assert lost["state"] == "lost" and "destroyed" in lost["error"]
+    assert [e["run"] for e in world.kinds("run_lost")] == [lost["key"]]
+    assert world.fleet.settle_orphans() == []
+
+
+def test_the_overview_says_when_each_instance_joined_the_fleet(world):
+    """The GPUs page calls an instance "no longer on the account" only when the account was read well after this."""
+    world.tick()
+    lines = world.fleet.overview()["instances"]
+    assert lines and all(line["added"] == world.fleet.read()["instances"][str(line["id"])]["added"] for line in lines)
+    assert all(isinstance(line["added"], (int, float)) for line in lines)
+
+
+def test_a_run_whose_instance_is_in_the_fleet_is_never_closed_this_way(world):
+    """Off, out of reach or rebooting: the fleet still looks after the instance, and its own rules decide."""
+    world.machines["1"].run("b")
+    world.machines["2"].run("a")
+    world.tick()
+    world.fleet.set_instance(1, enabled=False)
+    world.machines["2"].down = True
+    world.tick()
+    assert world.fleet.settle_orphans() == []
+    with world.fleet.edit() as st:
+        st["instances"]["2"]["rebooting"] = {"since": world.fleet.now()}
+    assert world.fleet.settle_orphans() == []
+    assert {r["state"] for r in world.fleet.runs()} == {"running"}
+    with pytest.raises(Refused, match="still going"):
+        world.fleet.forget_run(world.fleet.runs(instance=1)[0]["key"])
+    with pytest.raises(Refused, match="still going"):
+        world.fleet.delete_run(world.fleet.runs(instance=2)[0]["key"])
+
+
+def test_nothing_is_closed_while_the_state_file_cannot_be_read(world):
+    world.machines["2"].run("a")
+    world.tick()
+    key = world.fleet.runs(instance=2)[0]["key"]
+    good = world.fleet.state_file.read_bytes()
+    world.fleet.state_file.write_text("{not json", encoding="utf-8")
+    world.fleet.bak_file.unlink(missing_ok=True)
+    assert world.fleet.settle_orphans() == [] and world.fleet.load_run(key)["state"] == "running"
+    world.fleet.state_file.write_bytes(good)
+    world.fleet.bak_file.write_text(json.dumps({"instances": {}}), encoding="utf-8")
+    world.fleet.state_file.write_text("{not json", encoding="utf-8")  # (restored from a backup that is out of date)
+    assert world.fleet.settle_orphans() == [] and world.fleet.load_run(key)["state"] == "running"
+
+
 def test_vast_out_of_reach_is_a_note_not_a_failure(world):
     def nothing():
         raise remote.Unreachable("no api key")
