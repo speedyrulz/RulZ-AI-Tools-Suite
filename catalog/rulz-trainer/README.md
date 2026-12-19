@@ -168,6 +168,10 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
+Since 4.151.0 the charts of a run on vast.ai can go **by Time** as well as by Steps: the run's training time
+(its clock) now reaches the run page (it was left out, so *Charts by Time* drew nothing and said "The loss chart
+appears when the run starts."). A run that truly has no training time recorded now says so in Time mode, and to
+switch the charts to Steps.
 Since 4.149.0 each "every N" setting has **its own Steps / Epochs choice**, in place of the one *Count saves, samples
 and probes in* for all of them: *Save every N* (`save_every_unit`), *State every N* (`save_state_every_unit`),
 *Sample every N* (`sample_every_unit`), *Probe every N* (`probe_every_unit`) and, new, the training maps' *Every N*
