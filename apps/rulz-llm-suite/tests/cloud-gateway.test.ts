@@ -257,14 +257,15 @@ describe('idle timeout', () => {
   })
 
   it('comment lines count as bytes', async () => {
-    const r = await rig({ idleMs: 60 })
+    // The comments together last longer than the idle time; each gap is far below it, as a busy CI machine can pause for 100 ms.
+    const r = await rig({ idleMs: 1500 })
     const pipe = new Pipe()
     r.net.handler = (c) => new Response(pipe.body(c.signal), { status: 200 })
     const res = await chat(r)
     const reading = res.text()
     for (let i = 0; i < 5; i++) {
       pipe.push(': OPENROUTER PROCESSING\n\n')
-      await new Promise((x) => setTimeout(x, 30))
+      await new Promise((x) => setTimeout(x, 400))
     }
     for (const f of goodStream('late', 0.0001)) pipe.push(f)
     pipe.end()
