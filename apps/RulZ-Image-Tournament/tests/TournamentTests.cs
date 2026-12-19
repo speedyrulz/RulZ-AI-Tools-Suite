@@ -293,6 +293,7 @@ static class TournamentTests
         BecomeFirstTests();
         LockSecurityTests();
         LaunchFlagTests();
+        InboxFlagTests();
         SendToTests.Run(Check);
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
@@ -615,7 +616,7 @@ static class TournamentTests
         using (var first = new SingleInstance(@"Local\" + name, name))
         {
             var seen = new List<string>();
-            first.Listen(paths => { seen.Add(Path.GetFileName(paths[0]) + ":" + SingleInstance.LaunchIsBackground); return true; });
+            first.Listen((paths, background) => { seen.Add(Path.GetFileName(paths[0]) + ":" + background); return true; });
             string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
             try
             {
@@ -630,6 +631,35 @@ static class TournamentTests
             finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
             Check(seen.Count == 2 && seen[0] == "a:True" && seen[1] == "b:False", "the running copy hears whether each launch was a background one (" + string.Join(",", seen) + ")");
         }
+    }
+
+    // Each launch keeps its own background flag through the inbox: queued ones are delivered together and bring the
+    // window forward if any was a normal launch; later ones carry their own.
+    static void InboxFlagTests()
+    {
+        var inbox = new LaunchInbox(1000);
+        inbox.Receive(new[] { "a" }, true);
+        inbox.Receive(new[] { "b" }, true);
+        var got = new List<string>();
+        inbox.SetReady(run => { run(); return true; }, (p, bg) => { got.Add("late:" + p[0] + ":" + bg); return true; },
+            (p, bg) => { got.Add("queued:" + string.Join("", p) + ":" + bg); return true; });
+        Check(inbox.Receive(new[] { "c" }, false) && inbox.Receive(new[] { "d" }, true), "launches after ready are taken");
+        Check(string.Join(",", got) == "queued:ab:True,late:c:False,late:d:True", "queued background launches stay quiet, later ones keep their own flag (" + string.Join(",", got) + ")");
+
+        inbox = new LaunchInbox(1000);
+        inbox.Receive(new[] { "a" }, true);
+        inbox.Receive(new[] { "b" }, false);
+        inbox.Receive(new[] { "c" }, true);
+        got.Clear();
+        inbox.SetReady(run => { run(); return true; }, (p, bg) => true, (p, bg) => { got.Add(string.Join("", p) + ":" + bg); return true; });
+        Check(string.Join(",", got) == "abc:False", "one normal launch among the queued ones brings the window forward (" + string.Join(",", got) + ")");
+
+        inbox = new LaunchInbox(1000);
+        inbox.Preload(new[] { "x" });
+        inbox.Receive(new[] { "a" }, true);
+        got.Clear();
+        inbox.SetReady(run => { run(); return true; }, (p, bg) => true, (p, bg) => { got.Add(string.Join("", p) + ":" + bg); return true; });
+        Check(string.Join(",", got) == "xa:False", "preloaded paths, whose launch is unknown, count as normal (" + string.Join(",", got) + ")");
     }
 
     static void LockSecurityTests()

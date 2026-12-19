@@ -35,10 +35,6 @@ namespace RulZ.ImageTournament
         // such a launch away (the length is too big), which is then left to run itself, as for any unanswered launch.
         const int BackgroundBit = 1 << 30;
 
-        // Whether the launch whose paths the running copy is taking now was started in the background. Set on the
-        // listening thread right before the paths are handed on; the pipe serves one launch at a time.
-        internal static volatile bool LaunchIsBackground;
-
         enum LockState { Have, Denied, Missing }
 
         readonly string _mutexName;
@@ -164,10 +160,16 @@ namespace RulZ.ImageTournament
         // returns whether the paths were taken (see LaunchInbox); only then is the launch told so.
         public void Listen(Func<string[], bool> received)
         {
+            Listen((paths, background) => received(paths));
+        }
+
+        // The same, and received is also told whether that launch was started in the background (RULZ_BACKGROUND).
+        public void Listen(Func<string[], bool, bool> received)
+        {
             new Thread(() => Serve(received)) { IsBackground = true, Name = "Later launches" }.Start();
         }
 
-        void Serve(Func<string[], bool> received)
+        void Serve(Func<string[], bool, bool> received)
         {
             var security = new PipeSecurity();
             security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
@@ -187,8 +189,7 @@ namespace RulZ.ImageTournament
                         byte[] data = ReadExactly(pipe, length);
                         if (data == null) continue;
                         string[] paths = Encoding.UTF8.GetString(data).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                        LaunchIsBackground = background;
-                        if (!received(paths)) continue; // no answer: the launch runs itself
+                        if (!received(paths, background)) continue; // no answer: the launch runs itself
                         pipe.WriteByte(Accepted);
                         pipe.Flush();
                         pipe.WaitForPipeDrain();
@@ -288,9 +289,10 @@ namespace RulZ.ImageTournament
         readonly object _lock = new object();
         readonly List<string> _queued = new List<string>();
         bool _anyQueued; // a launch with no paths still brings the window forward
+        bool _queuedNormal; // one of the queued launches was not a background one: the window comes forward
         bool _ready;
         Func<Action, bool> _post;
-        Func<string[], bool> _add;
+        Func<string[], bool, bool> _add;
 
         public LaunchInbox(int holdMs) : this(holdMs, null)
         {
@@ -312,6 +314,7 @@ namespace RulZ.ImageTournament
             {
                 _queued.AddRange(paths);
                 _anyQueued = true;
+                _queuedNormal = true; // who started them isn't known: as before, they bring the window forward
             }
         }
 
@@ -325,8 +328,15 @@ namespace RulZ.ImageTournament
         // addQueued takes the launches queued before now (they are also in launches.txt), add the later ones.
         public void SetReady(Func<Action, bool> post, Func<string[], bool> add, Func<string[], bool> addQueued)
         {
+            SetReady(post, (paths, background) => add(paths), (paths, background) => addQueued(paths));
+        }
+
+        // The window is also told whether the launch was a background one (RULZ_BACKGROUND). For addQueued that is
+        // true only when every queued launch was: one normal launch among them brings the window forward.
+        public void SetReady(Func<Action, bool> post, Func<string[], bool, bool> add, Func<string[], bool, bool> addQueued)
+        {
             string[] queued;
-            bool any;
+            bool any, allBackground;
             lock (_lock)
             {
                 _post = post;
@@ -334,23 +344,32 @@ namespace RulZ.ImageTournament
                 _ready = true;
                 queued = _queued.ToArray();
                 any = _anyQueued;
+                allBackground = !_queuedNormal;
                 _queued.Clear();
                 _anyQueued = false;
+                _queuedNormal = false;
             }
             // These launches were already told their paths were taken, so nothing waits for the result.
-            if (any) post(() => addQueued(queued));
+            if (any) post(() => addQueued(queued, allBackground));
         }
 
         public bool Receive(string[] paths)
         {
+            return Receive(paths, false);
+        }
+
+        // background: the launch was started with RULZ_BACKGROUND (an agent testing the app).
+        public bool Receive(string[] paths, bool background)
+        {
             Func<Action, bool> post;
-            Func<string[], bool> add;
+            Func<string[], bool, bool> add;
             lock (_lock)
             {
                 if (!_ready)
                 {
                     _queued.AddRange(paths);
                     _anyQueued = true;
+                    if (!background) _queuedNormal = true;
                     // On disk before the launch is told they were taken (it then ends), so a crash or kill before
                     // the window is shown doesn't lose them. Under the lock, so SetReady (which then waits for
                     // this one small write) can't hand these paths to the window, which may save and delete
@@ -368,7 +387,7 @@ namespace RulZ.ImageTournament
             {
                 // Lost to the listening thread: the launch already runs itself, so the paths must not be added.
                 if (Interlocked.CompareExchange(ref handoff.State, Claimed, Pending) != Pending) return;
-                try { handoff.Added = add(paths); }
+                try { handoff.Added = add(paths, background); }
                 finally { handoff.Done.Set(); }
             };
             if (!post(run)) return false;

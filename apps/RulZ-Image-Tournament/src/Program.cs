@@ -61,7 +61,7 @@ namespace RulZ.ImageTournament
                 string launches = System.IO.Path.Combine(Settings.Folder, "launches.txt");
                 var inbox = new LaunchInbox(LaunchInbox.HoldMs, launches);
                 inbox.Preload(QueuedLaunches.Read(launches));
-                instance.Listen(inbox.Receive);
+                instance.Listen((paths, background) => inbox.Receive(paths, background));
 
                 // Paths passed on the command line (or dropped onto the .exe) start a tournament.
                 var form = new MainForm(args);
@@ -75,8 +75,8 @@ namespace RulZ.ImageTournament
                             try { form.BeginInvoke(run); return true; }
                             catch (InvalidOperationException) { return false; } // window gone (ObjectDisposedException too)
                         },
-                        paths => form.AddFromAnotherLaunch(paths),
-                        paths => form.AddQueuedLaunches(paths));
+                        (paths, background) => form.AddFromAnotherLaunch(paths, background),
+                        (paths, background) => form.AddQueuedLaunches(paths, background));
                 };
                 Application.Run(form);
             }

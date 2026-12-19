@@ -71,7 +71,7 @@ namespace RulZ.ImageTournament
         static readonly SemaphoreSlim DecodeSlots = new SemaphoreSlim(2);
 
         readonly Settings _settings = Settings.Load();
-        readonly string[] _startupPaths;
+        string[] _startupPaths;
         readonly List<UndoEntry> _history = new List<UndoEntry>();
         readonly Dictionary<string, CacheEntry> _cache = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
         readonly Random _random = new Random();
@@ -362,25 +362,37 @@ namespace RulZ.ImageTournament
                 SizeChanged += RestoredAfterBackgroundStart;
                 return;
             }
-            await StartUp();
+            await StartUp(false);
         }
 
-        async void RestoredAfterBackgroundStart(object sender, EventArgs e)
+        void RestoredAfterBackgroundStart(object sender, EventArgs e)
         {
             if (WindowState == FormWindowState.Minimized || !_resumeDeferred) return;
             SizeChanged -= RestoredAfterBackgroundStart;
-            _resumeDeferred = _holdState = _resuming = false;
             if (IsDisposed || _closing) return;
-            await StartUp();
+            // Posted: the question is modal, and the restore that triggered this must finish first. The flags stay
+            // set until then, so nothing is added or saved over the saved tournament in between.
+            BeginInvoke(new Action(async () =>
+            {
+                _resumeDeferred = _holdState = _resuming = false;
+                if (!IsDisposed && !_closing) await StartUp(true);
+            }));
         }
 
-        // The resume question, then the paths from the command line, then those that arrived meanwhile.
-        async Task StartUp()
+        // The resume question, then the paths from the command line. deferred: the window waited minimized, so
+        // paths from later launches are already queued, and OfferResume adds the queued paths itself on several
+        // outcomes: the command-line paths go to the front of the queue first, so they are still scanned first.
+        async Task StartUp(bool deferred)
         {
+            if (deferred)
+            {
+                _pendingPaths.InsertRange(0, _startupPaths);
+                _startupPaths = new string[0];
+            }
             await OfferResume();
             if (IsDisposed || _closing) return;
-            if (_startupPaths.Length > 0) AddPaths(_startupPaths);
-            else AddPendingPaths();
+            if (deferred) AddPendingPaths();
+            else if (_startupPaths.Length > 0) AddPaths(_startupPaths);
         }
 
         // The window is closing, or closes as soon as the pick or undo under way is done: nothing new starts (a
@@ -551,12 +563,12 @@ namespace RulZ.ImageTournament
         // Another launch of the app (Send to, a second double-click, files dropped on the .exe) handed its
         // paths to this window instead of starting a second copy that would share tournament.txt. False if
         // this window is closing and can't take them (that launch then runs itself).
-        public bool AddFromAnotherLaunch(string[] paths)
+        public bool AddFromAnotherLaunch(string[] paths, bool background)
         {
             if (IsDisposed || _closing || _closeWhenDone) return false;
             // The launch that sent these paths says whether it was started in the background (an agent testing the
             // app): then the window stays where it is. Any other launch brings it forward, whatever started this copy.
-            if (!SingleInstance.LaunchIsBackground)
+            if (!background)
             {
                 if (WindowState == FormWindowState.Minimized) NativeMethods.Restore(Handle); // back to maximized if it was
                 Activate();
@@ -568,11 +580,11 @@ namespace RulZ.ImageTournament
         // The launches queued before the window was shown, with any a copy that ended early left in launches.txt.
         // The file stays until they are dealt with and saved (LaunchesHandled): taking them here only puts them in
         // memory (in _pendingPaths while the "Resume?" question is open, or in a tournament not yet saved).
-        public bool AddQueuedLaunches(string[] paths)
+        public bool AddQueuedLaunches(string[] paths, bool background)
         {
             // Set before adding: the scan can finish before AddPaths returns.
             _launchesPending = paths.Length > 0;
-            if (!AddFromAnotherLaunch(paths))
+            if (!AddFromAnotherLaunch(paths, background))
             {
                 _launchesPending = false;
                 return false; // closing: the file stays for the next start
