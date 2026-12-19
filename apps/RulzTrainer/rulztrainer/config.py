@@ -1402,6 +1402,9 @@ class TrainConfig:
     resolution_step_up: bool = False  # train the lowest resolution first and step up when the probe score stalls
     step_up_patience: int = 1  # probes without improvement before moving to the next resolution
     step_up_stop_patience: int = 1  # probes without improvement at the highest resolution before stopping
+    step_up_holdout: bool = False  # resolution_step_up follows the held-out photos' subject score (a sweep's) instead of
+    #                                the probes' likeness: the two patiences count sweeps; needs holdout_images or
+    #                                holdout_percent. The sweeps read at the highest resolution for the whole run
     # smaller latents on high-noise steps (arXiv 2608.04448): above high_noise_sigma the fine detail is buried in the
     # noise, so a batch whose sigmas are all above it trains on a second cached latent of each picture, its bucket's
     # edges x high_noise_downscale (pixel downscale, then VAE encode); the sigma draw, loss and optimizer are unchanged
@@ -2486,9 +2489,10 @@ class TrainConfig:
         if self.region_sweep_pictures < 0 and not self.holds_out():
             raise ValueError("region_sweep_pictures -1 sweeps the held-out pictures only: set holdout_images "
                              "or holdout_percent")
-        if self.wants_region_sweep() and self.resolution_step_up:
+        if self.wants_region_sweep() and self.resolution_step_up and not self.step_up_holdout:
             raise ValueError("region sweeps and held-out pictures are measured against a first sweep at one "
-                             "resolution: not with resolution_step_up")
+                             "resolution: not with resolution_step_up, unless step_up_holdout has the step-up follow "
+                             "the held-out photos (the sweeps then read at the highest resolution throughout)")
         if self.region_steer_signal not in ("steps", "sweep"):
             raise ValueError(f"region_steer_signal must be steps or sweep, got {self.region_steer_signal!r}")
         if not self.region_steer:
@@ -3022,7 +3026,16 @@ class TrainConfig:
                 raise ValueError("step_up_patience and step_up_stop_patience must be at least 1")
             if self.probe_every <= 0 or not (self.face_refs or self.body_refs):
                 raise ValueError("resolution_step_up needs likeness probes: set probe_every > 0 and face_refs "
-                                 "and/or body_refs (the step-up decision is the probe likeness score)")
+                                 "and/or body_refs (the step-up decision is the probe likeness score"
+                                 + (", and with step_up_holdout what the run falls back on when a sweep fails)"
+                                    if self.step_up_holdout else ")"))
+            if self.step_up_holdout:
+                if not self.holds_out():
+                    raise ValueError("step_up_holdout follows the held-out photos' score: set holdout_images or "
+                                     "holdout_percent above 0")
+                if self.lookahead_steps_up():
+                    raise ValueError("keel_lookahead_step_up has the lookahead's pulls step the resolution up, "
+                                     "step_up_holdout the held-out photos' score: set one of them, not both")
         from .runplan import check_state_paths
 
         check_state_paths(self, must_exist=False)  # last: a race's own "starts fresh" says more about its resume_state
@@ -3542,6 +3555,11 @@ class TrainConfig:
         from . import regionsweep
         return min(max(10, round(self.holdout_percent / 100 * photos)), max(1, int(photos * regionsweep.MAX_SHARE)))
 
+    def step_up_by_holdout(self) -> bool:
+        """The resolution step-up follows the held-out photos' subject score (step_up_holdout) and not the probes':
+        both resolution_step_up and step_up_holdout are on. Without resolution_step_up the setting is ignored."""
+        return bool(self.resolution_step_up) and bool(self.step_up_holdout)
+
     def wants_region_sweep(self) -> bool:
         """Fixed-noise sweeps run: asked for, or needed by held-out pictures."""
         return self.region_sweep_every > 0 or self.holds_out()
@@ -3611,8 +3629,8 @@ class TrainConfig:
             raise ValueError("keel_lookahead_holdout follows the held-out photos' score: set holdout_images or "
                              "holdout_percent above 0")
         if self.keel_lookahead_step_up and self.keel_lookahead_holdout:
-            raise ValueError("keel_lookahead_step_up needs resolution_step_up, which the held-out photos "
-                             "(keel_lookahead_holdout) cannot run with: not together")
+            raise ValueError("keel_lookahead_step_up steps the resolution up at each pull, which a lookahead on the "
+                             "held-out photos (keel_lookahead_holdout) cannot run with: not together")
         staged = self.keel_lookahead_holdout or self.keel_lookahead_switch1
         if staged and self.race:
             raise ValueError("keel_lookahead_holdout and keel_lookahead_switch1 / 2 are not supported in a race "

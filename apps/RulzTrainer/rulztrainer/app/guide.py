@@ -1782,8 +1782,8 @@ EXPERIMENTS = [
                "of each other, where their probe scores differed by 10. The steering rule that acts on the gap "
                "changed nothing.",
      "cost": "The held-out photos do not train. 3 forward passes per held-out photo per sweep, plus the same per "
-             "training picture swept. Needs at least 10 photos and MediaPipe. Not in a race, not with the "
-             "resolution step-up."},
+             "training picture swept. Needs at least 10 photos and MediaPipe. Not in a race; with the "
+             "resolution step-up only when Step up on the held-out photos is on."},
     {"key": "region_class_weights", "group": "Likeness boosters", "title": "Region class weights", "off": "",
      "control": "text", "hint": "empty = off; face=3, hair=1.5, skin=1.5, clothes=0.5, background=0.3",
      "evidence": "worse",

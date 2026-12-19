@@ -396,7 +396,8 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `lora_plus_ratio` | 0 | LoRA+: the learning rate of `lora_up` is the rate times this (0 or 1 = off, 16 = the LoRA+ paper). AdamW-style optimizers only; DeLoRA and PSOFT refuse a value above 1. |
 | `resolution` | 1024 | Training size: the picture's area is `resolution` squared, whatever its shape; buckets are multiples of 16. `resolutions` (megapixels, 0.25 to 4) trains at several sizes. |
 | `min_bucket_side`, `max_bucket_side` | 512, 2048 | Limits for extreme shapes (see [Several datasets and resolutions](#several-datasets-and-resolutions)). |
-| `resolution_step_up` | off | Trains the lowest resolution first and moves up when the likeness probes stop improving: `step_up_patience` (1) probes without improvement before moving up, `step_up_stop_patience` (1) at the top before stopping. Needs likeness probes; not with region sweeps. |
+| `resolution_step_up` | off | Trains the lowest resolution first and moves up when the likeness probes stop improving: `step_up_patience` (1) probes without improvement before moving up, `step_up_stop_patience` (1) at the top before stopping. Needs likeness probes; not with region sweeps, unless `step_up_holdout` is on. |
+| `step_up_holdout` | off | Since 4.141.0 (*Step up on the held-out photos*): the step-up and the stop at the top follow the held-out photos' score from the region sweeps instead of the likeness probes: what the model learns of the person on photos it never trained on. The two counts above then count sweeps (one an epoch unless `region_sweep_every` says otherwise), and a rise counts when it is more than half a point. The sweeps read every picture at the highest resolution for the whole run, so one score runs through every stage; a sweep costs what it would in a run at that resolution. Needs `holdout_images` or `holdout_percent`, and still the likeness probes, which take over if the sweeps cannot start or fail. `holdout_patience` is replaced by the count at the top. Not with `keel_lookahead_step_up`, not in a race, and not for LTX-2.3, LTX-2.5, Wan 2.2 A14B or Ostris MGIT. No run on a real GPU has tried it yet. |
 | `flip_augment` | off | Flips pictures left to right. Hull's body regions refuse it. |
 | `caption_ext` | `.txt` | The caption file's extension. |
 | `trigger_word` | empty | The trigger word. A dataset entry can set its own. |
@@ -1051,7 +1052,9 @@ their own colour, with "(dropped)" after the name.
 **Limits.** A set needs at least 10 photos, and at most a fifth can be held out. The photos are chosen by file name,
 evenly through the set, so the same set always holds out the same ones. With two or three held-out photos the score
 rests on very few pictures. A held-out photo that nearly matches a training photo is not really unseen. Not with
-the resolution step-up.
+the resolution step-up, unless *Step up on the held-out photos* (`step_up_holdout`, since 4.141.0) is on: the
+held-out photos' score then decides when the resolution steps up and when the run stops, and the sweeps read at the
+highest resolution from the first step to the last.
 
 </details>
 
@@ -1193,8 +1196,9 @@ switch. They are race keys; none has been measured on a real run yet. **Min lr**
   multiplied by **Pull lr factor** (0 = multiply as before).
 - **Step up resolution at each pull** (`keel_lookahead_step_up`, since 4.126.0): with Resolution step-up and the
   lookahead on, every pull also moves training to the next resolution stage (after any timestep switch of that pull),
-  and the usual "probe score stalled" step-up waits for the pulls instead. Not with held-out photos, which cannot run
-  with Resolution step-up. Ignored (the log says why) when the lookahead or Resolution step-up is off.
+  and the usual "probe score stalled" step-up waits for the pulls instead. Not with the lookahead on held-out photos,
+  and not with *Step up on the held-out photos* (one of the two steps the resolution up). Ignored (the log says why)
+  when the lookahead or Resolution step-up is off.
 - **Held-out gain to count** (`keel_lookahead_holdout_band`, since 4.126.0): with **Use held-out photos**, how many
   points the held-out score must rise to count as a gain (default 0.5, as before). 0 counts any rise, so the lookahead
   pulls back only when the score did not go up at all.
@@ -1379,7 +1383,7 @@ The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafact
 | `keel_lookahead_lr` | 0.7 | The rate multiplier at each pull (above 0, at most 1). `keel_lookahead_lr_to` (0 = off) sets an absolute rate instead. |
 | `keel_lookahead_grace` | 2 | Probes without a gain before a pull. |
 | `keel_lookahead_lock` | off | After a pull, Max lr drops to the pulled rate for the rest of the run. |
-| `keel_lookahead_holdout` | off | The lookahead follows the held-out photos' subject score instead of the probes (needs `holdout_images`). |
+| `keel_lookahead_holdout` | off | The lookahead follows the held-out photos' subject score instead of the probes (needs `holdout_images`). With Resolution step-up it needs `step_up_holdout` as well. |
 | `keel_lookahead_switch1`, `keel_lookahead_switch2` | empty | The timestep sampling to change to at the 1st and the 2nd pull (empty = no switch; the 2nd needs the 1st). |
 | `keel_lookahead_switch1_lr`, `keel_lookahead_switch2_lr` | 0 | The rate set at that pull (0 = the normal pull setting; below Max lr). |
 | `keel_lookahead_stage1_min`, `keel_lookahead_stage2_min` | 0 | Steps the 1st and the 2nd timestep type run before a pull can happen (0 = no limit) |

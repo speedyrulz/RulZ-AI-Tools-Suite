@@ -297,7 +297,10 @@ logit_normal, resolution 0.5 -> 1 MP (stage 3 of 3)"). The controller's own stal
 (`step_up_patience`) then steps up nothing, unless the lookahead has nothing to follow (no probes): it steps
 up as before, so a run is never held at its lowest resolution. The stop at the highest stage
 (`step_up_stop_patience`) is unchanged. The stage is the step-up's own (`res_stage` in the training state,
-the controller's `stage`), so a resume keeps it; the lookahead's state also keeps the pull count.
+the controller's `stage`), so a resume keeps it; the lookahead's state also keeps the pull count. Not with
+`step_up_holdout` (4.141.0), which has the held-out photos' score step the resolution up instead: one of
+the two. A lookahead on the held-out photos (`keel_lookahead_holdout`) runs with `resolution_step_up` only
+when `step_up_holdout` is on, and then both read the same sweeps, taken at the highest resolution.
 
 **Relation to what exists.** `likeness_track_best` saves the best file but training goes on from wherever
 it is; `likeness_lr_control` scales the lr by the trend but never moves the weights; `race_follow` is this
