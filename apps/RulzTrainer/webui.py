@@ -7184,6 +7184,18 @@ def history_job_dir(rec: dict, runs: list[dict], root: Path | None = None) -> Pa
     return None if later else d
 
 
+def dispose_run_folder(folder) -> bool:
+    """Delete a job folder the new UI's Remove chose (rulztrainer/app/runremove.py checks which folders may go): to the
+    Recycle Bin where there is one (True), else for good (False). OSError when it did not work. The same move as
+    delete_dataset's and the Fleet's Remove (rulz_fleet.move_to_recycle_bin)."""
+    vast = str(ROOT / "scripts" / "vast")
+    if vast not in sys.path:
+        sys.path.insert(0, vast)
+    import rulz_fleet
+
+    return bool(rulz_fleet.move_to_recycle_bin(folder))
+
+
 def removed_run_folders(picked: list[dict], runs: list[dict], root: Path | None = None) -> list[Path]:
     """The job folders that go on the hidden list with these Previous Runs records (history.hide_folders): the folder
     that still holds the run, and the folder Import old runs made the record from. Without this the next start's
@@ -29085,7 +29097,8 @@ def new_ui_hooks():
                  stop_training=lambda: stop_training(), kill_training=lambda: kill_training(),
                  request_race_drop=lambda d, n: request_race_drop(d, n),
                  request_race_pick=lambda d, n: request_race_pick(d, n),
-                 busy_job_names=lambda: busy_job_names(), queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE,
+                 busy_job_names=lambda: busy_job_names(), dispose_folder=lambda folder: dispose_run_folder(folder),
+                 queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE,
                  settings_file=SETTINGS_FILE, notifier=lambda: notifier(), history_blocked=history_blocked,
                  tk_dialog=lambda kind, initial="": tk_dialog(kind, initial), native_dialogs=HAS_DISPLAY,
                  comfy_settings_path=ROOT / ".rulz_settings.json",

@@ -340,6 +340,71 @@ describe('Remove from the list', () => {
     expect(button('Remove').disabled).toBe(false)
   })
 
+  const PLAN = {
+    runs: [
+      { id: 'history:a', files: 'delete', why: '', bytes: 3 * 1024 ** 3, recycle: true, token: 'tok-a' },
+      { id: 'local:0123456789abcdef01234567', files: 'keep', why: 'Its folder holds other job folders.', bytes: 0, recycle: false, token: 'tok-l' }
+    ],
+    folders: 1, bytes: 3 * 1024 ** 3, disposal: 'recycle'
+  }
+  const tickFiles = () => click(document.querySelector('[role="checkbox"][aria-label="Also delete the files of these runs"]')!)
+
+  it('deletes no file unless the box is ticked, and then shows the plan before the press', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove-plan', { status: 200, body: PLAN })
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 2, skipped: [], failed: [], deleted: { folders: 1, bytes: 3 * 1024 ** 3, recycled: 1 } } })
+    const { done } = await open(s)
+    expect(s.posts('/api/v1/runs/remove-plan')).toHaveLength(0) // nothing is counted until it is asked for
+    await tickFiles()
+    expect(s.posts('/api/v1/runs/remove-plan').map((c) => c.body)).toEqual([{ ids: ['history:a', 'local:0123456789abcdef01234567'] }])
+    expect(dlg()).toContain('Their job folders and files are deleted too.')
+    expect(dlg()).toContain('1 job folder (3.00 GB) will be deleted with everything in them: the checkpoints (the trained LoRA files)')
+    expect(dlg()).toContain('They go to the Recycle Bin of the PC that runs RulZ AI Trainer')
+    expect(dlg()).toContain('1 run keeps its files. Its folder holds other job folders.')
+    await click(button('Remove and delete 1 folder'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([
+      { ids: ['history:a', 'local:0123456789abcdef01234567'], files: true, plan: { 'history:a': 'tok-a', 'local:0123456789abcdef01234567': 'tok-l' } }
+    ])
+    expect(toasts).toEqual([['2 runs are removed from the list. 1 job folder (3.00 GB) was deleted. Look in the Recycle Bin: it is there unless Windows found it too large for it.', undefined]])
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  it('unticking the box again removes from the list only', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove-plan', { status: 200, body: PLAN })
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 2, skipped: [] } })
+    await open(s)
+    await tickFiles()
+    await tickFiles()
+    expect(dlg()).toContain('The job folders and their files are not touched.')
+    await click(button('Remove'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([{ ids: ['history:a', 'local:0123456789abcdef01234567'] }])
+  })
+
+  it('names a run whose files could not be deleted, and says a plan that deletes nothing in words', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove-plan', { status: 200, body: { ...PLAN, runs: [{ ...PLAN.runs[0], files: 'none' }, PLAN.runs[1]], folders: 0, bytes: 0, disposal: 'none' } })
+    await open(s)
+    await tickFiles()
+    expect(dlg()).toContain('None of these runs has files that can be deleted from here.')
+    expect(dlg()).toContain('1 run has no folder of its own any more')
+    expect(button('Remove').disabled).toBe(false)
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 1, skipped: [], failed: [{ id: 'history:a', why: 'Its files could not be deleted (The file is in use: lora.safetensors). The run stays listed; some of its files may already be gone.' }], deleted: { folders: 0, bytes: 0, recycled: 0 } } })
+    await click(button('Remove'))
+    expect(toasts[1]).toEqual(['1 run stays in the list. Alice: Its files could not be deleted (The file is in use: lora.safetensors). The run stays listed; some of its files may already be gone.', 'error'])
+  })
+
+  it('a plan that cannot be read deletes nothing: the words, and Remove takes the runs off the list only', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove-plan', { status: 503, body: { error: 'unavailable', message: 'Deleting a run\'s files is not available in this server.' } })
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 2, skipped: [] } })
+    await open(s)
+    await tickFiles()
+    expect(dlg()).toContain('The files could not be looked at: Deleting a run\'s files is not available in this server.')
+    await click(button('Remove'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([{ ids: ['history:a', 'local:0123456789abcdef01234567'] }])
+  })
+
   it('has nothing to send when every ticked run is running', async () => {
     const s = new Server()
     await open(s, [ITEMS[2]])
