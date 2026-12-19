@@ -144,6 +144,30 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
   )
 }
 
+/**
+ * A box that scrolls by itself (a wide table on a phone, a long summary). While it holds more than fits it is a Tab
+ * stop with a name, so the arrow keys can scroll it; while everything fits it is no stop at all.
+ */
+export function ScrollBox({ className, label = 'Table', pre, children }: { className: string; label?: string; pre?: boolean; children: ReactNode }) {
+  const el = useRef<HTMLElement | null>(null)
+  const [more, setMore] = useState(false)
+  useEffect(() => {
+    const box = el.current
+    if (!box) return
+    const read = () => setMore(box.scrollWidth > box.clientWidth + 1 || box.scrollHeight > box.clientHeight + 1)
+    read()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(read)
+    ro.observe(box)
+    if (box.firstElementChild) ro.observe(box.firstElementChild)
+    return () => ro.disconnect()
+  }, [])
+  const props = { className, tabIndex: more ? 0 : undefined, role: more ? 'region' : undefined, 'aria-label': more || pre ? label : undefined }
+  return pre
+    ? <pre ref={(e) => { el.current = e }} {...props}>{children}</pre>
+    : <div ref={(e) => { el.current = e }} {...props}>{children}</div>
+}
+
 // a player with its controls is a Tab stop too (the picture viewer's video): left out, Tab would turn round before it
 const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, video[controls], audio[controls], [tabindex]:not([tabindex="-1"])'
 

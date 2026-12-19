@@ -69,7 +69,7 @@
 .cp-files { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-2); }
 .cp-file { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .cp-file:hover { border-color: var(--border-strong); }
-.cp-file:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cp-file:focus-within { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .cp-file[data-on="true"] { border-color: var(--accent); background: var(--accent-soft); }
 .cp-file__name { display: flex; align-items: center; gap: var(--space-2); font: var(--text-ui); font-weight: 600; overflow-wrap: anywhere; }
 .cp-file__meta { color: var(--muted); font: var(--text-caption); }
@@ -99,7 +99,7 @@
 .bc-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: var(--space-2); }
 /* the votes are what this screen is for: the large control height */
 .bc-actions .rz-btn { min-height: var(--control-lg); padding-left: var(--space-5); padding-right: var(--space-5); }
-.bc-actions .rz-btn:focus-visible, .bc-head .rz-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bc-actions .rz-btn:focus-visible, .bc-head .rz-chip:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .bc-kbd { margin-left: var(--space-1); padding: 0 var(--space-1\.5); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font: var(--text-caption); color: var(--muted); }
 .bc-done { align-items: center; justify-content: center; text-align: center; }
 .bc-done h3 { margin: 0; font: var(--text-card-title); }

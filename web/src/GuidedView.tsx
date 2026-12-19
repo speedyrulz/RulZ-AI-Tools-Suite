@@ -41,7 +41,7 @@ export function StepHead({ n, of, icon, tint, id, children }: { n: number; of: n
       <span className={`rz-tint rz-tint--${tint} gv-card__i`}><Icon className="rz-icon" aria-hidden /></span>
       <div className="gv-card__tt">
         <span className="gv-card__step">Step <span className="gv-card__n">{n}</span> of {of}</span>
-        <h3 className="gv-card__h" id={id}>{children}</h3>
+        <h2 className="gv-card__h" id={id}>{children}</h2>
       </div>
     </div>
   )
@@ -329,7 +329,7 @@ export function GuidedView({ cat, remember }: { cat: GuideCatalog; remember: () 
         <div className="gv-card__top">
           <span className="rz-tint gv-card__i"><I.BookmarkPlus className="rz-icon" aria-hidden /></span>
           <div className="gv-card__tt">
-            <h3 className="gv-card__h" id={idRecipes}>Recipes</h3>
+            <h2 className="gv-card__h" id={idRecipes}>Recipes</h2>
             <p className="gv-text">A recipe is a set of settings to start from. The built-in ones are the three goals. Save as recipe, in the Config menu, keeps your own.</p>
           </div>
         </div>
@@ -366,7 +366,7 @@ export function GuidedView({ cat, remember }: { cat: GuideCatalog; remember: () 
           <div className="gv-card__top">
             <span className="rz-tint rz-tint--amber gv-card__i"><I.Lightbulb className="rz-icon" aria-hidden /></span>
             <div className="gv-card__tt">
-              <h3 className="gv-card__h" id={idRec}>Recommendations</h3>
+              <h2 className="gv-card__h" id={idRec}>Recommendations</h2>
               <p className="gv-text">For this model and your photos. Use takes one; Apply recommended takes every one that is not in use yet, as one step you can undo.</p>
             </div>
             <button type="button" className="rz-btn rz-btn--secondary gv-rec__all" disabled={busy || pending.length === 0} onClick={applyAll}>

@@ -513,7 +513,7 @@ export function DatasetSidePanel({ path, onClose }: { path: string; name?: strin
   }, [])
   const askClose = () => { if (!shown || confirmLeave(shown)) onClose() }
   return (
-    <aside ref={ref} tabIndex={-1} className="ds-sheet" role="dialog" aria-modal={phone ? true : undefined} aria-label="Dataset"
+    <section ref={ref} tabIndex={-1} className="ds-sheet" role="dialog" aria-modal={phone ? true : undefined} aria-label="Dataset"
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented && !(e.target as HTMLElement).closest?.('[role="dialog"][aria-modal="true"]:not(.ds-sheet)')) { e.stopPropagation(); askClose() } }}>
       {shown ? <DatasetPage key={shown} id={shown} panel onClose={onClose} /> : (
         <div className="ds ds--panel">
@@ -530,7 +530,7 @@ export function DatasetSidePanel({ path, onClose }: { path: string; name?: strin
           )}
         </div>
       )}
-    </aside>
+    </section>
   )
 }
 

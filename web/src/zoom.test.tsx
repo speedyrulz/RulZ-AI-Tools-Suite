@@ -7,7 +7,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DisplayCard } from './SettingsPage'
-import { applyZoom, cleanZoom, readZoom, scaleOf, writeZoom, ZOOM_DEFAULT, ZOOM_KEY, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from './zoom'
+import { applyZoom, cleanZoom, readZoom, ringWidth, scaleOf, writeZoom, ZOOM_DEFAULT, ZOOM_KEY, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from './zoom'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -70,6 +70,20 @@ describe('drawing the page at a size', () => {
     window.removeEventListener('resize', heard)
   })
 
+  it('keeps the focus ring two screen pixels thick at every size', () => {
+    // a browser draws an outline in whole screen pixels, rounded down: 2 px at 90% was 1.8, drawn as 1
+    for (let p = ZOOM_MIN; p < ZOOM_MAX; p += ZOOM_STEP) {
+      const onScreen = parseFloat(ringWidth(p)) * (p / 100)
+      expect([p, Math.floor(onScreen)]).toEqual([p, 2])
+      expect(onScreen).toBeLessThan(2.1)
+    }
+    expect(ringWidth(100)).toBe('')
+    applyZoom(90)
+    expect(document.documentElement.style.getPropertyValue('--rz-ring')).toBe(ringWidth(90))
+    applyZoom(100)
+    expect(document.documentElement.style.getPropertyValue('--rz-ring')).toBe('')
+  })
+
   it('measures one for an element that has no size', () => {
     expect(scaleOf(document.createElement('div'))).toBe(1)
   })
@@ -87,8 +101,10 @@ describe('drawing the page at a size', () => {
   it('index.html draws the same size as zoom.ts for whatever is stored', () => {
     const html = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
     const code = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'))
+    const ring: { v: string } = { v: '' }
     const drawn = (stored: string | null, blocked = false) => {
-      const style: { zoom?: string } = {}
+      ring.v = ''
+      const style: { zoom?: string; setProperty: (k: string, v: string) => void } = { setProperty: (k, v) => { if (k === '--rz-ring') ring.v = v } }
       const doc = { documentElement: { style, setAttribute: () => undefined } }
       const ls = { getItem: (k: string) => { if (blocked) throw new Error('blocked'); return k === ZOOM_KEY ? stored : null } }
       new Function('document', 'localStorage', code)(doc, ls)
@@ -97,6 +113,8 @@ describe('drawing the page at a size', () => {
     const want = (p: number) => (p === ZOOM_MAX ? '' : String(p / 100))
     for (const stored of [null, '', '  ', 'huge', '100', '95', '90', '70', '72', '50', '10', '250']) {
       expect([stored, drawn(stored)]).toEqual([stored, want(cleanZoom(stored))])
+      // and the focus ring's width with it
+      expect([stored, ring.v]).toEqual([stored, ringWidth(cleanZoom(stored))])
     }
     expect(drawn(null)).toBe('0.9')
     expect(drawn('100')).toBe('')

@@ -25,7 +25,7 @@ export function Brand({ theme }: { theme: 'light' | 'dark' }) {
   return (
     <AppLink href={placeHref('train')} className="rz-brand">
       <img src={theme === 'light' ? '/app/mark-light.png' : '/app/mark.png'} alt="" />
-      <span className="brand-label rz-brand__label">AI TRAINER</span>
+      <span className="brand-label rz-brand__label" aria-hidden>AI TRAINER</span>
       <span className="rz-sr">RulZ AI Trainer, home</span>
     </AppLink>
   )

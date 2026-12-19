@@ -103,7 +103,7 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
               <div className="pv-grid" style={{ ['--pv-size' as string]: `${props.size}px` }}>
                 {g.images.map(({ image, n }) => (
                   <figure key={image.url} className="pv-fig">
-                    <button type="button" className="rp-pic" aria-label={`${label(image, n, kind)}, step ${cur.step}`} onClick={() => setAt(n)}>
+                    <button type="button" className="rp-pic" aria-label={`${label(image, n, kind)}${image.media === 'video' || image.media === 'clip' ? ` (${image.media})` : ''}, step ${cur.step}`} onClick={() => setAt(n)}>
                       <RemoteImg url={image.poster ?? image.url} />
                       {(image.media === 'video' || image.media === 'clip') && <span className="rp-pic__cap">{image.media}</span>}
                     </button>

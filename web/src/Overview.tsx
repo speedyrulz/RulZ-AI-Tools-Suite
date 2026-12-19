@@ -204,7 +204,7 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
               <div className="rp-grplabel">Samples ({sample.images.length}) from step {groupInt(sample.step)}</div>
               <div className="rp-pics rp-samples">
                 {sample.images.map((i, n) => (
-                  <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}, step ${sample.step}`} onClick={() => setAt(n)}>
+                  <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}${i.media === 'video' || i.media === 'clip' ? ` (${i.media})` : ''}, step ${sample.step}`} onClick={() => setAt(n)}>
                     <RemoteImg url={i.poster ?? i.url} />
                     {(i.media === 'video' || i.media === 'clip') && <span className="rp-pic__cap">{i.media}</span>}
                   </button>
@@ -219,7 +219,7 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
                 {probe.images.map((i, n) => {
                   const s = scoreOf(i)
                   return (
-                    <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${probe.step}`} title={pictureClarityText(i) || undefined} onClick={() => setAt((sample?.images.length ?? 0) + n)}>
+                    <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${probe.step}${s != null ? `, likeness ${s.toFixed(1)}` : ''}`} title={pictureClarityText(i) || undefined} onClick={() => setAt((sample?.images.length ?? 0) + n)}>
                       <RemoteImg url={i.url} />
                       {s != null && <span className="rp-pic__score">{s.toFixed(1)}</span>}
                     </button>
@@ -275,13 +275,13 @@ export function Overview(p: OverviewProps) {
             {now.has ? (
               <>
                 <dd>{oneDecimal(now.combined)}</dd>
-                {now.best != null && <p className="rp-plain rp-plain--ok">Best <b>{oneDecimal(now.best)}</b>{now.bestStep != null && <> at step <b>{groupInt(now.bestStep)}</b></>}</p>}
-                {now.normalized && <p className="rp-plain">0 = a stranger, 100 = your references</p>}
+                {now.best != null && <dd className="rp-plain rp-plain--ok">Best <b>{oneDecimal(now.best)}</b>{now.bestStep != null && <> at step <b>{groupInt(now.bestStep)}</b></>}</dd>}
+                {now.normalized && <dd className="rp-plain">0 = a stranger, 100 = your references</dd>}
               </>
             ) : (
               <>
                 <dd>-</dd>
-                <p className="rp-plain">{likeWhy}</p>
+                <dd className="rp-plain">{likeWhy}</dd>
               </>
             )}
           </div>
@@ -292,12 +292,12 @@ export function Overview(p: OverviewProps) {
           <div className="rp-num">
             <dt><span className="rz-tint rz-tint--violet" aria-hidden><I.Activity className="rz-icon" /></span>Loss</dt>
             <dd>{nums.loss}</dd>
-            {nums.lossSub ? <p className="rp-plain">{nums.lossSub}</p> : kept ? <p className="rp-plain">Not kept</p> : null}
+            {nums.lossSub ? <dd className="rp-plain">{nums.lossSub}</dd> : kept ? <dd className="rp-plain">Not kept</dd> : null}
           </div>
           <div className="rp-num">
             <dt><span className="rz-tint rz-tint--orange" aria-hidden><I.Zap className="rz-icon" /></span>Learning rate</dt>
             <dd>{nums.lr}</dd>
-            {nums.lrSub && <p className="rp-plain">{nums.lrSub}</p>}
+            {nums.lrSub && <dd className="rp-plain">{nums.lrSub}</dd>}
           </div>
           {(now.has || hasClarity(st, record)) && <ClarityCard answer={p.answer} />}
         </dl>

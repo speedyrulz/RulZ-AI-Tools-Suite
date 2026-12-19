@@ -187,6 +187,11 @@ describe('Pick this file of a test column', () => {
     await mount(s)
     await click(document.querySelector('button[aria-label="Pick this file: Run A at 1.0"]')!)
     await until(() => document.querySelector('.cp-files') != null, 'the saved files')
+    // the list stays a list, and the group of radios is around it (a list with the group's role has no list items)
+    const files = document.querySelector('.cp-files')!
+    expect([files.tagName, files.getAttribute('role'), files.parentElement?.getAttribute('role')]).toEqual(['UL', null, 'radiogroup'])
+    expect(files.parentElement?.getAttribute('aria-label')).toBe('Saved files')
+    expect(document.querySelector('[role="dialog"]')?.tagName).toBe('SECTION') // an aside may not be a dialog
     expect(text()).toContain('This is the file the test used: hi.safetensors.')
     const links = [...document.querySelectorAll<HTMLAnchorElement>('.cp-actions a')]
     expect(links.map((a) => a.getAttribute('href'))).toEqual(['/f/hi.safetensors']) // not lo.safetensors

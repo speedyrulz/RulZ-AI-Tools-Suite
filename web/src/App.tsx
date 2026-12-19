@@ -69,6 +69,7 @@ export function App() {
 
   return (
     <>
+      <a className="rz-skip" href="#rz-main" onClick={(e) => { e.preventDefault(); document.getElementById('rz-main')?.focus() }}>Skip to the page</a>
       <Rail
         theme={theme}
         place={shownPlace}
@@ -83,7 +84,7 @@ export function App() {
         onHelp={toggleHelp}
         onTheme={toggleTheme}
       />
-      <main id="rz-main" className={route.page === 'runs' || route.page === 'run' || route.page === 'compare' || onTrain ? 'rz-main--work' : undefined}>
+      <main id="rz-main" tabIndex={-1} className={route.page === 'runs' || route.page === 'run' || route.page === 'compare' || onTrain ? 'rz-main--work' : undefined}>
         {snap.fatal && (
           <div className="rz-lost" role="alert">
             <span>Lost the connection. Reload the page.</span>

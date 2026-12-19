@@ -621,7 +621,7 @@ describe('review fixes: the action row, dialogs and panel', () => {
   it('14: the folder box has a real label, and the side panel is a dialog that closes on Escape', async () => {
     const s = new Server()
     await mount(s, createElement(DatasetSidePanel, { path: 'D:/data/elena', onClose: () => { closed++ } }), () => document.querySelector('textarea') != null)
-    const panel = document.querySelector('aside.ds-sheet')!
+    const panel = document.querySelector('section.ds-sheet')!
     expect(panel.getAttribute('role')).toBe('dialog')
     await act(async () => { panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(closed).toBe(1)
