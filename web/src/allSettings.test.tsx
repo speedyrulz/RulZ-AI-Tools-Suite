@@ -132,7 +132,7 @@ describe('where a drawn control is used', () => {
   })
 })
 
-describe('an "every N" setting and its own steps-or-epochs choice (4.146.0)', () => {
+describe('an "every N" setting and its own steps-or-epochs choice (4.147.0)', () => {
   const at = { section: 'Likeness', section_order: 5, subgroup: 'Probes' }
   const base = schemaFixture()
   const schema: Schema = {

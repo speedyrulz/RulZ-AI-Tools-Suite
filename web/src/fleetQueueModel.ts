@@ -139,7 +139,7 @@ export const fleetCalls = {
     keys.run((start_key) => sendJson('POST', `${API}/runs/${encodeURIComponent(key)}/report`, { start_key })),
   forget: (keys: KeyHolder, key: string): Promise<unknown> =>
     keys.run((start_key) => sendJson('POST', `${API}/runs/${encodeURIComponent(key)}/forget`, { start_key })),
-  /** Forget many records at once (since 4.146.0; at most 50 keys a call): their downloaded files stay. */
+  /** Forget many records at once (since 4.147.0; at most 50 keys a call): their downloaded files stay. */
   forgetMany: (holder: KeyHolder, keys: string[]): Promise<{ forgot: string[]; failed: string[] }> =>
     holder.run((start_key) => sendJson('POST', `${API}/runs/forget`, { keys, start_key })),
   removePlan: (keys: string[]): Promise<RemovePlan> => sendJson('POST', `${API}/runs/remove-plan`, { keys }),

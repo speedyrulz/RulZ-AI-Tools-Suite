@@ -130,7 +130,7 @@ export interface Item {
 }
 
 /**
- * The "every N" settings and the setting that says what each counts (config.EVERY_KEYS): since 4.146.0 each has its own
+ * The "every N" settings and the setting that says what each counts (config.EVERY_KEYS): since 4.147.0 each has its own
  * steps-or-epochs choice, drawn inside the interval's tile.
  */
 export const EVERY_UNIT: Record<string, string> = {

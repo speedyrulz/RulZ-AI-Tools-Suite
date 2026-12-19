@@ -3157,10 +3157,10 @@ def test_the_free_name_an_instance_names_is_read_only_from_its_own_sentence():
     assert not fleet_module.name_taken_refusal("A setting is invalid: the cache already exists")
 
 
-# ---------------------------------------------------------------- 4.146.0: each interval's own unit on an instance
+# ---------------------------------------------------------------- 4.147.0: each interval's own unit on an instance
 
 def test_a_unit_an_older_trainer_would_drop_is_sent_as_a_setting_of_its_own():
-    """A Trainer before 4.146.0 drops the unknown names of a sent config and would count the interval in its old unit
+    """A Trainer before 4.147.0 drops the unknown names of a sent config and would count the interval in its old unit
     without a word: a unit other than that goes as --set too, which such a Trainer refuses."""
     assert fleet_module.unit_overrides({"probe_every_unit": "steps", "region_sweep_every_unit": "epochs"}) == []
     assert fleet_module.unit_overrides({"probe_every_unit": "epochs", "region_sweep_every_unit": "steps",
