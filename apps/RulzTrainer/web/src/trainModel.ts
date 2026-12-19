@@ -139,6 +139,7 @@ export const EVERY_UNIT: Record<string, string> = {
   sample_every: 'sample_every_unit',
   probe_every: 'probe_every_unit',
   training_maps_every: 'training_maps_every_unit',
+  region_sweep_every: 'region_sweep_every_unit',
 }
 const UNIT_OF_SETTING = new Map(Object.entries(EVERY_UNIT).map(([every, unit]) => [unit, every]))
 

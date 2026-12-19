@@ -906,6 +906,20 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
 
         return once(b, "run.forget", {"key": key}, work)
 
+    def hide_from_runs(keys: list[str]) -> None:
+        """Remove on Runs: the forgotten runs also go on the run records' hidden list (history.delete_runs, which
+        takes a downloaded record of them too), so the Fleet recording one again from an instance that is still up
+        does not bring it back to the Runs list. Nothing when this server has no records folder."""
+        res = getattr(ui, "resolver", None)
+        if not keys or res is None or res.history_root is None:
+            return
+        from rulztrainer import history as H
+
+        try:
+            H.delete_runs([H.VAST_PREFIX + re.sub(r"[^A-Za-z0-9._-]+", "_", k) for k in keys], Path(res.history_root()))
+        except OSError:
+            pass
+
     @api.post("/fleet/runs/forget")
     def api_runs_forget(body=Depends(json_body)) -> Response:
         """{"keys": [1 to KEYS_MAX record keys], "start_key"}: Fleet.forget_run for each (Remove from the list on Runs,
@@ -923,12 +937,13 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
                 if rec is None or str(rec.get("key")) != k:
                     failed.append(f"{k}: not on record")
                     continue
-                try:
-                    f.forget_run(k)
-                except (rf().Refused, OSError) as e:
-                    failed.append(f"{redact(rec.get('job'), 200) or k}: {scrub(e, 300)}")
+                try:  # (each run on its own: one that cannot be forgotten never costs the others their answer)
+                    call(f.forget_run, k)
+                except ApiError as e:
+                    failed.append(f"{redact(rec.get('job'), 200) or k}: {e.message}")
                     continue
                 forgot.append(k)
+            hide_from_runs(forgot)
             return {"forgot": forgot, "failed": failed}
 
         return once(b, "runs.forget", {"keys": wanted}, work)

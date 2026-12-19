@@ -6341,7 +6341,7 @@ class Trainer(RaceParallelMixin):
 
             train, held = self._sweep_pictures(self.batcher.items, cfg)
             probes = [probe(it, False) for it in train] + [probe(it, True) for it in held]
-            every = cfg.sweep_every_epochs() * self._maps_epoch_steps(copies)[0]
+            every = cfg.region_sweep_steps(self._maps_epoch_steps(copies)[0])
             # (a race's sweeps are report only: no patience, so none of them ever asks to stop)
             levels = regionsweep.LOOKAHEAD_SIGMAS if not tag and cfg.lookahead_holdout_on() else regionsweep.SIGMAS
             staged = not tag and cfg.step_up_by_holdout()  # (its stop replaces holdout_patience, as the probes' does
@@ -6506,13 +6506,12 @@ class Trainer(RaceParallelMixin):
             return
         train, held = self._sweep_pictures(items, cfg)
         n = len(self.race.variants)
-        every = cfg.sweep_every_epochs()
         log.info("Region sweeps in the race: %d configurations, each with its own sweep of %d training pictures%s and "
-                 "%d held-out, every %d epoch%s of its own steps (%d forward passes per sweep of each), measured "
+                 "%d held-out, every %s of its own steps (%d forward passes per sweep of each), measured "
                  "against its own first sweep. Report only: they never stop or steer the race, and the winner's "
                  "goes on in its own region_sweep.race<i> files after the others leave", n, len(train),
                  f" ({cfg.region_sweep_pictures} in turn per sweep)" if cfg.region_sweep_pictures > 0 else "",
-                 len(held), every, "" if every == 1 else "s",
+                 len(held), cfg.region_sweep_text(),
                  ((min(len(train), cfg.region_sweep_pictures) if cfg.region_sweep_pictures > 0 else len(train))
                   + len(held)) * len(regionsweep.SIGMAS))
         if cfg.holdout_patience > 0 or cfg.holdout_track_best:

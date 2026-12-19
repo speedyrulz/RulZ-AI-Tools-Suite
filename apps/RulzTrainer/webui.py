@@ -4374,6 +4374,7 @@ class Form:
             region_steer_holdout=float(v("region_steer_holdout") or 0),
             region_steer_subject_ahead=float(v("region_steer_subject_ahead") or 0),
             region_sweep_every=int(v("region_sweep_every") or 0),
+            region_sweep_every_unit=v("region_sweep_every_unit") or "epochs",
             region_sweep_pictures=int(v("region_sweep_pictures") or 0),
             holdout_images=int(v("holdout_images") or 0), holdout_track_best=bool(v("holdout_track_best")),
             holdout_patience=int(v("holdout_patience") or 0), holdout_percent=float(v("holdout_percent") or 0),
@@ -11737,7 +11738,7 @@ RACE_LABELS = {
     "region_steer_boost": "Region steering: boost", "region_steer_prior": "Region steering: background prior",
     "region_steer_min": "Region steering: lowest weight", "region_steer_step": "Region steering: step",
     "region_steer_strength": "Region steering: strength", "region_steer_signal": "Region steering: reading",
-    "region_steer_holdout": "Region steering: held-out gap", "region_sweep_every": "Region sweep every (epochs)",
+    "region_steer_holdout": "Region steering: held-out gap", "region_sweep_every": "Region sweep every", "region_sweep_every_unit": "Region sweep counted in",
     "region_steer_subject_ahead": "Region steering: subject ahead",
     "region_sweep_pictures": "Region sweep: pictures per sweep", "holdout_images": "Held-out photos",
     "holdout_percent": "Held-out photos (percent)",
@@ -25097,7 +25098,7 @@ def build_page(local: bool = True):
                                 "being learned far ahead of the others'. The only per-picture rule for the person "
                                 "themselves.")
                         with fields():
-                            w["region_sweep_every"] = ui.number("Region sweep every N epochs (0 = off)",
+                            w["region_sweep_every"] = ui.number("Region sweep every N (0 = off)",
                                                                 value=d.region_sweep_every, min=0, precision=0) \
                                 .classes("w-72").tooltip(
                                 "Experimental. Runs the model again on the training pictures at three fixed noise "
@@ -25106,6 +25107,7 @@ def build_page(local: bool = True):
                                 "picture per sweep, so sweeping every picture every epoch about doubles the "
                                 "training time; the first sweep always takes all of them. In a race the sweeps "
                                 "only report. Not with the resolution step-up.")
+                            w["region_sweep_every_unit"] = unit_select(d.region_sweep_every_unit, "Region sweep every N")
                             w["region_sweep_pictures"] = ui.number("Pictures per sweep (0 = all, -1 = held-out only)",
                                                                    value=d.region_sweep_pictures, min=-1,
                                                                    precision=0).classes("w-80").tooltip(

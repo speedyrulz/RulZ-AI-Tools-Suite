@@ -171,13 +171,17 @@ resolutions and resolution step-up" below.
 Since 4.146.0 each "every N" setting has **its own Steps / Epochs choice**, in place of the one *Count saves, samples
 and probes in* for all of them: *Save every N* (`save_every_unit`), *State every N* (`save_state_every_unit`),
 *Sample every N* (`sample_every_unit`), *Probe every N* (`probe_every_unit`) and, new, the training maps' *Every N*
-(`training_maps_every_unit`). In the new UI the choice is two buttons inside the setting's tile; on the classic page
+(`training_maps_every_unit`) and *Region sweep every N* (`region_sweep_every_unit`, which counts epochs by default, as
+before). In the new UI the choice is two buttons inside the setting's tile; on the classic page
 a *Counted in* list beside the box. A config, draft or recipe from before keeps working: its one `every_unit` becomes
-each interval's unit (the training maps stay in steps, as they were). An instance whose Trainer is older than 4.146.0
-does not know the new names: update it (Send's *Update RulZ AI Trainer*) before sending a run counted in epochs.
+each interval's unit (the training maps stay in steps and the region sweeps in epochs, as they were). An instance
+whose Trainer is older than 4.146.0 does not know the new names: a run that counts an interval in a unit such a Trainer
+would not is refused there with "update it first", never started counting the wrong thing.
 On **Runs**, runs on vast.ai can be ticked too, so *Tick all* and **Remove** clear them with the rest: they are
 forgotten 50 at a time (the files you downloaded stay unless *Also delete the files* is ticked; nothing on an instance
-is touched); a run whose instance is gone counts as ended. A run on vast.ai cannot be compared until it is downloaded,
+is touched); a run whose instance is gone counts as ended. A downloaded vast.ai run removed from the list no longer
+comes straight back as its Fleet's row ("Instance gone"), and one removed while its instance is still up stays out
+when the Fleet records it again. A run on vast.ai cannot be compared until it is downloaded,
 so Compare says to untick it. And on a vast.ai run's page the line "The next look at the instance is queued." no
 longer pushes the page down and back up each time it comes and goes: its place is kept.
 Since 4.145.0 the new UI's **Guided** path was gone over as someone opening it for the first time would see it,

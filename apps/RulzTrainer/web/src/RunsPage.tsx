@@ -494,7 +494,7 @@ export function RunsPage() {
         </div>
       )}
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
-      {dialog === 'remove' && <RemoveDialog items={tickedItems.map(removeItem)} hasVast={tickedItems.some((it) => /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
+      {dialog === 'remove' && <RemoveDialog items={tickedItems.map(removeItem)} hasVast={tickedItems.some((it) => it.row?.kind !== 'fleet' && /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} vast={againVast} onClose={() => setDialog(null)} onDone={reload} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
       {fleetDlg?.what === 'download' && (

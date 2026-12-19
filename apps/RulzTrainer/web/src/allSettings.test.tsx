@@ -155,7 +155,7 @@ describe('an "every N" setting and its own steps-or-epochs choice (4.146.0)', ()
   const html = (ctx: TrainCtx, el: ReturnType<typeof createElement>) => renderToStaticMarkup(createElement(Ctx.Provider, { value: ctx }, el))
 
   it('every interval has its own unit setting, and the unit is drawn inside the interval\'s tile, not as a tile of its own', () => {
-    expect(EVERY_UNIT).toEqual({ save_every: 'save_every_unit', save_state_every: 'save_state_every_unit', sample_every: 'sample_every_unit', probe_every: 'probe_every_unit', training_maps_every: 'training_maps_every_unit' })
+    expect(EVERY_UNIT).toEqual({ save_every: 'save_every_unit', save_state_every: 'save_state_every_unit', sample_every: 'sample_every_unit', probe_every: 'probe_every_unit', training_maps_every: 'training_maps_every_unit', region_sweep_every: 'region_sweep_every_unit' })
     const item = layout.byControl.get('probe_every')!
     expect(item.unit).toBe('probe_every_unit')
     expect(layout.byControl.get('probe_every_unit')).toBe(item)

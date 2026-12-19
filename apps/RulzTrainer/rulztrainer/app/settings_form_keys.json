@@ -292,6 +292,7 @@
   "region_steer_subject_ahead": ["region_steer_subject_ahead"],
   "region_steer_holdout": ["region_steer_holdout"],
   "region_sweep_every": ["region_sweep_every"],
+  "region_sweep_every_unit": ["region_sweep_every_unit"],
   "region_sweep_pictures": ["region_sweep_pictures"],
   "holdout_images": ["holdout_images"],
   "holdout_percent": ["holdout_percent"],
