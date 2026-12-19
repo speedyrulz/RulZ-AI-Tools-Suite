@@ -170,9 +170,10 @@ def open_path(path: str) -> None:
 
 
 def secrets_state() -> dict:
-    from mqo.config import load_secrets
+    """Where each key comes from ("environment", ".env" or "launcher"), or False: never a value."""
+    from mqo.config import secret_sources
 
-    return {k: bool(v) for k, v in load_secrets().items()}
+    return {k: (src if value else False) for k, (value, src) in secret_sources().items()}
 
 
 # --- the HTTP server ---------------------------------------------------------------------------------------------

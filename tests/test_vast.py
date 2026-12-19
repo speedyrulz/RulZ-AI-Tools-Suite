@@ -79,7 +79,9 @@ class VastBase(unittest.TestCase):
         self.log = []
         self.clock = Clock()
         self.destroyed = []
+        self.held = set()  # keys that only the launcher's Settings hold (never this PC's real files)
         for p in (patch.object(vast, "load_secrets", return_value={"VAST_API_KEY": "secret", "HF_TOKEN": "", "CIVITAI_TOKEN": ""}),
+                  patch.object(vast, "launcher_only", side_effect=lambda: set(self.held)),
                   patch.object(vast.time, "monotonic", side_effect=self.clock.monotonic),
                   patch.object(vast.time, "sleep", side_effect=self.clock.sleep)):
             p.start()
@@ -839,6 +841,20 @@ class SendTokensTests(CompareBase):
         self.assertEqual((env["HF_TOKEN"], env["CIVITAI_TOKEN"]), ("", ""))
         self.assertNotIn("VAST_API_KEY", env)
         self.assertNotIn("hf_x", json.dumps(env))
+
+    def test_a_token_only_the_launcher_holds_stays_on_this_pc(self):
+        self.held = {"HF_TOKEN", "VAST_API_KEY"}
+        env = self.payload(self.job)
+        self.assertEqual((env["HF_TOKEN"], env["CIVITAI_TOKEN"]), ("", "cv_x"))
+        self.assertNotIn("hf_x", json.dumps(env))
+
+    def test_upload_with_only_the_launchers_token_is_refused_before_renting(self):
+        self.held = {"HF_TOKEN"}
+        self.job["build"] = {"targets": [{"kind": "all", "format": "nvfp4"}], "upload": "hf-bucket:o/b/p"}
+        with patch.object(vast, "load_secrets", return_value={"VAST_API_KEY": "secret", "HF_TOKEN": "hf_x", "CIVITAI_TOKEN": ""}), \
+                patch.object(vast, "_api") as api, self.assertRaisesRegex(ValueError, "saved in the launcher is not sent"):
+            vast.run_vast(self.root / "job.json", self.job, self.root / "out")
+        api.assert_not_called()
 
     def test_non_boolean_refused(self):
         for value in ("false", 0, None, 1, []):

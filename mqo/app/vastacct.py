@@ -22,7 +22,7 @@ class VastAccountError(RuntimeError):
 def _key() -> str:
     key = load_secrets()["VAST_API_KEY"]
     if not key:
-        raise VastAccountError("VAST_API_KEY is not set (put it in the project's .env file)")
+        raise VastAccountError("VAST_API_KEY is not set (save it in the launcher's Settings > Keys, or put it in the .env file in the program folder)")
     return key
 
 
