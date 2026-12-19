@@ -1,0 +1,58 @@
+// The page size: the new UI drawn smaller than the browser's own zoom gives it, for a large monitor. Kept per browser
+// (`rulz.zoom`, a percentage) and set on the page's root with the browser's `zoom`, which acts like the browser zoom:
+// the layout still fills the window. The window's own width does not change with it, so the narrow-window layouts
+// (the phone's bar, the folded rail) come at the same window width as before.
+export const ZOOM_KEY = 'rulz.zoom'
+export const ZOOM_MIN = 50
+export const ZOOM_MAX = 100
+export const ZOOM_STEP = 5
+
+interface Store { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem?(k: string): void }
+
+const store = (given?: Store | null): Store | null => given ?? (typeof localStorage === 'undefined' ? null : localStorage)
+
+/** A percentage inside the range, on a step; 100 for anything that is no number. */
+export function cleanZoom(v: unknown): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+  if (!Number.isFinite(n)) return ZOOM_MAX
+  return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(n / ZOOM_STEP) * ZOOM_STEP))
+}
+
+export function readZoom(given?: Store | null): number {
+  try {
+    return cleanZoom(store(given)?.getItem(ZOOM_KEY))
+  } catch {
+    return ZOOM_MAX
+  }
+}
+
+export function writeZoom(percent: number, given?: Store | null): void {
+  try {
+    const s = store(given)
+    const p = cleanZoom(percent)
+    if (p === ZOOM_MAX && s?.removeItem) s.removeItem(ZOOM_KEY)
+    else s?.setItem(ZOOM_KEY, String(p))
+  } catch {
+    /* storage can be blocked; the size still applies for this page */
+  }
+}
+
+/** Draw the page at this size (100 takes the style away again). index.html does the same before the first paint. */
+export function applyZoom(percent: number): void {
+  const p = cleanZoom(percent)
+  const style = document.documentElement.style as CSSStyleDeclaration & { zoom?: string }
+  style.zoom = p === ZOOM_MAX ? '' : String(p / 100)
+  // the pages that measure the window re-measure (the Train page's summary, a list's fold)
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('resize'))
+}
+
+/**
+ * How many screen pixels one of the element's own pixels takes now (1 without a page size). getBoundingClientRect
+ * answers in screen pixels and a style value is in the element's own, so a measured distance written back into a style
+ * is divided by this.
+ */
+export function scaleOf(el: HTMLElement): number {
+  const own = el.offsetWidth
+  const seen = el.getBoundingClientRect().width
+  return own > 0 && seen > 0 ? seen / own : 1
+}

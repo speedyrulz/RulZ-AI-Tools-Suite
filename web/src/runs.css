@@ -191,12 +191,17 @@
 .pv-nav { display: inline-flex; align-items: center; gap: var(--space-1\.5); }
 .pv-step { width: 170px; height: var(--control-sm); }
 .pv-slider { width: 100%; margin: 0 0 var(--space-2); }
-.pv-grid { display: grid; grid-template-columns: repeat(var(--pv-cols, 4), minmax(0, 1fr)); gap: var(--space-2\.5); }
+/* as many pictures a row as fit at the chosen size (the Picture size slider); auto-fill keeps the empty columns, so a
+   row of one or two pictures does not grow to the whole card */
+.pv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(var(--pv-size, 280px), 100%), 1fr)); gap: var(--space-2\.5); }
+.pv-bar { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; }
+.pv-size { display: inline-flex; align-items: center; gap: var(--space-2); }
+.pv-size input[type="range"] { width: 200px; accent-color: var(--accent); }
+.pv-size__s { width: var(--icon-sm); height: var(--icon-sm); color: var(--muted); }
+.pv-size__l { color: var(--muted); }
 .pv-race { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-4); }
 .pv-fig { margin: 0; min-width: 0; }
 .pv-cap { font: var(--text-caption); display: flex; flex-direction: column; gap: 1px; margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; }
-.pv-cols { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted); }
-.pv-colsel { width: 70px; height: var(--control-sm); }
 
 /* ---------- Training maps ---------- */
 .mv { display: flex; flex-direction: column; gap: var(--space-2\.5); max-width: 980px; }
@@ -219,6 +224,7 @@
 .fv-act { text-align: right; white-space: nowrap; }
 .fv-act > * + * { margin-left: var(--space-2); }
 .fv-best { margin-left: var(--space-2); vertical-align: middle; }
+.fv-of { font: var(--text-caption); color: var(--muted); }
 .fv-keep { width: 100px; }
 .fv-plan { margin-top: var(--space-2\.5); padding: var(--space-2\.5) var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg); display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; }
 
@@ -234,6 +240,10 @@
 
 /* ---------- Settings page ---------- */
 .st-grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); align-items: start; }
+.st-zoom { display: flex; align-items: center; gap: var(--space-3); font: var(--text-ui); }
+.st-zoom input[type="range"] { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); }
+.st-zoom__v { flex: none; min-width: 4ch; text-align: right; }
+.st-zoom__acts { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .st-card { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--panel); display: flex; flex-direction: column; gap: var(--space-2\.5); min-width: 0; }
 .st-card__h { display: flex; align-items: center; gap: var(--space-2); }
 .st-card__h h2 { margin: 0; font: var(--text-card-title); }
@@ -255,7 +265,7 @@
 
 @media (max-width: 699.98px) {
   .cv-chart { height: 220px; }
-  .pv-grid { grid-template-columns: repeat(min(var(--pv-cols, 4), 2), minmax(0, 1fr)); }
+  .pv-grid { grid-template-columns: repeat(auto-fill, minmax(min(var(--pv-size, 280px), calc(50% - var(--space-2))), 1fr)); }
   .pv-race { grid-auto-flow: row; }
   .pv-step { width: 130px; }
   .rn-grp__ops { position: static; transform: none; margin-left: auto; }

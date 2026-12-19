@@ -70,8 +70,17 @@
 .gp-facts dd small { font: var(--text-caption); font-weight: 400; color: var(--muted); }
 .gp-run { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1\.5) var(--space-2); font: var(--text-ui); }
 .gp-run .rz-icon { color: var(--muted); flex: none; }
+/* the send that is on its way to this instance: which step it is on (the card said only "No run going" before) */
+.gp-send { display: flex; align-items: flex-start; gap: var(--space-2\.5); padding: var(--space-2\.5) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel-2); font: var(--text-ui); }
+.gp-send > .rz-icon { flex: none; margin-top: 3px; color: var(--accent); }
+.gp-send__t { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.gp-send__bar { display: block; width: 100%; }
+.gp-send--failed { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger-text); }
+.gp-send--failed > .rz-icon { color: inherit; }
 .gp-run__link { font-weight: 600; color: var(--link); overflow-wrap: anywhere; }
 .gp-run__bar { flex: 1 0 100%; }
+/* the bars here are spans (they sit in a line of text): a span has no width until it is a block, so the fill never showed */
+.gp-run__bar > .rz-progress__fill, .gp-send__bar > .rz-progress__fill { display: block; }
 .gp-tags { display: flex; flex-wrap: wrap; gap: var(--space-1\.5); }
 .gp-tags:empty { display: none; }
 .gp-card p { margin: 0; }

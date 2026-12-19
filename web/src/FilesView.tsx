@@ -2,6 +2,7 @@ import { Fragment, useMemo, useState } from 'react'
 import * as I from './icons'
 import { ApiError, runPath, sendJson } from './api'
 import { Dialog } from './ui'
+import { FoldCard, foldSlug } from './FoldCard'
 import { toast } from './toast'
 import { groupInt, whenText } from './format'
 import type { ComfyCopyAnswer, SendStudioAnswer } from './runTypes'
@@ -58,14 +59,19 @@ export function lorablocks(groups: { title: string; files: SavedFile[] }[]): Fil
   return out
 }
 
+/** The badge of a best file: which best it is (the four files score different things). */
+export function bestWord(kind: string): string {
+  return kind === 'best_face' ? 'Best face' : kind === 'best_body' ? 'Best body' : kind === 'holdout_best' ? 'Best held-out' : 'Best'
+}
+
 const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
 
 function FileRow({ f, comfyui, studio, pair, busy, remote, onCopy, onStudio, onFolder }: { f: SavedFile; comfyui: boolean; studio: boolean; pair: boolean; busy: boolean; remote: boolean; onCopy: (f: SavedFile) => void; onStudio: (f: SavedFile) => void; onFolder: () => void }) {
   return (
     <tr>
-      <td className="cv-left"><b>{f.name}</b>{f.best && <span className="rz-badge rz-badge--sm rz-badge--ok fv-best"><I.Trophy className="rz-icon" aria-hidden />Best</span>}</td>
+      <td className="cv-left"><b>{f.name}</b>{f.best && <span className="rz-badge rz-badge--sm rz-badge--ok fv-best"><I.Trophy className="rz-icon" aria-hidden />{bestWord(f.kind)}</span>}</td>
       <td className="rz-tnum">{f.step != null ? groupInt(f.step) : '-'}</td>
-      <td className="rz-tnum">{f.likeness != null ? `${f.likeness.toFixed(1)}%` : '-'}</td>
+      <td className="rz-tnum">{f.likeness != null ? <>{`${f.likeness.toFixed(1)}%`}{f.likeness_of && <small className="fv-of"> {f.likeness_of}</small>}</> : '-'}</td>
       <td className="rz-tnum">{sizeText(f.size)}</td>
       <td className="rz-tnum">{whenText(f.modified) || '-'}</td>
       <td className="fv-act">
@@ -198,8 +204,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
         <>
           <p className="cv-sum rz-tnum">{loras ? `${loras} LoRA ${loras === 1 ? 'file' : 'files'}, ${sizeText(total)}${folder ? ` in ${folder}` : ''}` : 'No LoRA saved yet.'}</p>
           {blocks.map((b) => (
-            <section key={b.title} className="rp-card cv-sec" aria-label={b.title}>
-              <div className="rp-card__h"><h2>{b.title}</h2></div>
+            <FoldCard key={b.title} fold={`files:${foldSlug(b.title)}`} title={b.title} className="cv-sec">
               <div className="cv-tablewrap">
                 <table className="cv-table" aria-label={b.title}>
                   <thead><tr><th className="cv-left">File</th><th>Step</th><th>Likeness</th><th>Size</th><th>Saved</th><th /></tr></thead>
@@ -213,13 +218,12 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
                   </tbody>
                 </table>
               </div>
-            </section>
+            </FoldCard>
           ))}
           {d.states.length > 0 && <p className="cv-sum"><b>Training states:</b> {d.states.map((s) => `${s.name} (${sizeText(s.size)})`).join(', ')}</p>}
         </>
       )}
-      {!remote && <section className="rp-card cv-sec" aria-label="Downloads and tools">
-        <div className="rp-card__h"><h2>Downloads and tools</h2></div>
+      {!remote && <FoldCard fold="files:downloads-and-tools" title="Downloads and tools" className="cv-sec">
         <div className="fv-btns">
           {zips.map(([k, label]) => {
             const url = d?.zips[k] ?? null
@@ -230,9 +234,8 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
           {hasLikeness && <a className="rz-btn rz-btn--secondary rz-btn--sm" href={runPath(id, '/likeness.xlsx')}><I.FileSpreadsheet className="rz-icon" aria-hidden />Likeness spreadsheet (.xlsx)</a>}
           <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy || isLive} title={isLive ? 'The report is made when the run is not running' : 'Make the run report in the run folder'} onClick={report}><I.FileText className="rz-icon" aria-hidden />Make report</button>
         </div>
-      </section>}
-      {!remote && <section className="rp-card cv-sec" aria-label="Keep newest">
-        <div className="rp-card__h"><h2>Keep newest</h2></div>
+      </FoldCard>}
+      {!remote && <FoldCard fold="files:keep-newest" title="Keep newest" className="cv-sec">
         <p className="cv-hint">Move the older checkpoint files of this run into a side folder, keeping the newest ones (and the best). You see the plan first; nothing moves until you apply it.</p>
         <div className="fv-btns">
           <label className="mv-f"><span className="rz-faint">Keep the newest</span>
@@ -248,7 +251,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
             <button type="button" className="rz-btn rz-btn--danger" disabled={busy || !!plan.refused || !plan.count} onClick={applyPlan}>Move these files</button>
           </div>
         )}
-      </section>}
+      </FoldCard>}
       {remote && <p className="cv-hint">These files are on the instance. Download fetches one into this PC first; Download now on the run page copies the best or all of them into the Fleet's downloads folder.</p>}
       {folderDlg && <ComfyFolderDialog onClose={() => setFolderDlg(null)} onSaved={() => { const r = folderDlg.retry; if (r) (r.studio ? sendStudio : copy)(r.name, r.how) }} />}
       {conflict && (

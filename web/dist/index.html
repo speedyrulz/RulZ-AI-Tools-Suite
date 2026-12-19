@@ -12,8 +12,11 @@
       try {
         var t = localStorage.getItem('rulz.theme')
         document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark')
+        // the page size (src/zoom.ts, Settings > Display): 50 to 100 percent, kept for this browser
+        var z = Number(localStorage.getItem('rulz.zoom'))
+        if (z >= 50 && z < 100) document.documentElement.style.zoom = String(z / 100)
       } catch (e) {}
-    </script>
+    </script>
     <script type="module" crossorigin src="/app/assets/index.js"></script>
     <link rel="modulepreload" crossorigin href="/app/assets/vendor.js">
     <link rel="stylesheet" crossorigin href="/app/assets/index.css">

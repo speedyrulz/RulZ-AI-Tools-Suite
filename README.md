@@ -165,6 +165,20 @@ icon button (a setting's (i), an instance's **...** menu, the small buttons of C
 toasts) is 40 px to press instead of 28 px, and the first-run guide shows Guided's three pictures on the step that
 tells Guided from All settings. One keyboard fault went with it: in the picture viewer the Tab key left the viewer for
 the page hidden under it; it stays inside now, as in every dialog.
+Since 4.138.0 the new UI has seven changes asked for while testing it. **Settings > Display > Page size** draws the
+whole page at 50 to 100%, in this browser only: smaller shows more at once on a large monitor, like the browser's own
+zoom, and the page comes up at that size from its first moment. A run's **Pictures** tab has a **Picture size** slider
+(100 to 640 px a tile; it replaces "Pictures per row"), and a picture that is not square is shown whole instead of
+being cut to a square. Every card of a run's page (Overview, Charts, Pictures, LoRA files, Settings) has a small arrow
+beside its title that folds the card away; a folded card stays folded on every run until you open it. The run's
+progress says how long it has trained beside the time left ("12 min elapsed, 1 h 42 min left"). In **LoRA files**
+the best files now show their step and likeness (read from the file itself) and say which best they are (Best, Best
+face, Best body, Best held-out); a run on a vast.ai instance shows the likeness of its step files too. The **Timestep
+switches at a Lookahead pull** settings moved from Training > Optimizer to Training > Timesteps and noise, and say
+that they need Lookahead on and whether it is on now. On the **GPUs** page an instance's card says which run is being
+sent to it and which step the send is on ("Step 6 of 8: Upload the datasets, 212 of 540 MB") in place of "No run
+going.", and the steps of every send are listed above the cards; the progress bars on those cards show their fill
+(they were empty).
 Since 4.137.0 the Remove dialog on the Runs page has a tick box, **Also delete the files of these runs**. It is off
 until you tick it. Ticked, the dialog first says what would go: how many job folders and how large they are together,
 that the trained LoRA files, the pictures, the saved training state and the logs are in them, and whether they go to

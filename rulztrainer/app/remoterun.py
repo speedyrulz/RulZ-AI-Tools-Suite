@@ -1501,12 +1501,24 @@ def saved_answer(run: Run) -> dict:
         return out
     loras = relay.entry(key)["loras"] or []
     here = relay.cached_rels(key)
+    # the files are on the instance, so their headers are not read: the likeness of a step comes from the run's probe
+    # records, and the best file's step and score from the newest record (the trainer rewrites it at each new best)
+    from .runview import _round, _saved_probe_scores
+
+    st = relay.cleaned(key, str(rec.get("job") or "")) or {}
+    scores = _saved_probe_scores(st)
+    probes = [p for p in st.get("probes") or [] if isinstance(p, dict)]
+    last = probes[-1] if probes else {}
     for f in loras:
         c = ckptnames.parse(f["rel"], job=str(rec.get("job") or "") or None)  # (a job named x_switch1_y)
         kind = c.kind if c else "other"
+        step = c.step if c else None
+        likeness = scores.get(step) if step is not None and kind != "switch" else None
+        if kind == "best" and isinstance(last.get("best_step"), int) and not isinstance(last.get("best_step"), bool):
+            step, likeness = last["best_step"], _round(last.get("best"))
         out["groups"].append({"title": f["rel"], "files": [{
             "name": f["rel"], "url": _url(key, f["rel"]), "size": f["size"], "modified": f["mtime"],
-            "step": c.step if c else None, "kind": kind, "likeness": None,
+            "step": step, "kind": kind, "likeness": likeness, "likeness_of": None,
             "best": kind in ("best", "best_face", "best_body", "holdout_best"), "cached": f["rel"] in here}]})
     return out
 
