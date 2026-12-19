@@ -266,9 +266,9 @@ def test_job_names_are_unique(tmp_path):
     (out / "check_t1_baseline" / "check_t1_baseline.safetensors").write_bytes(b"x")  # an earlier run's file
     (out / "check_t1_normuon").mkdir()  # a folder whose run saved nothing is free
     manifest = planned(tmp_path, ["baseline", "normuon", "reg_dir"], busy={"check_t1_reg_dir"})
-    assert entry_of(manifest, "baseline")["job"] == "check_t1_baseline_2"
+    assert entry_of(manifest, "baseline")["job"] == "check_t1_baseline_001"
     assert entry_of(manifest, "normuon")["job"] == "check_t1_normuon"
-    assert entry_of(manifest, "reg_dir")["job"] == "check_t1_reg_dir_2"
+    assert entry_of(manifest, "reg_dir")["job"] == "check_t1_reg_dir_001"
     with pytest.raises(ValueError):
         planned(tmp_path, ["baseline"], tag="bad tag!")
     with pytest.raises(ValueError):
@@ -757,7 +757,7 @@ def test_the_names_the_webui_runs_or_holds_are_taken(tmp_path):
     assert checkrun.waiting_names(q, job_file) == {"check_t1_normuon", "check_t1_baseline"}
     assert checkrun.waiting_names(q, tmp_path / "none.json") == {"check_t1_normuon"}
     manifest = planned(tmp_path, ["baseline", "normuon"], busy=checkrun.waiting_names(q, job_file))
-    assert [e["job"] for e in manifest["cases"]] == ["check_t1_baseline_2", "check_t1_normuon_2"]
+    assert [e["job"] for e in manifest["cases"]] == ["check_t1_baseline_001", "check_t1_normuon_001"]
     assert len(checkrun.plan(base(tmp_path), [])["tag"]) == 13  # the default tag: date and time to the second
 
 

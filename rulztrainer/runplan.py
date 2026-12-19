@@ -855,18 +855,36 @@ def name_in(name: str, names) -> bool:
     return name_key(name) in {name_key(n) for n in names}
 
 
-def next_free_name(name: str, busy, output_dir) -> str:
-    """The next job name after `name` that no running or waiting run uses (busy) and whose folder under output_dir
-    holds no output: name_2, name_3, ...; a name that already ends in _N counts on from N (run_7 -> run_8, keeping
-    leading zeros: run_007 -> run_008)."""
+def _number_of(name: str) -> tuple[str, int, int]:
+    """(stem, number, digits) of a job name: ("run", 7, 3) for run_007; a name without a number is (name, 0, 3)."""
     m = re.fullmatch(r"(.*)_(\d+)", name)
-    stem, n, width = (m.group(1), int(m.group(2)), len(m.group(2))) if m else (name, 1, 1)
-    busy = {name_key(b) for b in busy}
+    return (m.group(1), int(m.group(2)), len(m.group(2))) if m else (name, 0, 3)
+
+
+def numbered(name: str):
+    """The job names after `name`, in order, without end: name_001, name_002, ... (since 4.140.0; name_2, name_3
+    before); a name that already ends in _N counts on from N with as many digits as it has (run_7 -> run_8,
+    run_007 -> run_008, run_999 -> run_1000). The one rule every numbered job name follows."""
+    stem, n, width = _number_of(name)
     while True:
         n += 1
-        candidate = f"{stem}_{n:0{width}d}"
-        if name_key(candidate) not in busy and not holds_output(Path(output_dir) / candidate):
-            return candidate
+        yield f"{stem}_{n:0{width}d}"
+
+
+def is_numbered_from(name: str, other: str) -> bool:
+    """Is `other` one of numbered(name)'s names?"""
+    stem, n, width = _number_of(name)
+    m = re.fullmatch(re.escape(stem) + r"_(\d+)", other)
+    return bool(m) and int(m.group(1)) > n and other == f"{stem}_{int(m.group(1)):0{width}d}"
+
+
+def next_free_name(name: str, busy, output_dir=None) -> str:
+    """The next job name after `name` (numbered) that no running or waiting run uses (busy) and whose folder under
+    output_dir holds no output. output_dir None: no folder is looked at (the vast.ai Fleet on this PC, which asks the
+    instance about its folders)."""
+    busy = {name_key(b) for b in busy}
+    return next(c for c in numbered(name)
+                if name_key(c) not in busy and (output_dir is None or not holds_output(Path(output_dir) / c)))
 
 
 def job_name_taken(job_name: str, output_dir, resume_state: str = "", busy=()) -> str | None:
@@ -877,6 +895,39 @@ def job_name_taken(job_name: str, output_dir, resume_state: str = "", busy=()) -
     if not holds_output(job_dir) or carries_on(job_dir, resume_state):
         return None
     return next_free_name(job_name, set(busy) | {job_name}, output_dir)
+
+
+IN_USE = "is already running or queued"
+HAS_FILES = "already has an earlier run's files"
+
+
+def settle_job_name(cfg, busy=(), in_use=()) -> tuple[str, str] | None:
+    """Since 4.140.0 a new run whose job name is taken is not refused: it takes the next free name (next_free_name).
+    Gives cfg that name and returns (the name it had, why: IN_USE or HAS_FILES); None when the name stays. Taken: a
+    running or waiting run uses it (in_use; a start gives none, as one run goes at a time), or its folder holds an
+    earlier run's output. A run that carries an earlier run on from one of that run's own states keeps its name (it is
+    that run): its callers' other checks speak for it. busy: names the new name must skip too."""
+    job_dir = Path(cfg.output_dir) / cfg.job_name
+    if carries_on(job_dir, cfg.resume_state):
+        return None
+    old = cfg.job_name
+    if name_in(old, in_use):
+        cfg.job_name = next_free_name(old, set(busy) | set(in_use), cfg.output_dir)
+        return old, IN_USE
+    free = job_name_taken(old, cfg.output_dir, cfg.resume_state, set(busy) | set(in_use))
+    if free is None:
+        return None
+    cfg.job_name = free
+    return old, HAS_FILES
+
+
+def renamed_note(old: str, new: str, why: str, done: bool = False) -> str:
+    """What the pages say about settle_job_name's new name: before the click, and (done) after it."""
+    reason = f"'{old}' {why}"
+    if done:
+        return f"It is named '{new}' because {reason}."
+    return (f"This run will be named '{new}': {reason}, and a new run never writes into an earlier run's folder. "
+            f"Give it another job name if you want one of your own.")
 
 
 def name_taken_message(job_name: str, job_dir, free: str) -> str:

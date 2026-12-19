@@ -882,8 +882,25 @@ class SendManager:
         if caches:  # the datasets whose cache is saved after the run (their sources are asked again then)
             send["caches"] = caches
         with self._edit() as data:  # the taken-name check and the save are one step: two dialogs cannot both pass
-            if job.casefold() in queued | {x["job"].casefold() for x in data["sends"] if x["state"] in LIVE}:
-                raise SendError(f"A run called {job} is already being sent or queued.")
+            live = [x for x in data["sends"] if x["state"] in LIVE]
+            # a send of this name that has not queued its run yet (it rents, boots, uploads): refused, as ever. That
+            # is the same click made twice, or a second try while the first still waits, and a second send could
+            # rent a second instance
+            if any(x["job"].casefold() == job.casefold() and not x.get("queued") for x in live):
+                raise SendError(f"A run called {job} is already being sent: wait until its run is queued (or cancel "
+                                f"that send), then send again.")
+            taken = queued | {x["job"].casefold() for x in live}
+            if job.casefold() in taken:
+                # a run of this name waits in the Fleet queue or is running from an earlier send: not refused since
+                # 4.140.0 ("... is already being sent or queued"). The send takes the next free name (the trainer's
+                # own numbering), here where two sends cannot both take one, and says so on its card
+                from rulztrainer import runplan
+
+                was, job = job, next(c for c in runplan.numbered(job) if c.casefold() not in taken)
+                send["job"], send["config_in"] = job, dict(config, job_name=job)
+                send["renamed_from"] = was
+                send["warnings"]["renamed"] = clean(f"This run is named {job}: a run called {was} is already queued "
+                                                    f"or running.")
             data["sends"].append(send)  # saved before anything bills
         if instance and start:
             self.clear_stop(instance)  # a stop asked for earlier must not stop this start again
@@ -1947,6 +1964,8 @@ class SendManager:
 
     def _entry(self, s: dict, config: dict) -> dict:
         modes = kinds_for(s["after"], self.fleet.read()["settings"]["download"])
+        if isinstance(config, dict) and "job_name" in config:  # (the send's name, which the check may have numbered)
+            config = dict(config, job_name=s["job"])
         try:
             return self.fleet.plan(s["job"], config, instance=s["instance"], push=[], download=modes, overwrite=False,
                                    label=f"send {s['job']}", entry_id=s["id"], send=s["id"])[0]
@@ -1957,14 +1976,33 @@ class SendManager:
         sid = s["id"]
         self._note(sid, "the instance checks the run")
         entry = self._entry(s, self._final_config(s))
+        # (the other sends under way hold their names too: a new name never takes one of theirs)
+        others = {x["job"] for x in self._all() if x["id"] != sid and x["state"] in LIVE}
         try:
-            plans = rulz_fleet.check_entries(self.fleet, [entry])
+            plans = rulz_fleet.check_entries(self.fleet, [entry], taken=others)
         except Refused as e:
             message = re.sub(r"^\S+ on instance \d+: ", "", str(e))
             raise _Fatal(f"The instance refused the run: {clean(message)}") from None
         if not plans or plans[0].get("arch") is None:  # the instance dropped out of reach: asked again
             raise _Retry((plans[0].get("note") if plans else "") or "the instance did not answer")
-        self._advance(sid, "check", f"{plans[0].get('arch')}, {plans[0].get('steps')} steps")
+        named = ""
+        if entry["job"] != s["job"]:
+            # the job name is taken on the instance (a run of it runs or waits there, or its folder holds an earlier
+            # run's files): not refused since 4.140.0. The check gave the entry the next free name, which the instance
+            # passed: the send takes it before anything is queued, so the run is looked for under the name it has
+            was, new = s["job"], entry["job"]
+            why = (plans[0].get("note") or "").split(". ")[0].removeprefix(f"named {new}: ")
+
+            def rename(x):
+                x.setdefault("renamed_from", x["job"])
+                x["job"] = new
+                if isinstance(x.get("config_in"), dict):
+                    x["config_in"] = dict(x["config_in"], job_name=new)
+                x["warnings"]["renamed"] = clean(f"This run is named {new}, not {was}: "
+                                                 f"{why or 'that name is taken on the instance'}.")
+            self._mut(sid, rename)
+            named = f", named {new}"
+        self._advance(sid, "check", f"{plans[0].get('arch')}, {plans[0].get('steps')} steps{named}")
 
     # ---- queue, run, download
 

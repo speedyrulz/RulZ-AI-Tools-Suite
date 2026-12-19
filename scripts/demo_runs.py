@@ -1512,9 +1512,10 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
         with job.start_lock:
             if jobs.running(job):
                 return {"ok": False, "message": "A training job is already running.", "job_dir": None}
-            taken = webui.job_name_refusal(cfg, webui.busy_job_names())
-            if taken:
-                return {"ok": False, "message": f"Not started: {taken}", "job_dir": None}
+            # (as the real start: a job name whose folder holds an earlier run is numbered, not refused, 4.140.0)
+            from rulztrainer import runplan
+
+            renamed = runplan.settle_job_name(cfg, webui.busy_job_names(), webui._waiting_job_names())
             job_dir = cfg.job_dir()
             job_dir.mkdir(parents=True, exist_ok=True)
             cfg_path = job_dir / "config.yaml"
@@ -1524,8 +1525,9 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
                                                  "done": False, "error": DEMO_NO_TRAINER, "samples": [], "saved": [],
                                                  "losses": [], "probes": [], "face_scores": [], "run_id": ""})
             (job_dir / "train.log").write_text(f"[demo] {DEMO_NO_TRAINER}\n", encoding="utf-8")
-        return {"ok": True, "message": f"Started job '{cfg.job_name}' (demo: no process). Config saved to {cfg_path}",
-                "job_dir": job_dir}
+        note = "" if renamed is None else " " + runplan.renamed_note(renamed[0], cfg.job_name, renamed[1], done=True)
+        return {"ok": True, "message": f"Started job '{cfg.job_name}' (demo: no process). Config saved to {cfg_path}"
+                                       f"{note}", "job_dir": job_dir}
 
     h = webui.new_ui_hooks()
     h.job = job

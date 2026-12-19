@@ -2823,3 +2823,184 @@ def test_a_zip_dataset_named_in_the_second_piece_of_an_item_is_found(world, zips
         _, names = fleet_module.hf_zip_check({"sample_reference_images": ["x.png; datasets/bea/1.png"]}, [],
                                              lexical=lexical)
         assert names == ["bea"]
+
+
+# ---------------------------------------------------------------- a taken job name is numbered (4.140.0)
+
+HOLDS = ("output/{job} already exists and holds an earlier run's files: pick a new job name ({free!r} is free), or "
+         "--overwrite to move that run's folder aside and start afresh.")  # (rulz_agent.py cmd_start's texts)
+IN_USE = "Job name {job!r} is already running or queued ({free!r} is free)."
+
+
+def name_taker(machine, held, text=HOLDS, hint=None):
+    """The instance refuses a start under a name in `held` with `text`, as the trainer's agent does. hint(job): the
+    free name it names (default: the trainer's own numbering, skipping `held`)."""
+    from rulztrainer import runplan
+
+    orig = machine.answer
+
+    def answer(args, config):
+        if args[0] == "start":
+            job = args[args.index("--job") + 1]
+            if job in held:
+                machine.calls.append(tuple(args))
+                free = hint(job) if hint else runplan.next_free_name(job, held)
+                return 1, b"", ("[refused] " + text.format(job=job, free=free)).encode()
+        return orig(args, config)
+
+    machine.answer = answer
+
+
+def dry_runs(machine):
+    return [c[c.index("--job") + 1] for c in machine.calls if c[0] == "start" and "--dry-run" in c]
+
+
+def test_a_name_whose_folder_is_taken_on_the_one_instance_is_numbered(world):
+    """The send's failure of 4.139.0 ("... already exists and holds an earlier run's files"): the entry takes the
+    instance's free name, the instance is asked again, and the plan says what happened."""
+    name_taker(world.machines["1"], {"q", "q_001"})
+    entry = world.fleet.plan("q", {"job_name": "q", "steps": 5}, instance=1)[0]
+    [plan] = fleet_module.check_entries(world.fleet, [entry])
+    assert entry["job"] == "q_002" and entry["renamed_from"] == "q" and entry["config"]["job_name"] == "q_002"
+    assert plan["job"] == "q_002" and plan["renamed_from"] == "q" and plan["arch"] == "krea2"
+    assert plan["note"] == "named q_002: q already has an earlier run's files on instance 1"
+    assert dry_runs(world.machines["1"]) == ["q", "q_002"]  # (the instance's own free name: one more look)
+    world.fleet.enqueue(entries=[entry])
+    assert [e["job"] for e in world.fleet.read()["queue"]["waiting"]] == ["q_002"]
+    world.tick()
+    assert "q_002" in world.machines["1"].jobs and "q" not in world.machines["1"].jobs  # it started under that name
+
+
+def test_a_name_in_use_on_the_instance_is_numbered(world):
+    name_taker(world.machines["1"], {"q"}, IN_USE)
+    entry = world.fleet.plan("q", {"steps": 5}, instance=1)[0]
+    [plan] = fleet_module.check_entries(world.fleet, [entry])
+    assert entry["job"] == "q_001" and "job_name" not in entry["config"]
+    assert plan["note"] == "named q_001: a run called q is already running or queued on instance 1"
+
+
+@pytest.mark.parametrize("text, hint", [
+    (HOLDS, lambda job: f"{job}_2"),  # an instance on a release before 4.140.0: its free name is not in the numbering
+    ("output/{job} already exists: pick a new job name, or --overwrite to replace that run.", None),  # (no free name)
+    ("Job name {job!r} is already running or queued.", None),
+])
+def test_an_older_instances_free_name_is_not_taken_the_numbering_is(world, text, hint):
+    name_taker(world.machines["1"], {"q", "q_001"}, text, hint)
+    entry = world.fleet.plan("q", {"steps": 5}, instance=1)[0]
+    [plan] = fleet_module.check_entries(world.fleet, [entry])
+    assert entry["job"] == plan["job"] == "q_002" and entry["renamed_from"] == "q"
+    assert dry_runs(world.machines["1"]) == ["q", "q_001", "q_002"]  # (each name asked: the instance names none)
+
+
+def test_a_new_name_skips_the_names_the_caller_holds(world):
+    """check_entries' taken: the sends under way, whose runs are not in the Fleet queue yet."""
+    name_taker(world.machines["1"], {"q"})
+    entry = world.fleet.plan("q", {"steps": 5}, instance=1)[0]
+    fleet_module.check_entries(world.fleet, [entry], taken={"Q_001", "other"})
+    assert entry["job"] == "q_002" and dry_runs(world.machines["1"]) == ["q", "q_002"]
+    # (the entry's own name is not refused for being in that set: only a new name is kept off it)
+    plain = world.fleet.plan("p", {"steps": 5}, instance=1)[0]
+    fleet_module.check_entries(world.fleet, [plain], taken={"p"})
+    assert plain["job"] == "p" and "renamed_from" not in plain
+
+
+def test_a_numbered_name_counts_on(world):
+    name_taker(world.machines["1"], {"q_007"})
+    entry = world.fleet.plan("q_007", {"steps": 5}, instance=1)[0]
+    fleet_module.check_entries(world.fleet, [entry])
+    assert entry["job"] == "q_008" and entry["renamed_from"] == "q_007"
+
+
+def test_a_name_waiting_in_the_fleet_queue_is_numbered_before_the_instance_is_asked(world):
+    """enqueue refuses a name twice ("Already queued"): the check gives the later run the next free name first."""
+    world.fleet.set_instance(1, enabled=False)
+    world.fleet.set_instance(2, enabled=False)
+    world.fleet.enqueue("q", {"steps": 5})
+    world.fleet.enqueue("Q_001", {"steps": 5})  # (names are told apart as this PC's folders are: Q_001 takes q_001)
+    world.fleet.set_instance(1, enabled=True)
+    one, two = world.fleet.plan("q", {"steps": 5}, instance=1)[0], world.fleet.plan("q", {"steps": 6}, instance=1)[0]
+    plans = fleet_module.check_entries(world.fleet, [one, two])
+    assert [one["job"], two["job"]] == ["q_002", "q_003"]  # (the second skips the first's new name too)
+    assert plans[0]["note"] == "named q_002: a run called q is already in the Fleet queue"
+    assert dry_runs(world.machines["1"]) == ["q_002", "q_003"]
+    world.fleet.enqueue(entries=[one, two])
+    assert [e["job"] for e in world.fleet.read()["queue"]["waiting"]] == ["q", "Q_001", "q_002", "q_003"]
+    # an entry that is in the queue already (checked again by its id) is not taken by itself
+    again = dict(world.fleet.read()["queue"]["waiting"][2])
+    fleet_module.check_entries(world.fleet, [again])
+    assert again["job"] == "q_002"
+
+
+def test_a_name_no_instance_was_asked_about_is_still_numbered_against_the_queue(world):
+    for m in ("1", "2"):
+        world.fleet.set_instance(int(m), enabled=False)
+    world.fleet.enqueue("q", {"steps": 5})
+    entry = world.fleet.plan("q", {"steps": 5})[0]
+    [plan] = fleet_module.check_entries(world.fleet, [entry])
+    assert entry["job"] == "q_001" and plan["checked"] is False
+    assert plan["note"] == ("named q_001: a run called q is already in the Fleet queue. no instance in reach to check "
+                            "it on")
+
+
+@pytest.mark.parametrize("how", ["overwrite", "split", "resume"])
+def test_runs_that_keep_their_name_are_refused_as_before(world, how):
+    """--overwrite moves the earlier run's folder aside instead; a split race's parts are joined by their names; a
+    run that carries on from a training state may be the run of that name."""
+    name_taker(world.machines["1"], {"q", "q_a"}, IN_USE)
+    if how == "overwrite":
+        entry = world.fleet.plan("q", {"steps": 5}, instance=1, overwrite=True)[0]
+    elif how == "resume":
+        entry = world.fleet.plan("q", {"steps": 5, "resume_state": "output/q/q_state_000100"}, instance=1)[0]
+    else:
+        entry = dict(world.fleet.plan("q_a", {"steps": 5}, instance=1)[0], group="q")
+    name = entry["job"]
+    with pytest.raises(Refused, match=f"{name} on instance 1: .*is already running or queued"):
+        fleet_module.check_entries(world.fleet, [entry])
+    assert entry["job"] == name and "renamed_from" not in entry and dry_runs(world.machines["1"]) == [name]
+
+
+def test_a_name_several_instances_could_take_is_left_for_the_dispatch(world):
+    """Another instance may have the name free (the dispatch goes on to it): as before 4.140.0, no rename."""
+    name_taker(world.machines["1"], {"q"})
+    entry = world.fleet.plan("q", {"steps": 5})[0]
+    [plan] = fleet_module.check_entries(world.fleet, [entry])
+    assert entry["job"] == "q" and "renamed_from" not in entry and "renamed_from" not in plan
+    assert plan["note"].startswith("[refused] output/q already exists and holds an earlier run's files")
+
+
+def test_a_run_refused_under_its_new_name_keeps_the_name_it_came_with(world):
+    name_taker(world.machines["1"], {"q"})
+    orig = world.machines["1"].answer
+
+    def boom(args, config):
+        if args[0] == "start" and args[args.index("--job") + 1] == "q_001":
+            return 1, b"", b"[refused] A setting is invalid: boom"
+        return orig(args, config)
+
+    world.machines["1"].answer = boom
+    entry = world.fleet.plan("q", {"job_name": "q", "steps": 5}, instance=1)[0]
+    config = entry["config"]
+    with pytest.raises(Refused, match="q_001 on instance 1: .*A setting is invalid: boom"):
+        fleet_module.check_entries(world.fleet, [entry])
+    assert entry["job"] == "q" and "renamed_from" not in entry and entry["config"] is config
+
+
+def test_the_instance_is_not_asked_about_names_without_end(world, monkeypatch):
+    monkeypatch.setattr(fleet_module, "NAME_TRIES", 3)
+    world.machines["1"].refuse = "output/x already exists: pick a new job name, or --overwrite to replace that run."
+    entry = world.fleet.plan("q", {"steps": 5}, instance=1)[0]
+    with pytest.raises(Refused, match="q_003 on instance 1: .*already exists"):
+        fleet_module.check_entries(world.fleet, [entry])
+    assert entry["job"] == "q" and dry_runs(world.machines["1"]) == ["q", "q_001", "q_002", "q_003"]
+
+
+def test_the_free_name_an_instance_names_is_read_only_from_its_own_sentence():
+    assert fleet_module.free_name_hint("pick a new job name ('run_001' is free), or --overwrite") == "run_001"
+    assert fleet_module.free_name_hint('Job name "a" is already running or queued ("a_001" is free).') == "a_001"
+    assert fleet_module.free_name_hint("output/run already exists: pick a new job name") is None
+    assert fleet_module.free_name_hint("") is None
+    assert fleet_module.name_taken_refusal("output/q already exists and holds an earlier run's files: ...")
+    assert fleet_module.name_taken_refusal("output/q already exists: pick a new job name, or --overwrite ...")
+    assert fleet_module.name_taken_refusal("Job name 'q' is already running or queued.")
+    assert not fleet_module.name_taken_refusal("Dataset folder not found: datasets/a")
+    assert not fleet_module.name_taken_refusal("A setting is invalid: the cache already exists")
