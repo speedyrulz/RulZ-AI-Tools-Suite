@@ -25,7 +25,8 @@ imports ComfyUI in-process. Run it as `python -m mqo <command> ...` from the pro
 | `mqo/app/child.py` | app | Entry point of each job: runs `mqo.cli.main`, turns a stop into `KeyboardInterrupt`, writes `pid` and `exit_code` |
 | `mqo/app/vastacct.py` | app | The vast.ai account for the app: instances, balance, destroy (standard library only) |
 | `mqo/app/static/` | app | The page: RulZ design system, comfortable density, no build step |
-| `dashboard/index.html` | dashboard | The claude.ai Artifact page |
+| `dashboard/index.html` | dashboard | The tools page (job builder, mix, verify): the app's **Job builder**, **Mix** and **Verify** pages, and a claude.ai Artifact on its own |
+| `mqo/app/static/tools-*.{js,css}` | app | The app's look for the tools page and its bridge to the app (open, save, run) |
 | `tests/test_core_*.py` | core | unittest, CPU-only |
 | `tests/test_sources.py`, `tests/test_vast.py` | remote | unittest, network mocked |
 | `tests/test_app.py`, `tests/app_fake.py` | app | unittest; jobs run a stand-in for `mqo.cli.main` |

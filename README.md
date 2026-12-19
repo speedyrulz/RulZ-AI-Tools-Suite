@@ -8,15 +8,15 @@ Finds, layer by layer, which Linear layers of a ComfyUI diffusion model can go t
 
 ![The Jobs page: a vast.ai run measuring layers, a local run calibrating and a verify waiting in the queue](docs/screenshots/01-jobs.png)
 
-- **App** (`mqo/app/`): a Windows app that starts measurements, verifies and builds, on this PC or on a rented
-  vast.ai GPU, and follows each one live: step, progress, time, cost and log. See *The app* below.
+- **App** (`mqo/app/`): a Windows app that writes jobs, starts measurements, verifies and builds, on this PC or on a
+  rented vast.ai GPU, follows each one live (step, progress, time, cost and log), and has the dashboard's tools
+  to choose the mix and compare the result. See *The app* below.
 - **Engine** (`mqo/`, Python, command `mqo`): runs inside a ComfyUI venv, locally (Windows or Linux) or on a
   rented vast.ai GPU. It runs your own ComfyUI workflow to capture real layer inputs, measures each
   layer's error and speed in each format, builds the mix, and checks it with SSIM/LPIPS.
-- **Dashboard** (claude.ai Artifact, source in `dashboard/index.html`):
-  https://claude.ai/artifact/8MfChPNUBJ7P83UCNbcyPm (private to you). Load `report.json`,
-  pick the mix by error budget or VRAM target, export `recipe.json`, view `verify.json`,
-  and build `job.json` files.
+- **Dashboard** (`dashboard/index.html`): load `report.json`, pick the mix by error budget or VRAM target,
+  export `recipe.json`, view `verify.json`, and build `job.json` files. The app shows it as its **Job builder**,
+  **Mix** and **Verify** pages; it also works on its own as a claude.ai artifact.
 
 File formats: [docs/CONTRACTS.md](docs/CONTRACTS.md). Module layout: [docs/LAYOUT.md](docs/LAYOUT.md).
 
@@ -26,6 +26,12 @@ Double-click **start-windows.bat** (or start it from the RulZ AI Tools Suite lau
 window; jobs run with the Python of your ComfyUI venv (`C:\ai\ComfyUI\venv`, changeable in **Settings**).
 From a terminal: `python -m mqo app`.
 
+- **Job builder**: fill in the job (model, workflow, extra files, calibration, measure and verify settings, local or
+  vast.ai), **Save job.json** where you like, then **Run this job** opens it in **New job**.
+- **Mix**: open a run's `report.json` (or **Choose the mix** on its job) and pick the mix by error budget or VRAM
+  target, layer by layer in **Layers** if you like; **Save recipe.json** puts it next to the report.
+- **Verify**: open a `verify.json` (or **Compare images** on its job); its images are found from it. Scores per model
+  and seed, and a swipe to compare the mix with the original.
 - **New job**: pick a job file (recent ones and the examples are listed, or **Browse**), then **Run**, **Dry run**
   (the plan, and for vast.ai the offer and the cost estimate, without renting), **Verify** with a recipe,
   **Build**, or any other `mqo` command.
@@ -50,12 +56,14 @@ opens, never served. If the page says the token is wrong (the app was restarted)
 | --- | --- |
 | ![The New job page with a vast.ai job file chosen](docs/screenshots/02-new-job.png) | ![The Jobs page in the light theme](docs/screenshots/03-jobs-light.png) |
 
+![The Mix page: a report loaded, the size, speed and error of the mix, and the error budget](docs/screenshots/04-mix.png)
+
 ## Workflow
 
 1. **Make a calibration workflow.** In ComfyUI, build a normal text-to-image workflow for the
    model (loader, text encoder, sampler, VAE decode, SaveImage) and export it with
    *Save (API format)*. mqo swaps in the job's prompts, seeds and steps.
-2. **Write a job.** Use the dashboard's *Job builder* tab, or copy the example in
+2. **Write a job.** Use the app's **Job builder** (or the dashboard's *Job builder* tab), or copy the example in
    CONTRACTS.md. The model source can be a local file, `hf:owner/repo/path/file.safetensors`,
    `civitai:<modelVersionId>` or a civitai.com model URL.
 3. **Run the measurement** (PowerShell, with the Python of the ComfyUI venv).
@@ -67,13 +75,13 @@ opens, never served. If the page says the token is wrong (the app was restarted)
    This writes `runs/<name>/report.json`. Write paths in a job with forward slashes
    (`C:/ai/ComfyUI`). On Linux, run `scripts/run-capped.sh run path/to/job.json` instead (see
    *Memory safety* below).
-4. **Choose the mix** in the dashboard and copy the recipe into `recipe.json`.
+4. **Choose the mix** on the app's **Mix** page and save it as `recipe.json` (in the dashboard: copy the recipe).
 5. **Build and verify.** Add `"recipe": "recipe.json"` to the job and run it again, or:
    ```powershell
    C:\ai\ComfyUI\venv\Scripts\python.exe -m mqo build recipe.json --model <model.safetensors> --out <mixed.safetensors>
    C:\ai\ComfyUI\venv\Scripts\python.exe -m mqo verify job.json --recipe recipe.json
    ```
-   Load `verify.json` and its PNGs in the dashboard's *Verify* tab.
+   Open `verify.json` on the app's **Verify** page (in the dashboard: load it with its PNGs).
 
 ## Memory safety
 
@@ -213,6 +221,7 @@ cd "path\to\RulZ Model Quantization Optimizer"
 C:\ai\ComfyUI\venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 node --test tests/dashboard_optimizer.test.js   # dashboard optimizer
 node --test tests/dashboard_verify.test.js      # dashboard verify tab and job builder
+node --test tests/tools_bridge.test.js         # the app's bridge to the dashboard
 ```
 
 The tests use ComfyUI from `C:/ai/ComfyUI` (Linux: `~/ComfyUI`); set `MQO_COMFY_ROOT` for another folder.

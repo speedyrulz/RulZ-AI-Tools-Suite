@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -320,6 +321,71 @@ class ServerTest(unittest.TestCase):
         c.endheaders()
         self.assertEqual(c.getresponse().status, 400)
         c.close()
+
+    def raw(self, path, body=None, token=True):
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["X-RulZ-Token"] = self.token
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(),
+                                     headers=headers, method="GET" if body is None else "POST")
+        return urllib.request.urlopen(req)
+
+    def code(self, path, body=None, token=True):
+        try:
+            return self.raw(path, body, token).status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_tools_page_is_the_dashboard_with_the_apps_look_and_bridge(self):
+        with urllib.request.urlopen(self.base + "/tools") as r:
+            html = r.read().decode()
+            csp = r.headers["Content-Security-Policy"]
+        self.assertTrue(html.startswith("<!DOCTYPE html>"))
+        self.assertIn('id="tab-btn-job"', html)
+        self.assertNotIn("fonts.googleapis", html)  # nothing from outside this PC
+        self.assertLess(html.index("tools-skin.css"), html.index('<div class="app-wrapper">'))
+        self.assertLess(html.index('<script src="tools-bridge.js"></script>'), html.index("<script>\n"))
+        self.assertNotIn(self.token, html)
+        self.assertIn("frame-ancestors 'self'", csp)  # only the app's own page may frame it
+        for name in ("tools-bridge.js", "tools-skin.css"):
+            self.assertEqual(urllib.request.urlopen(self.base + "/" + name).status, 200)
+
+    def test_file_reads_json_and_png_only_with_the_token(self):
+        folder = Path(self.tmp.name) / "run"
+        folder.mkdir(exist_ok=True)
+        (folder / "report.json").write_text('{"kind": "report"}', encoding="utf-8")
+        (folder / "a.png").write_bytes(b"\x89PNG\r\n")
+        (folder / "notes.txt").write_text("not served", encoding="utf-8")
+        q = lambda p: "/api/file?path=" + urllib.parse.quote(str(p))
+        with self.raw(q(folder / "report.json")) as r:
+            self.assertEqual(json.loads(r.read()), {"kind": "report"})
+        with self.raw(q(folder / "a.png")) as r:
+            self.assertEqual(r.headers["Content-Type"], "image/png")
+        self.assertEqual(self.code(q(folder / "report.json"), token=False), 403)
+        for bad in (folder / "notes.txt", folder / "missing.json", "report.json", ""):
+            self.assertEqual(self.code(q(bad)), 400, bad)
+
+    def test_savefile_writes_json_asks_before_replacing_and_keeps_out_of_app_data(self):
+        outside = tempfile.TemporaryDirectory()  # not in the app's data folder, which is refused
+        self.addCleanup(outside.cleanup)
+        folder = Path(outside.name)
+        target = str(folder / "job.json")
+        self.assertEqual(self.call("/api/savefile", {"path": target, "text": '{"a": 1}'})["path"], str(Path(target).resolve()))
+        self.assertEqual(json.loads(Path(target).read_text(encoding="utf-8")), {"a": 1})
+        self.assertEqual(self.code("/api/savefile", {"path": target, "text": '{"a": 2}'}), 409)
+        self.assertEqual(json.loads(Path(target).read_text(encoding="utf-8")), {"a": 1})  # not replaced
+        self.call("/api/savefile", {"path": target, "text": '{"a": 2}', "overwrite": True})
+        self.assertEqual(json.loads(Path(target).read_text(encoding="utf-8")), {"a": 2})
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["job.json"])  # no temporary file left
+        for body in ({"path": str(folder / "x.txt"), "text": "{}"}, {"path": str(folder / "b.json"), "text": "nope"},
+                     {"path": "rel.json", "text": "{}"}, {"path": str(folder / "no" / "c.json"), "text": "{}"},
+                     {"path": str(folder / "d.json"), "text": 5},
+                     {"path": str(self.data / "server.json"), "text": "{}", "overwrite": True}):
+            self.assertEqual(self.code("/api/savefile", body), 400, body)
+        self.assertEqual(self.code("/api/savefile", {"path": str(folder / "e.json"), "text": "{}"}, token=False), 403)
+        self.assertFalse((folder / "e.json").exists())
+        self.assertIn("token", json.loads((self.data / "server.json").read_text()))  # untouched
+
 
     def test_one_server_per_data_folder_and_port(self):
         self.assertEqual(server.serve(port=self.port, open_window=False, data=self.data), 1)
