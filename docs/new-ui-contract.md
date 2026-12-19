@@ -4034,7 +4034,7 @@ in the status answer, `likeness_of` in a saved file); no route was added.
 
 | Key | Value | Used by |
 | --- | --- | --- |
-| `rulz.zoom` | 50 to 100 in steps of 5; the key is absent at the default, 90 (since 4.142.0; before, 50 to 95 and absent at 100) | Settings > Display > Page size (`web/src/zoom.ts`). |
+| `rulz.zoom` | 75 to 110 in steps of 5 (since 4.150.0; a size under 75 kept from before reads as 75); the key is absent at the default, 90 (since 4.142.0; before, 50 to 95 and absent at 100). The page has no zoom style at 100 | Settings > Display > Page size (`web/src/zoom.ts`). |
 | `rulz.picsize` | 100 to 640 in steps of 20 (px, the least width of a tile); 280 when absent | The Picture size slider of a run's Pictures tab (`PicturesView.tsx`). `rulz.samplecols` ("Pictures per row") is no longer read. |
 | `rulz.folded` | a JSON list of card ids, at most 400 | The folded cards of a run's page (`FoldCard.tsx`). |
 

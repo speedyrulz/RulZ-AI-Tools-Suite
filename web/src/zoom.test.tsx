@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
-// The page size (4.138.0): Settings > Display draws the whole page at 50 to 100%, kept per browser (zoom.ts), and
-// index.html sets the same size before the first paint. 90% until a size is chosen (4.142.0; it was 100%).
+// The page size (4.138.0): Settings > Display draws the whole page at 75 to 110% (the design guide's range since
+// 4.150.0; it was 50 to 100), kept per browser (zoom.ts), and index.html sets the same size before the first paint.
+// 90% until a size is chosen (4.142.0; it was 100%).
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DisplayCard } from './SettingsPage'
-import { applyZoom, cleanZoom, readZoom, ringWidth, scaleOf, writeZoom, ZOOM_DEFAULT, ZOOM_KEY, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from './zoom'
+import { applyZoom, cleanZoom, readZoom, ringWidth, scaleOf, writeZoom, ZOOM_DEFAULT, ZOOM_KEY, ZOOM_MAX, ZOOM_MIN, ZOOM_NONE, ZOOM_STEP } from './zoom'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -18,16 +19,20 @@ const fakeStore = (start: Record<string, string> = {}) => {
 const rootZoom = () => (document.documentElement.style as CSSStyleDeclaration & { zoom?: string }).zoom ?? ''
 
 describe('the stored page size', () => {
-  it('is 50 to 100 in steps of five; anything that is no number reads as the default, 90', () => {
-    expect([ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, ZOOM_DEFAULT]).toEqual([50, 100, 5, 90])
+  it('is 75 to 110 in steps of five; anything that is no number reads as the default, 90', () => {
+    expect([ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, ZOOM_DEFAULT, ZOOM_NONE]).toEqual([75, 110, 5, 90, 100])
     expect(cleanZoom(100)).toBe(100)
-    expect(cleanZoom('100')).toBe(100)
-    expect(cleanZoom(70)).toBe(70)
+    expect(cleanZoom('110')).toBe(110)
+    expect(cleanZoom(80)).toBe(80)
     expect(cleanZoom('85')).toBe(85)
-    expect(cleanZoom(72)).toBe(70)
-    expect(cleanZoom(73)).toBe(75)
-    expect(cleanZoom(10)).toBe(50)
-    expect(cleanZoom(250)).toBe(100)
+    expect(cleanZoom(82)).toBe(80)
+    expect(cleanZoom(83)).toBe(85)
+    expect(cleanZoom(107)).toBe(105)
+    // a size kept from the old 50 to 100 range reads as the nearest end
+    expect(cleanZoom(50)).toBe(75)
+    expect(cleanZoom('60')).toBe(75)
+    expect(cleanZoom(10)).toBe(75)
+    expect(cleanZoom(250)).toBe(110)
     for (const bad of [null, undefined, '', '  ', 'small', NaN, Infinity, {}, true]) expect(cleanZoom(bad)).toBe(90)
   })
 
@@ -36,8 +41,8 @@ describe('the stored page size', () => {
   })
 
   it('is read from and written to rulz.zoom; the default takes the key away and 100 is kept like any other size', () => {
-    const s = fakeStore({ [ZOOM_KEY]: '65' })
-    expect(readZoom(s)).toBe(65)
+    const s = fakeStore({ [ZOOM_KEY]: '85' })
+    expect(readZoom(s)).toBe(85)
     writeZoom(80, s)
     expect(s.m.get(ZOOM_KEY)).toBe('80')
     writeZoom(100, s)
@@ -52,7 +57,7 @@ describe('the stored page size', () => {
   it('reads as the default and writes nothing when the storage is blocked', () => {
     const blocked = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } }
     expect(readZoom(blocked)).toBe(90)
-    expect(() => writeZoom(70, blocked)).not.toThrow()
+    expect(() => writeZoom(80, blocked)).not.toThrow()
   })
 })
 
@@ -62,9 +67,11 @@ describe('drawing the page at a size', () => {
   it('sets the zoom of the page root, tells the pages that measure the window, and 100 takes it away', () => {
     const heard = vi.fn()
     window.addEventListener('resize', heard)
-    applyZoom(70)
-    expect(rootZoom()).toBe('0.7')
+    applyZoom(80)
+    expect(rootZoom()).toBe('0.8')
     expect(heard).toHaveBeenCalledTimes(1)
+    applyZoom(110)
+    expect(rootZoom()).toBe('1.1')
     applyZoom(100)
     expect(rootZoom()).toBe('')
     window.removeEventListener('resize', heard)
@@ -72,12 +79,17 @@ describe('drawing the page at a size', () => {
 
   it('keeps the focus ring two screen pixels thick at every size', () => {
     // a browser draws an outline in whole screen pixels, rounded down: 2 px at 90% was 1.8, drawn as 1
-    for (let p = ZOOM_MIN; p < ZOOM_MAX; p += ZOOM_STEP) {
+    for (let p = ZOOM_MIN; p < ZOOM_NONE; p += ZOOM_STEP) {
       const onScreen = parseFloat(ringWidth(p)) * (p / 100)
       expect([p, Math.floor(onScreen)]).toEqual([p, 2])
       expect(onScreen).toBeLessThan(2.1)
     }
     expect(ringWidth(100)).toBe('')
+    // above 100 the sheets' own 2 px draws over two screen pixels already
+    for (const p of [105, 110]) {
+      expect(ringWidth(p)).toBe('')
+      expect(Math.floor(2 * (p / 100))).toBe(2)
+    }
     applyZoom(90)
     expect(document.documentElement.style.getPropertyValue('--rz-ring')).toBe(ringWidth(90))
     applyZoom(100)
@@ -93,7 +105,7 @@ describe('drawing the page at a size', () => {
     expect(html).toContain(`localStorage.getItem('${ZOOM_KEY}')`)
     expect(html).toContain(`var z = ${ZOOM_DEFAULT}`)
     expect(html).toContain(`Math.max(${ZOOM_MIN}, Math.min(${ZOOM_MAX}, Math.round(n / ${ZOOM_STEP}) * ${ZOOM_STEP}))`)
-    expect(html).toContain(`if (z < ${ZOOM_MAX}) document.documentElement.style.zoom = String(z / 100)`)
+    expect(html).toContain(`if (z !== ${ZOOM_NONE}) document.documentElement.style.zoom = String(z / 100)`)
     // before the app's own script, so the page is never drawn at full size first
     expect(html.indexOf(ZOOM_KEY)).toBeLessThan(html.indexOf('src="/src/main.tsx"'))
   })
@@ -110,14 +122,16 @@ describe('drawing the page at a size', () => {
       new Function('document', 'localStorage', code)(doc, ls)
       return style.zoom ?? ''
     }
-    const want = (p: number) => (p === ZOOM_MAX ? '' : String(p / 100))
-    for (const stored of [null, '', '  ', 'huge', '100', '95', '90', '70', '72', '50', '10', '250']) {
+    const want = (p: number) => (p === ZOOM_NONE ? '' : String(p / 100))
+    for (const stored of [null, '', '  ', 'huge', '110', '105', '100', '95', '90', '80', '82', '75', '50', '10', '250']) {
       expect([stored, drawn(stored)]).toEqual([stored, want(cleanZoom(stored))])
       // and the focus ring's width with it
       expect([stored, ring.v]).toEqual([stored, ringWidth(cleanZoom(stored))])
     }
     expect(drawn(null)).toBe('0.9')
     expect(drawn('100')).toBe('')
+    expect(drawn('110')).toBe('1.1')
+    expect(drawn('50')).toBe('0.75')
     expect(drawn(null, true)).toBe('0.9')
   })
 })
@@ -146,11 +160,11 @@ describe('Settings > Display', () => {
   const back = () => [...host.querySelectorAll('button')].find((b) => b.textContent === 'Back to 90%') as HTMLButtonElement
 
   it('starts at the stored size', () => {
-    localStorage.setItem(ZOOM_KEY, '60')
+    localStorage.setItem(ZOOM_KEY, '80')
     act(() => root.render(createElement(DisplayCard)))
-    expect(slider().value).toBe('60')
-    expect([slider().min, slider().max, slider().step]).toEqual(['50', '100', '5'])
-    expect(host.textContent).toContain('60%')
+    expect(slider().value).toBe('80')
+    expect([slider().min, slider().max, slider().step]).toEqual(['75', '110', '5'])
+    expect(host.textContent).toContain('80%')
     expect(back().disabled).toBe(false)
   })
 
@@ -174,30 +188,30 @@ describe('Settings > Display', () => {
   it('shows the number while the slider is dragged, and redraws the page only when it is let go', () => {
     act(() => root.render(createElement(DisplayCard)))
     expect(back().disabled).toBe(true)
-    drag('70')
-    expect(host.textContent).toContain('70%')
-    expect(host.querySelector('[role="status"]')?.textContent).toBe('Let go to apply 70%.')
+    drag('80')
+    expect(host.textContent).toContain('80%')
+    expect(host.querySelector('[role="status"]')?.textContent).toBe('Let go to apply 80%.')
     expect(rootZoom()).toBe('')
     expect(localStorage.getItem(ZOOM_KEY)).toBeNull()
     act(() => { slider().dispatchEvent(new Event('pointerup', { bubbles: true })) })
-    expect(rootZoom()).toBe('0.7')
-    expect(localStorage.getItem(ZOOM_KEY)).toBe('70')
+    expect(rootZoom()).toBe('0.8')
+    expect(localStorage.getItem(ZOOM_KEY)).toBe('80')
     expect(host.querySelector('[role="status"]')).toBeNull()
   })
 
   it('applies a size that was set without letting go (a click on the track) a moment later', () => {
     vi.useFakeTimers()
     act(() => root.render(createElement(DisplayCard)))
-    drag('55')
+    drag('105')
     expect(rootZoom()).toBe('')
     act(() => { vi.advanceTimersByTime(700) })
-    expect(rootZoom()).toBe('0.55')
-    expect(localStorage.getItem(ZOOM_KEY)).toBe('55')
+    expect(rootZoom()).toBe('1.05')
+    expect(localStorage.getItem(ZOOM_KEY)).toBe('105')
   })
 
   it('goes back to the default, 90%, with one button', () => {
-    localStorage.setItem(ZOOM_KEY, '50')
-    applyZoom(50)
+    localStorage.setItem(ZOOM_KEY, '75')
+    applyZoom(75)
     act(() => root.render(createElement(DisplayCard)))
     act(() => back().click())
     expect(rootZoom()).toBe('0.9')
