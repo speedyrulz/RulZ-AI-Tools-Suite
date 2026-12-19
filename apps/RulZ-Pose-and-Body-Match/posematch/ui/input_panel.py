@@ -302,6 +302,12 @@ class InputPanel(QFrame):
         self._paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
         self._paste_shortcut.activated.connect(self.paste)
 
+    def apply_look(self, new: bool) -> None:
+        """The card's padding and the drop zone's height in the old or the new look."""
+        pad = 20 if new else 14  # space-5 in the new look, space-3.5 in the old
+        theme.set_margins(self.layout(), pad, pad, pad, pad, 16 if new else 12)
+        self.drop_zone.setMinimumHeight(theme.pick(230, 220))
+
     # -- choosing ---------------------------------------------------------------------------
     def browse(self) -> None:
         """Open a file picker (a dialog instance with open(), never a nested event loop)."""

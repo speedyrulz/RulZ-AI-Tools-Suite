@@ -5,6 +5,13 @@ imported: colours, type styles, sizes, radii, spacing and the glow shadow. No co
 Python. Code asks the active palette (``colour(token)``) when it paints or styles, so
 ``apply(app, mode)`` restyles everything that is open. Sizes in the guide are pixels; Qt text
 uses points at 0.75 (14 px = 10.5 pt).
+
+Two looks (the guide's "Which look to use"): the compact look of 0.1, and the new comfortable
+look, a preview until it becomes the default. ``set_look(new, page)`` points the plain names
+(``bg``, ``control-md``, ``body`` ...) at the ``comfortable-*`` values, as the guide's
+``data-density="comfortable"`` does, and scales every size by the page size (75% to 110%, 90%
+until the user chooses another). Code keeps asking for the plain names; ``restyle(root)`` then
+lays out and repaints what is open.
 """
 
 from __future__ import annotations
@@ -27,7 +34,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect, QWidget
+from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect, QGridLayout, QLayout, QWidget
 
 HERE = Path(__file__).resolve().parent
 TOKENS_PATH = HERE / "design" / "tokens.json"
@@ -71,13 +78,175 @@ SHADOWS: dict = {t["name"]: t["value"] for t in TOKENS["shadow"]["tokens"]}
 
 CONTROL_SM, CONTROL_MD, CONTROL_LG = SIZE["control-sm"], SIZE["control-md"], SIZE["control-lg"]
 TOPBAR_HEIGHT = SIZE["topbar"]
-ICON_MD, ICON_SM = SIZE["icon-md"], SIZE["icon-sm"]
+ICON_MD, ICON_SM, ICON_LG = SIZE["icon-md"], SIZE["icon-sm"], SIZE["icon-lg"]
 RADIUS_SM, RADIUS_MD, RADIUS_LG = RADIUS["radius-sm"], RADIUS["radius-md"], RADIUS["radius-lg"]
 RADIUS_XL, RADIUS_FULL = RADIUS["radius-xl"], RADIUS["radius-full"]
+RADIUS_2XL = RADIUS["radius-2xl"]
 
 
 def pt(px: float) -> float:
     return px * PX_TO_PT
+
+
+# -- the two looks and the page size --------------------------------------------------------
+# The guide's values as read, kept so a switch can always start from them.
+_BASE_SIZE = dict(SIZE)
+_BASE_RADIUS = dict(RADIUS)
+_BASE_SPACE = dict(SPACE)
+_BASE_TYPE = {name: dict(spec) for name, spec in TYPE_STYLES.items()}
+
+# The compact style each plain type name becomes in the new look. Nothing is under 14 px there.
+NEW_TYPE = {
+    "page-title": "comfortable-section-title",
+    "dialog-title": "comfortable-dialog-title",
+    "md-h2": "comfortable-label",
+    "card-title": "comfortable-label",
+    "eyebrow": "comfortable-caption",
+    "brand-label": "comfortable-brand-label",
+    "body": "comfortable-body",
+    "readme": "comfortable-readme",
+    "ui": "comfortable-body",
+    "button": "comfortable-button",
+    "caption": "comfortable-caption",
+    "badge": "comfortable-badge",
+    "code": "comfortable-code",
+    "kbd": "comfortable-kbd",
+}
+
+# The guide's page-size rule: a slider from 75% to 110% in 5% steps, 90% until chosen.
+PAGE_MIN, PAGE_MAX, PAGE_STEP, PAGE_DEFAULT = 75, 110, 5, 90
+
+NEW_LOOK = False  # True while the new (comfortable) look is in use
+PAGE = PAGE_DEFAULT  # the new look's page size, in percent
+SCALE = 1.0  # what every size is multiplied by: 1 in the old look, the page size in the new
+
+
+def clean_page_size(value) -> int:
+    """A page size the slider can show: a whole 5% step from 75 to 110 (90 for anything else)."""
+    try:
+        number = int(round(float(value) / PAGE_STEP)) * PAGE_STEP
+    except (TypeError, ValueError, OverflowError):
+        return PAGE_DEFAULT
+    return min(PAGE_MAX, max(PAGE_MIN, number))
+
+
+def px(value: float) -> int:
+    """A size in guide pixels at the page size in use (unchanged in the old look)."""
+    return round(value * SCALE)
+
+
+def pick(old: float, new: float) -> int:
+    """``old`` in the old look; ``new`` (guide pixels at 100%) at the page size in the new one."""
+    return round(old) if not NEW_LOOK else round(new * SCALE)
+
+
+def icon_size(old: int) -> int:
+    """The icon size of the new look for one of the old look's (12 -> 16, 16 -> 20, 24 -> 24)."""
+    if not NEW_LOOK:
+        return old
+    new = {12: 16, 14: 16, 16: 20, 20: 24, 24: 24}.get(old, old)
+    return round(new * SCALE)
+
+
+def set_look(new: bool, page: int | None = None) -> None:
+    """Use the old or the new look, the new one at ``page`` percent. Call ``apply`` and
+    ``restyle`` afterwards to show it in what is open."""
+    global NEW_LOOK, PAGE, SCALE
+    global CONTROL_SM, CONTROL_MD, CONTROL_LG, TOPBAR_HEIGHT, ICON_MD, ICON_SM, ICON_LG
+    global RADIUS_SM, RADIUS_MD, RADIUS_LG, RADIUS_XL, RADIUS_FULL, RADIUS_2XL
+    NEW_LOOK = bool(new)
+    if page is not None:
+        PAGE = clean_page_size(page)
+    SCALE = PAGE / 100 if NEW_LOOK else 1.0
+
+    def chosen(base: dict, name: str):
+        if NEW_LOOK and f"comfortable-{name}" in base:
+            return base[f"comfortable-{name}"]
+        return base[name]
+
+    SIZE.clear()
+    SIZE.update({name: round(chosen(_BASE_SIZE, name) * SCALE) for name in _BASE_SIZE})
+    RADIUS.clear()
+    RADIUS.update({name: (value if value > 999 else round(chosen(_BASE_RADIUS, name) * SCALE))
+                   for name, value in _BASE_RADIUS.items()})
+    SPACE.clear()
+    SPACE.update({name: value * SCALE for name, value in _BASE_SPACE.items()})
+    TYPE_STYLES.clear()
+    for name, spec in _BASE_TYPE.items():
+        source = NEW_TYPE.get(name) if NEW_LOOK else None
+        TYPE_STYLES[name] = dict(_BASE_TYPE[source]) if source in _BASE_TYPE else dict(spec)
+    TYPE_STYLES.update({name: dict(spec) for name, spec in _BASE_TYPE.items() if name.startswith("comfortable-")})
+
+    CONTROL_SM, CONTROL_MD, CONTROL_LG = SIZE["control-sm"], SIZE["control-md"], SIZE["control-lg"]
+    TOPBAR_HEIGHT = SIZE["topbar"]
+    ICON_MD, ICON_SM, ICON_LG = SIZE["icon-md"], SIZE["icon-sm"], SIZE["icon-lg"]
+    RADIUS_SM, RADIUS_MD, RADIUS_LG = RADIUS["radius-sm"], RADIUS["radius-md"], RADIUS["radius-lg"]
+    RADIUS_XL, RADIUS_FULL, RADIUS_2XL = RADIUS["radius-xl"], RADIUS["radius-full"], RADIUS["radius-2xl"]
+    _use(_mode)
+
+
+# -- sizes that follow a switch ---------------------------------------------------------------
+# Layout margins and spacing are kept in guide pixels at 100% (a Qt property on the layout), so a
+# look or page-size switch can set them again. ``adopt`` records what a layout was built with.
+_BASE_PROP = "rulzBase"
+
+
+def _scaled_px(value: float) -> int:
+    return round(value * SCALE)
+
+
+def adopt(root: QWidget) -> None:
+    """Record the margins and spacing of every layout under ``root`` that has none recorded,
+    as built at the scale in use now."""
+    for layout in [root.layout(), *root.findChildren(QLayout)]:
+        if layout is None or layout.property(_BASE_PROP) is not None:
+            continue
+        m = layout.contentsMargins()
+        values = [m.left(), m.top(), m.right(), m.bottom()]
+        if isinstance(layout, QGridLayout):
+            values += [layout.horizontalSpacing(), layout.verticalSpacing()]
+        else:
+            values += [layout.spacing(), layout.spacing()]
+        layout.setProperty(_BASE_PROP, [v / SCALE if v >= 0 else v for v in values])
+
+
+def set_margins(layout: QLayout, left: float, top: float, right: float, bottom: float,
+                spacing: float | None = None, vspacing: float | None = None) -> None:
+    """Margins and spacing in guide pixels at 100%: set now at the page size, and again on a switch."""
+    if spacing is None:
+        spacing = layout.horizontalSpacing() / SCALE if isinstance(layout, QGridLayout) else layout.spacing() / SCALE
+    if vspacing is None:
+        vspacing = layout.verticalSpacing() / SCALE if isinstance(layout, QGridLayout) else spacing
+    layout.setProperty(_BASE_PROP, [left, top, right, bottom, spacing, vspacing])
+    _apply_base(layout)
+
+
+def _apply_base(layout: QLayout) -> None:
+    base = layout.property(_BASE_PROP)
+    if not base:
+        return
+    left, top, right, bottom, spacing, vspacing = (float(v) for v in base)
+    layout.setContentsMargins(_scaled_px(left), _scaled_px(top), _scaled_px(right), _scaled_px(bottom))
+    if isinstance(layout, QGridLayout):
+        if spacing >= 0:
+            layout.setHorizontalSpacing(_scaled_px(spacing))
+        if vspacing >= 0:
+            layout.setVerticalSpacing(_scaled_px(vspacing))
+    elif spacing >= 0:
+        layout.setSpacing(_scaled_px(spacing))
+
+
+def restyle(root: QWidget) -> None:
+    """After ``set_look``: set every recorded layout again, then call each widget's ``restyle``
+    hook (sizes and fonts) and its ``retheme`` hook (colours)."""
+    for layout in [root.layout(), *root.findChildren(QLayout)]:
+        if layout is not None:
+            _apply_base(layout)
+    for widget in [root, *root.findChildren(QWidget)]:
+        hook = getattr(widget, "restyle", None)
+        if callable(hook):
+            hook()
+    retheme(root)
 
 
 # -- the active palette ---------------------------------------------------------------------
@@ -90,6 +259,10 @@ def _use(name: str) -> None:
     _mode = LIGHT if name == LIGHT else DARK
     C.clear()
     C.update({token: values[_mode] for token, values in COLOR_TOKENS.items()})
+    if NEW_LOOK:  # the plain names point at the comfortable values
+        for token, values in COLOR_TOKENS.items():
+            if token.startswith("comfortable-"):
+                C[token.removeprefix("comfortable-")] = values[_mode]
 
 
 _use(DARK)
@@ -170,11 +343,12 @@ def font(style: str, *, weight: int | None = None, size_px: float | None = None)
     """A QFont for a type style of the guide (``ui``, ``body``, ``card-title`` ...)."""
     spec = TYPE_STYLES[style]
     f = QFont(family(spec["family"]))
-    f.setPointSizeF(pt(size_px if size_px is not None else _px(spec["fontSize"])))
+    size = (size_px if size_px is not None else _px(spec["fontSize"])) * SCALE
+    f.setPointSizeF(pt(size))
     f.setWeight(QFont.Weight(weight if weight is not None else spec["fontWeight"]))
     spacing = spec.get("letterSpacing")
     if spacing and spacing.endswith("em"):
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, float(spacing[:-2]) * _px(spec["fontSize"]))
+        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, float(spacing[:-2]) * size)
     if spec["family"] == "mono":
         f.setStyleHint(QFont.StyleHint.Monospace)
     return f
@@ -261,6 +435,11 @@ ICONS: dict[str, str] = {
         '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/>'
         '<path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>'
     ),
+    "minus": '<path d="M5 12h14"/>',
+    "plus": '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    "circle-help": '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+    "ellipsis": '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+    "arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
     "refresh-cw": (
         '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'
         '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>'
@@ -396,46 +575,57 @@ def make_palette() -> QPalette:
 # -- style sheet ----------------------------------------------------------------------------
 # Only what the plain Qt widgets need (window, tooltips, menus, text fields, scroll bars). The
 # RulZ controls in widgets.py paint themselves from the palette above.
+NEW_RULES = Template("""QComboBox QAbstractItemView::item { min-height: ${combo_row}px; }
+QWidget#rail { background: $rail_bg; border-right: 1px solid $border; }
+QWidget#pageHeader { background: $bg; border-bottom: 1px solid $border; }
+QFrame#sidePanel { background: $panel; border-left: 1px solid $border; }
+QFrame#sidePanel QLabel { background: transparent; }
+QWidget#sideBody { background: transparent; }
+QFrame#toast { background: $panel_2; border: 1px solid $border_strong; border-radius: ${radius_xl}px; }
+QFrame#toast QLabel { background: transparent; }
+QFrame#hairline { background: $border; border: none; max-height: 1px; min-height: 1px; }
+""")
+
 _STYLE = Template(
     """
 QMainWindow { background: $bg; }
 QDialog { background: $panel; }
 QToolTip { background: $panel_2; color: $text; border: 1px solid $border; border-radius: ${radius_lg}px;
-           padding: 4px 8px; }
+           padding: ${tip_pad};${tip_font} }
 QLabel { background: transparent; }
 
-QLineEdit, QPlainTextEdit, QTextEdit { background: $panel; border: 1px solid $border;
-    border-radius: ${radius_lg}px; padding: 0 10px; min-height: ${control_md_inner}px;
+QLineEdit, QPlainTextEdit, QTextEdit { background: $panel; border: 1px solid $input_edge;
+    border-radius: ${radius_lg}px; padding: 0 ${field_pad}px; min-height: ${control_md_inner}px;
     selection-background-color: $accent; selection-color: $accent_fg; }
-QLineEdit:hover { border-color: $border_strong; }
-QLineEdit:focus { border: 2px solid $accent; padding: 0 9px; }
+QLineEdit:hover { border-color: $input_hover; }
+QLineEdit:focus { border: 2px solid $accent; padding: 0 ${field_pad_focus}px; }
 QLineEdit:disabled { color: $off_text; border-color: $off_border; }
 QPlainTextEdit, QTextEdit { padding: 4px; }
 QPlainTextEdit:focus, QTextEdit:focus { border: 1px solid $border_strong; }
 
-QMenu { background: $panel_2; border: 1px solid $border; border-radius: ${radius_lg}px; padding: 4px; }
-QMenu::item { padding: 6px 24px 6px 10px; border-radius: ${radius_md}px; }
+QMenu { background: $panel_2; border: 1px solid $border; border-radius: ${radius_lg}px; padding: ${menu_pad}px; }
+QMenu::item { padding: ${menu_item_pad}; border-radius: ${radius_md}px; }
 QMenu::item:selected { background: $hover; }
 QMenu::item:disabled { color: $off_text; }
 QMenu::separator { height: 1px; background: $border; margin: 4px 8px; }
 
-QSpinBox, QComboBox { background: $panel; border: 1px solid $border; border-radius: ${radius_lg}px;
-    color: $text; padding: 0 10px; min-height: ${control_md_inner}px; selection-background-color: $accent;
+QSpinBox, QComboBox { background: $panel; border: 1px solid $input_edge; border-radius: ${radius_lg}px;
+    color: $text; padding: 0 ${field_pad}px; min-height: ${control_md_inner}px; selection-background-color: $accent;
     selection-color: $accent_fg; }
 QSpinBox::up-button, QSpinBox::down-button { width: 0; border: none; }
 QSpinBox QLineEdit { background: transparent; border: none; padding: 0; min-height: 0; color: $text; }
-QSpinBox:hover, QComboBox:hover { border-color: $border_strong; }
-QSpinBox:focus, QComboBox:focus { border: 2px solid $accent; padding: 0 9px; }
+QSpinBox:hover, QComboBox:hover { border-color: $input_hover; }
+QSpinBox:focus, QComboBox:focus { border: 2px solid $accent; padding: 0 ${field_pad_focus}px; }
 QSpinBox:disabled, QComboBox:disabled { color: $off_text; border-color: $off_border; }
-QComboBox::drop-down { border: none; width: 28px; }
-QComboBox::down-arrow { image: url("$combo_down"); width: 14px; height: 14px; }
+QComboBox::drop-down { border: none; width: ${combo_arrow_box}px; }
+QComboBox::down-arrow { image: url("$combo_down"); width: ${combo_arrow}px; height: ${combo_arrow}px; }
 QComboBox QAbstractItemView { background: $panel_2; border: 1px solid $border; border-radius: ${radius_lg}px;
-    padding: 4px; outline: 0; selection-background-color: $hover; selection-color: $text; }
+    padding: ${menu_pad}px; outline: 0; selection-background-color: $hover; selection-color: $text; }
 
 QSlider::groove:horizontal { height: 6px; background: $track; border-radius: 3px; }
 QSlider::sub-page:horizontal { background: $accent; border-radius: 3px; }
-QSlider::handle:horizontal { background: $accent_fg; border: 2px solid $accent; width: 14px; height: 14px;
-    margin: -6px 0; border-radius: 9px; }
+QSlider::handle:horizontal { background: $accent_fg; border: 2px solid $accent; width: ${thumb}px; height: ${thumb}px;
+    margin: ${thumb_margin}px 0; border-radius: ${thumb_radius}px; }
 QSlider::handle:horizontal:hover { border-color: $accent_hover; }
 QSlider::handle:horizontal:focus { border-color: $text; }
 QSlider::groove:horizontal:disabled { background: $off_border; }
@@ -463,19 +653,37 @@ QWidget#topBar { background: $bg; border-bottom: 1px solid $border; }
 QWidget#topBar QLabel { background: transparent; }
 QFrame#card { background: $panel; border: 1px solid $border; border-radius: ${radius_xl}px; }
 QFrame#card QLabel { background: transparent; }
-"""
+$new_rules"""
 )
 
 
 def stylesheet() -> str:
     values = {name.replace("-", "_"): qss(value) for name, value in C.items()}
     values.update({name.replace("-", "_"): px for name, px in RADIUS.items()})
+    arrow = icon_size(14)
+    thumb = pick(14, 16)  # plus the 2 px edge on each side: 18 px, 20 px in the new look
     values.update(
         off_text=faded("text"),
         off_border=faded("border"),
         control_md_inner=CONTROL_MD - 2,
-        combo_down=image_file("chevron-down", "muted", 14),
+        combo_down=image_file("chevron-down", "muted", arrow),
+        combo_arrow=arrow,
+        combo_arrow_box=pick(28, 36),
+        combo_row=pick(0, 36),
+        input_edge=qss(C["border-strong"] if NEW_LOOK else C["border"]),
+        input_hover=qss(C["muted"] if NEW_LOOK else C["border-strong"]),
+        field_pad=pick(10, 14),
+        field_pad_focus=pick(10, 14) - 1,
+        menu_pad=pick(4, 6),
+        menu_item_pad=f"{pick(6, 10)}px {pick(24, 28)}px {pick(6, 10)}px {pick(10, 14)}px",
+        tip_pad=f"{pick(4, 6)}px {pick(8, 10)}px",
+        tip_font=f" font-size: {round(pt(px(14)), 2)}pt;" if NEW_LOOK else "",
+        thumb=thumb,
+        thumb_margin=-((thumb + 4 - 6) // 2),
+        thumb_radius=(thumb + 4) // 2,
+        rail_bg=qss(C.get("rail", C["bg"])),
     )
+    values["new_rules"] = NEW_RULES.substitute(values) if NEW_LOOK else ""
     return _STYLE.substitute(values)
 
 
