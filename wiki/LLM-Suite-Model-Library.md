@@ -134,9 +134,36 @@ The model's details show the repository, what changed (old and new size) and **D
 1. **Start from** a model of your library (F16, BF16, F32 or Q8_0 is best; quantizing an already small quant again loses more) or a **Hugging Face model folder** with `config.json` and `.safetensors` files. A folder is first converted to BF16, F16 or F32 with `convert_hf_to_gguf.py` from your llama.cpp checkout; Python with llama.cpp's requirements is needed. You can keep the converted file.
 2. Tick the **types** to make, Q8_0 down to IQ1_M, each with a rough size. One file each.
 3. An **importance matrix** makes 4-bit and smaller types noticeably better: use a file you have, or make one with `llama-imatrix` from a text file of the kind of writing you will use the model for. Making one runs the model, on the GPUs unless you set GPU layers to 0. The smallest IQ types need one.
-4. **More options**: file name, folder, output and token-embedding tensor types, CPU threads.
+4. **Measure quality** (off at first) measures afterwards how far each new file is from the source; see [Measure quality](#measure-quality) below.
+5. **More options**: file name, folder, output and token-embedding tensor types, CPU threads.
 
 Files are named `<name>-<TYPE>.gguf` and go next to the source (or the models folder, or a folder you pick). Each is built in a hidden folder and moved into place when done, so a stopped or failed run leaves nothing half-written in the library, and an existing file is never replaced. It runs on the CPU and keeps going if you close the window.
+
+### Measure quality
+
+Quantizing alone gives no number for what a smaller file loses. With **Measure quality** set to **Yes**, the app measures it after the files are written, with llama.cpp's `llama-perplexity`:
+
+1. The source is run once over a text file you choose, and what it predicts at every position is saved in a temporary file.
+2. Each new file is run over the same text and its predictions are compared with the saved ones.
+
+The results appear under the progress bar, one row per file next to its size:
+
+| Number | How to read it |
+| --- | --- |
+| **KLD** | The mean KL divergence from the source's predictions, with its uncertainty. 0 means identical; lower is closer to the source. |
+| **Same top token** | How often the file picks the same most likely next token as the source, in percent. |
+| **Perplexity ratio** | The file's perplexity on this text divided by the source's. 1 means the same; above 1, the file predicts the text worse. |
+| **99.9% KLD** | How far off the file is at its worst positions: 999 of 1000 are closer to the source than this. |
+
+The app shows the numbers and gives no verdict. They are saved in `quality-measurements.json` in the app's data folder, and a measured model shows a **Measured quality** line in its details panel (for example `KLD 0.012 · same top token 96.1% · measured against Llama-8B-BF16.gguf`) for as long as the file is the one that was measured: when its size or modified time changes, the line is gone.
+
+- **It needs `llama-perplexity`** next to the `llama-server.exe` the app uses (build the `llama-perplexity` target too). Without it the option is greyed out and Quantize works as before.
+- **It runs the models.** The source and then each new file are loaded one after the other, on the GPUs unless you set **GPU layers** to 0, so it takes about the memory and the loading time of each of them, and the full-precision source is the largest. Eject loaded models first if there is not enough GPU memory free beside them.
+- **How much text**: 8, 16 or 32 chunks of 512 tokens (16 at first, about 6,000 words). More is slower and more exact. A shorter text uses the chunks it has; with fewer than 1,024 tokens nothing can be measured.
+- **The temporary file** holds one value per vocabulary entry for every position that is scored, so it is large: for 16 chunks about 0.25 GB with a 32,000-token vocabulary, 1 GB with 128,000 tokens and 2 GB with 262,000 tokens, and twice that for 32 chunks. The dialog shows the size when the model states its vocabulary size. That much free space is needed in the folder the files go to, on top of the files. The file is always deleted at the end, also when the measurement fails or you stop it.
+- **Choosing a text**: ordinary prose of a few tens of thousands of words that was not used for the importance matrix. Measuring on the calibration text flatters the result, and the dialog warns when both are the same file. The wikitext-2 test file (`wiki.test.raw`, which llama.cpp's `scripts/get-wikitext-2.sh` downloads) is the usual choice.
+- **The source is what the files are compared with**: the library model you chose, or the GGUF converted from the Hugging Face folder. When the source is itself a small quant (below Q8_0), the numbers compare with that file and not with the original model, and the dialog says so.
+- **A measurement that fails or is stopped** changes nothing about the files: they were complete before it began. The dialog reports it as a failed or stopped measurement, not as a failed job, and when one file cannot be measured the others still are.
 
 ## Other actions
 

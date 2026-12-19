@@ -88,6 +88,17 @@ Document folders (RAG) and the other features still to come are planned (see [do
   GPUs unless you set GPU layers to 0); the smallest IQ types need one. Files are named `<name>-<TYPE>.gguf` and written
   next to the source (or a folder you pick); each is built in a hidden folder and moved into place when done, so a
   stopped or failed run leaves nothing half-written in the library, and an existing file is never replaced.
+  **Measure quality** (off at first) then measures what each new file lost, with llama.cpp's `llama-perplexity` (build
+  that target too; without it the option is greyed out): the source is run once over a text you choose, and each new
+  file is run over the same text and compared with what the source predicted. Per file, next to its size, the dialog
+  shows the mean KL divergence with its uncertainty (0 is identical, lower is closer to the source), how often the file
+  picks the same most likely next token as the source, the perplexity ratio (file / source) and the 99.9th-percentile
+  KLD; the numbers are saved and shown in the model's details, and the app gives no verdict on them. Measuring runs the
+  models (the GPU memory and loading time of the source and of each new file, on the GPUs unless GPU layers is 0) on 8,
+  16 or 32 chunks of 512 tokens, and writes a temporary file next to the outputs that is always deleted: about 0.25 GB
+  for 16 chunks of a 32,000-token vocabulary, 2 GB for 262,000 tokens; that much free space is needed. Choose ordinary
+  prose of a few tens of thousands of words that was not used for the importance matrix (the wikitext-2 test file is
+  the usual choice). A failed or stopped measurement leaves the finished files as they are.
 - **Load-settings benchmark** — **Benchmark** on My Models runs the same prompts over every combination of the settings
   you pick (GPU layers, GPU split, MoE offload and the automatic GPU cache, KV cache type, draft tokens, faster repeated
   text, llama.cpp build, context length, batch and micro-batch sizes; at most
