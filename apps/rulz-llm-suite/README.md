@@ -88,16 +88,26 @@ Document folders (RAG) and the other features still to come are planned (see [do
   GPUs unless you set GPU layers to 0); the smallest IQ types need one. Files are named `<name>-<TYPE>.gguf` and written
   next to the source (or a folder you pick); each is built in a hidden folder and moved into place when done, so a
   stopped or failed run leaves nothing half-written in the library, and an existing file is never replaced.
-- **Load-settings benchmark** — **Benchmark** on My Models runs one fixed prompt over every combination of the settings
+- **Load-settings benchmark** — **Benchmark** on My Models runs the same prompts over every combination of the settings
   you pick (GPU layers, GPU split, MoE offload and the automatic GPU cache, KV cache type, draft tokens, faster repeated
   text, llama.cpp build, context length, batch and micro-batch sizes; at most
-  48 combinations), starting from the model's saved settings. For each it loads the model, sends an untimed warm-up and
-  then a few timed requests (prompt of 512, 2048 or 8192 tokens cut with the model's own tokenizer, end-of-text
-  ignored), and tables load time, time to first token, prompt and generation tok/s, draft acceptance and peak VRAM
-  (nvidia-smi sampled every ~0.5 s, minus what was in use before the load) next to the memory estimate. Combinations the
-  estimate calls likely out of memory can be skipped. The fastest row is marked, and **Save as defaults** stores a
-  row's settings as the model's defaults. A run unloads every loaded model first and leaves nothing loaded; runs are
-  kept in `%APPDATA%\RulZ LLM Suite\benchmarks.json` (newest 100).
+  48 combinations), starting from the model's saved settings. Each combination is timed on up to three kinds of text
+  the model writes: **conversation** (a chat answer to a practical question, in the model's own chat template, or as
+  plain "User: … Assistant:" lines when the template cannot be applied), **structured** (more records of a JSON list)
+  and **prose** (the next part of a short story). Each prompt is 512, 2048 or 8192 tokens: made-up notes in which no
+  passage repeats, cut with the model's own tokenizer, then a tail of a few hundred tokens that sets up what to write.
+  A prompt made of one repeated sentence, as older runs used, is the best case for draft tokens and faster repeated
+  text and overstates both. Conversation and prose are sampled at temperature 0.6 with a fixed seed, structured text at
+  temperature 0; end-of-text is ignored. For each combination it loads the model, sends an untimed warm-up and then the
+  timed requests (the repeats for each kind), and tables load time, time to first token, prompt tok/s, generation
+  tok/s per kind (median of the repeats) and as the mean of the kinds, draft acceptance and peak VRAM (nvidia-smi
+  sampled every ~0.5 s, minus what was in use before the load) next to the memory estimate. Combinations the
+  estimate calls likely out of memory can be skipped. The row with the best mean is marked fastest; a row whose mean
+  lies within the spread of the fastest row's repeats is marked about as fast, and a row whose repeats differ by more
+  than 10% of their median is marked noisy. **Save as defaults** stores a row's settings as the model's defaults. A run
+  unloads every loaded model first and leaves nothing loaded; runs are kept in
+  `%APPDATA%\RulZ LLM Suite\benchmarks.json` (newest 100), and runs saved before the kinds of text still open, marked
+  as measured with the old repeated-sentence prompt.
 
   Measured VRAM corrects the load estimate for this PC. The note under **Estimated memory** tells you whether the
   number was measured or corrected from benchmark results. The verdict follows the measurement in both directions.
