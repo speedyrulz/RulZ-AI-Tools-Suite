@@ -1234,7 +1234,7 @@ TIMESTEP_SAMPLINGS = ("logit_normal", "sigmoid", "uniform", "identity", "content
                       "shift")
 LOSS_WEIGHTINGS = ("none", "min_snr", "sigma_sqrt")
 EVERY_UNITS = ("steps", "epochs")  # what save_every, sample_every, probe_every and save_state_every count
-# each interval and the field that says what it counts (since 4.148.0 one per interval; before, one every_unit for all)
+# each interval and the field that says what it counts (since 4.149.0 one per interval; before, one every_unit for all)
 EVERY_KEYS = {"save_every": "save_every_unit", "save_state_every": "save_state_every_unit",
               "sample_every": "sample_every_unit", "probe_every": "probe_every_unit"}
 # what the classic page's Timestep sampling offers, and so what keel_lookahead_switch1 / 2 offer ("shift" is the legacy
@@ -1680,7 +1680,7 @@ class TrainConfig:
 
     # --- saving / sampling ---
     save_every: int = 250
-    save_every_unit: str = "steps"  # steps | epochs: what save_every counts (each interval has its own since 4.148.0)
+    save_every_unit: str = "steps"  # steps | epochs: what save_every counts (each interval has its own since 4.149.0)
     keep_checkpoints: int = 0  # rolling number of the step checkpoints (LoRA / LoKr files) to keep; 0 = keep all
     sample_every: int = 250
     sample_every_unit: str = "steps"  # steps | epochs: what sample_every counts
@@ -1791,7 +1791,7 @@ class TrainConfig:
     # --- region sweep (regionsweep.py): the loss per region at fixed noise, and photos kept out of training.
     #     Experimental, never run in a real training; 3 forward passes per picture per sweep ---
     region_sweep_every: int = 0  # epochs (or steps) between sweeps; 0 = off (with holdout_images: every epoch)
-    region_sweep_every_unit: str = "epochs"  # epochs | steps: what region_sweep_every counts (since 4.148.0)
+    region_sweep_every_unit: str = "epochs"  # epochs | steps: what region_sweep_every counts (since 4.149.0)
     region_sweep_pictures: int = 0  # training pictures per sweep: 0 = all, K = K in turn, -1 = none (held-out only)
     holdout_images: int = 0  # photos kept out of training and swept: what is learned of the subject, not of the photos
     holdout_percent: float = 0.0  # or hold out this % of the photos (0 = off): at least 10, at most a fifth of the set
@@ -1801,7 +1801,7 @@ class TrainConfig:
     training_maps: bool = False  # observe only: nothing about training changes
     training_maps_images: int = 3  # pictures (at least one per dataset, so more with several datasets)
     training_maps_every: int = 0  # steps (or epochs) between captures; 0 = one epoch's worth of steps
-    training_maps_every_unit: str = "steps"  # steps | epochs: what training_maps_every counts (since 4.148.0)
+    training_maps_every_unit: str = "steps"  # steps | epochs: what training_maps_every counts (since 4.149.0)
     training_maps_trigger_off: bool = False  # also map each picture with the trigger word taken out of its caption:
     #                                          what the LoRA changes unasked ("bleed"; 2 more forwards per noise level)
     # --- look consistency filter (Dataset tab): ease the scan's outliers in ---

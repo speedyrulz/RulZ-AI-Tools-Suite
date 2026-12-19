@@ -65,7 +65,7 @@ def test_load_of_the_repos_example_appends_nothing(run):
     # stage2 _min / _max step limits; 394 before 4.120.0's module_dropout; 395 before 4.122.0's five mgit_ settings;
     # 400 before keel_lookahead_step_up and keel_lookahead_holdout_band; 402 before holdout_percent;
     # 403 before 4.127.0's nvfp4_stabilizer_rank, nvfp4_fused_lora and three high_noise_ settings; 408 before 4.141.0's
-    # step_up_holdout; 409 before 4.148.0's own unit for each interval (six new, the example names two, every_unit gone)
+    # step_up_holdout; 409 before 4.149.0's own unit for each interval (six new, the example names two, every_unit gone)
     assert ". 413 newer options use their defaults: preset, experiment," in s["status"]
     assert s["status"].endswith(" and 401 more")
 

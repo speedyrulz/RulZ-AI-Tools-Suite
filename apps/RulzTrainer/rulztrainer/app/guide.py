@@ -484,6 +484,9 @@ H3_IMAGE_FINETUNE_LR = 5e-5
 # Ideogram 4.6's character LoRA rate (since 4.147.0): the community's best real-person runs and Ideogram's own recipe
 # (AdamW at 1e-5, rank 128); the start check does not warn about it on that model. Untested here.
 IDEO46_CHARACTER_LR = 1e-5
+# FLUX.2 Klein's full fine-tune rate (since 4.148.0): the community's Klein fine-tunes learned at 1e-6 (slowly: about
+# 25k steps for 250 pictures) and failed at 1e-5 (OneTrainer's maintainer); 2e-6 lies between. Untested here.
+KLEIN2_FINETUNE_LR = 2e-6
 # after Fizgig's Style presets: CAME at a fixed 5e-5 on these models (his test on an 8-picture papercut style set; the
 # per-family evidence is in the text below). Z-Image Base is the exception: it keeps Muon at 1.5e-4. Untested here.
 STYLE_CAME_LR = 5e-5
@@ -900,6 +903,15 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                   "(its preset, with Adafactor). Not tested in RulZ AI Trainer yet")
             r["optimizer"] = ("adafactor", "Adafactor, as Fizgig's MiniMax H3 Image Fine-tune preset: a much smaller "
                                            "state than AdamW")
+        if cfg.arch_name() in ("flux2_klein", "flux2_klein4b"):
+            r["learning_rate"] = (KLEIN2_FINETUNE_LR, "community fine-tunes of FLUX.2 Klein: OneTrainer's maintainer "
+                                  "found a full fine-tune learns at 1e-6 and fails at 1e-5, and a 9B fine-tune at 1e-6 "
+                                  "needed about 25k steps for 250 pictures (200 epochs); 2e-6 lies between. Not tested "
+                                  "in RulZ AI Trainer yet; the likeness probes stop it if it overcooks")
+        if cfg.arch_name() == "minimax_h3":
+            r["learning_rate"] = (1e-5, "Fizgig's measured fine-tune rate (1e-5). On H3 this is no lower than "
+                                        "community LoRAs, which trained at 1e-5 to 5e-5: the CFG-distilled model "
+                                        "loses its distillation fast at higher rates")
     else:
         r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory")
         if cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE:  # it sets its own rate per layer type

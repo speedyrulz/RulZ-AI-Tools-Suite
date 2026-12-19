@@ -168,14 +168,14 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
-Since 4.148.0 each "every N" setting has **its own Steps / Epochs choice**, in place of the one *Count saves, samples
+Since 4.149.0 each "every N" setting has **its own Steps / Epochs choice**, in place of the one *Count saves, samples
 and probes in* for all of them: *Save every N* (`save_every_unit`), *State every N* (`save_state_every_unit`),
 *Sample every N* (`sample_every_unit`), *Probe every N* (`probe_every_unit`) and, new, the training maps' *Every N*
 (`training_maps_every_unit`) and *Region sweep every N* (`region_sweep_every_unit`, which counts epochs by default, as
 before). In the new UI the choice is two buttons inside the setting's tile; on the classic page
 a *Counted in* list beside the box. A config, draft or recipe from before keeps working: its one `every_unit` becomes
 each interval's unit (the training maps stay in steps and the region sweeps in epochs, as they were). An instance
-whose Trainer is older than 4.148.0 does not know the new names: a run that counts an interval in a unit such a Trainer
+whose Trainer is older than 4.149.0 does not know the new names: a run that counts an interval in a unit such a Trainer
 would not is refused there with "update it first", never started counting the wrong thing.
 On **Runs**, runs on vast.ai can be ticked too, so *Tick all* and **Remove** clear them with the rest: they are
 forgotten 50 at a time (the files you downloaded stay unless *Also delete the files* is ticked; nothing on an instance
@@ -184,6 +184,8 @@ comes straight back as its Fleet's row ("Instance gone"), and one removed while 
 when the Fleet records it again. A run on vast.ai cannot be compared until it is downloaded,
 so Compare says to untick it. And on a vast.ai run's page the line "The next look at the instance is queued." no
 longer pushes the page down and back up each time it comes and goes: its place is kept.
+Since 4.148.0 a **FLUX.2 Klein** full fine-tune is recommended 2e-6 (was 1e-5), after the same logs: a Klein
+fine-tune learned at 1e-6 and failed at 1e-5.
 Since 4.147.0 the **character** set-up was checked against the same community logs (runs people trained and
 showed results for). Most defaults held up, the measured ones included; three changed: **Ideogram 4.6** trains a
 character at rank 128 with plain AdamW at 1e-5 and 1024 px for 4000-7000 steps (was rank 16, AdamW8bit 1e-4, 512 +
@@ -1893,7 +1895,7 @@ over, and the log says so. The image order, the per-image loss watch and the ide
 
 ## Checkpoints to keep (`keep_checkpoints`)
 
-`save_every` writes a LoRA or LoKr file every N steps, or every N epochs with `save_every_unit: epochs` (since 4.148.0
+`save_every` writes a LoRA or LoKr file every N steps, or every N epochs with `save_every_unit: epochs` (since 4.149.0
 each interval has its own unit: `save_state_every_unit`, `sample_every_unit`, `probe_every_unit`; the log says how many
 steps the epochs come to; a race counts its probes in steps)
 (`<job>_000250.safetensors`, and `_r<rank>` files beside it for a
@@ -4890,7 +4892,13 @@ the work; extraction is one SVD per layer. Unmeasured here.
 which get 5e-5 with Adafactor (also after Fizgig; the Train tab's check does not warn about those two). For
 MiniMax-H3-Image, Fizgig's pod test (a 53-photo person set at 0.25 MP) found 3e-5 kept the pictures clean but barely
 moved the face in 6 epochs, and 5e-5 had the face by epoch 4: 5e-5 is its Fine-tune preset. Not tested in RulZ AI
-Trainer. A LoRA on that model is not changed.
+Trainer. A LoRA on that model is not changed. Since 4.148.0 **FLUX.2 Klein** (9B and 4B) fine-tunes at 2e-6: in the
+training community's logs a Klein full fine-tune learned at 1e-6 (slowly: about 25k steps for 250 pictures) and failed
+at 1e-5 (OneTrainer's maintainer); 2e-6 lies between, and the Train tab's check does not warn about it either. Not
+tested in RulZ AI Trainer. The same logs hold almost no other full fine-tunes with settings and a result, so every
+other model keeps the values above. (They also confirm two things this fine-tune already does: plain bf16 weights lose
+small updates, which the fp32 windows and bf16 deltas avoid, and a large fine-tune loses detail in a low-rank
+extraction: raise `finetune_extract_ranks` for a fine-tune of many concepts.)
 
 **How it fits one card.** The model stays as it was loaded (its int8 / nvfp4 trunk, or bf16). The target layers (the
 same `lora_targets` / `lora_blocks` / `train_text_embedder` as a LoRA's) are grouped into *components*, one Linear

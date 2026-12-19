@@ -3330,17 +3330,17 @@ def rename_entry(entry: dict, new: str) -> None:
         entry["config"] = dict(entry["config"], job_name=new)
 
 
-# each interval's own steps-or-epochs setting (since 4.148.0) and what a Trainer before it counts that interval in
+# each interval's own steps-or-epochs setting (since 4.149.0) and what a Trainer before it counts that interval in
 UNIT_DEFAULTS = {"save_every_unit": "steps", "save_state_every_unit": "steps", "sample_every_unit": "steps",
                  "probe_every_unit": "steps", "training_maps_every_unit": "steps", "region_sweep_every_unit": "epochs"}
-UNITS_SINCE = "4.148.0"
+UNITS_SINCE = "4.149.0"
 
 
 def unit_overrides(config) -> list[str]:
-    """--set for each interval the run counts otherwise than a Trainer before 4.148.0 would: such a Trainer drops
+    """--set for each interval the run counts otherwise than a Trainer before 4.149.0 would: such a Trainer drops
     the unknown names of a sent config (load_report) and would count the interval in its old unit without a word; an
     explicit --set it refuses instead ("A setting is invalid"), which check_entries turns into "update it first".
-    A Trainer from 4.148.0 on takes the same value either way."""
+    A Trainer from 4.149.0 on takes the same value either way."""
     if not isinstance(config, dict):
         return []
     out = []

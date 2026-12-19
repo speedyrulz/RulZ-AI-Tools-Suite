@@ -50,7 +50,7 @@ export function RenameDialog({ id, current, onClose, onDone }: { id: string; cur
 /** Remove runs from the list (records and job folders with no record alike). The job folders and files stay unless
  *  "Also delete the files" is ticked: then the server's plan is shown first (how many folders, how large, where they go,
  *  which stay and why) and only the folders of that plan are deleted. A run that is running is not sent: it stays.
- *  A run on a vast.ai instance (since 4.148.0) is forgotten by the Fleet, 50 at a time; with the files ticked its
+ *  A run on a vast.ai instance (since 4.149.0) is forgotten by the Fleet, 50 at a time; with the files ticked its
  *  downloaded folder goes too (the Fleet's remove plan, each batch confirmed against its own plan's hash). */
 export function RemoveDialog({ items, hasVast, onClose, onDone }: { items: RemoveItem[]; hasVast: boolean; onClose: () => void; onDone: () => void }) {
   const [busy, setBusy] = useState(false)

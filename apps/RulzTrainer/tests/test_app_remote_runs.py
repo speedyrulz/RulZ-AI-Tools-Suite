@@ -1137,7 +1137,7 @@ def test_stale_since_is_only_ever_a_good_look(tmp_path):
 
 def test_a_vast_run_removed_from_the_list_does_not_come_back_as_its_fleet_row(world):
     """Remove of a downloaded vast.ai run deletes its record and puts its id on history's hidden list; its Fleet record
-    used to bring it back at once as a `fleet:` row ("Instance gone"). Since 4.148.0 it stays out, unless it runs."""
+    used to bring it back at once as a `fleet:` row ("Instance gone"). Since 4.149.0 it stays out, unless it runs."""
     from rulztrainer import history as H
 
     rows = get(world, "/runs").json()["runs"]
