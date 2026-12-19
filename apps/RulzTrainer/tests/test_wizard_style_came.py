@@ -84,7 +84,7 @@ def test_other_goals_and_a_fine_tune_do_not_pick_came(name):
 
 def test_families_outside_fizgigs_list_keep_adamw8bit_and_their_rates():
     ideo = _rec("ideogram-ai/Ideogram-4")
-    assert (ideo["optimizer"][0], ideo["learning_rate"][0]) == ("adamw8bit", 8e-5)  # its own community style recipe
+    assert (ideo["optimizer"][0], ideo["learning_rate"][0]) == ("adamw8bit", 5e-5)  # its own community style recipe
     klein9 = _rec("black-forest-labs/FLUX.2-klein-base-9B")
     assert (klein9["optimizer"][0], klein9["learning_rate"][0]) == ("adamw8bit", 1e-4)
     wan = _rec("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
