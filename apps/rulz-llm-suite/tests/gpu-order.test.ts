@@ -2,7 +2,7 @@
 // functions, the remembered list on disk, then HardwareMonitor and InstanceManager with a fake nvidia-smi and fake servers.
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -181,17 +181,17 @@ describe('cleanRemembered', () => {
 describe('GpuOrderStore', () => {
   it('seeds the first run from the benchmarks, saves it, and follows the file from then on', async () => {
     const path = join(tempDir(), 'gpu-order.json')
-    expect((await newStore(path, [run([A, B])]).number(rows(B, A))).visibleDevices).toBe(ids(A, B))
+    expect((await newStore(path, [run([A, B])]).number(rows(B, A)))!.visibleDevices).toBe(ids(A, B))
     await saved(path, [A, B])
     // A newer benchmark with another numbering no longer matters.
     const asked = vi.fn(async () => [run([B, A])])
-    expect((await newStore(path, asked).number(rows(B, A))).visibleDevices).toBe(ids(A, B))
+    expect((await newStore(path, asked).number(rows(B, A)))!.visibleDevices).toBe(ids(A, B))
     expect(asked).not.toHaveBeenCalled()
   })
 
   it("seeds in nvidia-smi's order without a fitting benchmark", async () => {
     const path = join(tempDir(), 'gpu-order.json')
-    expect((await newStore(path).number(rows(B, A))).visibleDevices).toBeNull()
+    expect((await newStore(path).number(rows(B, A)))!.visibleDevices).toBeNull()
     await saved(path, [B, A])
   })
 
@@ -213,25 +213,28 @@ describe('GpuOrderStore', () => {
     const path = join(dir, 'gpu-order.json')
     writeFileSync(path, '[{"uuid": "GPU-')
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    expect((await newStore(path, [run([A, B])]).number(rows(B, A))).visibleDevices).toBe(ids(A, B))
+    expect((await newStore(path, [run([A, B])]).number(rows(B, A)))!.visibleDevices).toBe(ids(A, B))
     await saved(path, [A, B])
     expect(readdirSync(dir).some((f) => f.startsWith('gpu-order.json.corrupt-'))).toBe(true)
   })
 
-  it('never writes over a file that cannot be read, and still keeps one order for the run', async () => {
+  it('numbers nothing and writes nothing while the file cannot be read, and follows it once it can', async () => {
     const dir = tempDir()
     const path = join(dir, 'gpu-order.json')
     // A folder in its place: reading it fails, whatever the user's rights.
     mkdirSync(path)
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const store = newStore(path, [run([A, B])])
-    expect((await store.number(rows(B, A))).visibleDevices).toBe(ids(A, B))
-    expect((await store.number(rows(C, B, A))).visibleDevices).toBe(ids(A, B, C))
+    expect(await store.number(rows(B, A)))!.toBeNull()
     await sleep(60)
     expect(readdirSync(dir)).toEqual(['gpu-order.json'])
     expect(statSync(path).isDirectory()).toBe(true)
     // The read only: no write was tried.
     expect(errors).toHaveBeenCalledTimes(1)
+    rmdirSync(path)
+    writeFileSync(path, JSON.stringify(list(B, A)))
+    // The file, not the benchmark (A, B).
+    expect((await store.number(rows(A, B)))?.visibleDevices).toBe(ids(B, A))
   })
 
   it("uses nvidia-smi's order without saving it when the benchmarks cannot be read, so a later start can still seed", async () => {
@@ -240,12 +243,12 @@ describe('GpuOrderStore', () => {
     const store = newStore(path, async () => {
       throw new Error('locked')
     })
-    expect((await store.number(rows(B, A))).visibleDevices).toBeNull()
+    expect((await store.number(rows(B, A)))!.visibleDevices).toBeNull()
     // Kept for this run, though.
-    expect((await store.number(rows(A, B))).visibleDevices).toBe(ids(B, A))
+    expect((await store.number(rows(A, B)))!.visibleDevices).toBe(ids(B, A))
     await sleep(60)
     expect(existsSync(path)).toBe(false)
-    expect((await newStore(path, [run([A, B])]).number(rows(B, A))).visibleDevices).toBe(ids(A, B))
+    expect((await newStore(path, [run([A, B])]).number(rows(B, A)))!.visibleDevices).toBe(ids(A, B))
   })
 
   it('keeps the order in memory when it cannot be saved', async () => {
@@ -256,7 +259,7 @@ describe('GpuOrderStore', () => {
     const store = newStore(join(blocked, 'gpu-order.json'))
     await store.number(rows(A, B))
     await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('Could not save the GPU order:', expect.anything()))
-    expect((await store.number(rows(B, A))).visibleDevices).toBe(ids(A, B))
+    expect((await store.number(rows(B, A)))!.visibleDevices).toBe(ids(A, B))
   })
 })
 
@@ -317,6 +320,29 @@ describe('HardwareMonitor with the GPU order', () => {
     await running
     await hw.firstReading()
     expect(smi.runs).toBe(1)
+  })
+
+  it('firstReading tries again after a failed reading, so a load still gets the saved order', async () => {
+    smi.answer = (cb) => setTimeout(() => (smi.runs === 1 ? cb(Object.assign(new Error('slow'), { code: 'ETIMEDOUT' }), '') : cb(null, csv(B, A))), 1)
+    const hw = new HardwareMonitor(() => undefined, undefined, remembered(A, B))
+    await hw.firstReading()
+    expect(smi.runs).toBe(2)
+    expect(numbered(hw.snapshot().gpus)).toEqual([[0, A.name], [1, B.name]])
+    expect(engineEnv().CUDA_VISIBLE_DEVICES).toBe(ids(A, B))
+  })
+
+  it('once the first reading was given up on, the numbers do not change under a running server', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    fails('ETIMEDOUT')
+    const hw = new HardwareMonitor(() => undefined, undefined, remembered(A, B))
+    await hw.firstReading()
+    expect(smi.runs).toBe(3)
+    expect(engineEnv()).not.toHaveProperty('CUDA_VISIBLE_DEVICES')
+    answers(csv(B, A))
+    await hw.refresh()
+    // nvidia-smi's order for both, as the server that started meanwhile has it.
+    expect(numbered(hw.snapshot().gpus)).toEqual([[0, B.name], [1, A.name]])
+    expect(engineEnv()).not.toHaveProperty('CUDA_VISIBLE_DEVICES')
   })
 
   it('firstReading gives up on an nvidia-smi that never ends, once', async () => {

@@ -4,8 +4,10 @@ import type { HardwareSnapshot } from '@shared/types'
 import { asListed, type GpuRow, type OrderedGpus } from './gpuOrder'
 import { setCudaOrder } from './process'
 
-/** How long a load waits for the first reading, should nvidia-smi not even react to its own timeout. */
-const FIRST_READING_MS = 10_000
+/** How long a load waits for the first reading at most: three tries of nvidia-smi's own 5 s timeout, and some room. */
+const FIRST_READING_MS = 20_000
+const FIRST_READING_TRIES = 3
+const FIRST_READING_PAUSE_MS = 300
 
 /** The rows of nvidia-smi's answer; the uuid is the last column and may be missing. */
 export function parseNvidiaSmi(csv: string): GpuRow[] {
@@ -40,15 +42,22 @@ export class HardwareMonitor {
   private pending: Promise<HardwareSnapshot> | null = null
   /** Whether the last nvidia-smi run answered (on an error or timeout the previous GPU reading is kept). */
   private lastReadOk = false
-  /** The first nvidia-smi run has ended, whatever came of it (or was given up on, see firstReading). */
-  private attempted = false
+  /** The wait for the first reading; shared, and done for good once it ended. */
+  private first: Promise<void> | null = null
+  /** A reading was numbered. From then on only a change of the cards changes the numbering. */
+  private numbered = false
+  /**
+   * The first reading was given up on, so loads may have started with nvidia-smi's numbering: it stays for the rest of this
+   * run. Changing it later would leave those servers, their estimates and the device list with other numbers than the app.
+   */
+  private orderOff = false
 
   constructor(
     private readonly onUpdate: (s: HardwareSnapshot) => void,
     /** While false (window hidden or in the background, nothing loading), nvidia-smi runs less often. */
     private readonly isActive: () => boolean = () => true,
     /** Gives each reading the app's own GPU numbering (GpuOrderStore); without it the GPUs are numbered as nvidia-smi lists them. */
-    private readonly order?: { number: (rows: readonly GpuRow[]) => Promise<OrderedGpus> }
+    private readonly order?: { number: (rows: readonly GpuRow[]) => Promise<OrderedGpus | null> }
   ) {}
 
   snapshot(): HardwareSnapshot {
@@ -112,29 +121,47 @@ export class HardwareMonitor {
   }
 
   /**
-   * Resolves once a first reading was tried, so GPU numbers and engineEnv() can be relied on. Runs nvidia-smi only when none
-   * has been run yet, and joins a run under way. Never rejects; after a failed reading it resolves too.
+   * Resolves once GPU numbers and engineEnv() can be relied on: after the first reading, or when that was given up on (a few
+   * failed tries, or `limitMs`). Runs nvidia-smi only when there is no reading yet, and joins a run under way. Never rejects.
    */
-  async firstReading(limitMs = FIRST_READING_MS): Promise<void> {
-    if (this.attempted) return
+  firstReading(limitMs = FIRST_READING_MS): Promise<void> {
+    this.first ??= this.waitFirstReading(limitMs)
+    return this.first
+  }
+
+  private async waitFirstReading(limitMs: number): Promise<void> {
     let timer: NodeJS.Timeout | undefined
+    let over = false
     const limit = new Promise<void>((r) => (timer = setTimeout(r, limitMs)))
-    await Promise.race([this.refresh().catch(() => undefined), limit])
+    const tries = async (): Promise<void> => {
+      for (let i = 0; i < FIRST_READING_TRIES && !this.numbered && !over; i++) {
+        if (i) await new Promise((r) => setTimeout(r, FIRST_READING_PAUSE_MS))
+        await this.refresh().catch(() => undefined)
+        if (!this.smiAvailable) return
+      }
+    }
+    await Promise.race([tries(), limit])
+    over = true
     clearTimeout(timer)
-    this.attempted = true
+    if (this.numbered) return
+    this.orderOff = true
+    if (this.order && this.smiAvailable) console.warn("The GPUs could not be read at the start; they keep nvidia-smi's numbers until the app is restarted.")
   }
 
   private async doRefresh(): Promise<HardwareSnapshot> {
     if (!this.smiAvailable) this.lastReadOk = false
     const rows = this.smiAvailable ? await this.queryGpus() : []
-    const read = rows && this.smiAvailable && this.order ? await this.order.number(rows) : null
+    const ordered = rows && this.smiAvailable && this.order && !this.orderOff ? await this.order.number(rows) : null
+    // Given up on while this reading was being numbered: too late.
+    const read = this.orderOff ? null : ordered
+    // The saved order could not be read: not a first reading yet (it is tried again).
+    if (rows && this.smiAvailable && (read || !this.order)) this.numbered = true
     const total = totalmem()
     // A failed run keeps the previous GPUs, which are numbered already, and the order llama.cpp gets with them.
     const gpus = read?.gpus ?? (rows ? asListed(rows) : this.latest.gpus)
     // In one step: the numbers shown and the ones llama.cpp uses always come from the same reading.
     this.latest = { gpus, ramUsedBytes: total - freemem(), ramTotalBytes: total, at: Date.now() }
     if (read) setCudaOrder(read.visibleDevices)
-    this.attempted = true
     this.onUpdate(this.latest)
     return this.latest
   }

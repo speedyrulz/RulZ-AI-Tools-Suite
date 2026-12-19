@@ -64,6 +64,7 @@ Since 0.84.1 the app remembers your cards, and "GPU0" and "GPU1" in RulZ stay th
 - The first time, the order comes from your newest [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) that names the same cards, else from `nvidia-smi`.
 - A new card gets the next number. A card you take out gets its old place back when it returns.
 - The order is kept in `gpu-order.json` in the app's data folder. To start over, close the app and delete that file.
+- If the cards cannot be read when the app starts, it keeps the order from `nvidia-smi` until you restart the app.
 - If you set `CUDA_VISIBLE_DEVICES` yourself in Windows, the app leaves it alone and numbers the cards as before.
 
 ## Keeping the engine up to date

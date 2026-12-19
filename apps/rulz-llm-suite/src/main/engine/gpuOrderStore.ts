@@ -14,22 +14,25 @@ export interface GpuOrderDeps {
 export class GpuOrderStore {
   private remembered: RememberedGpu[] | null = null
   private loaded = false
-  /** Off for the rest of the run when the file or the benchmarks could not be read: a later start may still read them. */
+  /** Off for the rest of the run when the benchmarks could not be read: a later start may still seed from them. */
   private save = true
 
   constructor(private readonly deps: GpuOrderDeps) {}
 
-  /** Numbers one reading of nvidia-smi. Never rejects. HardwareMonitor calls it for one reading at a time. */
-  async number(rows: readonly GpuRow[]): Promise<OrderedGpus> {
+  /**
+   * Numbers one reading of nvidia-smi; null while the saved order cannot be read (a locked file), since a guess could be the
+   * wrong way round. Never rejects. HardwareMonitor calls it for one reading at a time.
+   */
+  async number(rows: readonly GpuRow[]): Promise<OrderedGpus | null> {
     const env = this.deps.env ?? process.env
     if (!canOrder(rows, env)) return orderGpus(rows, this.remembered, env)
     if (!this.loaded) {
-      this.loaded = true
       try {
         this.remembered = cleanRemembered(await readJson<unknown>(this.deps.path, null))
+        this.loaded = true
       } catch (err) {
-        this.save = false
-        console.error('Could not read the saved GPU order; it is left as it is:', err)
+        console.error('Could not read the saved GPU order:', err)
+        return null
       }
     }
     const before = this.remembered

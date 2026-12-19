@@ -758,7 +758,8 @@ async function main(): Promise<void> {
     onDownload: (d) => broadcast('voice:download', d)
   })
   handle('voice:status', () => voice.status())
-  handle('voice:transcribe', (wav) => voice.transcribe(wav instanceof Uint8Array ? wav : new Uint8Array(0)))
+  // whisper takes a GPU by position too, so it waits for the app's GPU order like a load does.
+  handle('voice:transcribe', async (wav) => hardware.firstReading().then(() => voice.transcribe(wav instanceof Uint8Array ? wav : new Uint8Array(0))))
   handle('voice:speak', (id, text) => voice.speak(String(id), String(text ?? '')))
   handle('voice:stopSpeaking', () => voice.stopSpeaking())
   handle('voice:get', (what) => voice.get(what))
