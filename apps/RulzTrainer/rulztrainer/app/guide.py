@@ -493,6 +493,51 @@ STYLE_CAME_EVIDENCE = {
     "minimax_h3": "on MiniMax H3 (video) CAME brought people into the style by epoch 20 where Automagic v3 left them "
                   "nearly photographic",
 }
+# Style LoRA step ranges per model, from trained-and-reported runs in the training community's Discord logs (banodoco,
+# AI Toolkit, OneTrainer; up to 2026-12-12). The wizard's usual 100 epochs is kept inside (low, high): most image
+# models picked their best style checkpoint well before 4000 steps, video models needed far more. Not measured in RulZ
+# AI Trainer. key: arch name ("zimage_base" / "zimage_turbo" for Z-Image's two variants)
+STYLE_STEPS = {
+    "krea2": (1000, 1500, "community runs on Krea 2 kept a style at 1000-1500 steps: an anime style was the keeper at "
+                          "1500 and over-cooked at 3500, a Moebius style was picked at 1050-1200, a game style worked "
+                          "at 750 and overfit by 3000 (several people, with pictures)"),
+    "moss_image": (1000, 2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set "
+                               "was almost burnt by 1500, while a subtle photo look was still under-baked at 3000"),
+    "fibo2": (400, 800, "community runs on FIBO 2 converged at about 300-500 steps, and a 20-picture set was "
+                        "overtrained by 500 (two people)"),
+    "ideogram4": (1000, 3000, "community runs on Ideogram 4: a 10-picture style showed by 250-750 steps, a captionless "
+                              "one burnt by 1750, and a 48-picture style's best checkpoint was 3000"),
+    "zimage_turbo": (1000, 2500, "community runs on Z-Image Turbo used 1250-3000 steps for 30-60 pictures; one style "
+                                 "was good at 2250 and ruined by 2750"),
+    "zimage_base": (2000, 6000, "community runs on Z-Image Base converged slowly: one style trainer's runs (a month "
+                                "of A/B tests) needed far more steps than Turbo and picked the best of many "
+                                "checkpoints; another's style looked good by epoch 5 of 25 on 100 pictures"),
+    "ltx2": (4000, 10000, "community runs on LTX-2 / 2.3 picked a style up at 2000-5000 steps but needed 10000-20000 "
+                          "for the whole style on a 600-clip set; a 60-picture style learned nothing in 3000. Trained "
+                          "on pictures alone, more steps also means less motion"),
+    "ltx25": (4000, 10000, "LTX-2.3's community numbers (LTX-2.5 has none yet): a style picked up at 2000-5000 steps, "
+                           "the whole style took 10000-20000 on a 600-clip set; on pictures alone, more steps means "
+                           "less motion"),
+}
+# What the same logs say about object LoRAs per model: there is no trained-and-reported object recipe for any model,
+# so these are notes on the steps' reason, not other values
+OBJECT_NOTES = {
+    "krea2": "Community: objects Krea 2 already knows converged in 1000 steps or fewer; one meant for variety (many "
+             "different vases) collapsed to a single design",
+    "flux3_klein": "Community: styles and concepts train well on FLUX 3 Klein, objects (cars, products) are quite "
+                   "difficult; judge the early samples",
+    "flux2_klein": "Community: two car LoRAs on FLUX.2 Klein stayed warped or missed the paint after 5000-7000 steps; "
+                   "judge the early samples",
+    "flux2_klein4b": "Community (on the 9B): two car LoRAs on FLUX.2 Klein stayed warped or missed the paint after "
+                     "5000-7000 steps; judge the early samples",
+    "zimage": "Community: object LoRAs on Z-Image Base were poor (a car) or stalled at about 70%, and no setting is "
+              "known to fix it yet; an outfit learned only from photos of it on different people",
+    "ideogram4": "Community: a car LoRA on Ideogram 4 had 90% of its detail by 500 steps",
+    "ltx2": "Community: a product LoRA on LTX-2 needs varied photos of it, not one shoot, and fine label text is not "
+            "reproduced",
+    "ltx25": "Community (on LTX-2): a product LoRA needs varied photos of it, not one shoot, and fine label text is "
+             "not reproduced",
+}
 STYLE_CAME_FAMILIES = ("moss_image", "anima", "qwen_image21", "flux3_klein", "krea2", "zimage", "sdxl",
                        "minimax_h3_image", "minimax_h3")
 STYLE_CAME_CAVEAT = ("; Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style "
@@ -791,6 +836,27 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         else:
             r["steps"] = (4000, "community reports: about 200 steps per picture, 3000 to 8000 in all; check your photos "
                                 "for a number that fits. Tattoos and fine marks needed 5500-7000")
+    style_key = ("zimage_turbo" if zi_turbo else "zimage_base") if zimage else cfg.arch_name()
+    if goal == "style" and not cfg.finetune and style_key in STYLE_STEPS:
+        lo, hi, why = STYLE_STEPS[style_key]
+        if n:
+            steps = int(min(hi, max(lo, round(per_epoch * 100, -2))))
+            r["steps"] = (steps, f"{why}; here {epochs_reason(steps, per_epoch, 100, per_step)} ({n} images). Not "
+                                 "measured in RulZ AI Trainer: compare the checkpoints' samples")
+        else:
+            r["steps"] = ((lo + hi) // 2 // 100 * 100, f"{why}. Not measured in RulZ AI Trainer: compare the "
+                                                       "checkpoints' samples")
+    if goal == "object" and not cfg.finetune and cfg.arch_name() in OBJECT_NOTES:
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". " + OBJECT_NOTES[cfg.arch_name()])
+    if moss and goal in ("style", "object") and "sft" in (cfg.model_path or "").lower():
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". Train on MOSS-Image Base, not SFT: community style LoRAs "
+                                                     "trained on SFT turned to a mess by about 500 steps where the "
+                                                     "same run on Base had the style by 1500, and Base-trained LoRAs "
+                                                     "work on SFT too (several people)")
+    if cfg.arch_name() == "minimax_h3" and goal == "style":
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". A style trained on pictures alone learns the look but kills "
+                                                     "the motion on H3 (two people, whatever the optimizer, rank or "
+                                                     "adapter): put some video clips of the style in")
     if cfg.finetune:
         r["learning_rate"] = (1e-5, "a full fine-tune needs about a tenth of a LoRA's rate (Fizgig's measured 1e-5)")
         r["optimizer"] = ("adafactor", "Fizgig's measured optimizer for a fine-tune: a much smaller state than AdamW")
@@ -871,6 +937,24 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                 r["lora_rank"] = (rank, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 (Ideogram's own "
                                         "recipe is rank 256 on 8 GPUs, batch 48); alpha 16. Not tested in RulZ AI "
                                         "Trainer yet")
+            if goal == "style" and zimage and not zi_turbo:
+                rank = 64
+                r["lora_rank"] = (rank, "community runs on Z-Image Base: a style stalled at about 70-75% of the look "
+                                        "at rank 32 and below whatever the rate or steps, and reached about 95% at "
+                                        "rank 64 (one style trainer's month of A/B tests; another saw a concept stall "
+                                        "at 70% too). Fizgig's rank 16 is a character recipe. Not measured in RulZ AI "
+                                        "Trainer")
+            elif goal == "style" and cfg.arch_name() == "ltx2":
+                rank = 64
+                r["lora_rank"] = (rank, "community runs on LTX-2.3: rank 64 greatly improved the washed-out colours of "
+                                        "rank-32 style LoRAs, and is the trainers' safe pick on 2.3")
+            elif goal == "style" and moss:
+                r["lora_rank"] = (rank, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a "
+                                        "rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr "
+                                        "won above about 70)")
+            elif goal == "style" and sdxl:
+                r["lora_rank"] = (rank, "SDXL trainers use a higher rank for a style than for a person: 32 for a style "
+                                        "against 4-8 for a face (community reports)")
             r["lora_alpha"] = (float(rank), "alpha equal to rank keeps the adapter's scale at 1")
     if anima and not cfg.finetune:
         if goal != "style":  # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
@@ -911,7 +995,13 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         elif goal == "style":
             r["optimizer"] = ("adamw8bit", "AdamW learned a style on Ideogram 4 where Automagic 3 did not (one "
                                            "community report)")
-            r["learning_rate"] = (8e-5, "community reports: AdamW8bit 5e-5 to 8e-5; 2e-4 destroyed a model by step 1500")
+            r["learning_rate"] = (5e-5, "community reports: AdamW8bit 5e-5 to 8e-5, and the trainers with the most "
+                                        "Ideogram 4 runs start a style at 5e-5 (1e-4 burnt characters, 2e-4 destroyed a "
+                                        "model by step 1500)")
+        elif goal == "object" and cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE:  # (they set their own rate)
+            r["learning_rate"] = (5e-5, "community reports on Ideogram 4: 1e-4 is borderline (it burnt characters) and "
+                                        "2e-4 destroyed a model by step 1500, so an object starts at 5e-5 too; a car "
+                                        "LoRA had 90% of its detail by 500 steps")
     if ideo46 and not cfg.finetune:
         r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state, as Ideogram's recipe uses AdamW and Fizgig's Fast preset "
                                        "trained Ideogram 4.6 at 1e-4 to 2e-4; not tested in RulZ AI Trainer yet")
@@ -936,7 +1026,13 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                     "this setting would be applied on top of it")
     elif goal == "style":
         r["timestep_sampling"] = ("logsnr", "spends most steps at very high noise, where an art style is learned "
-                                            "(the style-friendly sampler)")
+                                            "(the style-friendly sampler)"
+                                  + ("; on MOSS-Image a high-noise bias was the key to a style for three community "
+                                     "trainers (one style set with very uneven compositions morphed with it: try "
+                                     "logit_normal then)" if moss else
+                                     "; on FLUX.2 Klein styles learned much faster with a higher timestep shift "
+                                     "(shift 5.5 against 1 on one style; about 50 runs at shift 1 never got there, "
+                                     "shift 3 fixed it), which tilts the same way" if klein2 else ""))
     elif sdxl:
         r["timestep_sampling"] = ("reference", "the model's own uniform DDPM timesteps, as OneTrainer, ai-toolkit and "
                                                "Fizgig train SDXL (logit-normal draws noise levels it was not trained on)")

@@ -168,6 +168,12 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
+Since 4.146.0 the **Style** and **Object** set-ups (the Wizard, Guided and the built-in recipes) follow what the
+training community reported for styles and objects in its Discord channels: a **style's steps** now stay where people
+kept their style checkpoints on each model (Krea 2 1000-1500, MOSS-Image 1000-2000, FIBO 2 400-800, Z-Image Turbo up to
+2500, LTX up to 10000 ...), Ideogram 4 starts a style and an object at 5e-5, a Z-Image Base and an LTX-2.3 style train
+at rank 64, and the reasons say what was found (and for objects, mostly what failed). Not measured in RulZ AI Trainer;
+see "Style and object goals" below.
 Since 4.145.0 the new UI's **Guided** path was gone over as someone opening it for the first time would see it,
 from an empty draft to Start (the third part of the overhaul's last phase). What holds the run back now reads as
 **one line that says what to do, with a link to the place that puts it right**. With no dataset the ticket used to
@@ -406,6 +412,23 @@ at 5e-5 learned no style on MOSS-Image in 50 epochs while CAME had it by epoch 2
 people into the style where Automagic v3 left them nearly photographic). Z-Image Base keeps Muon at 1.5e-4, where CAME
 learned no style. Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the wizard's earlier style pick),
 and **CAME has not run on a real model in RulZ AI Trainer yet**; other models keep their earlier style picks.
+Since 4.146.0 the style and object values also follow what the training community reported in its Discord channels
+(banodoco, AI Toolkit and OneTrainer, to 12 December 2026): runs people trained and showed results for, not guesses.
+None of it is measured in RulZ AI Trainer, and every reason says where it comes from.
+- **Style steps per model.** The usual 100 epochs is kept inside a range where the community kept its style
+  checkpoints: Krea 2 1000-1500 (an anime style was the keeper at 1500 and over-cooked at 3500), MOSS-Image 1000-2000 (a
+  650-picture set was almost burnt by 1500), FIBO 2 400-800 (converged at 300-500), Ideogram 4 1000-3000, Z-Image Turbo
+  1000-2500 (one style good at 2250, ruined by 2750), Z-Image Base 2000-6000 (it converges slowly), LTX-2.3 and LTX-2.5
+  4000-10000 (a style picks up at 2000-5000 steps, the whole of it took 10000-20000 on a 600-clip set). Other models keep
+  the usual 1000-4000.
+- **Rates and ranks.** Ideogram 4 starts a style and an object at **5e-5** (was 8e-5 for a style, 1e-4 for an object):
+  1e-4 burnt characters and 2e-4 destroyed a model by step 1500. A Z-Image Base style trains at **rank 64** (a style
+  stalled at about 70-75% of the look at rank 32 and below, and reached about 95% at 64), and an LTX-2.3 style at
+  **rank 64** (it fixed rank 32's washed-out colours).
+- **Notes.** MOSS-Image SFT as the training model gets "train on Base": style LoRAs trained on SFT turned to a mess by
+  about 500 steps, while Base-trained ones work on SFT too. A MiniMax H3 style is told that pictures alone kill the
+  motion. An object on Krea 2, FLUX 3 Klein, FLUX.2 Klein, Z-Image, Ideogram 4 and LTX gets what the community found
+  for objects there (often that objects were hard: no trained object recipe was posted for any model).
 **There is no automatic likeness score** (a planned automatic look score did not pass its measurement), so you pick the
 best checkpoint by eye: from the samples, on the **Test LoRAs** tab, or with **Blind compare** on **Previous Runs**.
 The Samples page then has no likeness-check controls, and the Extras page leaves out the likeness boosters and the
