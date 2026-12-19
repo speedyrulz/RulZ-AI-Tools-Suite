@@ -529,6 +529,47 @@ run. Nothing in a job folder is ever touched.
   `race_config`), a vast.ai or queue row (409 `state`: they have their own menus), a run records folder that cannot be
   written (409 `state`).
 
+### Removing runs with their files (since 4.137.0)
+
+The Remove dialog's tick box "Also delete the files of these runs" (off by default). Two calls, both in
+`rulztrainer/app/runremove.py`:
+
+1. `POST /api/v1/runs/remove-plan` `{"ids": [...]}` (1 to 2,000 ids) changes nothing and answers
+   `{"runs": [Row], "folders": N, "bytes": N, "disposal": "recycle" | "permanent" | "mixed" | "none"}`. `Row`:
+   `{"id", "files", "why", "bytes", "recycle", "token"}`. No path is in the answer.
+   - `files: "delete"`: the run's job folder would be deleted; `bytes` is its size and `recycle` says it goes to the
+     Recycle Bin (Windows, not a network drive) and not for good. That is what the server asks Windows for, not a
+     promise: Windows deletes a folder for good when it is larger than the bin's limit, and still reports success.
+   - `"keep"`: it has a folder that is never deleted, and `why` says why (the list below).
+   - `"none"`: it has no folder of its own any more (the folder is gone, holds a later run of the same job, or another
+     ticked id already stands for it): only the list entry goes.
+   - `"skip"`: the run stays in the list (it is running now, or it is in no list any more).
+2. `POST /api/v1/runs/remove` `{"ids", "files": true, "plan": {"<id>": "<token>"}}` does it. Every id is looked at
+   again first; a run whose row is no longer the one its token was made from (it started, a new run was trained in its
+   folder, the folder moved) is left alone and named under `failed`. Then, per run: the folder is deleted **first**
+   (`Hooks.dispose_folder`: the classic's `rulz_fleet.move_to_recycle_bin`), and the record is removed only when that
+   worked. A run whose folder could not be deleted stays in the list, under `failed` with the reason (a file name at
+   most, no path). A kept folder goes on the hidden list, as a Remove without the files. Answer: `{"ok": true,
+   "removed": N, "skipped": [{"id", "why"}], "failed": [{"id", "why"}], "deleted": {"folders", "bytes", "recycled"}}`.
+   The page sends 20 runs a request (`REMOVE_FILES_BATCH`) and shows how far it is.
+
+Which folder is a run's: only the one the resolver answers (`Run.disk_folder`), so for a record the folder that still
+holds that very run. A record's `job_dir` is text from a JSON file, so `runremove.folder_refusal` also has to pass
+before anything is deleted. A folder is **kept** when:
+
+- it is a link or a junction to another folder;
+- its real path is not strictly inside one of the runs folders (`Hooks.runs_folders`: output, and the folder Train saves
+  to). A runs folder itself is never deleted;
+- it holds the app's folder, the run records folder or a runs folder;
+- a run that is running or waiting in the queue uses its job name (`Hooks.busy_job_names`);
+- it holds other job folders (a `status.json` below it);
+- the run came from a vast.ai instance: its downloaded files are removed on the GPUs page.
+
+Refused whole: `"files"` that is not true or false, a plan that does not hold a token for each id (400); a race
+configuration (409 `race_config`); a vast.ai or queue row (409 `state`); a server without the delete hook (503). The
+demo server (`scripts/demo_runs.py`) deletes for real, only inside its own throwaway `output` folder. The classic
+Previous Runs tab has no such option.
+
 ### `GET /api/v1/runs`: the list
 
 ```json
@@ -642,6 +683,8 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | `POST /api/v1/runs/{id}/race/pick` `{"name"}` | a relay race waiting for a pick: `request_race_pick` |
 | `PATCH /api/v1/runs/{id}` `{"label"}` | a record only: rename (`history.set_label`; "" gives the job and date back) |
 | `POST /api/v1/runs/remove` `{"ids": [...]}` | Remove from the list; the files stay (since 4.136.1 a `local:` row too; see "Removing runs from the list" below). Answer `{"ok": true, "removed": N, "skipped": [{"id", "why"}]}`. The page asks first |
+| `POST /api/v1/runs/remove-plan` `{"ids": [...]}` | What Remove **with the files** would do to each run, changing nothing (since 4.137.0; "Removing runs with their files" below) |
+| `POST /api/v1/runs/remove` `{"ids", "files": true, "plan": {id: token}}` | Remove from the list and delete the job folders the plan named (since 4.137.0). Answer `{"ok", "removed", "skipped", "failed", "deleted": {"folders", "bytes", "recycled"}}` |
 | `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies |
 | `POST /api/v1/runs/{id}/report` | the run report (`runreport.generate`) into the run folder; answers the files' URLs |
 | `GET /api/v1/runs/{id}/likeness.xlsx` | the likeness spreadsheet (`likeness_export.export`), for a run with probes |

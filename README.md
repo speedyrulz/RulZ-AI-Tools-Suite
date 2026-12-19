@@ -165,6 +165,15 @@ icon button (a setting's (i), an instance's **...** menu, the small buttons of C
 toasts) is 40 px to press instead of 28 px, and the first-run guide shows Guided's three pictures on the step that
 tells Guided from All settings. One keyboard fault went with it: in the picture viewer the Tab key left the viewer for
 the page hidden under it; it stays inside now, as in every dialog.
+Since 4.137.0 the Remove dialog on the Runs page has a tick box, **Also delete the files of these runs**. It is off
+until you tick it. Ticked, the dialog first says what would go: how many job folders and how large they are together,
+that the trained LoRA files, the pictures, the saved training state and the logs are in them, and whether they go to
+the Recycle Bin or are deleted for good (Windows also deletes a folder for good when it is larger than the Recycle
+Bin's limit). Only a run's own job folder inside the runs folders is deleted. A run that is
+running or waiting in the queue, a folder that holds other job folders, a link, and the downloaded files of a vast.ai
+run are kept, with the reason. A LoRA you copied somewhere else (ComfyUI, an upload) is not touched. A run whose
+files could not be deleted stays in the list. The buttons of the dialogs opened from **Config** on the Train page
+(Save as a config file, Load, Save as a recipe) fit again: Cancel was pushed off the dialog's left edge.
 Since 4.136.1 **Remove** on the Runs page works on every run you tick. Before, a run that is only a job folder (no
 saved record) made the server refuse the whole request, so nothing was removed; and a removed run came back, as a
 folder row at once or as an "imported" run at the next start. Now a removed run stays out of the list (the classic

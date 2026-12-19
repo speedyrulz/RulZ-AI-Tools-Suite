@@ -343,6 +343,12 @@
 .fq-uploads p { margin: 0 0 var(--space-1\.5); }
 .fq-path { overflow-wrap: anywhere; }
 .fq-confirm { font: var(--text-ui); display: flex; align-items: flex-start; gap: var(--space-2\.5); }
+/* Remove with the files (RunDialogs.tsx RemoveDialog): the tick box, then what the server's plan says would be deleted */
+.rd-files { margin: var(--space-3) 0 var(--space-2); }
+.rd-files > span { cursor: pointer; }
+.rd-files__plan { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.rd-files__plan p { margin: 0; }
+.rd-files__warn { font: var(--text-ui); font-weight: 600; color: var(--danger-text); max-width: 90ch; }
 @media (max-width: 699.98px) {
   .fq-head { padding-right: var(--space-3); }
   .fq-body { padding: var(--space-3); }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyFilter, bestText, buildItems, chipCounts, groupItems, groupOf, NO_FILTER, overlayLive, percentText, startsText, stateLook, stepsText,
-  removeBatches, removedText, skippedText, subLine, tickable
+  deletedText, disposalText, mergePlans, planLines, removeBatches, removedText, skippedText, subLine, tickable, type RemovePlan
 } from './runsModel'
 import type { QueueInfo, QueueRow, RunRow } from './runTypes'
 import type { Run } from './types'
@@ -109,5 +109,41 @@ describe('Remove from the list', () => {
     expect(many).toContain('B: It is not in the list any more.')
     expect(many).toContain('And 2 more.')
     expect(skippedText([], items)).toBe('')
+  })
+})
+
+describe('Remove with the files', () => {
+  const size = (b: number) => `${b} B`
+  const one = (id: string, files: 'delete' | 'keep' | 'none' | 'skip', why = '', bytes = 0) => ({ id, files, why, bytes, recycle: false, token: `t-${id}` })
+  const plan: RemovePlan = {
+    runs: [one('a', 'delete', '', 10), one('b', 'delete', '', 5), one('c', 'keep', 'Reason one.'), one('d', 'keep', 'Reason one.'), one('e', 'keep', 'Reason two.'), one('f', 'none'), one('g', 'skip', 'It is running now.')],
+    folders: 2, bytes: 15, disposal: 'permanent'
+  }
+  it('says what is deleted, then each reason files stay with how many runs it holds for', () => {
+    const { deletes, kept } = planLines(plan, size)
+    expect(deletes).toBe('2 job folders (15 B) will be deleted with everything in them: the checkpoints (the trained LoRA files), the sample and probe pictures, the saved training state and the logs.')
+    expect(kept).toEqual([
+      '2 runs keep their files. Reason one.',
+      '1 run keeps its files. Reason two.',
+      '1 run has no folder of its own any more (it is gone, or holds a later run): only the list entry goes.'
+    ])
+    expect(planLines({ ...plan, folders: 0 }, size).deletes).toBe('None of these runs has files that can be deleted from here.')
+  })
+  it('says where deleted folders go, before and after', () => {
+    expect(disposalText('recycle')).toContain('Recycle Bin')
+    expect(disposalText('permanent')).toContain('deleted for good')
+    expect(disposalText('mixed')).toContain('network drive')
+    expect(disposalText('none')).toBe('')
+    expect(deletedText({ folders: 2, bytes: 15, recycled: 2 }, size)).toBe('2 job folders (15 B) were deleted. Look in the Recycle Bin: they are there unless Windows found one too large for it.')
+    expect(deletedText({ folders: 1, bytes: 9, recycled: 0 }, size)).toBe('1 job folder (9 B) was deleted.')
+    expect(deletedText({ folders: 3, bytes: 9, recycled: 1 }, size)).toBe('3 job folders (9 B) were deleted. 1 of them went by way of the Recycle Bin.')
+    expect(deletedText({ folders: 0, bytes: 0, recycled: 0 }, size)).toBe('')
+    expect(deletedText(undefined, size)).toBe('')
+  })
+  it('adds up the plans of a list longer than one request', () => {
+    const both = mergePlans([plan, { runs: [one('z', 'delete', '', 1)], folders: 1, bytes: 1, disposal: 'recycle' }])
+    expect([both.runs.length, both.folders, both.bytes, both.disposal]).toEqual([8, 3, 16, 'mixed'])
+    expect(mergePlans([{ runs: [], folders: 0, bytes: 0, disposal: 'none' }, plan]).disposal).toBe('permanent')
+    expect(mergePlans([]).disposal).toBe('none')
   })
 })

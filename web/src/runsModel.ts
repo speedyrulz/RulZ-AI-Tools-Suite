@@ -263,3 +263,56 @@ export function skippedText(skipped: { id: string; why: string }[], items: Remov
   const more = skipped.length - shown.length
   return `${skipped.length} ${skipped.length === 1 ? 'run stays' : 'runs stay'} in the list. ${shown.join(' ')}${more > 0 ? ` And ${more} more.` : ''}`
 }
+
+// ---- Remove with the files (POST /runs/remove-plan, then /runs/remove {"files": true, "plan"}; since 4.137.0)
+
+/** What Remove with the files would do to one run. `delete`: its job folder goes; `keep`: it has one that stays, with
+ *  the reason; `none`: it has no folder of its own on that machine; `skip`: the run itself stays in the list. */
+export interface RemovePlanRow { id: string; files: 'delete' | 'keep' | 'none' | 'skip'; why: string; bytes: number; recycle: boolean; token: string }
+export interface RemovePlan { runs: RemovePlanRow[]; folders: number; bytes: number; disposal: 'recycle' | 'permanent' | 'mixed' | 'none' }
+export interface RemoveFilesAnswer extends RemoveAnswer { failed?: { id: string; why: string }[]; deleted?: { folders: number; bytes: number; recycled: number } }
+
+/** Runs sent in one request when their folders are deleted: small, so the dialog can say how far it is. */
+export const REMOVE_FILES_BATCH = 20
+
+/** Several plans (a list longer than one request takes) as one. */
+export function mergePlans(plans: RemovePlan[]): RemovePlan {
+  const runs = plans.flatMap((p) => p.runs)
+  const kinds = new Set(plans.map((p) => p.disposal).filter((d) => d !== 'none'))
+  return {
+    runs, folders: plans.reduce((n, p) => n + p.folders, 0), bytes: plans.reduce((n, p) => n + p.bytes, 0),
+    disposal: kinds.size === 0 ? 'none' : kinds.size > 1 ? 'mixed' : [...kinds][0]
+  }
+}
+
+const folders = (n: number): string => `${n} job ${n === 1 ? 'folder' : 'folders'}`
+
+/** Where the deleted folders go, in the words the dialog shows before the press. */
+export function disposalText(d: RemovePlan['disposal']): string {
+  if (d === 'recycle') return 'They go to the Recycle Bin of the PC that runs RulZ AI Trainer: restore them from there. Windows deletes a folder for good when it is larger than the Recycle Bin\'s limit.'
+  if (d === 'mixed') return 'Those on a network drive are deleted for good; the others go to the Recycle Bin of the PC that runs RulZ AI Trainer.'
+  if (d === 'permanent') return 'They are deleted for good: there is no Recycle Bin for them on the machine that runs RulZ AI Trainer.'
+  return ''
+}
+
+/** The plan in sentences: what is deleted, then each group of runs whose files stay, with the server's reason. */
+export function planLines(plan: RemovePlan, size: (bytes: number) => string): { deletes: string; kept: string[] } {
+  const deletes = plan.folders
+    ? `${folders(plan.folders)} (${size(plan.bytes)}) will be deleted with everything in them: the checkpoints (the trained LoRA files), the sample and probe pictures, the saved training state and the logs.`
+    : 'None of these runs has files that can be deleted from here.'
+  const kept: string[] = []
+  const reasons = new Map<string, number>()
+  for (const r of plan.runs) if (r.files === 'keep') reasons.set(r.why, (reasons.get(r.why) ?? 0) + 1)
+  for (const [why, n] of reasons) kept.push(`${n} ${n === 1 ? 'run keeps its files' : 'runs keep their files'}. ${why}`)
+  const none = plan.runs.filter((r) => r.files === 'none').length
+  if (none) kept.push(`${none} ${none === 1 ? 'run has' : 'runs have'} no folder of ${none === 1 ? 'its' : 'their'} own any more (it is gone, or holds a later run): only the list entry goes.`)
+  return { deletes, kept }
+}
+
+/** What happened to the files, for the toast after the press. */
+export function deletedText(d: { folders: number; bytes: number; recycled: number } | undefined, size: (bytes: number) => string): string {
+  if (!d || !d.folders) return ''
+  // (Windows reports success too when it deleted a folder for good because it was larger than the bin's limit: no promise)
+  const bin = d.recycled === 0 ? '' : d.recycled === d.folders ? ` Look in the Recycle Bin: ${d.folders === 1 ? 'it is' : 'they are'} there unless Windows found ${d.folders === 1 ? 'it' : 'one'} too large for it.` : ` ${d.recycled} of them went by way of the Recycle Bin.`
+  return `${folders(d.folders)} (${size(d.bytes)}) ${d.folders === 1 ? 'was' : 'were'} deleted.${bin}`
+}

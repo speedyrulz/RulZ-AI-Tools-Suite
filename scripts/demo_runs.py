@@ -1534,6 +1534,17 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
     h.autostop = lambda: autostop
     h.queue_snapshot = lambda: queue.snapshot()
     h.runs_folders = lambda: [root / "output"]
+
+    def demo_dispose(path) -> bool:  # (Remove with the files: the demo's own folders only; never the real Recycle Bin)
+        p = Path(path).resolve()
+        if not p.is_relative_to(Path(root).resolve() / "output") or p == Path(root).resolve() / "output":
+            raise OSError(f"{DEMO_OUTSIDE} ({p.name})")
+        import shutil
+
+        shutil.rmtree(p)
+        return False
+
+    h.dispose_folder = demo_dispose
     h.models_dir = lambda: root / "models"
     h.settings_file = root / "settings.json"
     h.comfy_settings_path = root / "settings.json"

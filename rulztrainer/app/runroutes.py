@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse, Response
 
 from rulztrainer import clarity
 
-from . import actions, runview, security, settings
+from . import actions, runremove, runview, security, settings
 from .runs import Run
 from .security import ApiError, is_local_viewer, local_only
 
@@ -256,9 +256,21 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     def api_run_rename(run_id: str, body=Depends(json_body)) -> Response:
         return reply(actions.rename(get_run(run_id), ui.resolver, as_dict(body).get("label")))
 
+    @api.post("/runs/remove-plan")
+    def api_runs_remove_plan(body=Depends(json_body)) -> Response:
+        """{"ids"}: what Remove with the files would do to each run (runremove.plan). Nothing is changed."""
+        return reply(runremove.plan(ui.resolver, hooks, as_dict(body).get("ids"), actions.REMOVE_MAX))
+
     @api.post("/runs/remove")
     def api_runs_remove(body=Depends(json_body)) -> Response:
-        return reply(actions.remove(ui.resolver, as_dict(body).get("ids")))
+        b = as_dict(body)
+        files = b.get("files", False)
+        if not isinstance(files, bool):
+            raise ApiError(400, "bad_request", "files: true or false.")
+        if files:  # the job folders too, as the plan said (runremove.py)
+            return reply(runremove.remove_with_files(ui.resolver, hooks, b.get("ids"), b.get("plan"),
+                                                     actions.REMOVE_MAX))
+        return reply(actions.remove(ui.resolver, b.get("ids")))
 
     @api.post("/runs/{run_id}/trim")
     def api_run_trim(run_id: str, body=Depends(json_body)) -> Response:
