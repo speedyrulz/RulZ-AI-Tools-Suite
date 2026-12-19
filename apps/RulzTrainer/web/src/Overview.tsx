@@ -236,6 +236,14 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
   )
 }
 
+/** What an empty Loss or Likeness chart of the Overview says. A run with points by step but none by time (no clock) says
+ *  so in Time mode, whatever its state: before 4.151.0 that case read "appears when the run starts". */
+export function emptyChartText(chart: 'loss' | 'likeness', w: { mode: string; had: boolean; has: boolean; queued: boolean; kept: boolean; live: boolean }): string {
+  if (w.had && !w.has && w.mode === 'time') return 'This run has no training time recorded, so it cannot be drawn by time. Switch the charts to Steps.'
+  if (chart === 'loss') return w.queued ? 'The loss chart appears when the run starts.' : w.kept ? 'The loss chart is not kept once the run\'s folder is gone.' : w.live ? 'The loss chart appears after the first steps.' : 'This run did not record a loss.'
+  return w.queued ? 'Likeness is measured once the run has started.' : w.live ? 'Likeness appears after the first probe.' : 'This run did not measure likeness.'
+}
+
 export function Overview(p: OverviewProps) {
   const st = p.answer.status
   const record = p.answer.record
@@ -258,11 +266,11 @@ export function Overview(p: OverviewProps) {
   const bannerList = banners({ status: st, rowError: p.rowError, notes: p.answer.notes, machine: p.machine, bucket: p.gpus?.bucket_download ?? null, live: p.isLive })
   const hasLoss = lossP.specs.some((s) => s.data.length > 0)
   const hasLike = likeP.specs.some((s) => s.data.length > 0)
-  const noClock = (had: boolean, has: boolean): string => (had && !has && mode === 'time' ? 'This run has no training time recorded, so it cannot be drawn by time. Switch the charts to Steps.' : '')
   const queued = p.state === 'queued'
   const kept = !st && !!record
-  const lossWhy = noClock(lossP.had, hasLoss) || queued ? 'The loss chart appears when the run starts.' : kept ? 'The loss chart is not kept once the run\'s folder is gone.' : p.isLive ? 'The loss chart appears after the first steps.' : 'This run did not record a loss.'
-  const likeWhy = noClock(likeP.had, hasLike) || queued ? 'Likeness is measured once the run has started.' : p.isLive ? 'Likeness appears after the first probe.' : 'This run did not measure likeness.'
+  const why = { mode, queued, kept, live: p.isLive }
+  const lossWhy = emptyChartText('loss', { ...why, had: lossP.had, has: hasLoss })
+  const likeWhy = emptyChartText('likeness', { ...why, had: likeP.had, has: hasLike })
   // the stage line of the band: the stage and what the status says about it, less the count the headline already shows
   const stageMore = nums.stageSub.split(' · ').filter((t) => t && t !== p.band.headline).join(' · ')
   const stage = st && p.state !== 'queued' && nums.stage !== '-' ? `Stage: ${[nums.stage, stageMore].filter(Boolean).join(' · ')}` : ''

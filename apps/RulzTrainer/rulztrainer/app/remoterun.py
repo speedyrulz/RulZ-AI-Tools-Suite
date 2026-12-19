@@ -1312,7 +1312,8 @@ def _summary(rec: dict) -> dict:
 # the types the page's code expects of a status.json's keys; a key of another type from an instance is left out
 _STATUS_TYPES = {"samples": list, "saved": list, "states": list, "probes": list, "face_scores": list, "losses": list,
                  "grad_norms": list, "step_times": list, "race": dict, "peak_mem": dict, "stage": str, "error": str,
-                 "run_id": str, "step": (int, float), "total": (int, float), "done": bool}
+                 "run_id": str, "step": (int, float), "total": (int, float), "done": bool, "clock": dict,
+                 "clock_racers": dict, "clock_of": str}
 _ITEM_TYPES = {"samples": str, "saved": str, "states": str, "probes": dict, "face_scores": dict}
 
 
@@ -1322,7 +1323,16 @@ _STATUS_KEYS = frozenset((
     "avg_loss", "lr", "lr_working", "braked_share", "eta", "elapsed", "error", "done", "resume_notice",
     "likeness_notice", "merge_notice", "slowdown", "losses", "id_losses", "grad_norm", "grad_norms", "grad_clip", "step_times", "probes", "likeness", "race",
     "race_step", "run_id", "samples", "saved", "states", "face_scores", "region_watch", "loss_watch",
-    "near_duplicates", "second_gpu", "peak_mem", "peak_ram", "gpu_total_gb", "optimizer"))
+    "near_duplicates", "second_gpu", "peak_mem", "peak_ram", "gpu_total_gb", "optimizer",
+    "clock", "clock_racers", "clock_of"))  # (the training time: the charts' Time axis)
+
+
+def _clock(v) -> dict | None:
+    """A clock of an instance's status read back as the trainer writes it (trainclock.Clock); None when it is not one."""
+    from ..trainclock import Clock
+
+    c = Clock.from_dict(v)
+    return c.to_dict() if c is not None else None
 
 
 def _redact_strings(v, pathy: bool = False):
@@ -1352,6 +1362,10 @@ def clean(raw: dict | None, job: str) -> dict | None:
             continue
         if k in _ITEM_TYPES:
             v = [i for i in v if isinstance(i, _ITEM_TYPES[k])]
+        if k == "clock" and (v := _clock(v)) is None:
+            continue
+        if k == "clock_racers":
+            v = {str(n): c for n, c in ((n, _clock(x)) for n, x in v.items()) if c is not None}
         if k == "probes":
             v = [{**p, "images": [i for i in p.get("images") if isinstance(i, str)]
                   if isinstance(p.get("images"), list) else []} for p in v]
