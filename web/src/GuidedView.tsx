@@ -424,7 +424,7 @@ export function GuidedView({ cat, remember }: { cat: GuideCatalog; remember: () 
             {groups.length === 0 && <p className="gv-quiet">No extra applies to this model and goal.</p>}
             {groups.map((grp) => (
               <div key={grp.group} className="gv-group">
-                <h4 className="gv-group__h">{grp.group}</h4>
+                <h3 className="gv-group__h">{grp.group}</h3>
                 <ul className="gv-extras">
                   {grp.extras.map((ex) => {
                     const on = !!g.extras[ex.key]?.on

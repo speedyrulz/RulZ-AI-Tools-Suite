@@ -93,7 +93,7 @@ export function YourVotes({ runs, version, onChanged, open, onOpen }: { runs: Vo
                 {a.total === 0 ? ' Press Blind compare above to start.' : ''}
               </p>
               {a.rows.length > 0 && (
-                <ScrollBox className="cv-tablewrap">
+                <ScrollBox className="cv-tablewrap" label="Votes, table">
                   <table className="cv-table cp-vtable" aria-label="Votes per run and step">
                     <thead><tr><th className="cv-left">Compared</th><th>Wins</th><th>Losses</th><th>Ties</th><th>Both bad</th><th>Win share</th></tr></thead>
                     <tbody>
@@ -114,7 +114,7 @@ export function YourVotes({ runs, version, onChanged, open, onOpen }: { runs: Vo
               {a.combined_sentence && <p className="cp-vsentence">{a.combined_sentence}</p>}
               {!a.combined_sentence && agree.length === 0 && a.total > 0 && <p className="cp-hint">Once you have voted, this says how often each automatic score picked the same winner as you.</p>}
               {agree.length > 0 && (
-                <ScrollBox className="cv-tablewrap">
+                <ScrollBox className="cv-tablewrap" label="Agreement, table">
                   <table className="cv-table cp-vtable" aria-label="How often each automatic score agreed with you">
                     <thead><tr><th className="cv-left">Automatic score</th><th>Votes compared</th><th>Agreed with you</th><th>Share</th></tr></thead>
                     <tbody>

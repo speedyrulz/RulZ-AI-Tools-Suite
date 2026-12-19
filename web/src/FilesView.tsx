@@ -205,7 +205,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
           <p className="cv-sum rz-tnum">{loras ? `${loras} LoRA ${loras === 1 ? 'file' : 'files'}, ${sizeText(total)}${folder ? ` in ${folder}` : ''}` : 'No LoRA saved yet.'}</p>
           {blocks.map((b) => (
             <FoldCard key={b.title} fold={`files:${foldSlug(b.title)}`} title={b.title} className="cv-sec">
-              <ScrollBox className="cv-tablewrap">
+              <ScrollBox className="cv-tablewrap" label={`${b.title}, table`}>
                 <table className="cv-table" aria-label={b.title}>
                   <thead><tr><th className="cv-left">File</th><th>Step</th><th>Likeness</th><th>Size</th><th>Saved</th><th><span className="rz-sr">Actions</span></th></tr></thead>
                   <tbody>

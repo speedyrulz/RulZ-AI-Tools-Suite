@@ -42,7 +42,7 @@ function ScoreResult({ run }: { run: ScoreRun }) {
             </div>
           )}
           {(!steps || table) && (
-            <ScrollBox className="ex-scroll">
+            <ScrollBox className="ex-scroll" label="Scores by step, table">
               <table className="cv-table ex-table" aria-label="Scores by step">
                 <thead><tr><th className="cv-left" scope="col">Run</th><th scope="col">Step</th><th scope="col">Face</th><th scope="col">Gold</th><th scope="col">Body</th><th scope="col">Face pictures</th><th scope="col">Body pictures</th></tr></thead>
                 <tbody>

@@ -336,7 +336,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
             {v.results && columns.length > 0 && (
               <section className="rp-card tr-scores" aria-label="Scores">
                 <div className="rp-card__h"><h2>Scores</h2></div>
-                <ScrollBox className="cv-tablewrap">
+                <ScrollBox className="cv-tablewrap" label="Scores, table">
                   <table className="cv-table cp-vtable" aria-label="Scores per LoRA and strength">
                     <thead><tr><th className="cv-left">LoRA</th><th>Strength</th><th>Face</th><th>Body</th><th>Gold</th><th>Combined</th><th>n</th><th className="cv-left"><span className="rz-sr">Result</span></th></tr></thead>
                     <tbody>
