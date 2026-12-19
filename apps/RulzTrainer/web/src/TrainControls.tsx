@@ -391,6 +391,11 @@ export function YoursMark({ keys, label }: { keys: string[]; label: string }) {
 // ---------------------------------------------------------------- a setting
 
 /** The label of one control of a setting that has several: the control's own (schema `controls`), never the setting's. */
+/** The hint of a control that shows alone where its setting's hint describes the hidden one. */
+const LONE_HINT: Record<string, string> = {
+  model_preset: 'The model this run trains on. The last choice in the list takes a Hugging Face repo id or a local folder, for a model that is not in it.'
+}
+
 function subLabel(k: string, ctx: TrainCtx): string | null {
   const l = controlLabel(k, ctx.draft, ctx.schema)
   return l ? shortLabel(l) : null
@@ -477,8 +482,11 @@ export function ItemView({ item, rows }: { item: Item; rows?: boolean }) {
   const keys = item.controls.filter((k) => ctx.draft.fields[k]?.visible !== false && k in ctx.draft.values)
   const single = keys.length === 1
   if (item.composite) return <CompositeItem item={item} keys={keys} enabled={st.enabled} rows={rows} />
-  const label = itemLabel(item, ctx.schema, ctx.draft)
   const first = keys[0]
+  // one control of several shows and it is not the setting's own (the Model list while the custom path is hidden, a
+  // file's mode while its file box is): the row takes that control's name, not the hidden one's ("Custom path or HF repo id")
+  const lone = single && item.controls.length > 1 && item.setting.form_key != null && first !== item.setting.form_key ? subLabel(first, ctx) : null
+  const label = lone ?? itemLabel(item, ctx.schema, ctx.draft)
   const kind = controlKind(first, ctx.schema)
   const inline = single && (kind === 'switch' || kind === 'checkbox')
   // the model link takes the whole row: a long address, its Check button and the token box with Save and Remove
@@ -491,7 +499,8 @@ export function ItemView({ item, rows }: { item: Item; rows?: boolean }) {
   const badge = item.experimental || (rows && bare !== plain)
   const marks = keys.flatMap((k) => ctx.marks[k] ?? [])
   const notes = keys.map((k) => ctx.draft.fields[k]?.note).filter((n, i, a): n is string => !!n && a.indexOf(n) === i)
-  const hint = item.setting.hint
+  // (the Model list alone: the setting's hint is the hidden box's, "A custom Hugging Face repo id or local folder...")
+  const hint = lone != null && first in LONE_HINT ? LONE_HINT[first] : item.setting.hint
   // what cannot be picked now (the server's answer): a switch of its own greys the row out, the reasons print under the controls
   const blocked = conflictEntries(ctx, keys, !single)
   const dim = single && blocked.some((e) => e.sw)

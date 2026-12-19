@@ -17,7 +17,7 @@ dropped:
   reason: reworded to Runs and Settings, my reading of the brief's place map (not confirmed in the new UI)
 summary: 'The shortest path to a first LoRA: make a dataset, pick a model, start the run, then find the queue, notifications and the output files.'
 ---
-This is the shortest path to a first LoRA. Follow the four steps. Use [Wizard](topic:wizard) instead if you want the basics chosen for you.
+This is the shortest path to a first LoRA. Follow the four steps. Use [Guided setup](topic:wizard) instead if you want the basics chosen for you.
 
 ## 1. Make a dataset
 

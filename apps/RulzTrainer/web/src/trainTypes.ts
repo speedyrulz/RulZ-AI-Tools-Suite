@@ -144,6 +144,8 @@ export interface Offer {
   value: unknown
   /** The value as the classic Wizard shows it. */
   text: string
+  /** What the draft holds now, worded the same way ("0.25 MP" beside "0.25 MP, 0.5 MP, 1 MP"); a server before 4.145.0 sends none. */
+  now?: string
   reason: string
   applied: boolean
   /** Use makes the key follow the app again. */

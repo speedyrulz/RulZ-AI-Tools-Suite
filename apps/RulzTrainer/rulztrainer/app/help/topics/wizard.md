@@ -1,6 +1,6 @@
 ---
 id: wizard
-title: Guided setup (the Wizard)
+title: Guided setup
 group: Getting started
 families:
 - all
@@ -20,15 +20,18 @@ New to LoRA training? Use **Guided** on the Train page. It is the new UI's versi
 
 ## What it asks
 
-The classic Wizard has seven short pages, and Guided covers the same ground:
+Guided is one page with a path of steps across the top and the **Your run** ticket beside it. The path covers the same ground as the classic Wizard's seven short pages:
 
-1. What you are training: the goal, the [Job name](setting:job_name), the [Trigger word](setting:trigger_word), and how much of a person counts.
-2. The model.
-3. Your photos.
-4. The training.
-5. Samples and likeness checks.
-6. Extras.
-7. Review and start.
+1. **What**: what you are training (the goal) and, for a person, what the likeness should cover. The [Job name](setting:job_name) is at the top of the ticket.
+2. **Model**: the model to train on.
+3. **Dataset**: your photos and the [Trigger word](setting:trigger_word). Tick one or more datasets. With none on this PC yet, the step says how to add a folder or make one on the Datasets page.
+4. **Training**: how long the run is and how fast it learns.
+5. **Adapter**: the size of the LoRA (its rank).
+6. **Likeness**: how often the run checks the likeness. The reference pictures it checks against are in **All settings**, under Likeness.
+7. **Saving**: how often the run saves a checkpoint and makes sample pictures, and the prompts for them.
+8. **Extras**: the experimental settings, if you want any.
+
+The path ends in a **Start** flag. A step that needs you carries an amber mark, on the path and in the ticket. While something holds the run back, the ticket says what in one line and gives a link to the place that puts it right: with no dataset ticked it reads "No dataset picked yet. Add or tick one under Dataset." and **Go to Dataset** takes you to step 3. A link to a setting Guided does not show, such as the reference pictures, opens it in All settings. The words of the check itself are folded under the line, under **What the check said**. When nothing holds the run, the ticket reads **Ready to start** and **Start** turns on.
 
 The basics are filled in for you: the identity recipe with LoRA rank 32 and `adamw8bit` at 1e-4. Guided also offers recommendations for your model and photos. **Use** takes one; **Apply recommended** takes every one not in use yet, as one step you can undo. Guided shows the basics; every other setting is in **All settings**.
 

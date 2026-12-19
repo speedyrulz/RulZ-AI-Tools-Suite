@@ -268,6 +268,16 @@ def json_safe(value):
     return str(value)
 
 
+def _now_text(ctl) -> str:
+    """What a control holds now, worded as its recommendation is (G._show: "0.25 MP" beside "0.25 MP, 0.5 MP, 1 MP");
+    "" for a value that cannot be worded that way (the page then words the bare value itself)."""
+    try:
+        value = ctl.value
+        return "none" if value is None else G._show(ctl, value)
+    except Exception:  # noqa: BLE001 - only the wording: the offer stands without it
+        return ""
+
+
 def choices(ctl) -> list:
     options = ctl.options
     return list(options.keys()) if isinstance(options, dict) else list(options or [])
@@ -1146,6 +1156,7 @@ class Draft:
                     continue
                 ctl = self.control(key)
                 offers.append({"key": key, "value": json_safe(value), "text": G._show(ctl, value),
+                               "now": _now_text(ctl),
                                "reason": f"{reason[:1].upper()}{reason[1:]}." if reason else "",
                                "applied": G._same(ctl.value, value), "auto": key in AUTO_KEYS,
                                "visible": shown(key)})

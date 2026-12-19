@@ -646,6 +646,46 @@ Part b (reduced motion, focus order, screen-reader names) done in 4.144.0. What 
 - **Not tried:** a screen reader itself (NVDA, JAWS, VoiceOver, TalkBack): the tree and the checker say what one
   is given, not how it sounds. Windows high contrast, Firefox, Safari, a real phone, and voice control.
 
+Part c (the first-time pass over Train Guided) done in 4.145.0. What was decided while building it:
+
+- **How it was looked at.** A fresh draft on the demo server was walked from the goal to Start at 1440x900 and
+  390x844, reading every line a newcomer meets, and each card's labels were listed from the drawn page. The causes
+  that cannot be made on a demo (a run going, a missing model file, a dataset with no pictures) were shown by
+  answering the summary's request in the browser with made-up issues; nothing was sent.
+- **What the walk found.** With no dataset the ticket listed three errors that are one fact, in the classic UI's
+  words: "Dataset folder not found: (none picked)", "pick at least one (datasets), or set dataset_dir" and "(Photos
+  page), or create one on the Dataset tab". None had a link, and the foot over Start printed the first. Ticking one
+  dataset is all that stood between a fresh draft and Start.
+- **The page's own line for a cause it knows, the server's words under it** (`web/src/blockers.ts`). The server's
+  texts are not changed: the classic UI prints them, the trainer raises some, and the Fleet matches one by its
+  words. The page keeps a table of the ones it knows: a pattern, where the fix is, and for three of them its own
+  line. Issues of one rule that has a line are folded into one row (three no-dataset checks, the two "already
+  running" ones), with the gravest level and everything they stop; the texts as they came are under *What the check
+  said*. An issue the table does not know is printed as it came, with no link. A test reads the Python sources and
+  fails when a piece of text a rule matches is no longer in them, so a reworded check cannot quietly lose its link.
+- **Where a link goes.** A part of the run: the step's card in Guided (the focus goes to the card), the section in
+  All settings. A setting Guided does not draw (the reference pictures, a model file, the regularisation folder):
+  All settings at that setting, opened and focused, for this visit only; the view the browser remembers stays
+  Guided. Another page: Runs, Datasets, Compare. On a phone the link closes the sheet first, since the page under an
+  open sheet cannot take the focus.
+- **"A run is going on this PC"** has two endings: "Add this one to the queue, or stop that run first." while Add to
+  queue is on, "Start is off until it ends or is stopped." while it is off too, so the line never points at a
+  greyed button.
+- **Toasts moved, not the ticket.** On a wide page they sit left of the ticket's column, on a phone above the
+  summary bar, and at the top while the sheet is open, so none covers Start or the line that says why it is off.
+- **Words.** A recommendation's "Now" is worded by the server as the recommendation is (`now` on an offer: "0.25
+  MP", not "1 item"); short lists read as their values. *Your changes* names a dataset's folder. The picker is named
+  by its own setting ("Datasets", not "Dataset folder"), and a setting whose only visible control is not its own
+  takes that control's name ("Model", not "Custom path or HF repo id"; the model list has its own hint). The
+  estimates' basis is folded under *How this is worked out*. The reasons of the recommendations and the Extras
+  texts no longer name classic pages ("Photos page", "the Wizard"); both UIs show the same new words.
+- **The Help panel.** The topic is titled "Guided setup" and its steps are the eight on the path, written from the
+  cards as drawn; Getting started and Quick start link to it by that name.
+- **Left, with the reason.** The server's refusals keep their classic place names; they are read only by someone
+  who opens *What the check said*. The cards' headings ("Goal and model", "Previews and saving") are longer than
+  the path's names for the same steps ("Model", "Saving"). The classic UI's own help text was not touched.
+- **Not tried:** a person new to the app (the walk was mine), a real run going on the PC, a phone itself.
+
 ## Phase 7: 5.0.0
 
 The switch-over the feature map already describes (phase 8 there): the new UI becomes the default, the "Try the new

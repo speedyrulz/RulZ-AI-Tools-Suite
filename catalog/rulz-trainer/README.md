@@ -168,6 +168,19 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
+Since 4.145.0 the new UI's **Guided** path was gone over as someone opening it for the first time would see it,
+from an empty draft to Start (the third part of the overhaul's last phase). What holds the run back now reads as
+**one line that says what to do, with a link to the place that puts it right**. With no dataset the ticket used to
+list three errors in the classic UI's words ("Dataset folder not found: (none picked)", a setting's internal name,
+"Photos page"); it now reads "No dataset picked yet. Add or tick one under Dataset." with **Go to Dataset**, in the
+list of issues and over the Start button. The check's own words are kept, folded under **What the check said**.
+The same goes for a run already going (**Open Runs**), a missing regularisation folder or model file (the link opens
+that setting), no reference pictures (**Go to Likeness**), no pictures or no captions (**Open Datasets**); a cause
+the page does not know is printed as it came. With no dataset on the PC at all, the Dataset step says how to get
+one and links to the Datasets page. Smaller ones: a message at the bottom right no longer opens over the ticket's
+Start button; a recommendation reads "Now 0.25 MP" instead of "Now 1 item"; *Your changes* names the dataset's
+folder; the model list is labelled "Model"; the estimates' long explanation is folded under *How this is worked
+out*; and the Help panel's topic is **Guided setup**, written from the steps as they are drawn.
 Since 4.144.0 the new UI is easier to use **with the keyboard and with a screen reader** (the second part of the
 overhaul's last phase). The **focus ring** is two screen pixels thick again at every page size: since the page was
 drawn at 90% it had been one. The first press of Tab shows **Skip to the page**, which jumps past the rail to the
