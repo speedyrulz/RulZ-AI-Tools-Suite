@@ -689,11 +689,31 @@ Part c (the first-time pass over Train Guided) done in 4.145.0. What was decided
   the path's names for the same steps ("Model", "Saving"). The classic UI's own help text was not touched.
 - **Not tried:** a person new to the app (the walk was mine), a real run going on the PC, a phone itself.
 
+Part d (the pictures) done after 4.145.0, with no version of its own: only files under `docs/` change, and the
+ship rules make no release for that. What was decided while doing it:
+
+- **Which pictures.** The four of the new UI (`docs/screenshots/08` to `11`: the rail beside Runs, Guided, All
+  settings, a run's page). They were taken during phases 1 to 4 at the 100% page size; the app has started at 90%
+  since 4.142.0, and the pages have changed since. Pictures `01` to `07` are the classic UI, which is still what the
+  app opens with and has not changed; they stay until phase 7 makes the new UI the default.
+- **How.** Dark, 1440 wide at two device pixels per pixel, the sizes they had (1440x864 for 09, 1440x1080 for 10
+  and 11; 08 is 1440x768, a little shorter, so it ends under a whole row), at the page size the app starts with.
+  08 and 11 are from the repo's mock server (made-up runs, coloured squares for pictures), taken soon after it
+  started, so the run that is going is partway (41% and 44%), not at 100% as in the old ones. 09 and 10 are from a demo server with a made-up dataset ticked, so the ticket reads "Ready to
+  start"; 10 shows Training > Length and learning rate, as before.
+- **The wiki** shows these four by their address on `main` (Getting started), so its pages did not change: they
+  show the new pictures once this is merged. The captions still say what is in each picture.
+- **Not done:** a light-theme or a phone picture; the classic pictures.
+
 ## Phase 7: 5.0.0
 
 The switch-over the feature map already describes (phase 8 there): the new UI becomes the default, the "Try the new
 UI" button and "Back to the classic UI" link swap. It happens only after the owner has looked at phases 1 to 6 on
 their own machine and said so.
+
+Owed here from phase 6: the pictures of the classic UI (`docs/screenshots/01` to `07`, the README and wiki places
+that show them, and the catalog's own under `catalog/rulz-trainer/screenshots`) were left as they are, because the
+classic UI is what the app opens with until this phase. They are retaken or replaced with the switch.
 
 ## What this plan does not do
 
