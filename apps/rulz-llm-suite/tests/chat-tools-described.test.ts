@@ -230,12 +230,37 @@ describe('tools described in the chat', () => {
       expect(events.find((e) => e.type === 'error')).toBeUndefined()
     })
 
-    it('puts back no more than the tool budget holds', async () => {
+    it('keeps the whole list within the tool budget, the last used tool first', async () => {
       await serviceWith([]).start(request({ messages: long(), sampling: { ...DEFAULT_SAMPLING, maxTokens: 100 }, tools: dynamic([A, B], { budget: 1 }) }))
       const body = bodies[0]
       expect((body.messages as WireMessage[]).some((m) => m.role === 'tool')).toBe(false)
-      expect(namesOf(body.tools)).not.toContain(B)
-      expect(system(body)).toContain('Loaded tools: rea__a.')
+      expect(namesOf(body.tools)).toContain(B)
+      expect(namesOf(body.tools)).not.toContain(A)
+      expect(system(body)).toContain('Loaded tools: rea__b.')
+    })
+
+    it('never loses a loaded tool, also when the longer list pushes out the next description', async () => {
+      const two = (name: string, id: string): WireMessage[] => {
+        const turn = afterLoad(name)
+        return [
+          { role: 'user', content: `question ${id}` },
+          { ...turn[1], tool_calls: turn[1].tool_calls!.map((c) => ({ ...c, id })) },
+          { ...turn[2], tool_call_id: id },
+          { role: 'assistant', content: 'filler '.repeat(60) }
+        ]
+      }
+      const messages = [...two(B, 'l1'), ...two(C, 'l2'), { role: 'user', content: 'last question' } as WireMessage]
+      let trimmedBoth = 0
+      const service = serviceWith([])
+      for (let contextLength = 640; contextLength <= 680; contextLength += 10) {
+        inst = { ...inst, contextLength } as LoadedInstance
+        bodies = []
+        await service.start(request({ messages, sampling: { ...DEFAULT_SAMPLING, maxTokens: 100 }, tools: dynamic([A, B, C]) }))
+        if (!bodies.length) continue
+        expect({ contextLength, tools: namesOf(bodies[0].tools).filter((n) => n.startsWith('rea__')) }).toEqual({ contextLength, tools: [A, B, C] })
+        if (system(bodies[0]).includes('Loaded tools: rea__a, rea__b, rea__c.')) trimmedBoth++
+      }
+      expect(trimmedBoth).toBeGreaterThan(0)
     })
 
     it('records what the prompt lists, and every definition the model was offered', async () => {

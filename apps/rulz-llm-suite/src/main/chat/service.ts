@@ -288,7 +288,7 @@ const defTokens = (d: unknown): number => {
   return Math.ceil(JSON.stringify({ name: f.name, description: f.description, parameters: f.parameters }).length / 3.5)
 }
 
-/** The default budget for tools put back at the start when a step that described them was trimmed. */
+/** The default budget for the list at the start when a step that described tools was trimmed. */
 const DEFAULT_TOOL_BUDGET = 6000
 
 /** Appends `note` to the leading system message, or adds one. */
@@ -507,20 +507,23 @@ export class ChatService {
     return { plan: await this.dynamicPlan(instance, tr, base, described, by), dynamic: true, described, base }
   }
 
-  /** Of the tools whose description was trimmed away, the most recently used that fit the tool budget. */
-  private toolsToRestore(tr: ToolRequest, lost: string[]): string[] {
-    const names = tr.active.filter((n) => lost.includes(n))
-    if (!names.length) return []
+  /**
+   * The tools to list at the start once descriptions were trimmed away: of `pool` (the listed tools and the ones that lost
+   * their description), the most recently used that fit the tool budget, and always at least the last one used. So a tool
+   * the model has just loaded or called is always in the list.
+   */
+  private listWithinBudget(tr: ToolRequest, pool: ReadonlySet<string>): string[] {
+    const names = tr.active.filter((n) => pool.has(n))
     const sizes = new Map(this.getTools({ ...tr, active: names, describing: true }).defs.map((d) => [defName(d), defTokens(d)] as const))
-    const back: string[] = []
+    const listed = new Set<string>()
     let used = 0
     for (const n of [...names].reverse()) {
       const size = sizes.get(n)
-      if (size === undefined || used + size > (tr.budget ?? DEFAULT_TOOL_BUDGET)) continue
+      if (size === undefined || (listed.size && used + size > (tr.budget ?? DEFAULT_TOOL_BUDGET))) continue
       used += size
-      back.push(n)
+      listed.add(n)
     }
-    return back
+    return names.filter((n) => listed.has(n))
   }
 
   /**
@@ -731,19 +734,24 @@ export class ChatService {
         let fitted = await fit(plan, messages)
         const tr = req.tools
         if (first.dynamic && tr && !plan.fallback && fitted !== messages) {
-          // Fitting may drop the step that described a tool. Those tools go back to the list at the start (as many as the
-          // tool budget holds), and the chat is fitted once more with that list.
-          const kept = describedTools(fitted)
-          const back = this.toolsToRestore(tr, [...first.described].filter((n) => !kept.has(n)))
+          // Fitting may drop the step that described a tool. Those tools go back to the list at the start, as far as the
+          // tool budget allows, and the chat is fitted again with that list. The longer list can push out another
+          // description, so this repeats until none is lost; every round adds a tool to the pool, so it ends.
+          const pool = new Set(first.base)
           let listed = first.base
-          if (back.length) {
-            listed = tr.active.filter((n) => first.base.includes(n) || back.includes(n))
+          let kept = describedTools(fitted)
+          for (;;) {
+            const lost = tr.active.filter((n) => first.described.has(n) && !kept.has(n) && !pool.has(n))
+            if (!lost.length) break
+            for (const n of lost) pool.add(n)
+            listed = this.listWithinBudget(tr, pool)
             plan = await this.dynamicPlan(server, tr, listed, kept, by)
             messages = build(plan)
             fitted = await fit(plan, messages)
+            kept = describedTools(fitted)
           }
           // What the server accepts calls for follows what is still described.
-          plan = await this.dynamicPlan(server, tr, listed, describedTools(fitted), by)
+          plan = await this.dynamicPlan(server, tr, listed, kept, by)
         }
         trimmed = fitted !== messages
         messages = fitted
