@@ -55,7 +55,16 @@ If your DLLs live somewhere else, the simplest fix is to copy them next to `llam
 
 ## GPU numbering
 
-Child processes get `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so "GPU0" and "GPU1" in RulZ match the numbering in `nvidia-smi`. Without this, CUDA numbers faster cards first, which can differ from `nvidia-smi` on machines with two different GPUs.
+Child processes get `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so CUDA lists the cards in the same order as `nvidia-smi`. Without this, CUDA numbers faster cards first, which can differ on machines with two different GPUs.
+
+Since 0.84.1 the app remembers your cards, and "GPU0" and "GPU1" in RulZ stay the same cards even when Windows lists them in another order after a restart. Your saved GPU choices and custom splits keep pointing at the right card.
+
+- The numbers in RulZ can then differ from the ones in `nvidia-smi` or Task Manager. Go by the card's name.
+- llama.cpp gets the cards in RulZ's order through `CUDA_VISIBLE_DEVICES`, set only when that order differs from `nvidia-smi`'s.
+- The first time, the order comes from your newest [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) that names the same cards, else from `nvidia-smi`.
+- A new card gets the next number. A card you take out gets its old place back when it returns.
+- The order is kept in `gpu-order.json` in the app's data folder. To start over, close the app and delete that file.
+- If you set `CUDA_VISIBLE_DEVICES` yourself in Windows, the app leaves it alone and numbers the cards as before.
 
 ## Keeping the engine up to date
 

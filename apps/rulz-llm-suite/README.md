@@ -543,7 +543,7 @@ cmake --build C:\coding\llama.cpp\build-cuda --config Release --target llama-ser
 ```
 
 The app auto-detects `llama-server.exe` in `C:\coding\llama.cpp\build-cuda\bin\Release`, `build-cuda\bin`,
-`build\bin\Release` or `build\bin`; any other folder containing `llama-server.exe` can be set in Settings. Child processes get `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so GPU numbers match nvidia-smi.
+`build\bin\Release` or `build\bin`; any other folder containing `llama-server.exe` can be set in Settings. Child processes get `CUDA_DEVICE_ORDER=PCI_BUS_ID`, and the app remembers your cards (`gpu-order.json`), so a GPU number stays with its card when nvidia-smi lists the cards in another order after a restart (0.84.1).
 
 **Updating the engine (0.66.0).** Settings → Engine shows the installed build, the build your checkout is at, and the
 newest `b<N>` release of ggml-org/llama.cpp. **Update** fast-forwards your checkout to that release (it adds an

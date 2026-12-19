@@ -30,11 +30,12 @@ import { exportChatDocuments, exportChatTraining, safeFileName } from './chat/ex
 import { CheckoutLock } from './engine/checkoutLock'
 import { EngineService } from './engine/engine'
 import { EngineUpdater } from './engine/updater'
+import { GpuOrderStore } from './engine/gpuOrderStore'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
 import { InstanceManager, LoadNeedsUnloadError, resolveAdapters, type LoadOptions } from './engine/instances'
 import { EngineOptions, moeCacheForEstimate, toOptionSupport } from './engine/engineOptions'
-import { engineEnv } from './engine/process'
+import { engineEnv, runCapture } from './engine/process'
 import { PromptCache } from './engine/promptCache'
 import { broadcast, handle, handleFrom } from './ipc'
 import { estimateMemory, freeForFit, planFill, type FreeMemory, type MoeCacheSupport } from './models/estimate'
@@ -200,12 +201,21 @@ async function main(): Promise<void> {
   const settings = new SettingsStore(userData)
   await settings.init()
 
-  const engine = new EngineService(() => settings.get().enginePath)
+  // The device list is shown by position as GPU0, GPU1, ..., so it is asked for only once the app's GPU order is known.
+  const engine = new EngineService(
+    () => settings.get().enginePath,
+    async (...a) => {
+      await hardware.firstReading()
+      return runCapture(...a)
+    }
+  )
+  const benchStore = new BenchStore(join(userData, 'benchmarks.json'))
   const hardware = new HardwareMonitor(
     (s) => broadcast('hardware:update', s),
     () =>
       (!!mainWindow && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) ||
-      instances.list().some((i) => i.status === 'loading')
+      instances.list().some((i) => i.status === 'loading'),
+    new GpuOrderStore({ path: join(userData, 'gpu-order.json'), benchRuns: () => benchStore.list() })
   )
   const library = new ModelLibrary(
     join(userData, 'gguf-cache.json'),
@@ -374,6 +384,7 @@ async function main(): Promise<void> {
     fitEstimate,
     // One nvidia-smi run from now on (two only when one was already running); false when it failed.
     refreshHardware: (): Promise<boolean> => hardware.readFresh(),
+    gpusReady: (): Promise<void> => hardware.firstReading(),
     // Held between requests although nobody holds them this moment: a practice batch run's models, and models an API
     // client leased with X-RulZ-Mode. (pool and apiServer are made further down; this is only asked during a load.)
     busy: (i: LoadedInstance): boolean => (pool.busy && pool.activeInstances.includes(i.instanceId)) || apiServer.leasedUntil(i.modelId) !== null,
@@ -498,7 +509,6 @@ async function main(): Promise<void> {
   const practicePruned = prunePracticeFolders(practiceRoot).catch(() => undefined)
   const batches = new BatchStore(join(userData, 're-batches.json'))
   const apiRe = (id: string): string => API_RE_PREFIX + id
-  const benchStore = new BenchStore(join(userData, 'benchmarks.json'))
   benchStore.onChange = (runs) => { sampleIndex = samplesFromRuns(runs) }
   void benchStore.list().then((runs) => { sampleIndex = samplesFromRuns(runs) }).catch(() => undefined)
   const writingBenchStore = new WritingBenchStore(userData)

@@ -189,6 +189,11 @@ export interface InstanceManagerDeps {
    * failed (the snapshot then still holds the previous one): auto-unload decides nothing on it.
    */
   refreshHardware?: () => Promise<boolean | void>
+  /**
+   * Resolves once the GPUs were read for the first time, or that failed: from then on their numbers and engineEnv() belong
+   * together. A load on this PC waits for it before anything else. Runs no nvidia-smi when there is a reading already.
+   */
+  gpusReady?: () => Promise<void>
   /** Instances auto-unload must leave alone although nobody holds them right now (a batch run's, an API lease). */
   busy?: (instance: LoadedInstance) => boolean
   /** Wait between the free-VRAM readings after an unload, in ms; for tests. */
@@ -727,6 +732,11 @@ export class InstanceManager {
     // Refused before anything is unloaded: a request that cannot be placed must not cost a running model.
     if (found.remote && !host) throw new Error(`Load ${found.name} on a rental first (vast.ai page).`)
     if (!found.remote && host) throw new Error(`${found.name} runs on this PC, not on a rental.`)
+    // Before anything uses a GPU number (the estimates, the plans and engineEnv() below).
+    if (!found.remote && this.deps.gpusReady) {
+      await this.deps.gpusReady().catch(() => undefined)
+      this.checkDisposed()
+    }
     const cfg = config ?? this.deps.getDefaults(modelId, mode)
     const model = { ...found, draft: this.deps.draftFor(found, cfg) }
     const key = hostKey(host)
