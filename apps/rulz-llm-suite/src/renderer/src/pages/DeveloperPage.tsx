@@ -350,6 +350,11 @@ function RequestLog({ log, onClear }: { log: ApiRequestLog[]; onClear: () => voi
               {sel.tokensPerSecond !== undefined && ` · ${sel.tokensPerSecond.toFixed(1)} tok/s`}
             </div>
           )}
+          {sel.notes?.length ? (
+            <div>
+              <span className="text-faint">Before sending</span> {sel.notes.join(' · ')}
+            </div>
+          ) : null}
           {sel.error && <div className="whitespace-pre-wrap text-danger-text">{sel.error}</div>}
         </div>
       )}

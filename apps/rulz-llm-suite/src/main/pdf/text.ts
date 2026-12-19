@@ -181,6 +181,10 @@ export interface PageText {
   page: number
   text: string
   failed?: boolean
+  /** The main picture of a page with little or no text (a 'document' job that asked for pictures). */
+  image?: { mediaType: 'image/png'; base64: string; width: number; height: number }
+  /** The page's picture was not read: the document already gave as many as one document may. */
+  imageLeftOut?: boolean
 }
 
 const header = (info: PdfInfo): string =>

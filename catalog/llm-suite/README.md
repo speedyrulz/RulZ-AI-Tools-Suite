@@ -249,6 +249,11 @@ Document folders (RAG) and the other features still to come are planned (see [do
   `/v1/embeddings`, `/v1/responses`) and Anthropic-compatible (`/v1/messages`) endpoints in front of your models.
   A request for a model that isn't loaded loads it with its saved settings; models the server loaded are unloaded
   after an idle timeout. Optional API key, CORS, localhost-only or LAN, and a live request log with token counts.
+  **Documents in requests** (0.85.0): a PDF, Word, PowerPoint, Excel or text file sent in a request (an Anthropic
+  `document` block, a Chat Completions `file` part or a Responses `input_file` part) is turned into its text before the
+  model gets it, page by page for a PDF, and a scanned page goes as a picture to a model that reads images. llama-server
+  alone drops or refuses these. A file that cannot be read is answered with `400` and the reason, and the request log
+  shows what was read.
   `GET /v1/models/{id}/load-config` returns a model's saved load settings, and `POST` with
   `{ "config": { … }, "reload": true }` changes them (other apps, like RulZ Coding Agent, use this). `POST` accepts only
   context length, GPU layers, MoE expert offload (`cpuMoe`: `"off"`, `"all"` or a layer count; a change of `cpuMoe` alone turns
