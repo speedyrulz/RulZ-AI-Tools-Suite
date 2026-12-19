@@ -97,7 +97,7 @@ Below the settings, an estimate shows what the load is expected to need: the **w
 - **Likely out of memory**
 - **VRAM unknown** — `nvidia-smi` isn't available
 
-In hybrid models such as Qwen4, Qwen3.5 and Qwen3-Next, only some layers (often one in four) keep a KV cache that grows with the context. Since 0.87.1 the estimate counts only those. Corrections from [benchmarks](LLM-Suite-Model-Library#benchmarking-load-settings) made before 0.87.1 are not used for these models; a benchmark of exactly the same settings still is.
+In hybrid models such as Qwen4, Qwen3.5 and Qwen3-Next, only some layers (often one in four) keep a KV cache that grows with the context. Since 0.88.1 the estimate counts only those. Corrections from [benchmarks](LLM-Suite-Model-Library#benchmarking-load-settings) made before 0.88.1 are not used for these models; a benchmark of exactly the same settings still is.
 
 Under the totals, each GPU the model would use gets its own line: its share of the model, the estimated VRAM it needs against the VRAM it has free, and a bar that turns red when that GPU would overflow. **Fits in VRAM** only appears when *every* GPU fits on its own, so a split that overloads a smaller card is flagged even if the cards have enough room in total.
 
@@ -170,6 +170,8 @@ Choose **Automatic GPU cache** under **MoE expert offload**. llama.cpp works out
 
 **Free VRAM.** While a model uses the cache, its chip in the top bar has a **Free VRAM** button. It gives the cache's memory to other programs, such as a game or an image workflow, while the model stays loaded; replies are slower meanwhile. **Take VRAM back** takes the memory again.
 
+**Remember the cached experts (0.88.0).** A new cache is empty, so the first replies after a load are slower while it fills. With this switch on (it is on at first, under **Automatic GPU cache**), the cache starts with the experts it held when the model was last unloaded or the app was closed. Loading takes a little longer, because those experts are read first.
+
 <details>
 <summary>More details</summary>
 
@@ -179,6 +181,11 @@ Choose **Automatic GPU cache** under **MoE expert offload**. llama.cpp works out
 - In a test with Gemma 4 26B-A4B on an RTX 4060 Ti 16 GB, the cache was 9.1 GB. New text was written at 41 to 59 tokens per second; with the VRAM freed, replies were clearly slower.
 - After **Take VRAM back** fork builds from b13413 on load the same experts into the cache again, so the speed is back with the next reply. In the test this took 3 to 4 seconds for 9.1 GB. With an older build the cache starts empty and fills as the model writes, and replies are slower until then. If another program still uses the VRAM, the model keeps working without the cache and you can try again later.
 - An extra argument that places the experts itself (such as `--cpu-moe` or `--moe-cache-mib`) wins over this setting.
+- **Remember the cached experts** needs a build of the fork that has `--moe-cache-file`. With a fork build from before that, the text under the switch says so, the load log has a line `[option skipped] Remember the cached experts`, and the cache starts empty as before.
+- Which experts the cache held is kept in a small file per model, in the `expert-cache` folder of the app's data folder. It holds no weights, only which experts were in the cache and how often and how recently each was used. The app asks the model's server to write it before it unloads the model and before the app closes; a model that crashes or is ended from Task Manager keeps the file of the time before. The server only uses a file that was written for the same model file.
+- The same file serves every load of a model, whatever its settings. With a smaller cache than last time, the experts that were used most and most recently are loaded.
+- The [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) never reads or writes the file, so every run starts with an empty cache.
+- This was tried with a small test model on a CPU only, not yet on a GPU.
 - It is not used on rentals.
 
 </details>

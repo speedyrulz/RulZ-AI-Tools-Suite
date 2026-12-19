@@ -10,6 +10,7 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   gpuLayers: 'auto',
   cpuMoe: 'off',
   moeCache: false,
+  moeCacheKeep: true,
   overrideTensors: '',
   splitMode: 'auto',
   mainGpu: 0,

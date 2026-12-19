@@ -1,5 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
 import { adapterPathUsable } from '@shared/adapters'
 import { isLocalInstance } from '@shared/cloud'
 import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
@@ -35,6 +37,8 @@ const MOE_CACHE_CHANGE_MS = 120_000
 /** Short: the load waits for it, and a server that is up answers this at once. */
 const MOE_CACHE_READ_MS = 2000
 const MOE_CACHE_READ_TRIES = 3
+/** An unload waits this long for the server to write which experts its cache holds; it is a small file. */
+const MOE_CACHE_SAVE_MS = 5000
 /** The log line of a load with the cache: the MiB each GPU holds, in llama.cpp's device order. */
 const MOE_CACHE_SPLIT = /--moe-cache-split\s*:\s*([\d,\s.]+?)\s*\(MiB for each device\)/
 
@@ -55,6 +59,8 @@ interface Running {
   cacheSplit?: number[] | null
   /** A release or restore is under way. */
   moeBusy?: boolean
+  /** The server was started with this --moe-cache-file: it is asked to write it before it is unloaded. */
+  moeCacheFile?: string
   /** Null only while a remote server is still being started (nothing to stop yet). */
   handle: ServerHandle | null
   host?: RemoteHost
@@ -115,7 +121,10 @@ export interface LoadOptions {
    * Absent: the load goes as it always did.
    */
   refuseReloadInUse?: boolean
-  /** Do not keep this load's prompts on disk (a benchmark's only fill the drive). */
+  /**
+   * Do not keep this load's prompts on disk (a benchmark's only fill the drive), and neither read nor write which experts
+   * the GPU cache holds: every benchmark run starts with an empty cache, and its prompts are not what the model is used for.
+   */
   noDiskCache?: boolean
 }
 
@@ -205,12 +214,16 @@ export interface InstanceManagerDeps {
   promptCache?: PromptCache
   /** What the llama.cpp build can do (automatic GPU cache, repeated-text speed-up); without it no load passes those options. */
   engineOptions?: EngineOptions
+  /** The folder with one small file per model that says which experts its GPU cache held; without it no load remembers them. */
+  moeCacheDir?: string
   /** Asks a server to shut down normally; injectable for tests. */
   sendBreak?: (proc: ChildProcess) => Promise<boolean>
   /** Overrides the normal close limits [without progress, in total] in ms; for tests. */
   closeWaitMs?: [number, number]
   /** Overrides how long quitting waits for normal closes, in ms; for tests. */
   quitCloseMs?: number
+  /** Overrides how long an unload waits for the server to write its cache's experts, in ms; for tests. */
+  moeCacheSaveMs?: number
 }
 
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
@@ -818,6 +831,8 @@ export class InstanceManager {
     // What the build can do, asked before the prompt cache run is begun: nothing here may throw after that.
     const engineOptions = await this.resolveEngineOptions(cfg, model, exe)
     this.checkDisposed()
+    const expertFile = engineOptions.moeCacheFile && !opts?.noDiskCache ? await this.expertFile(model) : null
+    this.checkDisposed()
     const cache = opts?.noDiskCache ? undefined : this.deps.promptCache
     const cacheDisk = cache ? await cache.begin(instanceId, { exe, extraArgs: cfg.extraArgs, env: engineEnv() }) : null
     let port: number
@@ -838,7 +853,7 @@ export class InstanceManager {
         // Same form as the other left-out options: the benchmark skips a combination that asked for the cache and did not get it.
         if (engineOptions.moeCache && fillPlan?.cacheUnneeded) fillNotes.push('[option skipped] Automatic GPU cache: the whole model fits on the GPUs without it')
       }
-      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk, engineOptions, fillPlan })
+      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk, engineOptions, fillPlan, moeCacheFile: expertFile })
       handle = startLocalServer({
         exe,
         args,
@@ -875,6 +890,7 @@ export class InstanceManager {
     const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...fillNotes, ...adapterNotes, ...engineOptions.notes])
     if (engineOptions.moeCache && !fillPlan?.cacheUnneeded) {
       run.moeCacheAsked = true
+      if (expertFile) run.moeCacheFile = expertFile
       // Worked out now: once the model is loaded, the free memory it is based on is gone.
       // The same layers per GPU, with the experts on the GPU, for a server that ends up without the cache.
       if (info.estimate?.moeCache) run.noCacheEstimate = this.deps.estimate(model, { ...cfg, moeCache: false, cpuMoe: 'off' }, kept, 'no', fillPlan ? { ...fillPlan, cacheOn: false } : fillPlan)
@@ -957,6 +973,43 @@ export class InstanceManager {
   /** What a load on this PC gets of the engine options, with a log line for each wanted one that is left out. Never rejects. */
   private async resolveEngineOptions(cfg: LoadConfig, model: ModelEntry, exe: string): Promise<EngineOptionsPlan> {
     return (await this.askEngineOptions(cfg, model, exe)) ?? NO_ENGINE_OPTIONS
+  }
+
+  /**
+   * The file that says which experts a model's GPU cache held, one per model file whatever the load settings: llama-server
+   * checks itself that a file is of the model it loads. Null (and the load goes on without it) when the folder cannot be made.
+   */
+  private async expertFile(model: ModelEntry): Promise<string | null> {
+    const dir = this.deps.moeCacheDir
+    if (!dir) return null
+    try {
+      await fs.mkdir(dir, { recursive: true })
+      return join(dir, `${createHash('sha1').update(model.path).digest('hex').slice(0, 20)}.bin`)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Before a model with a remembered GPU cache is unloaded: asks its server to write which experts the cache holds, because
+   * the unload is a kill and a killed server writes nothing. Never rejects; an unload does not wait long for it.
+   */
+  private async saveMoeCache(run: Running): Promise<void> {
+    let said: string
+    try {
+      const res = await fetch(`${this.baseUrl(run.info)}/moe-cache`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'save' }),
+        signal: AbortSignal.timeout(this.deps.moeCacheSaveMs ?? MOE_CACHE_SAVE_MS)
+      })
+      const body = res.ok ? ((await res.json().catch(() => null)) as { ok?: unknown } | null) : null
+      if (!res.ok) said = `not kept for the next load (HTTP ${res.status})`
+      else said = body?.ok === true ? 'kept for the next load' : 'not kept for the next load: it holds no experts yet'
+    } catch (err) {
+      said = `not kept for the next load: ${(err as Error).message}`
+    }
+    run.log.push(`[GPU cache] ${said}`)
   }
 
   /** The estimate of an instance with its GPU cache: in it while the cache is active, out of it once it is given back. */
@@ -1340,6 +1393,7 @@ export class InstanceManager {
       run.info.stage = normal ? SAVING_CHATS_STAGE : 'Unloading'
       this.emit()
       const id = run.info.instanceId
+      if (run.moeCacheFile && run.info.moeCache && before.status === 'ready' && !run.exited) await this.saveMoeCache(run)
       try {
         await run.handle!.stop(normal ? { progress: () => this.deps.promptCache!.progress(id) } : undefined)
       } catch (err) {
@@ -1376,7 +1430,8 @@ export class InstanceManager {
     const started = new Promise<void>((r) => (begin = r))
     // Set before anything is stopped, so nothing can be started in between.
     this.closing = started.then(() => undefined)
-    const runs = [...this.running.values()].filter((r) => !r.cloud && !r.host && (r.unloading || r.diskCache))
+    // A model with a remembered GPU cache is unloaded here too: its server writes the cache's experts first.
+    const runs = [...this.running.values()].filter((r) => !r.cloud && !r.host && (r.unloading || r.diskCache || (r.moeCacheFile && r.info.moeCache)))
     if (this.deps.promptCache || runs.length) {
       // Also without a model: one that was just unloaded may still have its files recorded.
       const done = Promise.allSettled(runs.map((r) => this.unloadLocal(r)))

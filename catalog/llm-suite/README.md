@@ -185,6 +185,13 @@ Document folders (RAG) and the other features still to come are planned (see [do
     changes. Otherwise the experts stay in RAM and the free VRAM holds the ones used most, which can be a lot faster than
     **All experts on CPU**. It takes almost all free VRAM, so it works best with a set context length, batch and micro-batch left
     on default and GPU offload on Auto. The estimate counts the experts as being in RAM and the rest of the free VRAM as the cache.
+  - **Remember the cached experts** (0.88.0): a switch under **Automatic GPU cache**, on by default. A new cache is empty, so the
+    first replies after a load are slower while it fills. With the switch on, the cache starts with the experts it held when the
+    model was last unloaded or the app was closed. Loading takes a little longer, because those experts are read first. Which
+    experts they were is kept per model in `%APPDATA%\RulZ LLM Suite\expert-cache` (small files without weights): the app asks
+    the server to write the file before it unloads the model, and the server only uses a file of the same model. It needs a build
+    of the fork that has `--moe-cache-file`; with another build the load log says so and the cache starts empty as before.
+    Benchmark runs never read or write the file.
   - **Free VRAM** / **Take VRAM back**: a button on the loaded model's chip in the top bar gives the cache back to the GPU (for a game or
     another model) and takes it again later. Replies are slower while it is given back (with a fork build older than b13413 also for a while after: its cache starts empty and fills as the model writes), and a model that is running keeps running. If the
     VRAM is taken by another program meanwhile, taking it back is refused and the model works without the cache until you try again.
@@ -284,7 +291,8 @@ Document folders (RAG) and the other features still to come are planned (see [do
   `GET /v1/models/{id}/load-config` returns a model's saved load settings, and `POST` with
   `{ "config": { … }, "reload": true }` changes them (other apps, like RulZ Coding Agent, use this). `POST` accepts only
   context length, GPU layers, MoE expert offload (`cpuMoe`: `"off"`, `"all"` or a layer count; a change of `cpuMoe` alone turns
-  `moeCache`, the automatic GPU cache, off), flash attention, `ngramSuffix` (faster repeated text),
+  `moeCache`, the automatic GPU cache, off), `moeCacheKeep` (remember the cached experts, 0.88.0), flash attention,
+  `ngramSuffix` (faster repeated text),
   KV cache types, parallel slots, the GPU split (mode, main GPU,
   per-GPU proportions, and `fillLimitGb` for mode `"fill"`), whether the vision projector runs on the CPU (`mmprojOnCpu`), the model's sampling
   defaults (`sampling`: any subset, merged value by value; `null` clears one), LoRA adapters (`adapters`: a list of
@@ -565,7 +573,8 @@ Document folders (RAG) and the other features still to come are planned (see [do
 ## Engine
 
 The engine options of 0.69.0 (automatic GPU cache, faster repeated text) need the llama.cpp fork at b13411 or newer; the app asks the build
-once (`llama-server --help`) and leaves an option out when the build does not list it.
+once (`llama-server --help`) and leaves an option out when the build does not list it. Remembering the cached experts (0.88.0)
+needs a build of the fork that lists `--moe-cache-file`.
 
 Build `llama-server` with CUDA in a separate folder (sm_89 = RTX 40xx, sm_120 = RTX 50xx):
 

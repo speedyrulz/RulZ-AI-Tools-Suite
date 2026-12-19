@@ -27,6 +27,8 @@ export interface ServerArgsInput {
   cacheDisk?: CacheGrant | null
   /** The engine options this load gets (see engineOptionsFor); absent = none, as for rentals. */
   engineOptions?: Pick<EngineOptionsPlan, 'moeCache' | 'ngramSuffix'>
+  /** Where the server keeps which experts its GPU cache holds, for a load that gets the cache and remembers it (--moe-cache-file). */
+  moeCacheFile?: string | null
   /**
    * "Fill one GPU first": the plan this load follows (planFill, worked out once from one reading of the free memory). Without
    * it a fill config passes no split at all, like Auto: that is what rentals and a failed reading get.
@@ -35,7 +37,7 @@ export interface ServerArgsInput {
 }
 
 /** Turns a LoadConfig into llama-server arguments. Unset values are left to llama.cpp (incl. --fit). */
-export function buildServerArgs({ model, config, port, alias, adapters = [], gpus, cacheDisk, engineOptions, fillPlan }: ServerArgsInput): string[] {
+export function buildServerArgs({ model, config, port, alias, adapters = [], gpus, cacheDisk, engineOptions, fillPlan, moeCacheFile }: ServerArgsInput): string[] {
   // A fill plan is passed as the equivalent custom split, so the arguments are exactly what the plan's estimate rated.
   const c = config.splitMode === 'fill' ? (fillPlan ? explicitConfig(config, fillPlan) : { ...config, splitMode: 'auto' as const }) : config
   const args = [
@@ -59,8 +61,10 @@ export function buildServerArgs({ model, config, port, alias, adapters = [], gpu
 
   // The cache sizes itself from free memory and keeps the experts in RAM; --cpu-moe / --n-cpu-moe would fight it.
   // A fill plan that holds the whole model needs no cache, and the cache would not keep to the plan or its limit.
-  if (engineOptions?.moeCache && !(config.splitMode === 'fill' && fillPlan?.cacheUnneeded)) args.push('--moe-cache-fit', '--moe-cache-cpu-share', '0', '--endpoint-moe-cache')
-  else if (c.cpuMoe === 'all') args.push('--cpu-moe')
+  if (engineOptions?.moeCache && !(config.splitMode === 'fill' && fillPlan?.cacheUnneeded)) {
+    args.push('--moe-cache-fit', '--moe-cache-cpu-share', '0', '--endpoint-moe-cache')
+    if (moeCacheFile) args.push('--moe-cache-file', moeCacheFile)
+  } else if (c.cpuMoe === 'all') args.push('--cpu-moe')
   else if (typeof c.cpuMoe === 'number') args.push('--n-cpu-moe', String(c.cpuMoe))
   const rules = overrideTensorRules(c.overrideTensors)
   if (rules.length) args.push('--override-tensor', rules.join(','))

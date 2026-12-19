@@ -255,6 +255,7 @@ const remoteLoadPatchSchema = z
     parallel: z.number().int().min(1).max(64),
     cpuMoe: z.union([z.literal('off'), z.literal('all'), z.number().int().min(1).max(1000)]),
     moeCache: z.boolean(),
+    moeCacheKeep: z.boolean(),
     splitMode: z.enum(['auto', 'single', 'custom', 'fill']),
     mainGpu: z.number().int().min(0).max(15),
     // "Fill one GPU first": most VRAM (GB of 1024^3 bytes) on the main GPU; null = automatic.
@@ -316,6 +317,7 @@ const REMOTE_LOAD_KEYS = [
   'parallel',
   'cpuMoe',
   'moeCache',
+  'moeCacheKeep',
   'splitMode',
   'mainGpu',
   'fillLimitGb',

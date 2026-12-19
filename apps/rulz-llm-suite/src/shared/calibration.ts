@@ -31,7 +31,7 @@ export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]>
   return index
 }
 
-const ignored = new Set(['sampling', 'seed', 'threads', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
+const ignored = new Set(['sampling', 'seed', 'threads', 'moeCacheKeep', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
 const placement = ['gpuLayers', 'cpuMoe', 'moeCache', 'overrideTensors', 'splitMode', 'mainGpu', 'tensorSplit', 'useMmproj', 'mmprojOnCpu', 'useDraft', 'draftGpu', 'draftFile', 'adapters', 'extraArgs'] as const
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
@@ -88,7 +88,7 @@ export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntr
     kind = 'measured'
     selected = [best]
   } else {
-    // A correction is the measurement minus the estimate of that time. Before 0.87.1 the estimate was too high for hybrid models
+    // A correction is the measurement minus the estimate of that time. Before 0.88.1 the estimate was too high for hybrid models
     // and with tensors kept in RAM, so that difference would make today's estimate far too low.
     const changed = !!model.info?.recurrentLayers || !!cfg.overrideTensors?.trim()
     pool = pool.filter((s) => (!changed || (s.raw.version ?? 1) >= ESTIMATE_VERSION) && samePlacement(s.config, cfg) && s.config.contextLength !== null &&

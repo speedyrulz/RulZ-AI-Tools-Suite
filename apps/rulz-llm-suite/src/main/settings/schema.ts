@@ -38,6 +38,7 @@ export const loadConfigSchema = z.object({
   gpuLayers: z.union([z.literal('auto'), z.literal('all'), z.number().int().min(0)]).catch(L.gpuLayers),
   cpuMoe: z.union([z.literal('off'), z.literal('all'), z.number().int().min(1)]).catch(L.cpuMoe),
   moeCache: z.boolean().catch(L.moeCache),
+  moeCacheKeep: z.boolean().catch(L.moeCacheKeep),
   overrideTensors: z.string().catch(L.overrideTensors),
   splitMode: z.enum(['auto', 'single', 'custom', 'fill']).catch(L.splitMode),
   mainGpu: z.number().int().min(0).catch(L.mainGpu),
