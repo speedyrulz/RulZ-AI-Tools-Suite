@@ -17,7 +17,10 @@ namespace RulZ.ImageTournament
         public bool IsLight;
         public Color Back, Panel, Control, Hover, Border, BorderStrong, Text, Dim;
         public Color Accent, AccentText, AccentFill, AccentFillHover, AccentPressed, OnAccent, Overlay, ErrorText;
-        public string LogoResource;
+        // Only the new look's palettes (NewUi/NewPalettes.cs) set these.
+        public Color Rail, Body, Faint, AccentSoft, AccentDisabledBg, AccentDisabledFg, Ok, Warn, WarnText,
+            DangerBg, DangerText, DangerBorder, DangerHover;
+        public string LogoResource, MarkResource;
 
         public static readonly Palette Dark = new Palette
         {
@@ -101,6 +104,50 @@ namespace RulZ.ImageTournament
 
         public static Font Font(float points) { return new Font(UiFamily, points); }
         public static Font Font(float points, FontStyle style) { return new Font(UiFamily, points, style); }
+
+        // Semibold (600) for labels and buttons, and the display face for titles and numbers. GDI+ reaches the
+        // weights of Segoe UI Variable through their own family names; where those are missing, Segoe UI Semibold,
+        // and bold as the last resort.
+        static readonly string SemiboldFamily = FindFamily(UiFamily == "Segoe UI" ? null : "Segoe UI Variable Text Semibold", "Segoe UI Semibold");
+        static readonly string DisplayFamily = FindFamily("Segoe UI Variable Display", "Segoe UI");
+        static readonly string DisplaySemiboldFamily = FindFamily("Segoe UI Variable Display Semibold", SemiboldFamily);
+
+        static string FindFamily(params string[] names)
+        {
+            foreach (var name in names)
+            {
+                if (name == null) continue;
+                try
+                {
+                    using (var f = new Font(name, 10f))
+                        if (string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase)) return f.Name;
+                }
+                catch (ArgumentException) { }
+            }
+            return null;
+        }
+
+        public static Font Semibold(float points)
+        {
+            return SemiboldFamily != null ? new Font(SemiboldFamily, points) : new Font(UiFamily, points, FontStyle.Bold);
+        }
+
+        public static Font Display(float points, bool semibold)
+        {
+            if (semibold) return DisplaySemiboldFamily != null ? new Font(DisplaySemiboldFamily, points) : new Font(UiFamily, points, FontStyle.Bold);
+            return new Font(DisplayFamily ?? UiFamily, points);
+        }
+
+        // The R mark for the new look's rail (no mark for the old palettes).
+        public static Bitmap LoadMark(Palette palette)
+        {
+            if (palette.MarkResource == null) return null;
+            using (var s = typeof(Theme).Assembly.GetManifestResourceStream(palette.MarkResource))
+            {
+                if (s == null) return null;
+                using (var img = Image.FromStream(s)) return new Bitmap(img);
+            }
+        }
 
         // The translucent box behind text drawn over images.
         public static Color Overlay(int alpha) { return Color.FromArgb(alpha, Current.Overlay); }
