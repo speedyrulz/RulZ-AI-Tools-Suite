@@ -5,7 +5,7 @@
 import { act, createElement, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { QueueAgainDialog } from './RunDialogs'
+import { QueueAgainDialog, RemoveDialog } from './RunDialogs'
 import { RunsPage } from './RunsPage'
 import { RunPage } from './RunPage'
 import { commitFailure, distinctUploads, followImport, type AgainPlan, type ImportJob } from './runsParityModel'
@@ -287,6 +287,64 @@ describe('Queue again: This PC or the Fleet', () => {
     expect(fleet.disabled).toBe(true)
     expect(fleet.textContent).toBe('Fleet (only from a browser on this pc)')
     expect(() => button('Queue again')).not.toThrow()
+  })
+})
+
+describe('Remove from the list', () => {
+  const ITEMS = [
+    { id: 'history:a', name: 'Alice', running: false },
+    { id: 'local:0123456789abcdef01234567', name: 'cat Dec 18', running: false },
+    { id: 'history:live', name: 'Going', running: true }
+  ]
+  async function open(s: Server, items = ITEMS): Promise<{ done: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> {
+    const done = vi.fn()
+    const close = vi.fn()
+    install(s)
+    await mount(createElement(RemoveDialog, { items, hasVast: false, onClose: close, onDone: done }))
+    return { done, close }
+  }
+
+  it('sends every ticked run that is not running, folder rows too, and says how many went', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove', (body) => ({ status: 200, body: { ok: true, removed: (body as { ids: string[] }).ids.length, skipped: [] } }))
+    const { done, close } = await open(s)
+    expect(dlg()).toContain('Remove 2 runs from the list?')
+    expect(dlg()).toContain('The job folders and their files are not touched.')
+    expect(dlg()).toContain('1 ticked run is running now and stays in the list.')
+    expect(dlg()).toContain('Import old runs brings back every run whose folder is still there.')
+    await click(button('Remove'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([{ ids: ['history:a', 'local:0123456789abcdef01234567'] }])
+    expect(toasts).toEqual([['2 runs are removed from the list.', undefined]])
+    expect(done).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('names a run the server left by its name in the list, never by its id', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 1, skipped: [{ id: 'local:0123456789abcdef01234567', why: 'It is running now.' }] } })
+    const { done } = await open(s)
+    await click(button('Remove'))
+    expect(toasts).toEqual([['1 run is removed from the list.', undefined], ['1 run stays in the list. cat Dec 18: It is running now.', 'error']])
+    expect(toasts.flat().join(' ')).not.toContain('local:')
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refusal changes nothing: the words are shown and the dialog stays for another try', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove', { status: 409, body: { error: 'state', message: 'The save folder is missing or being moved: nothing was removed.' } })
+    const { done, close } = await open(s)
+    await click(button('Remove'))
+    expect(toasts).toEqual([['The save folder is missing or being moved: nothing was removed.', 'error']])
+    expect(done).not.toHaveBeenCalled()
+    expect(close).not.toHaveBeenCalled()
+    expect(button('Remove').disabled).toBe(false)
+  })
+
+  it('has nothing to send when every ticked run is running', async () => {
+    const s = new Server()
+    await open(s, [ITEMS[2]])
+    expect(dlg()).toContain('Remove 0 runs from the list?')
+    expect(button('Remove').disabled).toBe(true)
   })
 })
 

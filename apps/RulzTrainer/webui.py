@@ -7184,6 +7184,22 @@ def history_job_dir(rec: dict, runs: list[dict], root: Path | None = None) -> Pa
     return None if later else d
 
 
+def removed_run_folders(picked: list[dict], runs: list[dict], root: Path | None = None) -> list[Path]:
+    """The job folders that go on the hidden list with these Previous Runs records (history.hide_folders): the folder
+    that still holds the run, and the folder Import old runs made the record from. Without this the next start's
+    import made a removed run again from its folder. A vast.ai run has none (history.delete_runs hides it itself)."""
+    from rulztrainer.app.runs import record_folder_unsafe
+
+    found: list[Path] = []
+    for rec in picked:
+        if (rec.get("source") or {}).get("kind") == "vast" or record_folder_unsafe(rec):
+            continue
+        for d in (history_job_dir(rec, runs, root), history.imported_from(rec)):
+            if d is not None and d not in found:
+                found.append(d)
+    return found
+
+
 # ---- Previous Runs: Open in Train tab, Queue again, Compare settings (the parts that need no page)
 
 def train_config_keys() -> list[str]:
@@ -18348,6 +18364,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             ui.notify("The earlier runs are being imported already; they show up here when it is done", type="info")
             return
         try:
+            history.unhide_folders()  # (asked for by hand: the job folders removed from the list count again)
             n = history.import_jobs()
         finally:
             _history_importing.release()
@@ -18390,6 +18407,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
                 ui.button("Remove", on_click=lambda: dlg.submit(True)).props("unelevated color=negative")
         if await dlg:
+            history.hide_folders(removed_run_folders(picked, history.list_runs()))
             history.delete_runs([r["id"] for r in picked])
             reload(True)
 

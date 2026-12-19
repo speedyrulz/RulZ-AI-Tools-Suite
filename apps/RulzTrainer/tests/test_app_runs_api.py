@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import demo_runs  # noqa: E402
 
-from rulztrainer.app import api, live, runs, runview, security  # noqa: E402
+from rulztrainer.app import actions, api, live, runs, runview, security  # noqa: E402
 
 BASE = "http://127.0.0.1:7870"
 HERE = ("127.0.0.1", 50000)
@@ -288,12 +288,137 @@ def test_rename_and_remove_touch_the_record_only(world):
     assert post(world, f"/runs/{rid}", {"label": 5}, method="PATCH").status_code == 400
     assert post(world, f"/runs/{rid}", {"label": "x" * 300}, method="PATCH").status_code == 400
     folder = Path(world.info["runs"]["failed"]["folder"])
-    assert post(world, "/runs/remove", {"ids": [rid]}).json() == {"ok": True, "removed": 1}
-    assert folder.is_dir() and rid not in rows(world) or rows(world).get(rid, {}).get("canonical") != rid
+    assert post(world, "/runs/remove", {"ids": [rid]}).json() == {"ok": True, "removed": 1, "skipped": []}
+    assert folder.is_dir() and (folder / "status.json").is_file() and rid not in rows(world)
     assert post(world, "/runs/remove", {"ids": []}).status_code == 400
-    assert post(world, "/runs/remove", {"ids": ["history:nope"]}).status_code == 404
+    assert post(world, "/runs/remove", {"ids": "history:nope"}).status_code == 400
+    assert post(world, "/runs/remove", {"ids": ["x"] * (actions.REMOVE_MAX + 1)}).status_code == 400
+    # an id that is in no list any more is named, not an error: one stale row does not stop the others
+    assert post(world, "/runs/remove", {"ids": ["history:nope"]}).json() == \
+        {"ok": True, "removed": 0, "skipped": [{"id": "history:nope", "why": "It is not in the list any more."}]}
+
+
+def test_remove_takes_a_job_folder_with_no_record_off_the_list(world):
+    """4.136.1: a `local:` row was refused with 409, and that one row refused every other ticked run with it."""
+    local, rid = rid_of(world, "local"), world.info["runs"]["stopped"]["id"]
+    folder = Path(world.info["runs"]["local"]["folder"])
+    before = sorted(p.name for p in folder.rglob("*"))
+    assert local in rows(world)
+    assert post(world, "/runs/remove", {"ids": [local, rid]}).json() == {"ok": True, "removed": 2, "skipped": []}
+    listed = rows(world)
+    assert local not in listed and rid not in listed
+    assert sorted(p.name for p in folder.rglob("*")) == before  # nothing in the folder is touched
+    assert get(world, f"/runs/{local}").status_code == 200  # (its page still opens by its address)
+
+
+def test_removed_runs_do_not_come_back_as_folder_rows_or_at_the_next_import(world):
+    """Before 4.136.1 a removed record's job folder came straight back as a `local:` row (which could not be removed),
+    and the import at the next start made a new "-imported" record of it."""
+    from rulztrainer import history as H
+
+    root, output = world.ui.resolver.history_root(), world.root / "output"
+    before = rows(world)
+    ids = [i for i, r in before.items() if r["state"] != "running"]
+    folders = [Path(r["folder"]) for r in world.info["runs"].values() if r.get("folder") and Path(r["folder"]).is_dir()]
+    assert len(ids) >= 20 and len(folders) >= 15
+    done = post(world, "/runs/remove", {"ids": ids}).json()
+    assert done == {"ok": True, "removed": len(ids), "skipped": []}
+    after = rows(world)
+    assert [i for i in after if i not in before] == []  # no folder row took a removed run's place
+    assert set(after) == {i for i, r in before.items() if r["state"] == "running"}
+    assert all((f / "status.json").is_file() for f in folders)  # every job folder is still there, whole
+    assert H.import_jobs(output=output, root=root) == 0  # the start-up import makes no run of a hidden folder
+    assert set(rows(world)) == set(after)
+    # Import old runs, pressed by hand, brings every folder on disk back
+    assert H.unhide_folders(root) > 0 and H.hidden_folders(root) == {}
+    assert len(rows(world)) > len(after)
+    assert H.import_jobs(output=output, root=root) > 0
+
+
+def test_a_new_run_in_a_removed_folder_shows_again(world):
+    from rulztrainer import history as H
+
     local = rid_of(world, "local")
-    assert post(world, "/runs/remove", {"ids": [local]}).status_code == 409
+    folder = Path(world.info["runs"]["local"]["folder"])
+    assert post(world, "/runs/remove", {"ids": [local]}).json()["removed"] == 1
+    assert local not in rows(world)
+    assert H.hidden_folders(world.ui.resolver.history_root()) == {runs.local_token(folder): H.folder_mark(folder)}
+    status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+    (folder / "status.json").write_text(json.dumps({**status, "run_id": "local-only-20270101-000000"}),
+                                        encoding="utf-8")
+    world.ui.resolver._scan = (0.0, {})
+    assert local in rows(world)
+
+
+def test_remove_takes_more_than_500_runs_and_leaves_what_it_may_not_remove(world):
+    """A long list ticked whole (the report: 368 of 534) is one request; ids that name nothing are skipped by name."""
+    rid = world.info["runs"]["stopped"]["id"]
+    stale = [f"history:gone-{n}" for n in range(600)]
+    got = post(world, "/runs/remove", {"ids": [*stale, rid, rid]}).json()
+    assert got["removed"] == 1 and len(got["skipped"]) == 600 and rid not in rows(world)
+    # a waiting run (and a vast.ai row) has its own menu: refused whole, and nothing else in the request is removed
+    keep = world.info["runs"]["failed"]["id"]
+    assert post(world, "/runs/remove", {"ids": [keep, f"queue:{world.info['queue'][0]}"]}).status_code == 409
+    race = world.info["runs"]["race"]["id"]
+    sub = post(world, "/runs/remove", {"ids": [keep, f"{race}~nope", f"{race}~{racer_name(world)}"]})
+    assert sub.status_code == 409 and sub.json()["error"] == "race_config"
+    assert keep in rows(world) and race in rows(world)
+
+
+def racer_name(world) -> str:
+    from rulztrainer.app import subruns
+
+    return subruns.race_facts(world.ui.resolver.resolve(world.info["runs"]["race"]["id"])).names[0]
+
+
+def test_removing_an_imported_record_hides_the_folder_it_was_made_from(world):
+    """A folder whose status.json names a run with no record is a `local:` row beside the "-imported" record the import
+    made of it. Removing the record alone used to leave the import to make it again at the next start."""
+    from rulztrainer import history as H
+
+    root, output = world.ui.resolver.history_root(), world.root / "output"
+    folder = Path(world.info["runs"]["failed"]["folder"])
+    old = world.info["runs"]["failed"]["record"]
+    rec = json.loads((root / f"{old}.json").read_text(encoding="utf-8"))
+    (root / f"{old}.json").unlink()
+    made = {**rec, "id": f"{old}-imported", "job_dir": str(folder.resolve())}
+    (root / f"{made['id']}.json").write_text(json.dumps(made), encoding="utf-8")
+    world.ui.resolver._scan = (0.0, {})
+    listed = rows(world)
+    local = runs.local_id(folder)
+    assert f"history:{made['id']}" in listed and local in listed  # the same run, twice in the list
+    assert post(world, "/runs/remove", {"ids": [f"history:{made['id']}"]}).json()["removed"] == 1
+    after = rows(world)
+    assert f"history:{made['id']}" not in after and local not in after
+    H.import_jobs(output=output, root=root)  # (it makes a run of the demo's one folder with no record, as it should)
+    assert [r["id"] for r in H.list_runs(root) if r["job"] == rec["job"]] == [] and (folder / "status.json").is_file()
+    assert local not in rows(world)
+
+
+def test_the_classic_remove_hides_the_same_folders(world):
+    """The classic Previous Runs tab's Remove (webui.removed_run_folders, then history.hide_folders): the folder that
+    still holds the run and the folder an imported record was made from; a vast.ai run has none."""
+    import webui
+    from rulztrainer import history as H
+
+    root = world.ui.resolver.history_root()
+    records = H.list_runs(root)
+    by_id = {r["id"]: r for r in records}
+    held = by_id[world.info["runs"]["failed"]["record"]]
+    vast = by_id[world.info["runs"]["vast"]["record"]]
+    gone = by_id[world.info["runs"]["gone"]["record"]]
+    folder = Path(world.info["runs"]["failed"]["folder"])
+    found = webui.removed_run_folders([held, vast, gone], records, world.root)
+    assert [p.resolve() for p in found] == [folder.resolve()]
+    imported = {**held, "id": held["id"] + "-imported", "job_dir": str(folder)}
+    assert [p.resolve() for p in webui.removed_run_folders([imported], records, world.root)] == [folder.resolve()]
+    assert webui.removed_run_folders([{**held, "job_dir": "//server/share/job"}], records, world.root) == []
+
+
+def test_the_hidden_list_names_folders_the_way_local_ids_do(tmp_path):
+    from rulztrainer import history as H
+
+    assert H.folder_key(tmp_path / "a job") == runs.local_token(tmp_path / "a job")
 
 
 def test_trim_plans_then_applies(world):

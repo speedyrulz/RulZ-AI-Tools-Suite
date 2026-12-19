@@ -116,30 +116,66 @@ def rename(run: Run, res: Resolver, label) -> dict:
     return {"ok": True, "label": label.strip()}
 
 
+REMOVE_MAX = 2000  # ids in one Remove (a long list ticked whole; the body stays far under draft.MAX_BODY)
+
+
 def remove(res: Resolver, ids) -> dict:
-    """POST /runs/remove {"ids"}: records only; the files stay."""
+    """POST /runs/remove {"ids"}: each run leaves the list; the files stay. A run with a record loses the record
+    (history.delete_runs) and the job folder that still holds it goes on the hidden list; a job folder with no record
+    (a `local:` row) goes on the hidden list (history.hide_folders): the list leaves a hidden folder out and the
+    import of old runs makes no record of it, until a new run is trained in it or Import old runs is pressed.
+
+    Answered per run: {"ok", "removed": how many left the list, "skipped": [{"id", "why"}]} (a run that is running
+    now, an id that is not in the list any more). Refused whole, before anything is changed: a body that is not a
+    list of 1 to REMOVE_MAX ids (400), a race configuration (409 `race_config`), a vast.ai or queue row (409)."""
     from rulztrainer import history as H
 
-    if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(i, str) for i in ids):
-        raise bad("ids: a list of run ids.")
-    rids = []
-    for i in ids:
+    from .runs import record_folder_unsafe
+
+    if not isinstance(ids, list) or not ids or len(ids) > REMOVE_MAX or not all(isinstance(i, str) for i in ids):
+        raise bad(f"ids: a list of 1 to {REMOVE_MAX} run ids.")
+    rids: list[str] = []
+    folders: list[Path] = []
+    plain = 0  # folder rows (no record) that go on the hidden list
+    skipped: list[dict] = []
+    for i in dict.fromkeys(ids):
         run = res.resolve(i)
         if run is None:
             if res.refuses(i):  # a race configuration: the race is removed, never one of its configurations
                 from .subruns import REFUSAL
 
                 raise ApiError(409, "race_config", f"{i}: {REFUSAL}")
-            raise ApiError(404, "run", f"No such run: {i}")
-        if run.kind != "history" or run.record is None:
-            raise state_error(f"{i}: only runs with a run record can be removed from the list.")
+            skipped.append({"id": i, "why": "It is not in the list any more."})
+            continue
+        if run.kind not in ("history", "local"):
+            raise state_error("A vast.ai run is removed from its own menu (Forget, or Remove with downloaded "
+                              "files), and a waiting run from the queue.")
         if run.live():
-            raise state_error(f"{i}: this run is running now.")
-        rids.append(run.record["id"])
-    n = H.delete_runs(list(dict.fromkeys(rids)), _history_root(res))
-    if rids and n == 0 and not H._can_write(_history_root(res)):
+            skipped.append({"id": i, "why": "It is running now."})
+            continue
+        rec, folder = run.record, run.disk_folder()
+        if rec is None and folder is None:
+            skipped.append({"id": i, "why": "It is not in the list any more."})
+            continue
+        if rec is not None:
+            rids.append(rec["id"])
+            src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            if src.get("kind") == "vast":
+                folder = None  # (its files are the Fleet's download; history.delete_runs hides the vast.ai run itself)
+            elif not record_folder_unsafe(rec):
+                made_from = H.imported_from(rec)
+                if made_from is not None:
+                    folders.append(made_from)
+        else:
+            plain += 1
+        if folder is not None:
+            folders.append(folder)
+    root = _history_root(res)
+    if (rids or folders) and not H._can_write(root):
         raise state_error("The save folder is missing or being moved: nothing was removed.")
-    return {"ok": True, "removed": n}
+    H.hide_folders(folders, root)  # first: an import that runs at this moment makes no record of them again
+    n = H.delete_runs(list(dict.fromkeys(rids)), root)
+    return {"ok": True, "removed": n + plain, "skipped": skipped}
 
 
 # ---------------------------------------------------------------- files

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyFilter, bestText, buildItems, chipCounts, groupItems, groupOf, NO_FILTER, overlayLive, percentText, startsText, stateLook, stepsText,
-  subLine, tickable
+  removeBatches, removedText, skippedText, subLine, tickable
 } from './runsModel'
 import type { QueueInfo, QueueRow, RunRow } from './runTypes'
 import type { Run } from './types'
@@ -87,5 +87,27 @@ describe('words', () => {
   it('only records can be ticked', () => {
     const items = buildItems([row('a')], queue([qrow('q', 0)]), null)
     expect(tickable(items).map((i) => i.id)).toEqual(['a'])
+  })
+})
+
+describe('Remove from the list', () => {
+  it('a list longer than the server takes goes in several requests, in order', () => {
+    const ids = Array.from({ length: 5 }, (_, i) => `history:${i}`)
+    expect(removeBatches(ids, 2)).toEqual([['history:0', 'history:1'], ['history:2', 'history:3'], ['history:4']])
+    expect(removeBatches(Array.from({ length: 534 }, (_, i) => `h:${i}`))).toHaveLength(1)
+    expect(removeBatches([])).toEqual([])
+  })
+  it('says how many went, and names what stayed by the name in the list, never the id', () => {
+    expect(removedText(1)).toBe('1 run is removed from the list.')
+    expect(removedText(368)).toBe('368 runs are removed from the list.')
+    const items = [{ id: 'local:0123', name: 'cat Dec 18', running: false }, { id: 'history:b', name: 'B', running: false }]
+    const one = skippedText([{ id: 'local:0123', why: 'It is running now.' }], items)
+    expect(one).toBe('1 run stays in the list. cat Dec 18: It is running now.')
+    expect(one).not.toContain('local:')
+    const many = skippedText(['a', 'b', 'c', 'd', 'e'].map((id) => ({ id: `history:${id}`, why: 'It is not in the list any more.' })), items)
+    expect(many).toContain('5 runs stay in the list.')
+    expect(many).toContain('B: It is not in the list any more.')
+    expect(many).toContain('And 2 more.')
+    expect(skippedText([], items)).toBe('')
   })
 })
