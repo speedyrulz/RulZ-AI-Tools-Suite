@@ -10,6 +10,9 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.2.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the
+  usual way, nothing changes.
 - **0.1.4**: scanning a library's folders is faster, most of all on network drives: the app no longer asks the
   drive where every subfolder really lives, only for the library folder itself and for junctions. On a local
   disk a 3,600-folder library lists about three times faster; the list of images found is unchanged.

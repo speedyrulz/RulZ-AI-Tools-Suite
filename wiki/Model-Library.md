@@ -428,6 +428,8 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.12.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes.
 - **0.11.1:** **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself.
 - **0.11.0:** The launcher (1.39.0 or newer) can stop this app: **Stop** on its page in the launcher asks the tray icon to quit. If a job is running, or the app does not say whether one is, the tray asks first on its own Yes/No box (**No** keeps it running). **Quit** on the tray icon now also asks when it cannot tell whether a job is running.
 - **0.10.0:** **Downloads inbox**: point the app at your Downloads folder and the new **Inbox** tab lists finished model downloads with a suggested ComfyUI folder; **Move ticked** moves them in one checked batch. Only files whose format proves them complete are offered; pickles and `.onnx` stay unticked and offer only Delete.

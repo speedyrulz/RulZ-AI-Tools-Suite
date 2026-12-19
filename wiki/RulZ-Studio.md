@@ -6,6 +6,9 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.14.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the
+  usual way, nothing changes (`RulZ-Studio-Setup-0.14.0.exe`).
 - **0.13.0**: rent a graphics card on vast.ai from Studio. The new **Rental** page rents one machine with your own account,
   sets ComfyUI and the models up on it and adds it as one more card for pictures, tests, edits and video clips. It shows
   the cost the whole time, asks what to do when the work is done, and the rental stops itself at your limit even when
