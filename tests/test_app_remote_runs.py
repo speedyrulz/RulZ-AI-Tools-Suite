@@ -1169,3 +1169,19 @@ def test_a_vast_run_removed_on_runs_stays_out_when_the_fleet_records_it_again(wo
     assert H.VAST_PREFIX + key in H.hidden_vast(Path(world.ui.lister.res.history_root()))
     path.write_bytes(kept)  # (the Fleet's next look records it again)
     assert ended["id"] not in {x["id"] for x in world.ui.lister.build()["runs"]}
+
+
+def test_a_vast_runs_training_time_reaches_the_page_so_its_charts_can_go_by_time():
+    """The run page's Time charts put each step on the run's clock (status `clock`, per racer `clock_racers`). A run
+    on an instance lost it: clean() kept only the keys it knew, so Time drew nothing ("The loss chart appears when the
+    run starts.") while Steps worked. A clock that is not one is still left out."""
+    clock = {"v": 1, "rows": [[0, 0.0, 0.0], [10, 12.5, 13.0], [20, 25.0, 26.5]], "every": 1, "partial": False,
+             "shared": False}
+    raw = {"step": 20, "losses": [0.5] * 20, "clock": clock, "clock_of": "a",
+           "clock_racers": {"a": clock, "b": {"rows": "not rows"}}}
+    out = remoterun.clean(raw, "job")
+    assert out["clock"]["rows"] == clock["rows"]
+    assert out["clock_of"] == "a"
+    assert list(out["clock_racers"]) == ["a"] and out["clock_racers"]["a"]["rows"] == clock["rows"]
+    for bad in ({"rows": [[5, 1.0, 1.0], [3, 2.0, 2.0]]}, {"rows": []}, ["rows"], "clock"):
+        assert "clock" not in remoterun.clean({"step": 1, "clock": bad}, "job")

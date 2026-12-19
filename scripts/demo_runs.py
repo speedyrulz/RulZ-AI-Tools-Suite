@@ -1288,6 +1288,7 @@ def seed_fleet(root: Path) -> dict:
     job = out / DEMO_REMOTE_JOB
     cfg = config(DEMO_REMOTE_JOB, Path("output"), 400)
     st = status_for(job, 150, 400, run_id=DEMO_REMOTE_RUN_ID, seed=41)
+    st["clock"] = demo_clock(150)  # (the training time, as the trainer there writes it: the charts by Time)
     fake_safetensors(job / f"{DEMO_REMOTE_JOB}_000100.safetensors", 100)
     st["saved"] = [f"output/{DEMO_REMOTE_JOB}/{DEMO_REMOTE_JOB}_000100.safetensors"]
     # the instance's paths, as the trainer there writes them (relative to its app folder)
