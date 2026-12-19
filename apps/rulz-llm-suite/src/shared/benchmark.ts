@@ -1,41 +1,62 @@
 // Load-settings benchmark: one fixed prompt run over every combination of a few load settings, measuring
 // speed and VRAM, so the settings can be chosen by measurement instead of by the estimate alone.
 // Pure; shared by main and renderer.
-import type { KvCacheType, LoadConfig, MemoryEstimate } from './types'
+import type { EngineBuildChoice, KvCacheType, LoadConfig, MemoryEstimate } from './types'
 import { KV_CACHE_TYPES } from './types'
 
 /** The settings a benchmark can vary. */
 export type BenchAxisKey =
   | 'gpuLayers'
+  /** How the model is spread over the GPUs: all of them, one card, or one card filled first. Sets splitMode, mainGpu and fillLimitGb. */
+  | 'gpus'
+  /** 'cache' = the automatic GPU cache for the experts (moeCache true, cpuMoe off). */
   | 'cpuMoe'
   /** Sets both cacheTypeK and cacheTypeV. */
   | 'cacheType'
   /** 'off' = useDraft false; a number = useDraft true with that many draft tokens per step. */
   | 'draft'
+  /** Faster repeated text (LoadConfig.ngramSuffix). */
+  | 'ngramSuffix'
   | 'contextLength'
   | 'batchSize'
   | 'ubatchSize'
+  /** The llama.cpp build to load with (LoadConfig.engineDir). */
+  | 'engineDir'
+
+/** One way of spreading the model over the GPUs. */
+export type BenchGpuChoice =
+  | { mode: 'auto' }
+  | { mode: 'single'; gpu: number }
+  /** limitGb: most GB (1024^3) to put on the card; null = as much as is safely free. */
+  | { mode: 'fill'; gpu: number; limitGb: number | null }
 
 export interface BenchAxisValues {
   gpuLayers: LoadConfig['gpuLayers']
-  cpuMoe: LoadConfig['cpuMoe']
+  gpus: BenchGpuChoice
+  cpuMoe: LoadConfig['cpuMoe'] | 'cache'
   cacheType: KvCacheType
   draft: 'off' | number
+  ngramSuffix: boolean
   /** null = Auto (fit). */
   contextLength: number | null
   /** null = llama.cpp's default. */
   batchSize: number | null
   ubatchSize: number | null
+  /** The folder of the build's llama-server; '' = the app's engine. */
+  engineDir: string
 }
 
 export const BENCH_AXIS_KEYS: readonly BenchAxisKey[] = [
   'gpuLayers',
+  'gpus',
   'cpuMoe',
   'cacheType',
   'draft',
+  'ngramSuffix',
   'contextLength',
   'batchSize',
-  'ubatchSize'
+  'ubatchSize',
+  'engineDir'
 ]
 
 /** One varied setting and the values to try, in the order given. */
@@ -57,6 +78,8 @@ export const BENCH_PROMPT_DEFAULTS: BenchPrompt = { promptTokens: 2048, genToken
 export const BENCH_PROMPT_TOKENS = [512, 2048, 8192] as const
 export const MAX_BENCH_COMBOS = 48
 export const MAX_BENCH_AXIS_VALUES = 8
+/** Why a combination that the estimate calls too big was not tried (the table shows other skip reasons in full). */
+export const SKIP_ESTIMATE_ERROR = 'Skipped: the estimate says this would not fit.'
 /** Saved runs kept (newest first). */
 export const MAX_BENCH_RUNS = 100
 
@@ -109,6 +132,11 @@ export interface BenchResult {
   /** Sum over GPUs of BenchGpuPeak.peakMiB. Null when nvidia-smi is unavailable. */
   peakVramMiB?: number | null
   perGpu?: BenchGpuPeak[]
+  /**
+   * llama.cpp build this combination ran on, set when the combination chose the build (the engineDir setting is varied):
+   * null = the build did not say its version. Absent = the run's engineVersion applies.
+   */
+  engineVersion?: string | null
   /** The memory estimate for this combination's config, made just before loading it. */
   estimate?: Pick<MemoryEstimate, 'gpuBytes' | 'totalBytes' | 'verdict' | 'cpuExpertBytes'> & { perGpu?: { index: number; bytes: number }[]; kvBytes?: number | null; contextLength?: number | null }
   baselineFree?: { index: number; freeMiB: number }[]
@@ -134,8 +162,38 @@ export interface BenchmarkRun {
   skipLikelyOom: boolean
   /** One per combination, in expandCombos order. */
   results: BenchResult[]
-  /** llama.cpp build the run used (EngineInfo.version), when known. */
+  /** llama.cpp build of the base settings (EngineInfo.version), when known. A combination that varies the build has its own (BenchResult.engineVersion). */
   engineVersion?: string
+  /** Names of the llama.cpp builds the run can name, by engineDir ('' = the app's engine); only when builds are involved. */
+  buildLabels?: Record<string, string>
+}
+
+/** "b13411" from llama-server's version line ("13411 (a1b2c3d)"), or the line itself. */
+export function shortBuildVersion(v: string | undefined): string {
+  const n = /^\s*(\d+)\b/.exec(v ?? '')?.[1]
+  return n ? `b${n}` : (v ?? '').trim()
+}
+
+/** The last folder of a path, as a name for a build that has no version. */
+function folderName(dir: string): string {
+  return dir.split(/[\\/]/).filter(Boolean).pop() ?? dir
+}
+
+/** A name for each build (by engineDir), from its version: "App engine b13411", "b13411", "b13400 (previous)"; the folder when it has none. */
+export function benchBuildLabels(choices: EngineBuildChoice[]): Record<string, string> {
+  const named = choices.map((c) => {
+    const version = shortBuildVersion(c.version)
+    const name = version || (c.dir ? folderName(c.dir) : 'version unknown')
+    const label = c.source === 'app' ? `App engine ${name}` : c.source === 'previous' ? `${name} (previous)` : name
+    return { dir: c.dir, label }
+  })
+  const out: Record<string, string> = {}
+  for (const n of named) {
+    // Two builds with one version stay apart by their folders.
+    const twin = named.some((o) => o !== n && o.label === n.label)
+    out[n.dir] = twin && n.dir ? `${n.label} (${folderName(n.dir)})` : n.label
+  }
+  return out
 }
 
 /** Every combination of the axes' values (cartesian product), first axis varying slowest. [{}] for no axes. */
@@ -159,10 +217,28 @@ export function comboCount(axes: BenchAxis[]): number {
 export function comboConfig(base: LoadConfig, combo: BenchCombo): LoadConfig {
   const cfg: LoadConfig = { ...base, sampling: { ...base.sampling }, adapters: base.adapters.map((a) => ({ ...a })) }
   if (combo.gpuLayers !== undefined) cfg.gpuLayers = combo.gpuLayers
+  if (combo.gpus !== undefined) {
+    const g = combo.gpus
+    if (g.mode === 'auto') cfg.splitMode = 'auto'
+    else if (g.mode === 'single') {
+      cfg.splitMode = 'single'
+      cfg.mainGpu = g.gpu
+    } else {
+      cfg.splitMode = 'fill'
+      cfg.mainGpu = g.gpu
+      cfg.fillLimitGb = g.limitGb
+    }
+  }
   if (combo.cpuMoe !== undefined) {
-    cfg.cpuMoe = combo.cpuMoe
-    // The varied MoE offload is what runs; the automatic cache would hide it.
-    cfg.moeCache = false
+    // The varied MoE offload is what runs: the automatic cache is on only when it is the chosen value, as in the load form
+    // (the cache replaces the offload setting).
+    if (combo.cpuMoe === 'cache') {
+      cfg.cpuMoe = 'off'
+      cfg.moeCache = true
+    } else {
+      cfg.cpuMoe = combo.cpuMoe
+      cfg.moeCache = false
+    }
   }
   if (combo.cacheType !== undefined) {
     cfg.cacheTypeK = combo.cacheType
@@ -175,37 +251,58 @@ export function comboConfig(base: LoadConfig, combo: BenchCombo): LoadConfig {
       cfg.draftTokens = combo.draft
     }
   }
+  if (combo.ngramSuffix !== undefined) cfg.ngramSuffix = combo.ngramSuffix
   if (combo.contextLength !== undefined) cfg.contextLength = combo.contextLength
   if (combo.batchSize !== undefined) cfg.batchSize = combo.batchSize
   if (combo.ubatchSize !== undefined) cfg.ubatchSize = combo.ubatchSize
+  if (combo.engineDir !== undefined) cfg.engineDir = combo.engineDir
   return cfg
 }
 
-/** Short text for one axis value, e.g. "all", "q8_0", "draft 3", "auto". */
-export function axisValueLabel<K extends BenchAxisKey>(key: K, value: BenchAxisValues[K]): string {
+/** "all GPUs", "only GPU 1", "fill GPU 1 to 12 GB", "fill GPU 1 (auto limit)". */
+export function gpuChoiceLabel(g: BenchGpuChoice): string {
+  if (g.mode === 'auto') return 'all GPUs'
+  if (g.mode === 'single') return `only GPU ${g.gpu}`
+  return g.limitGb === null ? `fill GPU ${g.gpu} (auto limit)` : `fill GPU ${g.gpu} to ${g.limitGb} GB`
+}
+
+/** The name of a build by its engineDir: from the run's labels when it has them, else the folder ('' = the app's engine). */
+export function buildNameFor(dir: string, buildLabels?: Record<string, string>): string {
+  return buildLabels?.[dir] ?? (dir.trim() ? folderName(dir.trim()) : "app's engine")
+}
+
+/** Short text for one axis value, e.g. "all", "q8_0", "draft 3", "auto". Builds are named from buildLabels (BenchmarkRun.buildLabels). */
+export function axisValueLabel<K extends BenchAxisKey>(key: K, value: BenchAxisValues[K], buildLabels?: Record<string, string>): string {
   if (value === null) return key === 'contextLength' ? 'auto' : 'default'
   if (key === 'draft') return value === 'off' ? 'off' : `${value}`
+  if (key === 'cpuMoe' && value === 'cache') return 'automatic GPU cache'
+  if (key === 'ngramSuffix') return value ? 'on' : 'off'
+  if (key === 'gpus') return gpuChoiceLabel(value as BenchGpuChoice)
+  if (key === 'engineDir') return buildNameFor(String(value), buildLabels)
   if (key === 'contextLength' && typeof value === 'number') return value % 1024 === 0 ? `${value / 1024}K` : `${value}`
   return String(value)
 }
 
 export const BENCH_AXIS_NAMES: Record<BenchAxisKey, string> = {
   gpuLayers: 'GPU layers',
+  gpus: 'GPUs',
   cpuMoe: 'MoE offload',
   cacheType: 'KV cache',
   draft: 'Draft tokens',
+  ngramSuffix: 'Faster repeated text',
   contextLength: 'Context',
   batchSize: 'Batch',
-  ubatchSize: 'Micro-batch'
+  ubatchSize: 'Micro-batch',
+  engineDir: 'llama.cpp build'
 }
 
 /** "GPU layers all · KV cache q8_0" for a combination, in BENCH_AXIS_KEYS order; "Base settings" for {}. */
-export function comboLabel(combo: BenchCombo): string {
+export function comboLabel(combo: BenchCombo, buildLabels?: Record<string, string>): string {
   const parts: string[] = []
   for (const key of BENCH_AXIS_KEYS) {
     if (!(key in combo)) continue
     const v = combo[key] as BenchAxisValues[typeof key]
-    parts.push(`${BENCH_AXIS_NAMES[key]} ${axisValueLabel(key, v)}`)
+    parts.push(`${BENCH_AXIS_NAMES[key]} ${axisValueLabel(key, v, buildLabels)}`)
   }
   return parts.length ? parts.join(' · ') : 'Base settings'
 }
@@ -221,17 +318,51 @@ export function median(values: number[]): number | undefined {
 const isIntIn = (v: unknown, lo: number, hi: number): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi
 
+/** The GB a fill limit may name: the same range the load settings and the API take. */
+export const MIN_FILL_LIMIT_GB = 0.5
+export const MAX_FILL_LIMIT_GB = 1024
+const MAX_GPU_INDEX = 63
+
+function validGpuChoice(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
+  const g = v as Record<string, unknown>
+  const keys = Object.keys(g).sort().join(',')
+  if (g.mode === 'auto') return keys === 'mode'
+  if (g.mode === 'single') return keys === 'gpu,mode' && isIntIn(g.gpu, 0, MAX_GPU_INDEX)
+  if (g.mode === 'fill')
+    return (
+      keys === 'gpu,limitGb,mode' &&
+      isIntIn(g.gpu, 0, MAX_GPU_INDEX) &&
+      (g.limitGb === null || (typeof g.limitGb === 'number' && Number.isFinite(g.limitGb) && g.limitGb >= MIN_FILL_LIMIT_GB && g.limitGb <= MAX_FILL_LIMIT_GB))
+    )
+  return false
+}
+
+/** A value as text for finding repeats: objects with their keys in order, so { a, b } and { b, a } are one value. */
+function valueKey(v: unknown): string {
+  if (v && typeof v === 'object' && !Array.isArray(v))
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${valueKey((v as Record<string, unknown>)[k])}`).join(',')}}`
+  return JSON.stringify(v)
+}
+
 /** Whether one axis value is allowed for its key. */
 export function validAxisValue(key: BenchAxisKey, v: unknown): boolean {
   switch (key) {
     case 'gpuLayers':
       return v === 'auto' || v === 'all' || isIntIn(v, 0, 1000)
+    case 'gpus':
+      return validGpuChoice(v)
     case 'cpuMoe':
-      return v === 'off' || v === 'all' || isIntIn(v, 1, 1000)
+      return v === 'off' || v === 'all' || v === 'cache' || isIntIn(v, 1, 1000)
     case 'cacheType':
       return typeof v === 'string' && (KV_CACHE_TYPES as string[]).includes(v)
     case 'draft':
       return v === 'off' || isIntIn(v, 1, 64)
+    case 'ngramSuffix':
+      return typeof v === 'boolean'
+    case 'engineDir':
+      // Only the shape here; the runner checks that the folder is one of the builds the app offers.
+      return typeof v === 'string' && v.length <= 1000 && !v.includes('\0')
     case 'contextLength':
       return v === null || isIntIn(v, 512, 4_194_304)
     case 'batchSize':
@@ -255,7 +386,7 @@ export function benchRequestProblem(req: Pick<BenchmarkRequest, 'axes' | 'prompt
     if (!values.length) return `Pick at least one value for ${BENCH_AXIS_NAMES[axis.key]}.`
     if (values.length > MAX_BENCH_AXIS_VALUES)
       return `At most ${MAX_BENCH_AXIS_VALUES} values for ${BENCH_AXIS_NAMES[axis.key]}.`
-    if (new Set(values.map((v) => JSON.stringify(v))).size !== values.length)
+    if (new Set(values.map(valueKey)).size !== values.length)
       return `${BENCH_AXIS_NAMES[axis.key]} has the same value twice.`
     const bad = values.find((v) => !validAxisValue(axis.key, v))
     if (bad !== undefined) return `${BENCH_AXIS_NAMES[axis.key]}: ${JSON.stringify(bad)} is not allowed.`

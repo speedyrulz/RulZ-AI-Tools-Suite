@@ -2,16 +2,20 @@
 // with one fixed prompt, and records the numbers. Everything it touches is injected so tests can stub it.
 import { randomUUID } from 'node:crypto'
 import {
+  benchBuildLabels,
   benchRequestProblem,
+  buildNameFor,
   comboConfig,
   expandCombos,
   median,
+  SKIP_ESTIMATE_ERROR,
+  type BenchCombo,
   type BenchGpuPeak,
   type BenchmarkRequest,
   type BenchmarkRun,
   type BenchResult
 } from '@shared/benchmark'
-import type { GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
+import type { EngineBuildChoice, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
 import type { ModelGateLike } from '../modelGate'
 
 /** Wait after an unload before reading the baseline, so the previous model's memory is released. */
@@ -47,6 +51,11 @@ export interface BenchDeps {
   /** One reading of every GPU's memory (nvidia-smi); [] when there is none. */
   sampleGpus: () => Promise<GpuStat[]>
   engineVersion: () => Promise<string | undefined>
+  /**
+   * The llama.cpp builds a model can be pinned to, as the load form's picker lists them (the engine:builds channel). A run may
+   * only vary the build among these; without it the build cannot be varied and the version of a pinned base build is not known.
+   */
+  engineBuilds?: () => Promise<EngineBuildChoice[]>
   onChange: (run: BenchmarkRun) => void
   store: BenchRunStore
   /** The one model gate (src/main/modelGate.ts): held as `bench:` from the start to the end of a run. */
@@ -75,6 +84,25 @@ interface Measurement {
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+/** A build by its folder, for comparing: the same folder may be written in another case or with spaces around it. */
+const buildKey = (dir: string): string => dir.trim().toLowerCase()
+
+const OPTION_LEFT_OUT = /^\[option skipped\]\s+(Automatic GPU cache|Faster repeated text):\s*(.+)$/
+
+/**
+ * The options this combination was meant to measure and the load left out (it writes a line for each into the server log), as
+ * a sentence for a skipped combination; '' when it got them. An option only the base settings ask for does not count: the
+ * model would load without it in normal use too, so the other settings are still measured.
+ */
+export function leftOutOptions(log: string[] | undefined, combo: BenchCombo): string {
+  const left = (log ?? []).flatMap((l) => {
+    const m = OPTION_LEFT_OUT.exec(l.trim())
+    const measured = m && (m[1] === 'Automatic GPU cache' ? combo.cpuMoe === 'cache' : combo.ngramSuffix === true)
+    return measured ? [`${m[1]} was left out (${m[2].trim().replace(/\.$/, '')})`] : []
+  })
+  return left.length ? `Skipped: ${left.join(' and ')}, so this combination was not measured as asked.` : ''
+}
 
 /** Reads GPU memory during one combination: the baseline before loading, then the highest use seen. */
 class VramMeter {
@@ -147,6 +175,8 @@ export class BenchmarkRunner {
   private ctrl: AbortController | null = null
   private loopDone: Promise<void> = Promise.resolve()
   private tokens: number[] | null = null
+  /** Version of each llama.cpp build the run knows (by buildKey; '' = the app's engine); null = the build did not say. */
+  private versions = new Map<string, string | null>()
   /** The reason the latest save failed, if any; reported on the run when it ends. */
   private saveError: string | null = null
 
@@ -214,11 +244,17 @@ export class BenchmarkRunner {
       r()
     }))
     try {
-      try {
-        run.engineVersion = (await this.deps.engineVersion().catch(() => undefined)) ?? undefined
-      } catch {
-        // the version is informational only
-      }
+      // The version is informational only.
+      const appVersion = (await this.deps.engineVersion().catch(() => undefined)) ?? undefined
+      const varied = req.axes.find((a) => a.key === 'engineDir')
+      const pinned = req.base.engineDir?.trim()
+      const builds = varied || pinned ? await this.deps.engineBuilds?.().catch(() => undefined) : undefined
+      if (varied) this.checkBuilds(varied.values as string[], builds)
+      this.versions = new Map([['', appVersion ?? null]])
+      for (const b of builds ?? []) this.versions.set(buildKey(b.dir), b.version ?? this.versions.get(buildKey(b.dir)) ?? null)
+      // The base settings' build: the app's engine unless they pin one (whose version is only known from the list).
+      run.engineVersion = pinned ? (this.versions.get(buildKey(pinned)) ?? undefined) : appVersion
+      if (builds && (varied || pinned)) run.buildLabels = benchBuildLabels(builds)
       await this.emit(run)
     } catch (err) {
       // Nothing started, so nothing is left to clean up.
@@ -240,6 +276,17 @@ export class BenchmarkRunner {
       .catch(() => undefined)
       .finally(finished)
     return snapshot
+  }
+
+  /** A varied build must be one the app offers and that works: the same list the load form's picker shows. */
+  private checkBuilds(values: string[], builds: EngineBuildChoice[] | undefined): void {
+    if (!builds) throw new Error('The llama.cpp builds could not be listed, so the build cannot be varied.')
+    const labels = benchBuildLabels(builds)
+    for (const v of values) {
+      const c = builds.find((b) => buildKey(b.dir) === buildKey(v))
+      if (!c) throw new Error(`The llama.cpp build in ${v} is not one the app offers.`)
+      if (!c.ok) throw new Error(`The llama.cpp build ${buildNameFor(c.dir, labels)} does not work${c.error ? `: ${c.error}` : '.'}`)
+    }
   }
 
   /** Stops the run: the current request is aborted, everything is unloaded, the rest becomes 'stopped'. */
@@ -318,13 +365,15 @@ export class BenchmarkRunner {
 
   private async runCombo(run: BenchmarkRun, model: ModelEntry, result: BenchResult): Promise<void> {
     const cfg = comboConfig(run.base, result.combo)
+    // A combination that chose the build ran on that one, not on the run's.
+    if (result.combo.engineDir !== undefined) result.engineVersion = this.versions.get(buildKey(cfg.engineDir)) ?? null
     const est = this.deps.estimate(model, cfg)
     const raw = this.deps.rawEstimate ? this.deps.rawEstimate(model, cfg) : est
     if (raw)
       result.estimate = { gpuBytes: raw.gpuBytes, totalBytes: raw.totalBytes, verdict: raw.verdict, cpuExpertBytes: raw.cpuExpertBytes, perGpu: raw.perGpu.map((g) => ({ index: g.index, bytes: g.bytes })), kvBytes: raw.kvBytes, contextLength: raw.contextLength }
     if (run.skipLikelyOom && est?.verdict === 'tight') {
       result.status = 'skipped'
-      result.error = 'Skipped: the estimate says this would not fit.'
+      result.error = SKIP_ESTIMATE_ERROR
       return
     }
     result.status = 'running'
@@ -353,9 +402,17 @@ export class BenchmarkRunner {
       }
       result.loadMs = this.now() - loadStart
       result.contextLength = instance.contextLength
-      const line = this.deps.instances.getLog?.(instance.instanceId).find((s) => /offloaded\s+\d+\s*\/\s*\d+\s+layers to GPU/i.test(s))
+      const log = this.deps.instances.getLog?.(instance.instanceId)
+      const line = log?.find((s) => /offloaded\s+\d+\s*\/\s*\d+\s+layers to GPU/i.test(s))
       const match = line?.match(/offloaded\s+(\d+)\s*\/\s*(\d+)\s+layers to GPU/i)
       if (match) result.offloadedLayers = { offloaded: Number(match[1]), total: Number(match[2]) }
+      // A build without the option loads anyway and leaves it out; measuring that as if the option were on would be false.
+      const left = leftOutOptions(log, result.combo)
+      if (left) {
+        result.status = 'skipped'
+        result.error = left
+        return
+      }
       release = this.deps.instances.acquire(instance.instanceId)
       await meter.tick()
       this.checkStop()

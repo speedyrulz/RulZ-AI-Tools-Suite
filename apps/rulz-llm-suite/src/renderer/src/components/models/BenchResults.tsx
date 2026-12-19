@@ -7,6 +7,7 @@ import {
   BENCH_AXIS_NAMES,
   comboConfig,
   comboLabel,
+  SKIP_ESTIMATE_ERROR,
   type BenchmarkRun,
   type BenchResult,
   type BenchResultStatus
@@ -22,7 +23,7 @@ const STATUS: Record<BenchResultStatus, { label: string; tone: 'neutral' | 'acce
   running: { label: 'Running', tone: 'accent', hint: 'Loading or measuring now.' },
   ok: { label: 'Done', tone: 'ok', hint: 'Measured.' },
   failed: { label: 'Failed', tone: 'danger', hint: 'The model did not load or a request failed.' },
-  skipped: { label: 'Skipped', tone: 'warn', hint: 'The memory estimate said this would not fit, so it was not tried.' },
+  skipped: { label: 'Skipped', tone: 'warn', hint: 'Not measured: the memory estimate said it would not fit, or the llama.cpp build left out a setting it was meant to use.' },
   stopped: { label: 'Stopped', tone: 'neutral', hint: 'The run was stopped before this one finished.' }
 }
 
@@ -51,7 +52,7 @@ export function BenchProgress({ run, onStop }: { run: BenchmarkRun; onStop: () =
       </div>
       <ProgressBar value={total ? done / total : 0} />
       <div className="mt-1.5 flex flex-wrap gap-x-3 text-[11.5px] text-muted tabular-nums">
-        <span>{current ? `Now: ${comboLabel(current.combo)}` : 'Starting the next combination…'}</span>
+        <span>{current ? `Now: ${comboLabel(current.combo, run.buildLabels)}` : 'Starting the next combination…'}</span>
         <span>{eta === null ? 'Time left: after the first combination' : `About ${fmtMs(Math.round(eta / 1000) * 1000)} left`}</span>
       </div>
     </div>
@@ -150,11 +151,11 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
                 <Fragment key={n}>
                   <tr className={cn('border-t border-border/60', isBest ? 'bg-ok/10' : 'hover:bg-hover/40')}>
                     {cols.length === 0 ? (
-                      <td className="px-3 py-1">{comboLabel(r.combo)}</td>
+                      <td className="px-3 py-1">{comboLabel(r.combo, run.buildLabels)}</td>
                     ) : (
                       cols.map((k) => (
                         <td key={k} className="px-2 py-1 whitespace-nowrap first:pl-3">
-                          {k in r.combo ? axisValueLabel(k, r.combo[k] as never) : '—'}
+                          {k in r.combo ? axisValueLabel(k, r.combo[k] as never, run.buildLabels) : '—'}
                         </td>
                       ))
                     )}
@@ -184,7 +185,7 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
                       )}
                     </td>
                   </tr>
-                  {r.error && (r.status === 'failed' || r.status === 'stopped') && (
+                  {r.error && (r.status === 'failed' || r.status === 'stopped' || (r.status === 'skipped' && r.error !== SKIP_ESTIMATE_ERROR)) && (
                     <tr>
                       <td colSpan={colCount} className="px-3 pb-1.5 text-[11px] break-words text-danger">
                         {r.error}
@@ -202,7 +203,7 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
         open={!!saveTarget}
         onOpenChange={(o) => !o && setSaveTarget(null)}
         title="Save as default load settings?"
-        description={saveTarget ? `${run.modelName}: ${comboLabel(saveTarget.combo)}` : undefined}
+        description={saveTarget ? `${run.modelName}: ${comboLabel(saveTarget.combo, run.buildLabels)}` : undefined}
         footer={
           <>
             <Button variant="ghost" onClick={() => setSaveTarget(null)}>

@@ -68,7 +68,8 @@ export function buildRemoteArgs({ model, config, port, alias, paths, draft, gpus
   const problem = extraArgsProblem(config.extraArgs)
   if (problem) throw new Error(problem)
 
-  const cfg: LoadConfig = { ...config, threads: null, useMlock: false }
+  // "Fill one GPU first" is worked out from this PC's free memory; a split computed here must never reach a rental, so it means Auto.
+  const cfg: LoadConfig = { ...config, threads: null, useMlock: false, splitMode: config.splitMode === 'fill' ? 'auto' : config.splitMode }
   let mmproj: SidecarFile | undefined
   if (cfg.useMmproj && model.mmproj) {
     if (!paths.mmproj) throw new Error('The vision projector is not on the instance. Set the model up there again.')

@@ -21,6 +21,9 @@ function cleanResult(raw: unknown): BenchResult | null {
   if (raw.contextLength === null || num(raw.contextLength) !== undefined) r.contextLength = raw.contextLength as number | null
   if (raw.draftAcceptance === null || num(raw.draftAcceptance) !== undefined) r.draftAcceptance = raw.draftAcceptance as number | null
   if (raw.peakVramMiB === null || num(raw.peakVramMiB) !== undefined) r.peakVramMiB = raw.peakVramMiB as number | null
+  // null = the build did not say its version; absent = the run's version applies (runs from before builds could be varied).
+  if (raw.engineVersion === null) r.engineVersion = null
+  else if (typeof raw.engineVersion === 'string') r.engineVersion = raw.engineVersion.slice(0, 200)
   if (Array.isArray(raw.perGpu)) {
     r.perGpu = raw.perGpu.flatMap((g): BenchGpuPeak[] =>
       isObj(g) && num(g.index) !== undefined && typeof g.name === 'string' && num(g.peakMiB) !== undefined
@@ -77,6 +80,10 @@ export function cleanBenchRun(raw: unknown): BenchmarkRun | null {
   if (finishedAt !== undefined) run.finishedAt = finishedAt
   if (typeof raw.error === 'string') run.error = raw.error.slice(0, 2000)
   if (typeof raw.engineVersion === 'string') run.engineVersion = raw.engineVersion.slice(0, 200)
+  if (isObj(raw.buildLabels)) {
+    const labels = Object.entries(raw.buildLabels).flatMap(([dir, label]): [string, string][] => (typeof label === 'string' && dir.length <= 1000 ? [[dir, label.slice(0, 200)]] : []))
+    if (labels.length) run.buildLabels = Object.fromEntries(labels.slice(0, 50))
+  }
   return run
 }
 

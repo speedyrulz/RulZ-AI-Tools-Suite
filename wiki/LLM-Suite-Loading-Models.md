@@ -4,7 +4,7 @@ Press **Ctrl+L** to open the model picker. Choose a model on the left, adjust it
 
 ![The load panel](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-llm-suite/docs/screenshots/load-model.png)
 
-Models show their [labels](LLM-Suite-Model-Library#labels-and-filters-0480) here. The filter button next to the search filters the list by architecture, parameters, quantization, context, size, source, tag or vision.
+Models show their [labels](LLM-Suite-Model-Library#labels-and-filters-0480) here. The filter button next to the search filters the list by architecture, parameters, quantization, context, size, source, tag or vision. Filters stay set until you change them, also after a restart, and the window opens on the model you used last (0.83.0+). When the filters hide that model, the first one in the list is picked.
 
 The same settings appear in **My Models** (as that model's saved defaults) and in **Settings → Default load settings** (for models without their own).
 
@@ -20,7 +20,7 @@ The main load settings: context length (how much text the model sees at once), G
 | **Context length** | How many tokens the model can see at once. The slider goes up to the model's trained maximum. **Auto (fit)** lets llama.cpp choose what fits in memory. Default: 8K. Longer contexts need more memory for the KV cache. |
 | **GPU offload** | **Auto (fit to VRAM)** fits as many layers as possible into free VRAM; **All layers on GPU** forces everything onto the GPU; **Custom layer count** sets an exact number. Layers that don't fit run on the CPU, which is slower. |
 | **MoE expert offload** | Shown for mixture-of-experts models (the model library lists them as "*n* of *m* experts active"). **Off** (the default) leaves the experts to **GPU offload**; **All experts on CPU** keeps the expert weights in system RAM while attention and the shared weights stay on the GPU; **Experts of first N layers** does that for the first N layers only; **Automatic GPU cache** (0.69.0+) keeps the experts in RAM and the most used ones in the free VRAM. A big MoE model runs much faster this way than with fewer GPU layers, because each token only uses a few experts. Set **GPU offload** to **All layers on GPU** so the freed VRAM is used. See [MoE expert offload](#moe-expert-offload). (0.14.0+) |
-| **GPUs** | **Split across all GPUs (by free memory)**, **Only GPU *n*** (to keep a model on one card), or **Custom split**, which gives each GPU a slider. See [Splitting a model across GPUs](#splitting-a-model-across-gpus). |
+| **GPUs** | **Split across all GPUs (by free memory)**, **Only GPU *n*** (to keep a model on one card), **Fill GPU *n* first** (0.83.0+: as much as fits on one card, the rest on the others), or **Custom split**, which gives each GPU a slider. See [Splitting a model across GPUs](#splitting-a-model-across-gpus). |
 | **Flash attention** | Auto, On or Off. Auto is right for almost everyone. |
 | **K cache / V cache** | The numeric type of the KV cache. `Q8_0` is the default for new models and roughly halves its memory with little quality loss (`F16` is full precision); the **Save VRAM (Q8_0, about half the size)** and **Full precision (F16)** buttons set both at once, and the draft head's cache too; lower types save more at a cost. A quantized V cache needs flash attention: with **Flash attention** set to **Off**, the V cache uses `F16`. |
 | **Vision projector** | Shown when the model has an `mmproj` file. On by default; turn it off to save its memory when you don't need images. **Keep vision projector on CPU** keeps it loaded but in system memory, saving 0.5–1.5 GB of VRAM at the cost of slower image reading. |
@@ -139,6 +139,7 @@ The fits / partly on CPU / likely out of memory verdict follows the measured or 
 - A benchmark prompt is 512 to 8192 tokens. Some buffers, such as the Inkling prompt scratch buffer, can grow on longer prompts, so a measurement may be lower than the real peak in use. The note names the prompt length that was measured.
 - Benchmarks where llama.cpp itself chose how much to load (GPU layers **auto** unless the server log shows every layer on the GPU, an empty context length, or **Split across all GPUs** on two or more GPUs) are not used for corrections. An exact match on such settings counts only when every GPU has at least as much free memory as it had during the benchmark.
 - Measurements from another llama.cpp build are used only when none exist for the current one, and the note says "from an older llama.cpp build".
+- With **Fill GPU *n* first** the estimate is never corrected: which layers go where depends on the memory that is free when you load.
 - Removing a benchmark run removes its measurements. Only the newest 100 runs are kept.
 - Estimates for models on a vast.ai rental are not changed.
 
@@ -182,7 +183,7 @@ Choose **Automatic GPU cache** under **MoE expert offload**. llama.cpp works out
 
 ## Splitting a model across GPUs
 
-With several GPUs, choose to split by free memory (the default), use one card, or set each card's share yourself.
+With several GPUs, choose to split by free memory (the default), use one card, fill one card first, or set each card's share yourself.
 
 <details>
 <summary>More details</summary>
@@ -191,9 +192,33 @@ With more than one GPU, the **GPUs** setting decides where the model goes:
 
 - **Split across all GPUs (by free memory)** — llama.cpp's default: each GPU takes a share in proportion to its free VRAM.
 - **Only GPU *n*** — the whole model on one card.
+- **Fill GPU *n* first** — as much as fits on that card, then the others. See [below](#fill-one-gpu-first-0830).
 - **Custom split** — one slider per GPU, from 0 to 100%. Moving one slider rescales the others so the total always stays at 100%; with two GPUs they simply trade off. A GPU at 0% isn't used. Next to each slider is that GPU's estimated VRAM against its free VRAM, shown in red when it won't fit.
 
 The custom split is passed to llama.cpp as `--tensor-split` and is saved with the model's settings like everything else. The model weights, KV cache and draft head are divided by the shares; each GPU in use also needs a fixed amount for its own working buffers, and the vision projector (if any) goes on the first GPU.
+
+</details>
+
+### Fill one GPU first (0.83.0)
+
+Use this when one of your cards is faster than the other. Under **GPUs**, pick **Fill GPU *n* first** for the faster card. The app puts as many layers as fit on it, the rest on the other GPUs, and whatever still doesn't fit in system RAM.
+
+**Most VRAM to use on GPU *n* (GB)** limits how much of that card the model may take. Leave it empty (**Auto**) to use what is free, with a 5% margin. The line below it shows the result, for example "30 layers on GPU0, 11 on GPU1".
+
+<details>
+<summary>More details</summary>
+
+- The layers are worked out again at every load from the memory that is free at that moment, after idle models were unloaded. The window shows what would happen now.
+- Only whole layers are placed, so a card can end up a little under its limit.
+- With **Context length** on **Auto (fit)**, the app picks the largest context that keeps the whole model on the GPUs, and never less than 8K (or the model's own maximum, when that is smaller).
+- With **GPU offload** set to **All layers on GPU** or a number, that number is kept, and the load can fail when it doesn't fit.
+- Layers in system RAM make replies slower. The verdict then says **Partly on CPU**.
+- The [automatic GPU cache](#automatic-gpu-cache-0690) takes free VRAM itself, so the limit does not apply to it. When the whole model fits on the GPUs, it loads without the cache.
+- Inkling loop models are not put in system RAM by this setting.
+- It needs at least two GPUs. With one GPU, on a rental, or when the free memory can't be read, the model loads like **Split across all GPUs**.
+- The setting is saved per model. Models you already set up keep the split they have.
+
+Not yet tried on a real GPU.
 
 </details>
 

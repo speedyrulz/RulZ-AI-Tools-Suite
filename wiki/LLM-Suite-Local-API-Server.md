@@ -155,8 +155,9 @@ curl http://127.0.0.1:1234/v1/models/YOUR-MODEL-NAME/load-config -H "Content-Typ
 | `ngramSuffix` (0.69.0+) | `true` / `false`: [Faster repeated text](LLM-Suite-Loading-Models#faster-repeated-text-0690) |
 | `mmprojOnCpu` (0.10.0+) | `true` / `false`: **Keep vision projector on CPU** |
 | `useDraft` | `true` / `false` |
-| `splitMode` (0.3.7+) | `"auto"`, `"single"`, `"custom"` |
-| `mainGpu` (0.3.7+) | GPU index used with `"single"` |
+| `splitMode` (0.3.7+) | `"auto"`, `"single"`, `"custom"`, or `"fill"` (0.83.0+): [fill one GPU first](LLM-Suite-Loading-Models#fill-one-gpu-first-0830) |
+| `mainGpu` (0.3.7+) | GPU index used with `"single"`, and the GPU filled first with `"fill"` |
+| `fillLimitGb` (0.83.0+) | the most VRAM in GB to use on that GPU with `"fill"`, 0.5 to 1024, or `null` for automatic |
 | `tensorSplit` (0.3.7+) | proportions per GPU for `"custom"`, numbers and commas only, e.g. `"60,40"` |
 | `draftTokens`, `draftMinTokens` (0.3.7+) | 1 to 64 and 0 to 64, or `null` for llama.cpp's default |
 | `draftPMin` (0.3.7+) | 0 to 1, or `null` |

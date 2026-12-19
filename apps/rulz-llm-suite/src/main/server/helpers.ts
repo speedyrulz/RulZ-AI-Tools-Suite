@@ -255,8 +255,10 @@ const remoteLoadPatchSchema = z
     parallel: z.number().int().min(1).max(64),
     cpuMoe: z.union([z.literal('off'), z.literal('all'), z.number().int().min(1).max(1000)]),
     moeCache: z.boolean(),
-    splitMode: z.enum(['auto', 'single', 'custom']),
+    splitMode: z.enum(['auto', 'single', 'custom', 'fill']),
     mainGpu: z.number().int().min(0).max(15),
+    // "Fill one GPU first": most VRAM (GB of 1024^3 bytes) on the main GPU; null = automatic.
+    fillLimitGb: z.number().min(0.5).max(1024).nullable(),
     // Proportions per GPU, e.g. "3,1" — numbers only, so nothing else reaches the command line. The
     // length check runs first and stops there; the pattern has no overlapping repeats, so even a
     // long near-miss is rejected in linear time.
@@ -316,6 +318,7 @@ const REMOTE_LOAD_KEYS = [
   'moeCache',
   'splitMode',
   'mainGpu',
+  'fillLimitGb',
   'tensorSplit',
   'useDraft',
   'thinking',
