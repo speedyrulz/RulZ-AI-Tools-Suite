@@ -36,8 +36,23 @@ From left to right:
 | **Undo** | Undo the last pick |
 | **New Tournament** | Throw away the current tournament and start over. It asks first while matches are left; images that already lost stay where they were moved. |
 | **Light mode** | Switch between the dark and light looks |
+| **Try the new UI** | Switch to the new RulZ look (a preview). Your tournament and options stay as they are. |
 
 Hover over any button for a tooltip.
+
+## The new look (preview)
+
+Since 1.6.0, **Try the new UI** switches to the new RulZ look. The keys above work the same in it, and **Back to the old UI** in its Settings switches back. The app remembers which look you used last.
+
+| Where | What's there |
+|---|---|
+| **Side bar** (left) | The RulZ mark, a ring with the share of matches decided, and at its foot **Help**, the theme (sun or moon) and **Settings** |
+| **Header** | The round and match, how many images and matches are left, and what happens to the image you don't keep. At its right: **Add images**, **Add folder**, **Side by side / Split**, **Fit** and **Undo**. In a narrow window they show only their icons; hover for the name. |
+| **Under the images** | **Keep left** and **Keep right**. They light up when you press their key. When the tournament is decided: **Show in Explorer**, **Send to Image Preparer** and **New tournament**. |
+| **Settings** panel | What happens to the loser (each choice explained), the Losers folder, *Include subfolders*, *Shuffle*, *Keep zoom between matches*, the theme, **Page size** (90, 100 or 115%), **New tournament** and **Back to the old UI** |
+| **Help** panel | The keys, and how the bracket works |
+
+Esc closes a panel. Questions such as *Resume your previous tournament?* open in the app's own window, with buttons that say what they do (**Resume**, **Start over**).
 
 ## Drag and drop
 
