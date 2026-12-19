@@ -797,6 +797,33 @@ The layout, the data and the requests are as before; this is the scale only (pha
 - The folder browser's dialog is as wide as its list needs (48rem, less on a narrow window); nothing in a dialog
   scrolls sideways. A row is the small control height (the large one on a phone or a touch screen, as before).
 
+### Settings, help, search, the first-run guide and the dialogs as drawn (since 4.136.0)
+
+The layout, the data and the requests are as before; this is the scale only (the last part of phase 5 of the overhaul
+plan).
+
+- No style sheet of the app sets a font size in pixels: `typeScale.test.ts` reads every `*.css` in `web/src` (the
+  guide's own copies in `web/src/guide/` are not the app's to change), so a new sheet is checked without being
+  listed. Two drawn marks (the "!" of Guided's path and of the Your run ticket) write a size inside the `font`
+  shorthand, 14 px or more, and the test names them.
+- Nothing is under 14 px in the whole window: the page, the rail, the phone's top and bottom bars, a menu, a
+  dialog, a toast, the Help panel, the search. The bottom bar's five names are the caption size on one line each
+  (all five fit a 320 px phone; a name too long for its fifth would be cut with an ellipsis, never the bar). In the collapsed rail (700 to
+  1,239 px) the ring is 56 px so its percent fits at that size.
+- The small icon button (`.rz-iconbtn--sm`) is the small control height, 40 px (the large one on a phone's Train
+  page, as before); its icon stays the small one. A sheet sizes it with a control token only (a test checks it). A
+  setting's (i) (`.hp-info`) reaches 6 px over what is around it, so a label's line is as high as it was (not on a
+  phone's Train page, where it is the large height and takes its own room).
+- The picture viewer (`Viewer`) is a modal through `useModal`, like every dialog: the focus goes to Close, Tab stays
+  inside it, what is behind it is inert, Escape closes it and the focus goes back to what opened it. The left and
+  right keys still move through the set. A video's player (`video[controls]`) is a Tab stop of a modal.
+- The search's typing box draws no ring of its own; while it holds the focus its bar shows a 2 px accent line
+  along its lower edge.
+- The first-run guide's dialog is 600 px wide (less on a narrow window). Its step "Guided or All settings" shows
+  Guided's three goal pictures (`GoalArt`: character, style, object), each with its name under it ("A character or
+  person", "A style", "An object") and its own description for a screen reader; no other step has pictures. The step "The five places" says where they are: the left rail, along the bottom on
+  a phone.
+
 ## Phase 3, release 2: Train with All settings
 
 Release 2 of phase 3 makes the draft the whole Train form and adds the Train page's routes. Everything of phases 1

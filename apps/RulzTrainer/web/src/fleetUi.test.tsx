@@ -190,6 +190,42 @@ describe('review fixes', () => {
     await wait(700)
     expect(document.querySelector('.rp-view img')).not.toBeNull()
   })
+
+  it('the viewer is a modal like the others: Tab stays in it, the page behind is inert, Escape closes it once', async () => {
+    const behind = document.createElement('button')
+    behind.textContent = 'behind'
+    document.body.prepend(behind)
+    behind.focus()
+    let closed = 0
+    const items = [{ url: '/api/v1/runs/a/files/samples/a.png', caption: 'one' }, { url: '/api/v1/runs/a/files/samples/b.png', caption: 'two' }]
+    await render(createElement(Viewer, { items, index: 0, onIndex: () => undefined, onClose: () => { closed++ } }))
+    const close = document.querySelector<HTMLElement>('[aria-label="Close the viewer"]')!
+    expect(document.activeElement).toBe(close)
+    expect(behind.hasAttribute('inert')).toBe(true)
+    // from the last control, Tab goes round to the first; until 4.136.0 it left for the page under the viewer
+    document.querySelector<HTMLElement>('[aria-label="Next picture"]')!.focus()
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    await act(async () => { document.dispatchEvent(tab) })
+    expect(tab.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(close)
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(closed).toBe(1)
+    await act(async () => { root.render(createElement('div')) })
+    expect(behind.hasAttribute('inert')).toBe(false)
+    expect(document.activeElement).toBe(behind)
+    behind.remove()
+  })
+
+  it('the viewer leaves Tab alone on the way to a video\'s player: the player is a stop, also when it is the last one', async () => {
+    await render(createElement(Viewer, { items: [{ url: '/api/v1/runs/a/files/samples/a.mp4', media: 'video' as const, caption: 'one' }], index: 0, onIndex: () => undefined, onClose: () => undefined }))
+    const close = document.querySelector<HTMLElement>('[aria-label="Close the viewer"]')!
+    expect(document.querySelector('.rp-view video[controls]')).not.toBeNull()
+    expect(document.activeElement).toBe(close)
+    // Close is the first stop and the player the last: Tab from Close is the browser's to do, it must not be turned round
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    await act(async () => { document.dispatchEvent(tab) })
+    expect(tab.defaultPrevented).toBe(false)
+  })
 })
 
 describe('fleet log error', () => {
