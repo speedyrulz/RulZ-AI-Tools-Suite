@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
-  CARD_BLOCKS, MORE_ID, blockDefs, blockIdOf, blockKey, blockNeedsFixing, blockSummary, blockYours, layoutBlocks
+  CARD_BLOCKS, MORE_ID, blockDefs, blockIdOf, blockKey, blockNeed, blockNeedsFixing, blockSummary, blockYours, layoutBlocks
 } from './cardBlocks'
 import { buildLayout, controlKind, type Group, type Item } from './trainModel'
 import { draftFixture, schemaFixture, setting } from './trainFixtures'
@@ -247,5 +247,39 @@ describe('the line of a folded block', () => {
     expect(blockNeedsFixing(on.v, {}, { element_boost_weight: [{ kind: 'skipped' }] })).toBe(true)
     expect(blockNeedsFixing(on.v, {}, { element_boost_weight: [{ kind: 'overridden' }] })).toBe(false)
     expect(blockNeedsFixing(on.v, { somewhere_else: 'x' }, { somewhere_else: [{ kind: 'failed' }] })).toBe(false)
+  })
+})
+
+describe('a block that needs a switch of another card (4.138.0)', () => {
+  const schema = served()
+  const layout = buildLayout(schema)
+  const groups = new Map<string, Group>(layout.sections.flatMap((s) => s.groups).map((g) => [g.id, g]))
+  const def = CARD_BLOCKS['timesteps-and-noise'].find((b) => b.id === 'timestep-switches')!
+  const withLookahead = (on: boolean): Draft => {
+    const d = draftFixture()
+    d.values = { ...d.values, keel_lookahead: on }
+    return d
+  }
+
+  it('keeps the timestep switches with the timestep settings, not with the optimizer', () => {
+    expect(def.keys).toEqual(['keel_lookahead_switch1', 'keel_lookahead_switch1_lr', 'keel_lookahead_stage1_min', 'keel_lookahead_stage1_max', 'keel_lookahead_switch2', 'keel_lookahead_switch2_lr', 'keel_lookahead_stage2_min', 'keel_lookahead_stage2_max'])
+    expect(CARD_BLOCKS.optimizer.flatMap((b) => b.keys).filter((k) => def.keys.includes(k))).toEqual([])
+    const inCard = new Set(groups.get('timesteps-and-noise')!.items.map((it) => it.id))
+    expect(def.keys.filter((k) => !inCard.has(k))).toEqual([])
+    // the switch it needs stays an optimizer setting
+    expect(groups.get('optimizer')!.items.some((it) => it.controls.includes('keel_lookahead'))).toBe(true)
+    expect(def.needs?.control).toBe('keel_lookahead')
+  })
+
+  it('says that it needs Lookahead, where that is, and whether it is on now', () => {
+    expect(blockNeed(def, withLookahead(false))).toEqual({ on: false, text: 'These only work with Lookahead (the pull back), in Training > Optimizer. It is off now, so they do nothing: turn it on there first.' })
+    expect(blockNeed(def, withLookahead(true))).toEqual({ on: true, text: 'These are used at each pull of Lookahead (the pull back), in Training > Optimizer. It is on.' })
+    expect(blockNeed(CARD_BLOCKS.optimizer[0], withLookahead(false))).toBeNull()
+  })
+
+  it('folds to "Needs Lookahead on" while Lookahead is off, and to its values once it is on', () => {
+    const view = { def, main: false, owner: null, items: [] }
+    expect(blockSummary(view, withLookahead(false), layout, schema)).toBe('Needs Lookahead on')
+    expect(blockSummary(view, withLookahead(true), layout, schema)).not.toBe('Needs Lookahead on')
   })
 })

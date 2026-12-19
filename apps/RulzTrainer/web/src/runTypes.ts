@@ -404,6 +404,8 @@ export interface SavedFile {
   step: number | null
   kind: string
   likeness: number | null
+  /** What a best file's score is of when it is not the combined likeness: "face", "body", "held-out". */
+  likeness_of?: string | null
   best: boolean
   cached?: boolean
 }

@@ -6,7 +6,7 @@ import * as I from './icons'
 import { draftStore } from './trainData'
 import { itemLabel, itemState, type Group, type Item } from './trainModel'
 import { Switch, useTrain, valueOf } from './trainCtx'
-import { blockKey, blockNeedsFixing, blockSummary, blockYours, layoutBlocks, type BlockView } from './cardBlocks'
+import { blockKey, blockNeed, blockNeedsFixing, blockSummary, blockYours, layoutBlocks, type BlockView } from './cardBlocks'
 import { useBlockOpen } from './blockOpen'
 import { switchConflict } from './conflictsModel'
 import { ConflictLines, ItemView, Notes, YoursMark, conflictEntries } from './TrainControls'
@@ -52,6 +52,7 @@ function Block({ cardId, view, shownIds }: { cardId: string; view: BlockView; sh
   const yours = blockYours(view, ctx.changed)
   const fix = blockNeedsFixing(view, ctx.unsent, ctx.marks)
   const sum = open ? '' : blockSummary(view, ctx.draft, ctx.layout, ctx.schema)
+  const need = blockNeed(def, ctx.draft)
   const ownerKeys = owner?.controls ?? []
   const notes = ownerKeys.map((k) => ctx.draft.fields[k]?.note).filter((n, i, a): n is string => !!n && a.indexOf(n) === i)
   const marks = ownerKeys.flatMap((k) => ctx.marks[k] ?? [])
@@ -82,6 +83,7 @@ function Block({ cardId, view, shownIds }: { cardId: string; view: BlockView; sh
       )}
       {open && (
         <div className="tbk__body" id={`${id}-b`}>
+          {need && <p className={`tbk__need${need.on ? '' : ' tbk__need--off'}`}>{need.on ? <I.Info className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}<span>{need.text}</span></p>}
           {owner && <HelpersAfter itemId={owner.id} shown={shownIds} />}
           {view.items.length > 0 ? <Rows items={view.items} shownIds={shownIds} /> : <p className="tbk__empty">Turn on {ownerName} to use these settings.</p>}
         </div>

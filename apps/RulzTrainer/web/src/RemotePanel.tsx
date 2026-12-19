@@ -8,6 +8,7 @@ import { runHref } from './route'
 import { etaText, groupInt, oneDecimal, durationText } from './format'
 import { connectionLine, connectionLook, downloadLine, downloadPercent, queuedLine, remoteNotes, showsInstanceData, stopLine } from './remoteModel'
 import type { RemoteBlock } from './runTypes'
+import { FoldCard } from './FoldCard'
 
 /** The clock in seconds, moved on every `ms` so "last seen 3 min ago" stays true while the page is open. */
 export function useNowSeconds(ms = 10_000): number {
@@ -82,12 +83,11 @@ export function RemoteSummary({ remote }: { remote: RemoteBlock }) {
     ['Best likeness', s.best != null ? `${oneDecimal(s.best)}${s.best_step != null ? ` at step ${groupInt(s.best_step)}` : ''}` : '-']
   ]
   return (
-    <section className="rp-card rm-sum" aria-label="The Fleet's summary of this run">
-      <div className="rp-card__h"><h2>The Fleet's summary</h2><span className="rz-muted rp-small">Taken by the Fleet on this PC</span></div>
+    <FoldCard fold="overview:fleet-summary" title="The Fleet's summary" label="The Fleet's summary of this run" className="rm-sum" head={<span className="rz-muted rp-small">Taken by the Fleet on this PC</span>}>
       <dl className="rm-sum__grid">
         {cells.map(([k, v]) => <div key={k}><dt>{k}</dt><dd className="rz-tnum">{v}</dd></div>)}
       </dl>
       {s.error && <p className="rm-note rm-note--err"><I.Error className="rz-icon" aria-hidden /><span>{s.error}</span></p>}
-    </section>
+    </FoldCard>
   )
 }

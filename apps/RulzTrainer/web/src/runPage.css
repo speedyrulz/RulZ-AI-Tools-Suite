@@ -47,6 +47,14 @@
 .rp-card { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--border); border-radius: var(--radius-2xl); background: var(--panel); padding: var(--space-4) var(--space-5) var(--space-5); }
 .rp-card__h { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3); flex: none; }
 .rp-card__h h2 { margin: 0; font: var(--text-card-title); color: var(--text); }
+/* a card folded away (FoldCard.tsx): the head alone. The body's box does not exist for the layout, so a card's own
+   column (a chart that fills it, a list) is laid out as before the fold button was there. */
+.rp-fold { flex: none; margin-left: calc(-1 * var(--space-2)); color: var(--muted); }
+.rp-fold__body { display: contents; }
+.rp-card[data-folded] { padding-bottom: var(--space-4); }
+/* (side by side on the Overview: a folded chart card does not stretch to its neighbour's height) */
+.rp-charts > .rp-card[data-folded] { align-self: start; }
+.rp-card[data-folded] > .rp-card__h { margin-bottom: 0; }
 .rp-chart { position: relative; flex: 1 1 0; min-height: 100px; overflow: hidden; }
 
 /* ---------- Overview: one column that scrolls; from 1856 px the newest pictures stand beside it ---------- */
@@ -130,7 +138,8 @@
 .rp-probes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .rp-both > .rp-grp:only-child .rp-pics { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 .rp-pic { position: relative; display: block; width: 100%; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--media-bg); overflow: hidden; cursor: pointer; aspect-ratio: 1 / 1; }
-.rp-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* the whole picture, never a crop: a picture that is not square gets bars of the tile's own colour */
+.rp-pic img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .rp-pic:hover { border-color: var(--border-strong); }
 .rp-pic:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rp-pic__cap, .rp-pic__score { position: absolute; bottom: var(--space-2); padding: 2px var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); color: var(--text); font: var(--text-caption); font-weight: 700; font-variant-numeric: tabular-nums; }

@@ -95,6 +95,7 @@ What the frame needs (the rail's running card and disk line). Every field is alw
     "total": 3000,
     "frac": 0.4,
     "eta_seconds": 2650,
+    "elapsed_seconds": 1290,
     "setup": false,
     "setup_frac": null,
     "activity": {"text": "training 21 min · 41% CPU · status 2 s ago", "line": "step 1200 loss 0.081", "stale": false}
@@ -109,6 +110,10 @@ What the frame needs (the rail's running card and disk line). Every field is alw
 - `run.state`: `running`, `finished`, `failed`, `stopped` or `idle` (the same rules as the classic run strip: a
   running process is `running`; else status.json's `error` is `failed`, `done` is `finished`, any other status is
   `stopped`; no status is `idle`). `run.job` is "" when idle. `run.id` is the job's run address (below), null when idle.
+- `run.elapsed_seconds` (since 4.138.0): how long this launch has been training, null when no run is going and
+  before its training steps begin. Counted from `train_started`, a time the trainer writes to status.json when its
+  training steps begin (after the setup; a Continue counts from when it continued); for a status without it, the
+  trainer's own `elapsed` (written at each step). A `train_started` more than a minute ahead of the clock is not used.
 - `run.setup` is true before step 1 while the stage is not training; `setup_frac` is that stage's own progress or null
   (unknown: the bar moves without a number).
 - `run.activity`: the classic strip's live line while a job runs (`run_activity`), else null.
@@ -661,8 +666,11 @@ one step and play through them. `{"steps": [], ...}` when the run made none.
 ### `GET /api/v1/runs/{id}/saved`
 
 The Monitor's saved files (`JobFiles`, through `job_loras` and `group_job_loras`):
-`{"groups": [{"title", "files": [{"name", "url", "size", "modified", "step", "kind", "likeness", "best"}]}],
-"states": [{"name", "size"}], "zips": {"loras", "logs", "probes", "samples"}, "comfyui": bool}`. `url` downloads the
+`{"groups": [{"title", "files": [{"name", "url", "size", "modified", "step", "kind", "likeness", "likeness_of",
+"best"}]}], "states": [{"name", "size"}], "zips": {"loras", "logs", "probes", "samples"}, "comfyui": bool}`. Since
+4.138.0 a best file (`kind` `best`, `best_face`, `best_body`, `holdout_best`) has its `step` and `likeness` too, read
+from the file's own header (`ss_steps` and the score the trainer wrote there; null when the header has none), and
+`likeness_of` says which score that is (null: the probe likeness, else `"face"`, `"body"` or `"held-out"`). `url` downloads the
 file (`files`, as an attachment); each `zips` entry is the URL of that ZIP (`/api/v1/runs/{id}/zip/<kind>`) or null when
 there is nothing to put in it; `comfyui` says whether Copy to ComfyUI works here (not on a vast.ai instance).
 `send_studio` (bool, since the Send to release) says whether Send to RulZ Studio is offered: `comfyui` is true, the page is
@@ -3959,3 +3967,61 @@ instance, so nothing of Send to is imported anywhere else.
   or Keep both, a 409 `send_to` (the copy is there, only the request failed) closes the question and shows the error. The
   classic page does the same from `webui.py` (`build_sent_folders`, `JobFiles.send_to_studio`; the file, the model family
   and the ComfyUI folder the click named are the ones checked, copied and sent).
+
+## 4.138.0: page size, picture size, folding cards, elapsed time, the step of a send
+
+Seven changes the owner asked for while testing the new UI. Two answers gained a field (above: `run.elapsed_seconds`
+in the status answer, `likeness_of` in a saved file); no route was added.
+
+### What the browser keeps (localStorage, per browser, never sent to the server)
+
+| Key | Value | Used by |
+| --- | --- | --- |
+| `rulz.zoom` | 50 to 95 in steps of 5; the key is absent at 100 | Settings > Display > Page size (`web/src/zoom.ts`). |
+| `rulz.picsize` | 100 to 640 in steps of 20 (px, the least width of a tile); 280 when absent | The Picture size slider of a run's Pictures tab (`PicturesView.tsx`). `rulz.samplecols` ("Pictures per row") is no longer read. |
+| `rulz.folded` | a JSON list of card ids, at most 400 | The folded cards of a run's page (`FoldCard.tsx`). |
+
+### Page size
+
+The size is the browser's `zoom` on the page's root element (`document.documentElement.style.zoom = "0.7"`), which
+acts like the browser's own zoom: the layout still fills the window. `web/index.html` sets it in an inline script
+before the app's script, from the same key and range, so the page is never drawn at full size first; `applyZoom` sets
+it later and sends a `resize` event so the pages that measure the window measure again. The Display card
+(`DisplayCard` in `SettingsPage.tsx`) shows the number while the slider is dragged and redraws the page when the
+pointer or the key is let go, on blur, or 600 ms after the last change (a redraw under the pointer would move the
+slider away from it). A distance measured with `getBoundingClientRect` and written back into a style is divided by
+`scaleOf(el)` (the Train page's `--tp-off`). The narrow-window layouts (the phone's bar, the folded rail) come at the
+same window width as before: the size does not change the width the style sheets' window rules see.
+
+### A run's page
+
+- **Pictures.** The grids use `--pv-size` (`repeat(auto-fill, minmax(min(var(--pv-size, 280px), 100%), 1fr))`); a
+  picture is drawn with `object-fit: contain`, so one that is not square is shown whole on the tile's own background.
+- **Folding.** Every card of Overview, Charts, Pictures, LoRA files and Settings is a `FoldCard`: a chevron button
+  ("Fold <title>" / "Show <title>", `aria-expanded`) before the title; folded, only the title is drawn and the card
+  has `data-folded`. A card's id is its view and its kind (`charts:loss`, `files:lora-files`, `overview:likeness`),
+  never the run, so a fold holds on every run. The progress band and the tabs do not fold.
+- **Elapsed time.** The band says "<time> elapsed" before the time left while the run trains (not in the setup, not
+  while a stage counts its own work, not once the run ended): from `run.elapsed_seconds` for a run on this PC, from
+  the run summary's `elapsed` for a run on a vast.ai instance.
+- **LoRA files.** A best file's badge names which best it is (Best, Best face, Best body, Best held-out) and its
+  likeness cell says what was scored when that is not the probe likeness. For a run on a vast.ai instance the files
+  are on the instance and no header is read: a step file's likeness comes from the run's probe records, and the
+  `best` file's step and score from the newest probe record (`best_step`, `best`); its other best files stay empty.
+
+### Timestep switches
+
+The eight `keel_lookahead_switch*` / `keel_lookahead_stage*` settings have `"subgroup": "Timesteps and noise"` in
+`settings_schema.json` (it was Optimizer); their keys, values and rules did not change. Their block
+(`timestep-switches` in `cardBlocks.ts`) has `needs: {control: "keel_lookahead", ...}`: the block's first line says
+that the settings need Lookahead (the pull back) in Training > Optimizer and whether it is on in the draft, and the
+folded line is "Needs Lookahead on" while it is off. The block still shows only with a Keel optimizer (the schema's
+own rule).
+
+### The step of a send on the GPUs page
+
+`InstancesPanel` reads the sends that are going (`useSends`) and draws the Send strip above the cards. A card whose
+instance has a send on its way (`sendFor`: the send the instance's `send` names, else the one whose `instance` is this
+one) shows "Sending <job> here", "Step N of M: <label>" (skipped steps not counted), the step's own text and its
+share, in place of "No run going."; a failed or interrupted send shows its reason. Nothing is shown once the send's
+state is `running`, `done` or `cancelled` (the run line says how far the run is).

@@ -104,6 +104,9 @@
 .tbk__notes { padding: 0 var(--space-4) var(--space-3); }
 .tbk[data-blocked] .tbk__t, .tbk[data-blocked] .tbk__s { opacity: .55; }
 .tbk__body { padding: var(--space-1) var(--space-3\.5) var(--space-3\.5); }
+.tbk__need { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0 0 var(--space-3); padding: var(--space-2\.5) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); font: var(--text-ui); color: var(--muted); overflow-wrap: anywhere; }
+.tbk__need .rz-icon { flex: none; margin-top: 2px; }
+.tbk__need--off { border-color: transparent; background: var(--warn-bg); color: var(--warn-text); }
 .tbk__empty { font: var(--text-ui); margin: 0; padding: var(--space-2) var(--space-1); color: var(--muted); }
 
 /* ---------- drawn controls ---------- */

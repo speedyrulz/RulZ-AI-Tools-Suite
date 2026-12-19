@@ -466,6 +466,32 @@ export function runLine(i: VastInstance, topic: FleetTopic | null): RunLine | nu
   return { job: r.job, progress, frac, eta: live?.eta ?? r.eta }
 }
 
+/** What an instance's card says about the send that is going to it: which step it is on, that step's own words and share. */
+export interface SendLine { job: string; headline: string; text: string; frac: number | null; tone: 'going' | 'waiting' | 'failed' }
+
+const SEND_OVER = new Set(['done', 'cancelled'])
+
+/**
+ * `tag` is the instance's own note of its send ({id, job, state}); `send` the same send from the sends list, when it is
+ * there (it holds the steps). null: no send to speak of (none, or it is over). Without the steps the line still names
+ * the job and the state, so the card never says "No run going" while a send is on its way.
+ */
+export function sendLine(tag: { id: string; job: string; state: string } | null | undefined, send: { job: string; state: string; step: string | null; error: string | null; steps: { key: string; label: string; state: string; text: string | null; frac: number | null }[] } | null | undefined): SendLine | null {
+  if (!tag && !send) return null
+  const state = send?.state ?? tag?.state ?? ''
+  if (SEND_OVER.has(state) || state === 'running') return null  // (running: the run line below says how far it is)
+  const job = send?.job || tag?.job || ''
+  if (state === 'failed' || state === 'interrupted') {
+    return { job, headline: state === 'failed' ? 'The send failed' : 'The send was interrupted', text: send?.error ?? '', frac: null, tone: 'failed' }
+  }
+  const steps = (send?.steps ?? []).filter((s) => s.state !== 'skipped')
+  const at = steps.findIndex((s) => s.state === 'going')
+  const cur = at >= 0 ? steps[at] : steps.find((s) => s.key === send?.step) ?? null
+  if (!cur) return { job, headline: state === 'waiting' ? 'Waiting for its turn' : 'Sending', text: '', frac: null, tone: state === 'waiting' ? 'waiting' : 'going' }
+  const n = steps.indexOf(cur) + 1
+  return { job, headline: `Step ${n} of ${steps.length}: ${cur.label || cur.key}`, text: cur.text ?? '', frac: cur.frac != null ? Math.max(0, Math.min(1, cur.frac)) : null, tone: state === 'waiting' ? 'waiting' : 'going' }
+}
+
 export function trainerText(i: VastInstance): string {
   const t = i.fleet?.trainer
   if (!t || (!t.version && !t.commit)) return i.in_fleet ? 'Trainer: not read yet' : 'Not in the Fleet'

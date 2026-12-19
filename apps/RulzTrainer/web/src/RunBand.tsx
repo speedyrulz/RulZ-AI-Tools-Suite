@@ -27,7 +27,11 @@ export function RunBand(props: BandProps & { state: string; stage: string; child
         <div className="rp-band__text">
           <p className="rp-band__h rz-tnum">{m.headline}</p>
           {m.kind === 'queued' && <p className="rp-band__l">{props.queuedText}</p>}
-          {m.left && <p className="rp-band__l"><I.Clock className="rz-icon" aria-hidden />{m.left}</p>}
+          {(m.elapsed || m.left) && (
+            <p className="rp-band__l" title={m.elapsed ? 'Elapsed: since the training steps began (the setup before them is not counted; after Continue, since it continued).' : undefined}>
+              <I.Clock className="rz-icon" aria-hidden />{[m.elapsed, m.left].filter(Boolean).join(' · ')}
+            </p>
+          )}
           {m.ended && <p className="rp-band__l">{m.ended}</p>}
           {props.stage && <p className="rp-band__meta">{props.stage}</p>}
           {props.meta && <p className="rp-band__meta">{props.meta}</p>}
@@ -57,6 +61,7 @@ export function RunLine({ m, meta, queuedText }: BandProps) {
           : <div className="rz-progress__fill" style={{ width: `${Math.max(2, m.pct ?? 0)}%` }} />}
       </div>
       {m.pct != null && !m.setup && <b className="rz-tnum">{m.pct}%</b>}
+      {m.elapsed && <span>{m.elapsed}</span>}
       {m.left && <span>{m.left}</span>}
       {m.ended && <span>{m.ended}</span>}
       <span className="rp-meta">{meta}</span>

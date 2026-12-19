@@ -117,6 +117,10 @@ def test_a_live_remote_run_shows_status_log_pictures_and_saved_loras(world):
     saved = get(world, f"/runs/{world.live}/saved").json()
     names = [f["name"] for g in saved["groups"] for f in g["files"]]
     assert names == [f"{demo_runs.DEMO_REMOTE_JOB}_000100.safetensors"]
+    # the Likeness column: the probe record of the file's step (the file is on the instance, its header is not read)
+    row = saved["groups"][0]["files"][0]
+    at100 = [p for p in st["status"]["probes"] if p.get("step") == 100][0]
+    assert (row["step"], row["likeness"], row["likeness_of"]) == (100, round(at100["combined_ema"], 1), None)
     cfg = get(world, f"/runs/{world.live}/config").json()
     assert cfg["config"]["job_name"] == demo_runs.DEMO_REMOTE_JOB
 

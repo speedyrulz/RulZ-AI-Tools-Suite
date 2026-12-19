@@ -19,6 +19,7 @@ import { GuidedView } from './GuidedView'
 import { GuidedPath, goToStep, type StartState } from './GuidedPath'
 import { SECTION_LOOK } from './trainParts'
 import { openSearch } from './Search'
+import { scaleOf } from './zoom'
 import { effectiveView, hasGuide, readView, writeView, type TrainView } from './guideModel'
 import {
   changedKeys, groupSummary, groupYoursCount, holdText, parseTrainRoute, sectionCounts, shownItems, trainHref,
@@ -240,7 +241,8 @@ export function TrainPage() {
     const set = () => {
       const two = el.querySelector('.tp-two')
       el.style.setProperty('--tp-h', `${el.clientHeight}px`)
-      el.style.setProperty('--tp-off', `${two ? Math.max(0, Math.round(two.getBoundingClientRect().top - el.getBoundingClientRect().top)) : 0}px`)
+      // (the rectangles are in screen pixels, the style in the page's own: they differ under a page size, zoom.ts)
+      el.style.setProperty('--tp-off', `${two ? Math.max(0, Math.round((two.getBoundingClientRect().top - el.getBoundingClientRect().top) / scaleOf(el))) : 0}px`)
     }
     let frame = 0
     const later = () => {

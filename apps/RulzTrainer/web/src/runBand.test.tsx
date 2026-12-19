@@ -18,7 +18,17 @@ const input = (over: Partial<BandInput> = {}): BandInput => ({ state: 'running',
 
 describe('bandModel', () => {
   it('a training run: the step, the share of the steps and the time left', () => {
-    expect(bandModel(input())).toEqual({ kind: 'share', headline: 'Step 1,200 of 3,000', pct: 40, dot: 'running', label: 'Progress', left: '1 h 42 min left', ended: '', setup: false })
+    expect(bandModel(input())).toEqual({ kind: 'share', headline: 'Step 1,200 of 3,000', pct: 40, dot: 'running', label: 'Progress', left: '1 h 42 min left', elapsed: '', ended: '', setup: false })
+  })
+
+  it('says how long it has trained, from the live run or else from the answer; not in the setup and not once it ended', () => {
+    expect(bandModel(input({ live: live({ elapsed_seconds: 740 }) })).elapsed).toBe('12 min elapsed')
+    expect(bandModel(input({ live: live({ elapsed_seconds: null }), elapsed: 7800 })).elapsed).toBe('2 h 10 min elapsed')
+    expect(bandModel(input({ live: live({ elapsed_seconds: 0 }) })).elapsed).toBe('')
+    expect(bandModel(input({ live: live() })).elapsed).toBe('')
+    expect(bandModel(input({ step: 0, live: live({ setup: true, setup_frac: 0.2, stage: 'Loading the model', step: 0, frac: 0, elapsed_seconds: 30 }) })).elapsed).toBe('')
+    expect(bandModel(input({ step: 3, total: 62, live: live({ stage: 'caching latents', step: 3, total: 62, frac: 3 / 62, elapsed_seconds: 30 }) })).elapsed).toBe('')
+    expect(bandModel(input({ state: 'finished', step: 3000, live: null, elapsed: 7800 })).elapsed).toBe('')
   })
 
   it('a training run with no time estimate says so, and falls back to the answer\'s estimate when the live run has none', () => {
@@ -94,6 +104,12 @@ describe('RunBand and RunLine', () => {
     expect(texts(el)).toEqual(['Step 1,200 of 3,000', '1 h 42 min left', 'Stage: training', 'Krea 2 Raw · Keel r32'])
     expect(el.dataset.state).toBe('running')
     expect(el.querySelector('dl.rp-nums')).not.toBeNull()
+  })
+
+  it('the band and the line put the elapsed time before the time left', () => {
+    const el = band({ live: live({ elapsed_seconds: 740 }) })
+    expect(texts(el)).toEqual(['Step 1,200 of 3,000', '12 min elapsed · 1 h 42 min left', 'Stage: training', 'Krea 2 Raw · Keel r32'])
+    expect(line({ live: live({ elapsed_seconds: 740 }) }).textContent).toContain('12 min elapsed1 h 42 min left')
   })
 
   it('the band of a run that is setting up with no share: a turning ring with no number', () => {

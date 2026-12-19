@@ -22,6 +22,7 @@ import { ClarityCard } from './ClarityParts'
 import { RunBand } from './RunBand'
 import type { BandModel } from './runBandModel'
 import { hasClarity, pictureClarityText } from './clarityModel'
+import { FoldCard } from './FoldCard'
 
 const SMOOTHING = 0.8
 
@@ -189,13 +190,11 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
   else if (d && d.source === 'none' && !isLive && state !== 'queued') emptyText = 'This run kept no pictures.'
   else if (!isLive && state === 'failed') emptyText = 'This run ended before its first pictures.'
   return (
-    <aside className="rp-card rp-newest" aria-label="Newest pictures">
-      <div className="rp-card__h">
-        <h2>Newest pictures</h2>
-        {step > 0 && <span className="rz-faint rz-tnum rp-small">Step {groupInt(step)}</span>}
-        <span className="grow" />
-        <AppLink href={runHref(answer.canonical, 'pictures')} className="rz-btn rz-btn--ghost rz-btn--sm">All pictures<I.ChevronRight className="rz-icon" aria-hidden /></AppLink>
-      </div>
+    <FoldCard as="aside" fold="overview:newest-pictures" title="Newest pictures" className="rp-newest" head={<>
+      {step > 0 && <span className="rz-faint rz-tnum rp-small">Step {groupInt(step)}</span>}
+      <span className="grow" />
+      <AppLink href={runHref(answer.canonical, 'pictures')} className="rz-btn rz-btn--ghost rz-btn--sm">All pictures<I.ChevronRight className="rz-icon" aria-hidden /></AppLink>
+    </>}>
       {empty ? (
         <div className="rp-empty"><I.Image className="rz-icon" aria-hidden /><span>{emptyText}</span></div>
       ) : (
@@ -233,7 +232,7 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
       )}
       {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
       <span className="rz-sr">{job}</span>
-    </aside>
+    </FoldCard>
   )
 }
 
@@ -308,18 +307,16 @@ export function Overview(p: OverviewProps) {
       <GpuStrip answer={p.answer} gpus={p.gpus} isLive={p.isLive} />
       <Newest pictures={p.pictures} answer={p.answer} job={p.job} isLive={p.isLive} state={p.state} />
       <div className="rp-charts">
-        <section className="rp-card" aria-label="Likeness">
-          <div className="rp-card__h"><h2>Likeness</h2></div>
+        <FoldCard fold="overview:likeness" title="Likeness">
           {hasLike
             ? <Chart label={`Likeness by ${mode === 'time' ? 'training time' : 'step'}`} deps={[likeP]} make={(c) => buildOption({ specs: likeP.specs, mode, y: { min: 0, max: 100, decimals: 0 }, xFromZero: true }, c)} />
             : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{likeWhy}</span></div>}
-        </section>
-        <section className="rp-card" aria-label="Loss">
-          <div className="rp-card__h"><h2>Loss</h2><span className="grow" /><XSwitch /></div>
+        </FoldCard>
+        <FoldCard fold="overview:loss" title="Loss" head={<><span className="grow" /><XSwitch /></>}>
           {hasLoss
             ? <Chart label={`Loss by ${mode === 'time' ? 'training time' : 'step'}`} deps={[lossP]} make={(c) => buildOption({ specs: lossP.specs, mode }, c)} />
             : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{lossWhy}</span></div>}
-        </section>
+        </FoldCard>
       </div>
     </div>
   )
