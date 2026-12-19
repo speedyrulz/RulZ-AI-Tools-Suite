@@ -159,7 +159,15 @@ With many tools, **On demand** sends the model only a short catalog and lets it 
 - **On demand** — the model gets only a short catalog of tool names plus three built-in tools: `rulz_search_tools`, `rulz_load_tools` and `rulz_unload_tools`. It searches for what it needs and **loads those tools**; only loaded tools' full descriptions are sent.
 - **Auto** (default) — uses *all* while the enabled tools fit the **tool budget** (default 6,000 tokens), and *on demand* beyond it.
 
-In on-demand mode the loaded tools are kept **per chat** and shown in the chat sidebar, where you can unload them. If loading more would exceed the budget, the **least recently used** tools are unloaded automatically and the model is told which. Calling a tool also keeps it loaded.
+In on-demand mode the loaded tools are kept **per chat** and shown in the chat sidebar, where you can unload them. Calling a tool also keeps it loaded.
+
+**What happens when the model loads a tool (0.84.0).** For models run by llama-server, the description of a tool the model loads is put in the **result of the load call**, at the end of the chat, and the start of the chat does not change. This matters because llama-server can only reuse what it has already read while the text before it stays the same; a new tool in the list at the start used to make it read the whole chat again, which took 10 to 34 seconds on long Qwen4 chats (measured on an RTX 5060 Ti with an RTX 4060 Ti; now 4 seconds or less). The model is told in its instructions that tools it loads later are described in the load result and can be called by name from then on. If it asks for a tool that is already loaded, it is told so and nothing is added.
+
+- The **tool budget** now covers only the tools listed at the start of the chat. Tools described in the chat do not count toward it, and loading a tool never unloads another one. The Tools panel shows how many loaded tools are described in the chat and left out of that count.
+- If the chat gets so long that the part describing a tool is cut out to make room, the tool goes back to the list at the start, so the model can still call it. If that list then exceeds the tool budget, the least recently used tools are left out until the model loads or calls them again. The model reads the chat again when this happens.
+- If a tool the model calls was never loaded, it joins the list at the start, as before, and the least recently used tools in that list are unloaded when it is over the budget.
+- If the llama-server in use cannot print a tool list that differs from the one it accepts calls for, the app puts every loaded tool in the list at the start, as in 0.83.0 and earlier.
+- **OpenRouter** models work as before: a loaded tool is added to the list in the next request, and the least recently used tools are unloaded when loading more would exceed the budget; the model is told which.
 
 This is what makes very large servers practical on a small context window. For example, the [REA](https://github.com/morluto/rea) reverse-engineering server offers 207 tools; sending all their descriptions takes over 200,000 tokens, but in on-demand mode a model on a 16K context can load just the four it needs for a task.
 

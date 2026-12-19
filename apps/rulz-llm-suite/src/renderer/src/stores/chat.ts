@@ -52,8 +52,8 @@ import {
 } from '@shared/re'
 import { withSkillsSection } from '@shared/skills'
 import { modeDefaultsOf, readyInstance, useModels } from './models'
-import { META_TOOLS, resolveTool } from '@shared/tools'
-import { loadToolNames, runLoaderTool } from '@shared/toolSession'
+import { describedTools, META_TOOLS, resolveTool } from '@shared/tools'
+import { runLoaderTool, useToolName } from '@shared/toolSession'
 import { isStaleChatError } from '@shared/batch'
 import { activeBenchRun, useBench } from './bench'
 import { useVoice } from './voice'
@@ -647,16 +647,22 @@ export const useChat = create<ChatState>((set, get) => {
     set({ genConversation: next, current: get().current?.id === next.id ? next : get().current })
   }
 
-  /** Marks tools as loaded and most recently used, then evicts the least recently used over budget. */
-  const loadTools = (names: string[]): string[] => {
+  /**
+   * The tools the chat describes in its load results, when this chat describes loaded tools (every model but an OpenRouter
+   * one, in on-demand mode); null otherwise, where loading puts the tool in the list at the start and may unload another.
+   */
+  const describedInChat = (): ReadonlySet<string> | null => {
+    const gen = get().genConversation
+    if (!gen || isCloudModelId(gen.modelId ?? '')) return null
+    const mode = effectiveToolMode({ re: !!gen.re, files: fileScope(gen), practice: !!gen.re?.practice, skills: !!gen.re?.skills })
+    return mode === 'dynamic' ? describedTools(gen.messages) : null
+  }
+
+  /** Marks a tool the model called as most recently used; one that was never loaded joins the list. Never unloads a listed tool for a described one. */
+  const markToolUsed = (name: string): void => {
     const budget = toolBudget({ re: !!get().genConversation?.re })
-    let evicted: string[] = []
-    setActiveTools((active) => {
-      const r = loadToolNames(active, names, budget, tokensOf)
-      evicted = r.evicted
-      return r.active
-    })
-    return evicted
+    const described = describedInChat()
+    setActiveTools((active) => useToolName(active, name, described, budget, tokensOf))
   }
 
   /** Runs one of the built-in loader tools; these change chat state only, so they need no approval. */
@@ -664,7 +670,8 @@ export const useChat = create<ChatState>((set, get) => {
     const gen = get().genConversation
     const tools = availableTools({ clone: !!fileScope(gen), practice: !!gen?.re?.practice, skills: !!gen?.re?.skills })
     const active = gen?.activeTools ?? []
-    const r = runLoaderTool(call, tools, active, toolBudget({ re: !!gen?.re }), tokensOf)
+    const described = describedInChat()
+    const r = runLoaderTool(call, tools, active, toolBudget({ re: !!gen?.re }), tokensOf, described ? { described } : undefined)
     if (r.active !== active) setActiveTools(() => r.active)
     return r.result
   }
@@ -719,7 +726,7 @@ export const useChat = create<ChatState>((set, get) => {
       }
       const isRe = !!get().genConversation?.re
       // Calling a tool keeps it loaded and marks it recently used.
-      if (effectiveToolMode({ re: isRe, files: scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }) === 'dynamic') loadTools([target.qualifiedName])
+      if (effectiveToolMode({ re: isRe, files: scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }) === 'dynamic') markToolUsed(target.qualifiedName)
       const s = useApp.getState().settings
       const gen = get().genConversation
       // A model at OpenRouter gets the same fence as a rental: its text leaves this PC, so tools ask first and REA is private.

@@ -4,7 +4,8 @@ import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { breakersToText, textToBreakers, textToWords } from '@shared/variety'
 import { modeSampling } from '@shared/modes'
-import type { SamplerSupport } from '@shared/cloud'
+import { isCloudModelId, type SamplerSupport } from '@shared/cloud'
+import { describedTools } from '@shared/tools'
 import { REASONING_EFFORTS, type ReasoningEffort, type SamplingParams } from '@shared/types'
 import { useApp } from '../../stores/app'
 import { useChat } from '../../stores/chat'
@@ -362,6 +363,7 @@ function ToolsSection() {
   const setPage = useApp((s) => s.setPage)
   const servers = useMcp((s) => s.servers)
   const activeTools = useChat((s) => s.current?.activeTools ?? NO_TOOLS)
+  const conversation = useChat((s) => s.current)
   const mutate = useChat((s) => s.mutateCurrent)
   if (!settings) return null
   const disabled = new Set(settings.disabledTools)
@@ -369,6 +371,10 @@ function ToolsSection() {
   const tools = connected.flatMap((s) => s.tools).filter((t) => !disabled.has(t.qualifiedName)).length
   const mode = effectiveToolMode()
   const loaded = activeTools.filter((n) => findTool(n))
+  // Models run by llama-server get tools loaded later described in the chat; only the others count against the budget.
+  const described = conversation && !isCloudModelId(conversation.modelId ?? '') ? describedTools(conversation.messages) : null
+  const listed = described ? loaded.filter((n) => !described.has(n)) : loaded
+  const describedCount = loaded.length - listed.length
   return (
     <Section
       title="Tools (MCP)"
@@ -385,7 +391,7 @@ function ToolsSection() {
         <div className="text-[11px] text-faint">
           {mode === 'all'
             ? 'All enabled tools are described to the model.'
-            : `On demand: the model loads tools as it needs them (≈${formatCompact(tokensOf(loaded))} of ${formatCompact(settings.toolBudgetTokens)} tokens used).`}
+            : `On demand: the model loads tools as it needs them (≈${formatCompact(tokensOf(listed))} of ${formatCompact(settings.toolBudgetTokens)} tokens used${describedCount ? `, not counting ${describedCount} described in the chat` : ''}).`}
         </div>
       )}
       {mode === 'dynamic' && (
