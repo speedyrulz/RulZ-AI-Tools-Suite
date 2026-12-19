@@ -88,7 +88,7 @@ Document folders (RAG) and the other features still to come are planned (see [do
   GPUs unless you set GPU layers to 0); the smallest IQ types need one. Files are named `<name>-<TYPE>.gguf` and written
   next to the source (or a folder you pick); each is built in a hidden folder and moved into place when done, so a
   stopped or failed run leaves nothing half-written in the library, and an existing file is never replaced.
-  **Measure quality** (off at first) then measures what each new file lost, with llama.cpp's `llama-perplexity` (build
+  **Measure quality** (0.87.0, off at first) then measures what each new file lost, with llama.cpp's `llama-perplexity` (build
   that target too; without it the option is greyed out): the source is run once over a text you choose, and each new
   file is run over the same text and compared with what the source predicted. Per file, next to its size, the dialog
   shows the mean KL divergence with its uncertainty (0 is identical, lower is closer to the source), how often the file
@@ -102,7 +102,7 @@ Document folders (RAG) and the other features still to come are planned (see [do
 - **Load-settings benchmark** — **Benchmark** on My Models runs the same prompts over every combination of the settings
   you pick (GPU layers, GPU split, MoE offload and the automatic GPU cache, KV cache type, draft tokens, faster repeated
   text, llama.cpp build, context length, batch and micro-batch sizes; at most
-  48 combinations), starting from the model's saved settings. Each combination is timed on up to three kinds of text
+  48 combinations), starting from the model's saved settings. Since 0.87.0 each combination is timed on up to three kinds of text
   the model writes: **conversation** (a chat answer to a practical question, in the model's own chat template, or as
   plain "User: … Assistant:" lines when the template cannot be applied), **structured** (more records of a JSON list)
   and **prose** (the next part of a short story). Each prompt is 512, 2048 or 8192 tokens: made-up notes in which no
