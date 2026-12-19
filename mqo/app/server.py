@@ -463,7 +463,15 @@ def _edge() -> str | None:
     return shutil.which("msedge")
 
 
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent started the app to test it, so no window opens."""
+    env = os.environ if environ is None else environ
+    return str(env.get("RULZ_BACKGROUND", "")).strip().lower() in ("1", "true", "yes", "on")
+
+
 def open_app_window(url: str, data: Path) -> None:
+    if background_mode():  # nothing may pop up in front of the user's work; the server runs as usual
+        return
     edge = _edge()
     if edge:
         try:
