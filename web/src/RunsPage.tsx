@@ -336,7 +336,7 @@ export function RunsPage() {
   const togglePause = () => queueCall(() => sendJson('POST', '/api/v1/queue/pause', { paused: !queue?.paused }).then(() => toast(queue?.paused ? 'The queue is running again.' : 'The queue is paused. The running one goes on; the next waits.')))
   const tickedItems = all.filter((it) => validTicked.includes(it.id))
   const canRename = n === 1 && tickedItems[0]?.row?.kind === 'history'
-  const canRemove = n >= 1 && tickedItems.every((it) => it.row && it.row.state !== 'running')
+  const canRemove = tickedItems.some((it) => it.row && it.row.state !== 'running')  // (a running one stays: the dialog says so)
   const afterRemove = () => { setTicked(new Set()); reload() }
   const againTicked = tickedItems.filter((it) => it.row?.actions?.queue_again).map((it) => it.id)
   const queueAgainFor = (ids: string[]) => { setAgainIds(ids); setDialog('again') }
@@ -493,7 +493,7 @@ export function RunsPage() {
         </div>
       )}
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
-      {dialog === 'remove' && <RemoveDialog ids={validTicked} hasVast={tickedItems.some((it) => /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
+      {dialog === 'remove' && <RemoveDialog items={tickedItems.map((it) => ({ id: it.id, name: it.name, running: it.row?.state === 'running' }))} hasVast={tickedItems.some((it) => /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} vast={againVast} onClose={() => setDialog(null)} onDone={reload} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
       {fleetDlg?.what === 'download' && (

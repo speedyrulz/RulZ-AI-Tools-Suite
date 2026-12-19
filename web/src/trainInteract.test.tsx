@@ -1921,6 +1921,8 @@ describe('reference boxes with Add a training dataset', () => {
     expect(items.map((i) => i.textContent)).toEqual(['elena', 'second'])
     expect(items.map((i) => i.title)).toEqual(['D:/data/elena', 'E:\\sets\\second'])
     expect(active()).toBe(items[0]) // the first item has the focus when the menu opens
+    // the menu hangs from the button's left edge (4.136.1: from the right edge it reached past the card and was cut off)
+    expect(items[0].closest('.rz-popmenu')!.classList.contains('rz-popmenu--left')).toBe(true)
     await press(active()!, 'ArrowDown')
     expect(active()).toBe(items[1])
     await click(items[0])

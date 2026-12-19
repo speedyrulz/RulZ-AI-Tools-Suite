@@ -184,7 +184,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       })
     }
     if (COMPARE_READY) items.push({ label: 'Compare with other runs', icon: 'GitCompare', href: compareHref([answer.canonical]) })
-    if (answer.kind === 'history' && row && !isLive) items.push({ sep: true, label: '' }, { label: 'Remove from the list', icon: 'Trash', danger: true, onClick: () => setDialog('remove') })
+    if ((answer.kind === 'history' || answer.kind === 'local') && row && !isLive) items.push({ sep: true, label: '' }, { label: 'Remove from the list', icon: 'Trash', danger: true, onClick: () => setDialog('remove') })
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [answer, savedForMenu.data, queueRow, list.data?.queue.waiting.length, row, isLive])
@@ -284,7 +284,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       </div>
       {dialog === 'rename' && answer && <RenameDialog id={answer.canonical} current={row?.label ?? ''} onClose={() => setDialog(null)} onDone={list.reload} />}
       {dialog === 'again' && answer && <QueueAgainDialog ids={[answer.canonical]} names={{ [answer.canonical]: row?.name ?? name }} onClose={() => setDialog(null)} onDone={list.reload} />}
-      {dialog === 'remove' && answer && <RemoveDialog ids={[answer.canonical]} hasVast={/vast/i.test(row?.where.place ?? '')} onClose={() => setDialog(null)} onDone={() => navigate(RUNS_HREF)} />}
+      {dialog === 'remove' && answer && <RemoveDialog items={[{ id: answer.canonical, name: row?.name ?? name, running: false }]} hasVast={/vast/i.test(row?.where.place ?? '')} onClose={() => setDialog(null)} onDone={() => navigate(RUNS_HREF)} />}
       {fdlg === 'stop' && answer && remote && row?.job && <StopRunDialog id={answer.canonical} job={row.job} instance={remote.instance} label={remote.label} onClose={() => setFdlg(null)} onDone={q.reload} />}
       {fdlg === 'download' && answer && <RunDownloadDialog id={answer.canonical} onClose={() => setFdlg(null)} onDone={q.reload} />}
       {fdlg === 'forget' && answer && <ForgetRunDialog keyName={fleetKey(answer.canonical)} name={name} onClose={() => setFdlg(null)} onDone={() => navigate(RUNS_HREF)} />}

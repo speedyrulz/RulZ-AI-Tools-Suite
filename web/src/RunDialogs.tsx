@@ -7,6 +7,7 @@ import { sizeText } from './FilesView'
 import { KeyHolder } from './remoteModel'
 import { againCalls, commitFailure, distinctUploads, LOCAL_ONLY_TEXT, type AgainPlan, type AgainTargets } from './runsParityModel'
 import type { QueueAgainAnswer } from './trainTypes'
+import { removeBatches, removedText, skippedText, type RemoveAnswer, type RemoveItem } from './runsModel'
 
 const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
 
@@ -42,31 +43,44 @@ export function RenameDialog({ id, current, onClose, onDone }: { id: string; cur
   )
 }
 
-/** Remove records from the list; the job folders and files stay. */
-export function RemoveDialog({ ids, hasVast, onClose, onDone }: { ids: string[]; hasVast: boolean; onClose: () => void; onDone: () => void }) {
+/** Remove runs from the list (records and job folders with no record alike); the job folders and files stay. A run
+ *  that is running is not sent: it stays, and the dialog says so. */
+export function RemoveDialog({ items, hasVast, onClose, onDone }: { items: RemoveItem[]; hasVast: boolean; onClose: () => void; onDone: () => void }) {
   const [busy, setBusy] = useState(false)
+  const going = items.filter((it) => !it.running)
+  const staying = items.length - going.length
   const go = async () => {
     setBusy(true)
+    let removed = 0
+    const skipped: { id: string; why: string }[] = []
     try {
-      await sendJson('POST', '/api/v1/runs/remove', { ids })
-      toast(`${ids.length} ${ids.length === 1 ? 'run is' : 'runs are'} removed from the list.`)
-      onDone()
-      onClose()
+      for (const ids of removeBatches(going.map((it) => it.id))) {
+        const a = await sendJson<RemoveAnswer>('POST', '/api/v1/runs/remove', { ids })
+        removed += a.removed
+        skipped.push(...(a.skipped ?? []))
+      }
     } catch (e) {
-      toast(errText(e), 'error')
-      setBusy(false)
+      toast(removed ? `${removedText(removed)} The rest was not: ${errText(e)}` : errText(e), 'error')
+      if (removed) { onDone(); onClose() } else setBusy(false)
+      return
     }
+    toast(removedText(removed))
+    if (skipped.length) toast(skippedText(skipped, items), 'error')
+    onDone()
+    onClose()
   }
   return (
     <Dialog
-      title={`Remove ${ids.length} ${ids.length === 1 ? 'run' : 'runs'} from the history?`}
+      title={`Remove ${going.length} ${going.length === 1 ? 'run' : 'runs'} from the list?`}
       desc="The job folders and their files are not touched."
       onClose={onClose}
       foot={<>
         <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Cancel</button>
-        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy} onClick={go}>Remove</button>
+        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy || !going.length} onClick={go}>{busy ? 'Removing' : 'Remove'}</button>
       </>}
     >
+      <p className="cv-hint">A removed run stays out of the list, also after a restart. It shows again when a new run is trained in its folder, and Import old runs brings back every run whose folder is still there.</p>
+      {staying > 0 && <p className="cv-hint">{staying === 1 ? '1 ticked run is running now and stays in the list.' : `${staying} ticked runs are running now and stay in the list.`}</p>}
       {hasVast && <p className="cv-hint">Runs from vast.ai are removed from this list only: the vast.ai record of them (shown on GPUs) and the files you downloaded stay.</p>}
     </Dialog>
   )

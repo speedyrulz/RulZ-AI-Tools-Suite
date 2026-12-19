@@ -18,6 +18,7 @@ from their job folders' status.json."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -772,6 +773,105 @@ def hidden_vast(root: Path | None = None) -> set[str]:
         return set()
 
 
+HIDDEN_FOLDERS = "_hidden_folders.json"  # beside _hidden_vast.json: the job folders removed from the runs list
+
+
+def folder_key(folder) -> str:
+    """The name a job folder goes by in the hidden list: the same text as the new UI's `local:` id
+    (rulztrainer/app/runs.local_token), so the list holds no path."""
+    key = os.path.normcase(str(Path(folder).resolve()))
+    return hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+
+
+def folder_mark(folder, status: dict | None = None) -> str:
+    """Which run a job folder holds now: its status.json's run_id (runs since v2.29.0), else the time its config.yaml
+    was written. A folder is hidden only while its mark is the one it was hidden with, so a new run in the same
+    folder shows again."""
+    folder = Path(folder)
+    if status is None:
+        try:
+            status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            status = None
+    rid = status.get("run_id") if isinstance(status, dict) else None
+    if rid:
+        return f"run:{rid}"
+    try:
+        return f"cfg:{(folder / 'config.yaml').stat().st_mtime_ns}"
+    except OSError:
+        return "old"
+
+
+def hidden_folders(root: Path | None = None) -> dict[str, str]:
+    """{folder_key: folder_mark} of the job folders the user removed from the runs list (the files are all there)."""
+    root = history_dir() if root is None else root
+    try:
+        data = json.loads((root / HIDDEN_FOLDERS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def folder_hidden(folder, hidden: dict[str, str], status: dict | None = None) -> bool:
+    """Is this job folder on the hidden list, still holding the run it was hidden with?"""
+    if not hidden:
+        return False
+    try:
+        mark = hidden.get(folder_key(folder))
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return mark is not None and mark == folder_mark(folder, status)
+
+
+def hide_folders(folders, root: Path | None = None) -> int:
+    """Put job folders on the hidden list: the new UI's runs list leaves them out and import_jobs makes no run of
+    them, until a new run is trained in them or Import old runs is pressed (unhide_folders). Nothing in the folders
+    is touched. Returns how many were added; 0 when the history folder cannot be written."""
+    root = history_dir() if root is None else root
+    if not _can_write(root):
+        return 0
+    hidden = hidden_folders(root)
+    n = 0
+    for folder in folders:
+        try:
+            key, mark = folder_key(folder), folder_mark(folder)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if hidden.get(key) != mark:
+            hidden[key] = mark
+            n += 1
+    if n:
+        _write(root / HIDDEN_FOLDERS, dict(sorted(hidden.items())))
+    return n
+
+
+def unhide_folders(root: Path | None = None) -> int:
+    """Empty the hidden list (Import old runs: every job folder on disk counts again). Returns how many it held."""
+    root = history_dir() if root is None else root
+    n = len(hidden_folders(root))
+    if n and _can_write(root):
+        with contextlib.suppress(OSError):
+            (root / HIDDEN_FOLDERS).unlink()
+        return n
+    return 0
+
+
+def imported_from(rec: dict) -> Path | None:
+    """The job folder Import old runs made this record from (an id ending in -imported), while it is still a job
+    folder on this computer. Removing such a record hides that folder too, or the next import would make the record
+    again."""
+    d = rec.get("job_dir")
+    if not d or not str(rec.get("id") or "").endswith("-imported"):
+        return None
+    try:
+        folder = Path(d)
+        return folder if (folder / "status.json").is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
 def delete_runs(run_ids: list[str], root: Path | None = None) -> int:
     """Remove runs from the history (the record and the probe thumbnails). A vast.ai run's id is also put on the
     hidden list, so the next import of the Fleet's records leaves it out; the Fleet's record and the downloaded files
@@ -817,7 +917,8 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
     job has no history yet and whose status.json holds likeness scores. A race run saved before the history kept each
     configuration's probes apart gets them from its folder, and a run saved before the history kept probe images or
     raw probe scores (probe_raw, for its spreadsheet) gets them when its folder still holds that same run (the same
-    probe scores). Returns how many runs were added or updated."""
+    probe scores). A folder the user removed from the runs list (hidden_folders) gets no run. Returns how many runs
+    were added or updated."""
     root = history_dir() if root is None else root
     import yaml
 
@@ -826,6 +927,7 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
     output = output or ROOT / "output"
     runs = list_runs(root)
     have = {r["job"] for r in runs}
+    hidden = hidden_folders(root)
     unsplit = {r["job"]: r for r in runs if (r.get("config") or {}).get("race") and "racers" not in r["probes"]}
     incomplete: dict[str, list[dict]] = {}  # without probe images or raw scores; a job name can have several runs
     for r in runs:
@@ -880,6 +982,8 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
             continue
         if job in have:
             continue
+        if folder_hidden(job_dir, hidden, status):
+            continue  # removed from the runs list by the user: no run is made of it again (unhide_folders)
         try:
             from .config import TrainConfig
 

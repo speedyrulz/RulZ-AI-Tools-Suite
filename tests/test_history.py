@@ -92,6 +92,55 @@ def test_earlier_job_folders_are_imported_once(tmp_path):
     assert run["config"]["network_type"] == "lokr" and run["probes"]["combined"]
 
 
+def test_a_removed_job_folder_is_not_imported_again_until_it_holds_a_new_run_or_is_unhidden(tmp_path):
+    """4.136.1: removing a run deleted its record, and the next start's import made the record again from the job
+    folder. The folder goes on a hidden list now (hide_folders), which import_jobs honours."""
+    out, root = tmp_path / "output", tmp_path / "output" / "_history"
+    job = _job(out, "scored", face_scores=SCORES, probes=PROBES)
+    other = _job(out, "other", face_scores=SCORES, probes=PROBES)
+    assert history.import_jobs(out, root) == 2
+    made = {r["job"]: r for r in history.list_runs(root)}
+    assert history.imported_from(made["scored"]) == job  # an imported record names the folder it was made from
+    assert history.hide_folders([job], root) == 1 and history.hide_folders([job], root) == 0
+    assert history.hidden_folders(root) == {history.folder_key(job): history.folder_mark(job)}
+    assert history.delete_runs([made["scored"]["id"]], root) == 1
+    assert history.import_jobs(out, root) == 0  # (a folder in a sub-folder of output, as the import walks them)
+    assert [r["job"] for r in history.list_runs(root)] == ["other"]
+    before = sorted(p.name for p in job.iterdir())
+    # a new run trained in the same folder is another run: it is imported
+    status = json.loads((job / "status.json").read_text(encoding="utf-8"))
+    (job / "status.json").write_text(json.dumps({**status, "run_id": "scored-20270101-000000"}), encoding="utf-8")
+    assert not history.folder_hidden(job, history.hidden_folders(root))
+    assert history.import_jobs(out, root) == 1
+    assert sorted(p.name for p in job.iterdir()) == before and other.is_dir()  # nothing in a folder is touched
+
+
+def test_import_old_runs_pressed_by_hand_brings_hidden_folders_back(tmp_path):
+    out, root = tmp_path / "output", tmp_path / "output" / "_history"
+    job = _job(out, "scored", face_scores=SCORES, probes=PROBES)
+    assert history.hide_folders([job, out / "no such folder"], root) == 2
+    assert history.import_jobs(out, root) == 0
+    assert history.unhide_folders(root) == 2 and history.hidden_folders(root) == {}
+    assert not (root / history.HIDDEN_FOLDERS).exists() and history.unhide_folders(root) == 0
+    assert history.import_jobs(out, root) == 1
+
+
+def test_the_hidden_list_is_not_a_run_and_a_broken_one_hides_nothing(tmp_path):
+    out, root = tmp_path / "output", tmp_path / "output" / "_history"
+    job = _job(out, "scored", face_scores=SCORES, probes=PROBES)
+    history.hide_folders([job], root)
+    assert history.list_runs(root) == [] and history.signature(root) == ()
+    assert job.name not in (root / history.HIDDEN_FOLDERS).read_text(encoding="utf-8")  # (no path in the list)
+    (root / history.HIDDEN_FOLDERS).write_text("[not json", encoding="utf-8")
+    assert history.hidden_folders(root) == {}
+    (root / history.HIDDEN_FOLDERS).write_text(json.dumps(["a"]), encoding="utf-8")
+    assert history.hidden_folders(root) == {}
+    assert history.import_jobs(out, root) == 1
+    # an old folder with no run_id goes by the time its config.yaml was written; one with neither is "old"
+    assert history.folder_mark(job).startswith("cfg:") and history.folder_mark(tmp_path / "none") == "old"
+    assert history.imported_from({"id": "x-20260101-000000", "job_dir": str(job)}) is None  # (not an imported record)
+
+
 def test_the_table_and_the_overlay_series():
     runs = [{"id": "a", "job": "krea", "started": 1_700_000_000, "label": "", "state": "finished", "step": 2000,
              "total": 2000, "config": {"network_type": "lokr", "lokr_factor": 8, "learning_rate": 1e-4},
