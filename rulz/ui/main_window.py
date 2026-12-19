@@ -510,6 +510,8 @@ class MainWindow(QMainWindow):
         """Raise the window; Windows may only flash its taskbar button instead of taking the focus."""
         from PySide6.QtWidgets import QApplication
 
+        if config.background_mode():
+            return   # an agent is testing the app (RULZ_BACKGROUND): never take the user's focus
         if self.isMinimized():
             self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
         self.show()
