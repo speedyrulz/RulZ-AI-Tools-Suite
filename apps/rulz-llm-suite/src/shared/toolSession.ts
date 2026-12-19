@@ -4,7 +4,7 @@
 import { CLONE_FILE_TOOLS, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from './re'
 import { WEB_TOOLS } from './web'
 import { RUN_PYTHON_TOOL } from './python'
-import { META_LOAD, META_SEARCH, resolveTool, searchTools, toolTokens } from './tools'
+import { describedToolsText, META_LOAD, META_SEARCH, resolveTool, searchTools, toolDefinition, toolTokens } from './tools'
 import type { FileToolScope, McpServerStatus, McpToolInfo, ToolCall, ToolMode, ToolRequest, ToolResult } from './types'
 
 /** The settings the tool choice reads. */
@@ -110,6 +110,7 @@ export function toolRequestOf(
   return {
     mode,
     active: mode === 'dynamic' ? (activeTools ?? []).filter((n) => available.has(n)) : [],
+    ...(mode === 'dynamic' ? { budget: toolBudgetOf(settings, opts) } : {}),
     ...(opts.files ? { files: opts.files } : {}),
     ...(opts.practice ? { practice: true } : {}),
     ...(opts.skills ? { skills: true } : {})
@@ -127,6 +128,22 @@ export function loadToolNames(active: string[], names: string[], budget: number,
   return { active: next, evicted }
 }
 
+/**
+ * A tool the model called, marked as used (last in the list). With `described` (models run by llama-server) a tool that is
+ * already loaded, or described in the chat, only moves to the end: calling it never unloads a listed one. A tool that was
+ * never loaded joins the list at the start, and the least recently used listed tools go while the list is over `budget`.
+ * Without it (OpenRouter) this is loadToolNames.
+ */
+export function useToolName(active: string[], name: string, described: ReadonlySet<string> | null, budget: number, tokensOf: (names: string[]) => number): string[] {
+  if (!described) return loadToolNames(active, [name], budget, tokensOf).active
+  const next = [...active.filter((n) => n !== name), name]
+  if (active.includes(name) || described.has(name)) return next
+  // Only the tools in the list at the start count against the budget.
+  const listed = (): string[] => next.filter((n) => !described.has(n))
+  while (listed().length > 1 && tokensOf(listed()) > budget) next.splice(next.findIndex((n) => !described.has(n)), 1)
+  return next
+}
+
 /** Tool names from a list, or from text such as "a, b" or "['a', 'b']" that some models send. */
 export function toolNameList(value: unknown): string[] {
   const raw = Array.isArray(value) ? value.map(String) : typeof value === 'string' ? value.split(/[\s,;]+/) : []
@@ -136,13 +153,19 @@ export function toolNameList(value: unknown): string[] {
 /**
  * Runs one of the built-in loader tools (search, load, unload). They change the loaded-tools list only, so they
  * need no approval. Returns the result and the loaded-tools list as it is afterwards.
+ *
+ * With `describe` (every model that is not an OpenRouter one), a load puts the definitions of the tools that are new to
+ * the chat into its result, so the list at the start of the prompt does not change and llama-server keeps its cache.
+ * `described` are the tools already described in the chat. Loading then never unloads anything: the tool budget covers
+ * only the tools in the list at the start.
  */
 export function runLoaderTool(
   call: Pick<ToolCall, 'name' | 'arguments'>,
   tools: McpToolInfo[],
   active: string[],
   budget: number,
-  tokensOf: (names: string[]) => number
+  tokensOf: (names: string[]) => number,
+  describe?: { described: ReadonlySet<string> }
 ): { result: ToolResult; active: string[] } {
   let args: { query?: string; limit?: number; names?: unknown } = {}
   try {
@@ -187,7 +210,23 @@ export function runLoaderTool(
   const lines: string[] = []
   let next = active
   if (call.name === META_LOAD) {
-    if (found.length) {
+    if (found.length && describe) {
+      next = [...active.filter((n) => !found.includes(n)), ...found]
+      const already = found.filter((n) => loaded.has(n) || describe.described.has(n))
+      const fresh = found.filter((n) => !already.includes(n))
+      if (!fresh.length) {
+        const many = found.length > 1
+        lines.push(`${found.join(', ')} ${many ? 'are' : 'is'} already loaded. Call ${many ? 'them' : 'it'} directly by name.`)
+      } else {
+        const defs = fresh.flatMap((n) => {
+          const t = resolveTool(tools, n)
+          return t ? [toolDefinition(t)] : []
+        })
+        lines.push(`Loaded: ${fresh.join(', ')}. Call them directly by name from now on, like the tools listed at the start; do not load them again.`)
+        lines.push(describedToolsText(defs))
+        if (already.length) lines.push(`Already loaded: ${already.join(', ')}.`)
+      }
+    } else if (found.length) {
       const r = loadToolNames(active, found, budget, tokensOf)
       next = r.active
       lines.push(`Loaded: ${found.join(', ')}. You can call them in your next step.`)

@@ -663,7 +663,7 @@ async function main(): Promise<void> {
     const active = [...new Set([...pinned, ...req.active])].filter((n) => available.some((t) => t.qualifiedName === n))
     return {
       defs: [...META_TOOL_DEFS, ...mcp.toolDefinitions(disabled, new Set(active))],
-      note: available.length ? toolCatalogNote(available, active) : undefined
+      note: available.length ? toolCatalogNote(available, active, req.describing) : undefined
     }
   }, (conversationId, round) => void traces.record(conversationId, round))
   const conversations = new ConversationStore(join(userData, 'conversations'))

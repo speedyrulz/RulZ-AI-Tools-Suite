@@ -552,6 +552,10 @@ export interface ToolRequest {
   practice?: boolean
   /** RE sessions with skills on: offer the rulz__load_skill tool. */
   skills?: boolean
+  /** Dynamic mode: the tool budget in tokens. Models run by llama-server keep tools loaded later out of the list at the start, and this limits what is put back there when a step is trimmed. */
+  budget?: number
+  /** Set by the chat service for models run by llama-server: tools loaded later are described in the load result, and the note says so. */
+  describing?: boolean
 }
 
 /** Where the built-in write_file and read_file tools may work (clone sessions only). */

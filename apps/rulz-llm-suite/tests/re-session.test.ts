@@ -6,7 +6,7 @@ import { isScored, itemResult, REMOTE_DENIAL, sessionStats, UNATTENDED_DENIAL } 
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import type { ModelModeDefaults } from '@shared/modes'
 import { extractAnswer, RE_SYSTEM_PROMPT, reFirstMessage, reSampling } from '@shared/re'
-import { META_LOAD, META_SEARCH, META_UNLOAD } from '@shared/tools'
+import { META_LOAD, META_SEARCH, META_UNLOAD, toolDefinition } from '@shared/tools'
 import type { ChatRequest, Conversation, McpServerStatus, StreamEvent, ToolResult } from '@shared/types'
 import { runSession, SAVE_RETRY_WAITS_MS, TRANSPORT_RETRY_MS, type InstanceState, type SessionDeps, type SessionSettings, type SessionSpec } from '../src/main/re/session'
 
@@ -468,7 +468,7 @@ describe('a practice session', () => {
   describe('on-demand tools', () => {
     const dynamic = (budget: number) => settings({ toolMode: 'dynamic', re: { maxToolRounds: 80, toolBudgetTokens: budget, kitDir: 'C:\\kit', autoApproveStatic: true, collect: true } })
 
-    it('sends the loaded tools, searches, loads with least-recently-used eviction, and unloads', async () => {
+    it('at OpenRouter: sends the loaded tools, searches, loads with least-recently-used eviction, and unloads', async () => {
       const total = (names: string[]) =>
         names.reduce((n, q) => n + Math.ceil(JSON.stringify({ name: q, description: `${q.slice(5)} does a thing`, parameters: { type: 'object', properties: {} } }).length / 3.5), 0)
       const all = [...STARTER, 'rea__start_gdb_session']
@@ -482,8 +482,8 @@ describe('a practice session', () => {
         ],
         { settings: dynamic(total(all) - 1) }
       )
-      const r = await runSession(h.deps, h.spec)
-      expect(h.requests[0].tools).toEqual({ mode: 'dynamic', active: STARTER, practice: true })
+      const r = await runSession(h.deps, { ...h.spec, modelId: 'openrouter/vendor/model' })
+      expect(h.requests[0].tools).toEqual({ mode: 'dynamic', active: STARTER, budget: total(all) - 1, practice: true })
       const results = assistants(r.conversation).map((m) => m.toolCalls?.[0]?.result)
       expect(results[0]).toBe('- xrefs (rea) [loaded]: xrefs does a thing')
       expect(results[1]).toBe(
@@ -492,10 +492,52 @@ describe('a practice session', () => {
           'Unknown tools: nonexistent.'
       )
       expect(results[2]).toBe('Unloaded: rea__xrefs.')
-      expect(h.requests[2].tools).toEqual({ mode: 'dynamic', active: STARTER.filter((n) => n !== 'rea__open_binary').concat('rea__start_gdb_session'), practice: true })
+      expect(h.requests[2].tools).toEqual({
+        mode: 'dynamic',
+        active: STARTER.filter((n) => n !== 'rea__open_binary').concat('rea__start_gdb_session'),
+        budget: total(all) - 1,
+        practice: true
+      })
       expect(r.conversation.activeTools).toEqual(['rea__binary_overview', 'rea__search_strings', 'rea__search_procedures', 'rea__procedure_pseudo_code', 'rea__start_gdb_session'])
       // The loader tools are not sent to the MCP servers.
       expect(h.toolCalls).toEqual([])
+    })
+
+    it('on a llama-server model: a load describes the new tool in its result, unloads nothing, and the next request starts the same', async () => {
+      const h = harness(
+        [
+          { tools: [{ name: META_LOAD, args: '{"names":["start_gdb_session","rea__xrefs","nonexistent"]}' }] },
+          { tools: [{ name: META_LOAD, args: '{"names":["start_gdb_session"]}' }] },
+          { tools: [{ name: 'rea__start_gdb_session' }] },
+          { content: 'ANSWER: 42' }
+        ],
+        // A budget that fits almost nothing: the old rule would unload most of the list at the start.
+        { settings: dynamic(10) }
+      )
+      const r = await runSession(h.deps, h.spec)
+      const results = assistants(r.conversation).map((m) => m.toolCalls?.[0]?.result)
+      const def = JSON.stringify(toolDefinition(tool('start_gdb_session')))
+      expect(results[0]).toBe(
+        [
+          'Loaded: rea__start_gdb_session. Call them directly by name from now on, like the tools listed at the start; do not load them again.',
+          '<tools>',
+          def,
+          '</tools>',
+          'Already loaded: rea__xrefs.',
+          'Unknown tools: nonexistent.'
+        ].join('\n')
+      )
+      expect(results[1]).toBe('rea__start_gdb_session is already loaded. Call it directly by name.')
+      // Nothing was unloaded, and calling the described tool unloaded nothing either; it is the most recent.
+      expect(r.conversation.activeTools).toEqual([...STARTER.filter((n) => n !== 'rea__xrefs'), 'rea__xrefs', 'rea__start_gdb_session'].filter((n, i, a) => a.indexOf(n) === i))
+      expect(new Set(r.conversation.activeTools)).toEqual(new Set([...STARTER, 'rea__start_gdb_session']))
+      expect(h.requests[1].tools?.active).toContain('rea__start_gdb_session')
+      // Each request begins with the one before it, so the server can keep what it has read.
+      for (let i = 1; i < h.requests.length; i++) {
+        expect(h.requests[i].messages.slice(0, h.requests[i - 1].messages.length)).toEqual(h.requests[i - 1].messages)
+      }
+      const sent = h.requests[1].messages.find((m) => m.role === 'tool')
+      expect(String(sent?.content)).toContain(def)
     })
 
     it('keeps a tool loaded that the model calls', async () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { requestLora } from '@shared/adapters'
 import { isFatalCloudError, isLocalInstance } from '@shared/cloud'
+import { describedTools } from '@shared/tools'
 import {
   TOKEN_PROBS_MAX,
   type ChatRequest,
@@ -266,6 +267,30 @@ export interface ToolSet {
   note?: string
 }
 
+/** The tools of one request: what the prompt lists, and what the server accepts calls for. */
+interface ToolPlan {
+  /** Listed in the prompt: the request's tools, or the template's override when `override` is set. */
+  defs: unknown[]
+  note?: string
+  /** The request's tools: the server's parser and grammar accept calls to these. */
+  accepted: unknown[]
+  /** `defs` go to the template in chat_template_kwargs.tools, because `accepted` has more. */
+  override: boolean
+  /** The server cannot override the template: everything is listed at the start, as before 0.83.0. */
+  fallback: boolean
+}
+
+const defName = (d: unknown): string => (d as { function?: { name?: string } }).function?.name ?? ''
+
+/** Rough tokens of one tool definition, counted the way toolTokens counts a tool. */
+const defTokens = (d: unknown): number => {
+  const f = (d as { function?: { name?: string; description?: string; parameters?: unknown } }).function ?? {}
+  return Math.ceil(JSON.stringify({ name: f.name, description: f.description, parameters: f.parameters }).length / 3.5)
+}
+
+/** The default budget for tools put back at the start when a step that described them was trimmed. */
+const DEFAULT_TOOL_BUDGET = 6000
+
 /** Appends `note` to the leading system message, or adds one. */
 /** The last user message's text (what the document search looks for). */
 export function lastUserText(messages: WireMessage[]): string {
@@ -306,7 +331,10 @@ export interface RecordedRound {
   model: string
   /** Exactly what llama-server received (after the tool note, context fitting and argument fixes). */
   messages: WireMessage[]
+  /** What the prompt lists. */
   tools: unknown[]
+  /** Every definition the model could call, when that is more than `tools` (tools described in the chat). */
+  offered?: unknown[]
   /** The context was trimmed to fit, so `messages` lacks part of the session. */
   trimmed: boolean
   response: {
@@ -342,9 +370,13 @@ export class ChatService {
   /** Per loaded instance: does its chat template print tool-call arguments in Python form? */
   private argQuirk = new Map<string, Promise<boolean>>()
 
+  /** Per loaded instance: does it print chat_template_kwargs.tools in place of the request's tools? */
+  private toolsOverride = new Map<string, Promise<boolean>>()
+
   /** Drops what was cached for an instance that has been unloaded. */
   forget(instanceId: string): void {
     this.argQuirk.delete(instanceId)
+    this.toolsOverride.delete(instanceId)
     this.toolTokenCache.delete(instanceId)
     this.countCache.delete(instanceId)
     this.tokenizeLimits.delete(instanceId)
@@ -404,6 +436,91 @@ export class ChatService {
 
   private toolSet(req: ToolRequest | null | undefined): ToolSet {
     return req ? this.getTools(req) : { defs: [] }
+  }
+
+  /**
+   * Asks the server once whether chat_template_kwargs.tools replaces the tools the template prints: a template request with
+   * one tool in `tools` and another in the kwargs must print only the second. A failed answer is not remembered.
+   */
+  private templateOverridesTools(instance: LoadedInstance, by: UseBy): Promise<boolean> {
+    let p = this.toolsOverride.get(instance.instanceId)
+    if (!p) {
+      const probe = (name: string): unknown => ({ type: 'function', function: { name, description: 'probe', parameters: { type: 'object', properties: {} } } })
+      const forget = (): void => {
+        if (this.toolsOverride.get(instance.instanceId) === mine) this.toolsOverride.delete(instance.instanceId)
+      }
+      const mine: Promise<boolean> = this.instances
+        .fetch(instance, '/apply-template', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }], tools: [probe('rulz_probe_listed')], chat_template_kwargs: { tools: [probe('rulz_probe_override')] } }),
+          signal: AbortSignal.timeout(15000)
+        }, by)
+        .then(async (r) => {
+          const prompt = r.ok ? ((await r.json()) as { prompt?: unknown }).prompt : undefined
+          if (typeof prompt !== 'string') {
+            forget()
+            return false
+          }
+          return prompt.includes('rulz_probe_override') && !prompt.includes('rulz_probe_listed')
+        })
+        .catch(() => {
+          forget()
+          return false
+        })
+      p = mine
+      this.toolsOverride.set(instance.instanceId, p)
+    }
+    return p
+  }
+
+  /**
+   * Dynamic mode on a model run by llama-server: `listed` are the tools the prompt lists at the start, `described` the tools
+   * the chat describes in its load results. The server accepts calls to both, so when they differ the prompt's list goes to
+   * the template as an override and the request's tools hold everything.
+   */
+  private async dynamicPlan(instance: LoadedInstance, tr: ToolRequest, listed: string[], described: ReadonlySet<string>, by: UseBy): Promise<ToolPlan> {
+    const prompt = this.getTools({ ...tr, active: listed, describing: true })
+    const all = this.getTools({ ...tr, active: [...new Set([...listed, ...described])], describing: true })
+    const inPrompt = new Set(prompt.defs.map(defName))
+    if (all.defs.length === prompt.defs.length && all.defs.every((d) => inPrompt.has(defName(d)))) {
+      return { defs: prompt.defs, note: prompt.note, accepted: prompt.defs, override: false, fallback: false }
+    }
+    if (!(await this.templateOverridesTools(instance, by))) return { defs: all.defs, note: all.note, accepted: all.defs, override: false, fallback: true }
+    return { defs: prompt.defs, note: prompt.note, accepted: all.defs, override: true, fallback: false }
+  }
+
+  /** The tools of a request, worked out from the messages that are sent. */
+  private async toolsFor(
+    instance: LoadedInstance,
+    tr: ToolRequest | null | undefined,
+    messages: WireMessage[],
+    by: UseBy
+  ): Promise<{ plan: ToolPlan; dynamic: boolean; described: Set<string>; base: string[] }> {
+    if (!tr || tr.mode !== 'dynamic' || instance.cloud) {
+      const set = this.toolSet(tr)
+      return { plan: { defs: set.defs, note: set.note, accepted: set.defs, override: false, fallback: false }, dynamic: false, described: new Set(), base: [] }
+    }
+    const described = describedTools(messages)
+    // The tools the chat describes are not listed at the start; the rest of the loaded ones are.
+    const base = tr.active.filter((n) => !described.has(n))
+    return { plan: await this.dynamicPlan(instance, tr, base, described, by), dynamic: true, described, base }
+  }
+
+  /** Of the tools whose description was trimmed away, the most recently used that fit the tool budget. */
+  private toolsToRestore(tr: ToolRequest, lost: string[]): string[] {
+    const names = tr.active.filter((n) => lost.includes(n))
+    if (!names.length) return []
+    const sizes = new Map(this.getTools({ ...tr, active: names, describing: true }).defs.map((d) => [defName(d), defTokens(d)] as const))
+    const back: string[] = []
+    let used = 0
+    for (const n of [...names].reverse()) {
+      const size = sizes.get(n)
+      if (size === undefined || used + size > (tr.budget ?? DEFAULT_TOOL_BUDGET)) continue
+      used += size
+      back.push(n)
+    }
+    return back
   }
 
   /**
@@ -515,8 +632,8 @@ export class ChatService {
   async countTokens(modelId: string, messages: WireMessage[], tools: ToolRequest | null = null, instanceId?: string, by: UseBy = 'window'): Promise<number | null> {
     const inst = instanceId ? this.instanceFor(modelId, instanceId) : this.instances.readyFor(modelId)
     if (!inst) return null
-    const set = this.toolSet(tools)
-    return this.contextApi(inst, set.defs, by).countConversation(withSystemNote(messages, set.note))
+    const { plan } = await this.toolsFor(inst, tools, messages, by)
+    return this.contextApi(inst, plan.defs, by).countConversation(withSystemNote(messages, plan.note))
   }
 
   /** Token count of plain text on the loaded model (cached per instance); null if it can't count. */
@@ -565,50 +682,73 @@ export class ChatService {
       release = this.instances.acquire(inst.instanceId, by, req.prefitted ? 'writing' : 'chat')
       stats.modelName = inst.modelName
 
-      const set = this.toolSet(req.tools)
-      const tools = set.defs
-      let messages = withSystemNote(req.messages, set.note)
+      const server = inst
+      // On a model run by llama-server in on-demand mode, tools loaded in the chat are described in the load results, not in
+      // the list at the start: the list is worked out from the messages that are sent.
+      const first = await this.toolsFor(server, req.tools, req.messages, by)
+      let plan = first.plan
+      let ragBlock = ''
       // Document folders: the chunks go in front of the last user message, before the context fitting, which keeps
       // that message whole.
       if (req.rag?.folderIds.length && this.rag) {
-        const found = await this.rag(req.rag.folderIds, lastUserText(messages), !!inst.cloud, ctrl.signal)
-        messages = withRagBlock(messages, found.block)
+        const found = await this.rag(req.rag.folderIds, lastUserText(withSystemNote(req.messages, plan.note)), !!inst.cloud, ctrl.signal)
+        ragBlock = found.block
         if (found.sources.length) ragSources = found.sources
       }
+      const build = (p: ToolPlan): WireMessage[] => withRagBlock(withSystemNote(req.messages, p.note), ragBlock)
+      let messages = build(plan)
       let trimmed = false
       if (inst.contextLength) {
-        const api = this.contextApi(inst, tools, by)
-        // Tool definitions are resent with every message; if they alone eat most of the context,
-        // no amount of trimming the chat helps, so say so plainly.
-        const toolTokens = await api.countTools!()
-        if (toolTokens > inst.contextLength * 0.6) {
-          throw new Error(
-            `The enabled MCP tools take about ${toolTokens.toLocaleString()} tokens of descriptions, more than this model's ` +
-              `${inst.contextLength.toLocaleString()}-token context can hold alongside the chat. On the MCP Tools page, set Tool loading ` +
-              'to "On demand" or "Auto", or disable some tools; or load the model with a larger context.'
-          )
-        }
+        const contextLength = inst.contextLength
         // Room kept for the reply; capped so a large max-tokens setting can't crowd out the whole chat.
-        const reserve = Math.min(
-          req.sampling.maxTokens ?? Math.min(2048, Math.floor(inst.contextLength / 4)),
-          Math.floor(inst.contextLength / 3)
-        )
-        if (req.prefitted) {
-          // The caller assembled the request to fit (Writing mode): never trim it, fail clearly instead.
-          const max = req.sampling.maxTokens ?? reserve
-          // The exact count (template applied); when the server cannot give it (a large prompt can be slow to template,
-          // or the template refuses the counting request), the messages' own text plus a margin for the template.
-          const used = (await api.countConversation(messages)) ?? (await roughConversationTokens(messages, api))
-          if (used === null) throw new Error("Could not count the request's tokens (the model's server did not answer the count), so it was not sent.")
-          if (used + max > inst.contextLength) {
-            throw new Error(`The request is larger than the model's context (${(used + max).toLocaleString()} of ${inst.contextLength.toLocaleString()} tokens).`)
+        const reserve = Math.min(req.sampling.maxTokens ?? Math.min(2048, Math.floor(contextLength / 4)), Math.floor(contextLength / 3))
+        const fit = async (p: ToolPlan, sent: WireMessage[]): Promise<WireMessage[]> => {
+          const api = this.contextApi(server, p.defs, by)
+          // Tool definitions are resent with every message; if they alone eat most of the context,
+          // no amount of trimming the chat helps, so say so plainly.
+          const toolTokens = await api.countTools!()
+          if (toolTokens > contextLength * 0.6) {
+            throw new Error(
+              `The enabled MCP tools take about ${toolTokens.toLocaleString()} tokens of descriptions, more than this model's ` +
+                `${contextLength.toLocaleString()}-token context can hold alongside the chat. On the MCP Tools page, set Tool loading ` +
+                'to "On demand" or "Auto", or disable some tools; or load the model with a larger context.'
+            )
           }
-        } else {
-          const fitted = await fitToContext(messages, inst.contextLength, reserve, req.overflow, api)
-          trimmed = fitted !== messages
-          messages = fitted
+          if (req.prefitted) {
+            // The caller assembled the request to fit (Writing mode): never trim it, fail clearly instead.
+            const max = req.sampling.maxTokens ?? reserve
+            // The exact count (template applied); when the server cannot give it (a large prompt can be slow to template,
+            // or the template refuses the counting request), the messages' own text plus a margin for the template.
+            const used = (await api.countConversation(sent)) ?? (await roughConversationTokens(sent, api))
+            if (used === null) throw new Error("Could not count the request's tokens (the model's server did not answer the count), so it was not sent.")
+            if (used + max > contextLength) {
+              throw new Error(`The request is larger than the model's context (${(used + max).toLocaleString()} of ${contextLength.toLocaleString()} tokens).`)
+            }
+            return sent
+          }
+          return fitToContext(sent, contextLength, reserve, req.overflow, api)
         }
+        let fitted = await fit(plan, messages)
+        const tr = req.tools
+        if (first.dynamic && tr && !plan.fallback && fitted !== messages) {
+          // Fitting may drop the step that described a tool. Those tools go back to the list at the start (as many as the
+          // tool budget holds), and the chat is fitted once more with that list.
+          const kept = describedTools(fitted)
+          const back = this.toolsToRestore(tr, [...first.described].filter((n) => !kept.has(n)))
+          let listed = first.base
+          if (back.length) {
+            listed = tr.active.filter((n) => first.base.includes(n) || back.includes(n))
+            plan = await this.dynamicPlan(server, tr, listed, kept, by)
+            messages = build(plan)
+            fitted = await fit(plan, messages)
+          }
+          // What the server accepts calls for follows what is still described.
+          plan = await this.dynamicPlan(server, tr, listed, describedTools(fitted), by)
+        }
+        trimmed = fitted !== messages
+        messages = fitted
       }
+      const tools = plan.defs
 
       // Some templates print earlier tool arguments as Python lists; send them as JSON text instead
       // so the model keeps writing JSON the server can parse.
@@ -617,7 +757,9 @@ export class ChatService {
       }
 
       const body = buildRequestBody(inst.modelName, messages, req.sampling, req.disableThinking, requestLora(inst.adapters ?? [], parseChatAdapters(req.adapters)))
-      if (tools.length) body.tools = tools
+      if (plan.accepted.length) body.tools = plan.accepted
+      // The prompt lists fewer tools than the server accepts: the template prints this list instead of the request's.
+      if (plan.override) body.chat_template_kwargs = { ...(body.chat_template_kwargs as Record<string, unknown> | undefined), tools: plan.defs }
       if (addTokenProbs(body, req.tokenProbs, !!inst.cloud)) probs = []
       // Who the text belongs to is on disk before the server gets it, so it can always be deleted with the chat.
       promptEnded = await this.instances.trackPrompt?.(inst.instanceId, ownerOf(req.resumeKey))
@@ -701,6 +843,7 @@ export class ChatService {
             model: inst.cloud ? inst.modelId : inst.modelName,
             messages,
             tools,
+            ...(plan.override ? { offered: plan.accepted } : {}),
             trimmed,
             response: { content: fullContent, reasoning: fullReasoning, toolCalls: calls, finishReason }
           })

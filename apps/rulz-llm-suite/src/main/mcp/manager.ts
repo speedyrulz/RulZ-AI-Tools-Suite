@@ -7,6 +7,7 @@ import { FILE_TOOL_DEFS, FILE_TOOLS_SERVER, runFileTool, type FileToolDeps } fro
 import { WEB_TOOL_DEFS } from '../web/tools'
 import { PYTHON_TOOL_DEF } from '../python/sandbox'
 import type { FileToolScope } from '@shared/types'
+import { toolDefinition } from '@shared/tools'
 import type { PdfReader } from '../pdf/reader'
 import { writeTextAtomic } from '../util/jsonFile'
 import { contentToText, EMPTY_CONFIG, parseMcpConfig, qualifyToolName, qualifyToolNames, readMcpConfigFile } from './config'
@@ -407,14 +408,7 @@ export class McpManager {
   ): { type: 'function'; function: { name: string; description: string; parameters: unknown } }[] {
     return this.availableTools(disabled)
       .filter((t) => !only || only.has(t.qualifiedName))
-      .map((t) => ({
-        type: 'function' as const,
-        function: {
-          name: t.qualifiedName,
-          description: t.description ?? `${t.name} (from ${t.server})`,
-          parameters: t.inputSchema ?? { type: 'object', properties: {} }
-        }
-      }))
+      .map(toolDefinition)
   }
 
   /** Runs a tool. Aborting `signal` stops the call and tells the server it was cancelled. */

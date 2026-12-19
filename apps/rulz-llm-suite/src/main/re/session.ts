@@ -20,14 +20,14 @@ import {
 import {
   availableToolsOf,
   effectiveToolModeOf,
-  loadToolNames,
+  useToolName,
   runLoaderTool,
   chatRoomOf,
   tokensOfNames,
   toolBudgetOf,
   toolRequestOf
 } from '@shared/toolSession'
-import { META_TOOLS, resolveTool } from '@shared/tools'
+import { describedTools, META_TOOLS, resolveTool } from '@shared/tools'
 import type {
   AppSettings,
   ChatMessage,
@@ -414,8 +414,10 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
       const tools = availableToolsOf(servers, s, { clone: false, practice: true, skills })
       const tokensOf = (names: string[]): number => tokensOfNames(servers, names)
       const budget = toolBudgetOf(s, { re: true })
+      // Models run by llama-server get loaded tools described in the load result, which keeps the start of the prompt the same.
+      const described = !isCloudModelId(spec.modelId ?? '') && effectiveToolModeOf(servers, s, { re: true, practice: true, skills }) === 'dynamic' ? describedTools(conv.messages) : null
       if (META_TOOLS.has(call.name)) {
-        const r = runLoaderTool(call, tools, conv.activeTools ?? [], budget, tokensOf)
+        const r = runLoaderTool(call, tools, conv.activeTools ?? [], budget, tokensOf, described ? { described } : undefined)
         conv = { ...conv, activeTools: r.active }
         updateCall(messageId, call.id, { status: r.result.isError ? 'error' : 'done', result: r.result.text })
         live(false)
@@ -433,7 +435,7 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
       }
       // Calling a tool keeps it loaded and marks it recently used.
       if (effectiveToolModeOf(servers, s, { re: true, practice: true, skills }) === 'dynamic') {
-        conv = { ...conv, activeTools: loadToolNames(conv.activeTools ?? [], [target.qualifiedName], budget, tokensOf).active }
+        conv = { ...conv, activeTools: useToolName(conv.activeTools ?? [], target.qualifiedName, described, budget, tokensOf) }
       }
       // Static analysis runs without asking; anything else is refused, because nobody is there to ask.
       if (!runsWithoutAsking(s, target, true, remote ? { args: call.arguments, roots: remoteRoots(conv.re), rea: 'private' } : undefined, remote ? undefined : { args: call.arguments, roots: localRoots(conv.re) })) {
