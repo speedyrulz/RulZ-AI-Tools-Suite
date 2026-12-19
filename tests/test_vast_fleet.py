@@ -3176,7 +3176,7 @@ def test_an_older_trainer_refusing_a_unit_is_told_to_update(world):
     for m in ("1", "2"):
         world.machines[m].refuse = ("A setting is invalid: TrainConfig.__init__() got an unexpected keyword argument "
                                     "'probe_every_unit'")
-    with pytest.raises(Refused, match=r"too old to read \(before 4\.146\.0\): update it first"):
+    with pytest.raises(Refused, match=r"too old to read \(before 4\.147\.0\): update it first"):
         fleet_module.check_entries(world.fleet, [entry])
 
 
