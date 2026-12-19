@@ -279,6 +279,7 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | [Rulz Training Captioner](apps/Rulz-Training-Captioner) | Datasets | Writes captions for training images with a vision model on your GPUs or a rented one | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Training-Captioner) |
 | [RulZ Image Preparer](apps/RulZ-Image-Preparer) | Datasets | Cleans up training images (noise, JPEG damage, dark shadows) and crops them to what you describe | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Preparer) |
 | [RulZ Huggingface Manager](apps/RulZ-Huggingface-Manager) | Models | Manages your Hugging Face repos and buckets, and sends models to a vast.ai instance | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/HF-Manager) |
+| [RulZ Model Quantization Optimizer](apps/RulZ-Model-Quantization-Optimizer) | Models | Measures which layers of a model can go to nvfp4, builds the mix and checks it, on your GPU or a rented vast.ai one | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Quantization-Optimizer) |
 | [RulZ Model Library](apps/RulZ-Model-Library) | Models | Lists every model file on your PC, finds duplicates and damaged copies, and renames, moves or deletes them safely | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Library) |
 | [RulZ Image Organizer](apps/RulZ-Image-Organizer) | Images | Groups the faces in your photo library by person and searches it, fully offline | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Organizer) |
 | [RulZ Image Tournament](apps/RulZ-Image-Tournament) | Images | Finds your favourite picture, two at a time | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Tournament) |
@@ -324,7 +325,7 @@ npm run build:win    # installer in dist/
 Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`,
 `trainer-optimizer-v`, `training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
 `image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
-`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `workflow-to-bucket-v`, `coding-agent-android-v`, `writer-android-v`,
+`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `workflow-to-bucket-v`, `quantization-optimizer-v`, `coding-agent-android-v`, `writer-android-v`,
 `studio-android-v` or `comfyui-android-remote-v`, then the version. The
 launcher itself uses plain `v<version>` tags.
 

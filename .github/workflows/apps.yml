@@ -38,6 +38,7 @@ on:
       - 'writer-android-v*'
       - 'studio-android-v*'
       - 'workflow-to-bucket-v*'
+      - 'quantization-optimizer-v*'
       - 'comfyui-android-remote-v*'
   pull_request:
     paths: ['apps/**', '.github/workflows/apps.yml', '.github/scripts/**']
@@ -123,6 +124,7 @@ jobs:
             [writer-android]=rulz-writer-android
             [studio-android]=rulz-studio-android
             [workflow-to-bucket]=RulZ-Workflow-to-Bucket-Helper
+            [quantization-optimizer]=RulZ-Model-Quantization-Optimizer
             [comfyui-android-remote]=rulz-comfyui-android-remote
           )
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
@@ -583,6 +585,7 @@ jobs:
             'writer-android'     = @{ dir = 'rulz-writer-android'; name = 'RulZ Writer for Android'; kind = 'android' }
             'studio-android'     = @{ dir = 'rulz-studio-android'; name = 'RulZ Studio for Android'; kind = 'android' }
             'workflow-to-bucket' = @{ dir = 'RulZ-Workflow-to-Bucket-Helper'; name = 'RulZ Workflow to Bucket Helper'; kind = 'source' }
+            'quantization-optimizer' = @{ dir = 'RulZ-Model-Quantization-Optimizer'; name = 'RulZ Model Quantization Optimizer'; kind = 'source' }
             'comfyui-android-remote' = @{ dir = 'rulz-comfyui-android-remote'; name = 'RulZ ComfyUI Android Remote'; kind = 'gradle-android' }
           }
           $a = $apps[$env:APP]
@@ -607,6 +610,7 @@ jobs:
             'pose-match'       { (Select-String -Path "$env:DIR/posematch/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'trainer-optimizer' { (Select-String -Path "$env:DIR/rulz_optimizer/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'workflow-to-bucket' { (Select-String -Path "$env:DIR/wf2bucket/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
+            'quantization-optimizer' { (Select-String -Path "$env:DIR/mqo/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-android-remote' { (Select-String -Path "$env:DIR/app/build.gradle.kts" -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-launcher' { (Select-String -Path "$env:DIR/rulz_comfy_launcher/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'studio-android', 'model-merger', 'rulz-studio' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
@@ -765,6 +769,16 @@ jobs:
           python -m pip install --quiet -r requirements-dev.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pytest -q -p no:cacheprovider
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Model Quantization Optimizer: only the app's tests (standard library, stand-in jobs). The engine's own tests need
+      # a ComfyUI install, which the runner does not have.
+      - if: env.APP == 'quantization-optimizer'
+        name: Run the Model Quantization Optimizer app tests
+        working-directory: ${{ env.DIR }}
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: |
+          python -m unittest -v tests.test_app
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Trainer Optimizer's tests need no GPU, network or real AI CLI.
       - if: env.APP == 'trainer-optimizer'

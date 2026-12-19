@@ -476,6 +476,28 @@ const poseMatch: AppSpec = {
   notIncluded: 'The library, its index, models and the last chosen library are not in a backup.'
 }
 
+// ---------- RulZ Model Quantization Optimizer ----------
+
+const quantizationOptimizer: AppSpec = {
+  appId: 'quantization-optimizer',
+  stores: [
+    {
+      id: 'settings',
+      label: 'Settings',
+      format: 'json',
+      place: { base: 'localAppData', rel: 'RulZ Model Quantization Optimizer/settings.json' },
+      // JobManager._load_settings fills in every missing field (setdefault).
+      missing: 'create',
+      fields: [
+        ask('python', FILE, 'Python that runs the jobs (the ComfyUI venv)', 'Every job is started with this program, so only accept one you trust.'),
+        auto('max_local', int(1, 8), 'Local GPU jobs at once')
+      ],
+      secrets: []
+    }
+  ],
+  notIncluded: 'The job list, job logs, app window and the keys in the .env file are not in a backup.'
+}
+
 // ---------- RulZ Studio ----------
 
 const studioServers: CollectionSpec = {
@@ -1027,6 +1049,7 @@ export const SETTINGS_SPEC: readonly AppSpec[] = [
   imagePreparer,
   imageCrawler,
   poseMatch,
+  quantizationOptimizer,
   rulzStudio,
   modelMerger,
   llmSuite,

@@ -185,6 +185,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.46.0 | [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) in the **Models** category, installed from source: it measures which layers of a model can go to nvfp4, builds the mix and checks it, as jobs on your GPU or on a rented vast.ai one. Its settings are in the settings backup. |
 | 1.45.1 | The guides of RulZ LLM Suite, RulZ LLM Trainer, RulZ Coding Agent and RulZ ComfyUI Launcher shown in the launcher had fallen behind the apps and are up to date again. RulZ Music Trainer's page names YuE2 and HeartMuLa (no longer "planned"), and RulZ Model Library's says it needs Python 3.11 or newer. |
 | 1.45.0 | **Settings backup** on the Maintenance page: the settings of 19 apps in one file, never a key, a command or an extra argument. **Restore...** lists what changes per app; settings that belong to one PC, addresses outside it and switches that open something or act by themselves are restored only when you tick them. **Undo** takes the last restore back. See [Settings backup](#settings-backup). |
 | 1.44.0 | **Send to**: seven apps can hand pictures, a dataset folder or a LoRA to the next app. The launcher starts if needed, asks every time and then opens the second app with what was sent. Nothing is moved or copied. See [Send to](#send-to) for the pairs and the versions they need. Also: the vast.ai machine list no longer reports that it could not be locked when several programs change it at the same moment. |

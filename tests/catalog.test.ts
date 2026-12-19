@@ -15,7 +15,7 @@ describe('categories', () => {
   it.each([
     ['Training', ['rulz-trainer', 'music-trainer', 'llm-trainer', 'trainer-optimizer']],
     ['Datasets', ['training-captioner', 'image-preparer']],
-    ['Models', ['model-library', 'hf-manager']],
+    ['Models', ['model-library', 'hf-manager', 'quantization-optimizer']],
     ['Images', ['image-organizer', 'image-tournament', 'rulz-image-crawler', 'image-grid', 'pose-match']],
     ['Video', ['clip-extractor']],
     ['LLM', ['llm-suite', 'coding-agent']],
