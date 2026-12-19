@@ -2,7 +2,9 @@
 
 Finds, layer by layer, which Linear layers of a ComfyUI diffusion model can go to
 **nvfp4** (smallest, fastest on RTX 50-series) and which should stay at **int8 convrot**
-(near-lossless) or bf16, then builds the mixed `.safetensors` file ComfyUI's stock loader opens.
+(near-lossless) or bf16, then builds the mixed `.safetensors` file ComfyUI's stock loader opens. Part of
+[RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite), whose launcher installs it. Guide:
+[the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Quantization-Optimizer).
 
 ![The Jobs page: a vast.ai run measuring layers, a local run calibrating and a verify waiting in the queue](docs/screenshots/01-jobs.png)
 
