@@ -17,7 +17,7 @@ except ImportError:  # (NiceGUI, and with it Starlette, is not installed: the st
 
 from . import APP_NAME, __version__, config
 from .hostcheck import LocalHostOnly, extra_hosts_from_env, is_loopback_bind
-from .platform_utils import is_wsl, open_url, platform_label
+from .platform_utils import background_mode, is_wsl, open_url, platform_label
 
 PING_PATH = '/api/rulz-ping'
 
@@ -150,6 +150,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--no-browser', action='store_true', help='Do not open a browser window on start')
     parser.add_argument('--version', action='version', version=f'{APP_NAME} {__version__}')
     args = parser.parse_args(argv)
+    args.no_browser = args.no_browser or background_mode()  # RULZ_BACKGROUND acts as --no-browser
 
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s')
     for noisy in ('httpx', 'httpx2', 'httpcore', 'httpcore2'):

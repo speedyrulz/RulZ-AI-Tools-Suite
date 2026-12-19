@@ -66,6 +66,13 @@ IDYES = 6
 TASKKILL_NOT_FOUND = 128  # taskkill's exit code for "no such process": the server is gone already
 WM_CANCELMODE = 0x1F  # closes a menu its window has open
 TAIL_LINES = 15
+BACKGROUND_ENV = "RULZ_BACKGROUND"  # set by a coding agent that launches the app to test it
+
+
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): nothing may open a browser or come to the front by itself."""
+    env = os.environ if environ is None else environ
+    return str(env.get(BACKGROUND_ENV, "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 # ------------------------------------------------------------------ pure parts (tested without a display)
@@ -877,7 +884,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         handle, already = take_mutex(mutex_name(args.name, args.port))
         if already:
-            webbrowser.open(local_url(args.port))
+            if not background_mode():  # RULZ_BACKGROUND: a second launch must not pop a browser tab up
+                webbrowser.open(local_url(args.port))
             return 0
         # Right after the mutex (never in a second copy: the event belongs to the tray that runs), so another program
         # that sees the mutex finds the event too.
@@ -885,7 +893,8 @@ def main(argv: list[str] | None = None) -> int:
         if not tray.quit_event:
             tray.log("the quit event could not be created: only the icon's Quit can end this tray")
         if is_our_app(args.port):  # a copy runs already (console mode, an old tray)
-            webbrowser.open(local_url(args.port))
+            if not background_mode():
+                webbrowser.open(local_url(args.port))
             return 0
         if http_answers(local_url(args.port, STATUS_PATH), 1.5):  # something else answers on our port
             tray.fail(f"{args.name} can't start: port {args.port} is already in use by another program. Close it, "
