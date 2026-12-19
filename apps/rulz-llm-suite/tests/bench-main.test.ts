@@ -293,7 +293,7 @@ describe('BenchmarkRunner', () => {
     expect(run.results[0].kinds).toEqual({ structured: { genTps: { median: 20, min: 10, max: 30 }, draftAcceptance: null } })
     expect(run.results[0].promptTps).toBe(200)
     expect(run.results[0].ttftMs).toBe(20)
-    expect(run.results[0].estimate).toEqual({ gpuBytes: 111, totalBytes: 222, verdict: 'fits', cpuExpertBytes: 5, perGpu: [], kvBytes: 1, contextLength: 4096 })
+    expect(run.results[0].estimate).toEqual({ version: 2, gpuBytes: 111, totalBytes: 222, verdict: 'fits', cpuExpertBytes: 5, perGpu: [], kvBytes: 1, contextLength: 4096 })
     expect(run.results[0].contextLength).toBe(8192)
     expect(run.results[0].loadMs).toBe(0)
     expect(run.results[0].draftAcceptance).toBeNull()

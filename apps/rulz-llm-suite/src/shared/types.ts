@@ -671,6 +671,13 @@ export interface GgufInfo {
   slidingWindowFraction?: number
   /** Per-layer sliding-window flags (true = sliding window) when the GGUF lists them; the loop layout needs them per layer. */
   slidingWindowPattern?: boolean[]
+  /**
+   * Hybrid models (Qwen4, Qwen3.5, Qwen3-Next, ...): true for a layer with linear attention, which keeps a small fixed state
+   * instead of a KV cache that grows with the context. `headCountKv` is then the one of the other layers. Unset when every layer has a KV cache.
+   */
+  recurrentLayers?: boolean[]
+  /** Qwen4: elements per token the sparse-attention index caches for every layer with a KV cache, on top of it. */
+  indexerCacheLength?: number
   /** Output vocabulary size (<arch>.vocab_size); sizes the logits scratch buffer of Inkling models. */
   vocabSize?: number
   /** inkling2_loop: layers [start, end) are run `count` times; llama.cpp keeps a KV cache slot for every pass. */

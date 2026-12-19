@@ -21,11 +21,14 @@ export const KV_BYTES: Record<KvCacheType, number> = {
   iq4_nl: 18 / 32
 }
 
+/** The fixed state a linear-attention layer keeps per parallel slot: 16 heads x 128 x 128 f32 in the Qwen hybrids (llama_hparams::n_embd_s). */
+const RECURRENT_STATE_BYTES = MiB
+
 export function kvCacheBytes(model: ModelEntry, cfg: LoadConfig, ctx: number): number | null {
   const i = model.info
   if (!i?.blockCount || !i.headCountKv || !i.keyLength || !i.valueLength) return null
   const kv = effectiveKvTypes(cfg)
-  const perToken = i.headCountKv * (i.keyLength * KV_BYTES[kv.k] + i.valueLength * KV_BYTES[kv.v])
+  const perToken = i.headCountKv * (i.keyLength * KV_BYTES[kv.k] + i.valueLength * KV_BYTES[kv.v]) + (i.indexerCacheLength ?? 0) * KV_BYTES[kv.k]
   const shape = loopShape(i)
   if (shape) {
     // A loop model keeps one cache per slot (every pass of the loop), not per physical layer.
@@ -33,14 +36,20 @@ export function kvCacheBytes(model: ModelEntry, cfg: LoadConfig, ctx: number): n
     for (let s = 0; s < shape.nSlot; s++) tokens += layerContext(i, cfg, ctx, layerPhys(shape, s))
     return perToken * tokens
   }
+  if (i.recurrentLayers) {
+    let tokens = 0
+    for (let l = 0; l < i.blockCount; l++) tokens += layerContext(i, cfg, ctx, l)
+    return perToken * tokens + i.recurrentLayers.filter(Boolean).length * RECURRENT_STATE_BYTES * Math.max(1, cfg.parallel)
+  }
   const swa = i.slidingWindow && i.slidingWindowFraction ? i.slidingWindowFraction : 0
   const swaCtx = Math.min(ctx, (i.slidingWindow ?? ctx) + (cfg.ubatchSize ?? 512))
   const tokenLayers = i.blockCount * ((1 - swa) * ctx + swa * swaCtx)
   return perToken * tokenLayers
 }
 
-/** Tokens the KV cache of physical layer `phys` holds: the window for sliding-window layers, else the context. */
+/** Tokens the KV cache of physical layer `phys` holds: none for linear attention, the window for sliding-window layers, else the context. */
 export function layerContext(i: GgufInfo, cfg: LoadConfig, ctx: number, phys: number): number {
+  if (i.recurrentLayers?.[phys]) return 0
   const swaCtx = Math.min(ctx, (i.slidingWindow ?? ctx) + (cfg.ubatchSize ?? 512))
   if (!i.slidingWindow) return ctx
   if (i.slidingWindowPattern) return i.slidingWindowPattern[phys] ? swaCtx : ctx
@@ -137,6 +146,21 @@ function scratchBytes(nHead: number, ctx: number, vocab: number, ubatch: number,
 /** Each GPU in use pays this much for its CUDA context and compute buffers. */
 export const PER_GPU_BYTES = 600 * MiB
 
+/**
+ * GPU memory of the draft besides its file. On a hybrid model an MTP draft runs in a context of its own: compute buffers, and
+ * the KV cache of its layer (a built-in one is among the model's layers already). Not counted for other models, whose
+ * estimates were never too high.
+ */
+function draftContextBytes(model: ModelEntry, cfg: LoadConfig, ctx: number | null): number {
+  const i = model.info
+  if (!cfg.useDraft || model.draft?.kind !== 'mtp' || !i?.recurrentLayers) return 0
+  // llama-server takes no placement for a built-in draft (see buildServerArgs).
+  if (cfg.draftGpu === 'cpu' && !model.draft.builtIn) return 0
+  const kv = effectiveKvTypes(cfg)
+  const perToken = (i.headCountKv ?? 0) * ((i.keyLength ?? 0) * KV_BYTES[kv.draftK] + (i.valueLength ?? 0) * KV_BYTES[kv.draftV]) + (i.indexerCacheLength ?? 0) * KV_BYTES[kv.draftK]
+  return PER_GPU_BYTES + (model.draft.builtIn ? 0 : perToken * (ctx ?? 0))
+}
+
 /** Whether the llama.cpp build has the automatic GPU cache; 'unknown' = not asked yet or no answer. */
 export type MoeCacheSupport = 'yes' | 'no' | 'unknown'
 
@@ -168,18 +192,20 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   const plan = planLoopSplit(model.info, cfg, free.gpus)
   const ctx = cfg.contextLength ?? (plan ? (model.info?.contextLength ?? null) : null)
   const kvBytes = ctx ? kvCacheBytes(model, cfg, ctx) : null
-  const scaledOverhead = model.sizeBytes * 0.03
   const expertCpuBytes = Math.min(cpuExpertBytes(model, cfg), model.sizeBytes)
   const override = overrideCpuBytes(model, cfg)
   const overrideCpu = Math.min(override.total, model.sizeBytes - expertCpuBytes)
   const ramHeldBytes = expertCpuBytes + overrideCpu
+  // Tensors an override keeps in RAM can be most of the file (Qwen4's n-gram table): they need no room on a GPU.
+  const scaledOverhead = (model.sizeBytes - overrideCpu) * 0.03
 
+  const draftContext = draftContextBytes(model, cfg, ctx)
   const layers = model.info?.blockCount
   const fraction =
     typeof cfg.gpuLayers === 'number' ? (layers ? Math.min(1, cfg.gpuLayers / (layers + 1)) : 1) : 1
   // The part that is divided between GPUs; the vision projector stays whole on the first one.
   // Experts and override tensors kept on the CPU leave the GPU share; the rest of each layer still follows gpuLayers.
-  const splitBytes = (model.sizeBytes - ramHeldBytes + adapterBytes + (kvBytes ?? 0)) * fraction + scaledOverhead + (cfg.draftGpu === 'cpu' ? 0 : draftBytes)
+  const splitBytes = (model.sizeBytes - ramHeldBytes + adapterBytes + (kvBytes ?? 0)) * fraction + scaledOverhead + (cfg.draftGpu === 'cpu' ? 0 : draftBytes) + draftContext
 
   const gpus = free.gpus ?? []
   const shares = gpuShares(cfg, gpus)
@@ -265,7 +291,7 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     }
   })
 
-  const overheadBytes = PER_GPU_BYTES * Math.max(1, perGpu.length) + scaledOverhead
+  const overheadBytes = PER_GPU_BYTES * Math.max(1, perGpu.length) + scaledOverhead + draftContext
   const gpuBytes = perGpu.length ? perGpu.reduce((sum, g) => sum + g.bytes, 0) : splitBytes + PER_GPU_BYTES + mmprojGpuBytes + scratchWhole
   const scratchTotal = perGpu.length ? used.reduce((sum, u) => sum + scratchOn(gpus.indexOf(u.g), ubatch), 0) : scratchWhole
   const totalBytes = weightsBytes + adapterBytes + (kvBytes ?? 0) + overheadBytes + scratchTotal
@@ -385,11 +411,11 @@ function fillCosts(model: ModelEntry, cfg: LoadConfig, ctx: number | null, adapt
   const kv = Array.from({ length: total }, () => 0)
   if (ctx && info.headCountKv && info.keyLength && info.valueLength) {
     const k = effectiveKvTypes(cfg)
-    const perToken = info.headCountKv * (info.keyLength * KV_BYTES[k.k] + info.valueLength * KV_BYTES[k.v])
-    for (let l = 0; l < n; l++) kv[l] = perToken * layerContext(info, cfg, ctx, l)
+    const perToken = info.headCountKv * (info.keyLength * KV_BYTES[k.k] + info.valueLength * KV_BYTES[k.v]) + (info.indexerCacheLength ?? 0) * KV_BYTES[k.k]
+    for (let l = 0; l < n; l++) kv[l] = info.recurrentLayers?.[l] ? RECURRENT_STATE_BYTES * Math.max(1, cfg.parallel) : perToken * layerContext(info, cfg, ctx, l)
   }
   const draftBytes = cfg.useDraft && model.draft?.kind ? model.draft.sizeBytes : 0
-  const spread = adapterBytes + model.sizeBytes * 0.03 + (cfg.draftGpu === 'cpu' ? 0 : draftBytes) + beyond
+  const spread = adapterBytes + Math.max(0, model.sizeBytes - override.total) * 0.03 + (cfg.draftGpu === 'cpu' ? 0 : draftBytes) + draftContextBytes(model, cfg, ctx) + beyond
   const mmproj = cfg.useMmproj && model.mmproj && !cfg.mmprojOnCpu ? model.mmproj.sizeBytes : 0
   // Inkling's scratch buffer (see scratchBytes): per GPU, by the layers it holds.
   const inkling = info.architecture === 'inkling2'
