@@ -168,6 +168,13 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
+Since 4.143.0 the new UI has had its **light theme** gone over, screen by screen (the first part of the overhaul's
+last phase). The words an empty field shows are dark enough to read in light. Every field, drop-down and search box
+has a clearer outline, in dark as well, so it can be told from the page around it. A red button that cannot be pressed
+now keeps a label you can read (it was white on a faded red), and a greyed entry in a menu no longer greys the line
+under it that says why it is off. Smaller ones: a link under the pointer, the label of a setting that does not apply
+now, and the red button under the pointer in dark all reach the 4.5:1 the plan asks for. And a run at step 399 of 400
+reads **99%**, not 100%: it says 100% only when it is done.
 Since 4.142.0 the new UI is drawn at **90%** until you choose another size in **Settings > Display > Page size**
 (it was 100%; a size you chose before is kept, and 100% can be chosen like any other). An instance card on the GPUs
 page whose instance is **not on the account** any more (destroyed, or the rental ended) says why it is still listed

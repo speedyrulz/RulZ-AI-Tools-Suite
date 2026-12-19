@@ -8,7 +8,7 @@ import { PopMenu } from './ui'
 import type { MenuItem } from './ui'
 import { RUNS_HREF, runHref } from './route'
 import { toast } from './toast'
-import { etaText } from './format'
+import { etaText, wholePercent } from './format'
 import {
   applyOverrides, chainedPoll, errorText, instanceMenu, leftover, markText, newerText, openInstanceWebui, overlayFleet, perHour, releasedRemoved, removeLabel, runIdFor, runLine, sendLine, settledPending, STARTING_POLL_MS, stateLook, trainerText, webuiGate
 } from './gpusModel'
@@ -69,7 +69,7 @@ export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | nu
           <I.Activity className="rz-icon" aria-hidden />
           {runId ? <AppLink href={runHref(runId)} className="gp-run__link" title="Open this run">{run.job}</AppLink> : <AppLink href={RUNS_HREF} className="gp-run__link" title="Open the runs">{run.job}</AppLink>}
           <span className="rz-muted gp-small">{[run.progress, run.eta ? `${etaText(run.eta)} left` : ''].filter(Boolean).join(' · ')}</span>
-          {run.frac != null && <span className="rz-progress gp-run__bar" role="progressbar" aria-label="Progress" aria-valuenow={Math.round(run.frac * 100)}><span className="rz-progress__fill" style={{ width: `${Math.round(run.frac * 100)}%` }} /></span>}
+          {run.frac != null && <span className="rz-progress gp-run__bar" role="progressbar" aria-label="Progress" aria-valuenow={wholePercent(run.frac)}><span className="rz-progress__fill" style={{ width: `${wholePercent(run.frac)}%` }} /></span>}
         </div>
       )}
       {sending && (

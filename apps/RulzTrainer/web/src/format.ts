@@ -71,8 +71,17 @@ export function whenText(epoch: number | null | undefined): string {
   return WHEN.format(new Date(epoch * 1000))
 }
 
+/**
+ * A share (0 to 1) as a whole-number percent that says 100 only when the whole is reached: step 399 of 400 is 99%,
+ * not 100% (rounding said the run was done while it still trained).
+ */
+export function wholePercent(frac: number): number {
+  if (!(frac > 0)) return 0
+  return frac >= 1 ? 100 : Math.min(99, Math.round(frac * 100))
+}
+
 /** A whole-number percent of step over total, or null. */
 export function percentOf(step: number | null | undefined, total: number | null | undefined): number | null {
   if (step == null || total == null || !(total > 0)) return null
-  return Math.max(0, Math.min(100, Math.round((100 * step) / total)))
+  return wholePercent(step / total)
 }

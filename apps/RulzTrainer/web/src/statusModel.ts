@@ -4,7 +4,7 @@ import type {
   GpuInfo, GpusData, LikenessState, ProbeRec, RaceState, RecordSeries, RunRecord, RunStatusData, StatusAnswer, StatusDiff, StatusRest
 } from './runTypes'
 import type { Machine } from './types'
-import { durationText, fourDecimals, groupInt, oneDecimal, sciText } from './format'
+import { durationText, fourDecimals, groupInt, oneDecimal, sciText, wholePercent } from './format'
 
 export type Pt = [number, number]
 
@@ -249,7 +249,7 @@ export function keyNumbers(st: RunStatusData | null, activity: { since?: number 
   return {
     step: own ? '-' : groupInt(step),
     of: own ? '' : total ? `of ${groupInt(total)}` : '',
-    pct: own ? null : total ? Math.round((100 * step) / total) : null,
+    pct: own ? null : total ? wholePercent(step / total) : null,
     loss: fourDecimals(st?.loss),
     lossSub: st?.loss != null ? `average ${fourDecimals(st.avg_loss ?? 0)}` : '',
     lr: sciText(st?.lr),

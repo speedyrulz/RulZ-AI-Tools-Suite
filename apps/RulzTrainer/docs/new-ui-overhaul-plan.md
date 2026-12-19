@@ -555,6 +555,57 @@ Done in 4.136.0 (Settings, dialogs, toasts, help, search, first run, the viewer)
   do and links to where.
 - Retake every wiki and `docs/screenshots` picture.
 
+The phase is built in four parts, each its own release, like phase 5: (a) the light theme pass, (b) reduced motion,
+focus order and screen-reader names, (c) the first-time pass over Train Guided, (d) the pictures, last, so they show
+the finished screens.
+
+What the earlier phases left for this one, and the part that takes each: the primary button's hover colour in dark,
+a run at step 399 of 400 reading 100% and the label of a greyed-out setting in light are in part a; toasts that
+open over the ticket's foot, the ticket's long sentences in the estimates, a recommendation that reads "1 item" and
+the Help panel's "wizard" wording are in part c, with the rest of the first-time pass over Train.
+
+Part a (the light theme pass) done in 4.143.0. What was decided while building it:
+
+- **How it was looked at.** Every screen the earlier phases list (about 95: each page, tab, dialog, menu, the
+  first-run steps, the viewer) was opened in light at 1280, 1440 and 1920 wide and at 390x844, on the demo
+  server, at the 90% page size the app now starts with, and a script read from the drawn page: the contrast of
+  every text, of the words in empty fields, of each field's outline against what is around it, of icons, of the
+  chart colours against the panel, of text under the pointer, the text sizes, and whether the page scrolls
+  sideways. The dark theme was run the same way after the fixes, because most of them are not light-only.
+- **What light got right already.** Nothing scrolled sideways, nothing was cut off, no text was under 14 px and no
+  page reported an error at any of the four sizes. The colours come from the guide's light tokens, which were
+  chosen for 4.5:1, so plain text passed everywhere.
+- **What it missed, and the fix.** (1) The words an empty field shows were the browser's own grey, 3.5:1 on a
+  light panel: `::placeholder` is now `--faint` at full opacity. (2) A field's outline was `--border`, 1.3 to
+  1.5:1 in light and 1.4:1 in dark, though phase 0 had said inputs take `--border-strong`: `.rz-input`,
+  `.rz-select`, the caption box and the search boxes now do (3:1 on a panel, a raised panel and the page), and
+  the search box on the rail, which is darker than a panel in light, mixes 15% of the text colour in to stay at
+  3:1. This is the one change a dark-theme user sees straight away: fields have a clearer edge. (3) A greyed
+  primary button was the red at 45%, white on pale pink at 1.7:1 in light: it now uses the guide's
+  `--accent-disabled-bg` and `--accent-disabled-fg`, which the guide had and the app did not use. (4) A greyed
+  menu entry was dimmed whole, so the line under it that says why it is off was at 1.9:1: the name and icon dim,
+  the note does not. (5) The label of a setting that does not apply now was 4.2:1 at 55%: 60% keeps it at 4.5:1.
+  (6) A link with the hover fill behind it (*More settings*, a recipe's *More*) was 4.4:1: it turns to
+  `--accent-text` while the pointer is on it. (7) In dark the primary button under the pointer used the guide's
+  `--accent-hover`, which is brighter there, and white on it is 3.8:1: in dark it darkens instead.
+- **No guide token was changed.** Every fix is in the app's own sheets and uses tokens the guide already has, so
+  no other app is touched. `lightPass.test.ts` reads `tokens.json` and the rules and does the sums for both
+  themes, so a later change to either is caught.
+- **Left as they are, on purpose.** The chart colours: four of the six are under 3:1 against a light panel, which
+  is the usual price of a palette whose colours stay apart for colour-blind readers; the palette passes every hard
+  check of the palette validator, and every chart names its lines in a legend, a tooltip or a label, so a line is
+  never told by colour alone. Greyed secondary and ghost buttons stay at the guide's 45% (a greyed control is
+  outside the 4.5:1 rule; the primary one was fixed because white on pale pink read as broken, not as off). The
+  goal cards on Guided and the look tiles of the first-run dialog keep their faint edge: they are told by their
+  picture and their tint, not by an outline.
+- **Left from phase 5 and put right.** A run at step 399 of 400 read 100% on the rail's ring and in its spoken
+  name, on the run page's band, in the Runs list and on an instance's card, because the share was rounded:
+  `wholePercent` in `format.ts` says 100 only when the whole is reached. The rule is for a run's own percent; a
+  send, a dataset job, a scoring and a setup stage round as before.
+- **Not tried.** Firefox, Safari, Windows, a real phone, a screen reader (part b), forced colours / Windows high
+  contrast, and a monitor in daylight: the numbers are the computed colours of the drawn page in Chromium, not
+  what a given screen shows.
+
 ## Phase 7: 5.0.0
 
 The switch-over the feature map already describes (phase 8 there): the new UI becomes the default, the "Try the new
