@@ -3,7 +3,7 @@
 id: minimax_h3_image
 name: MiniMax-H3-Image
 kind: image
-updated: 2026-11-16
+updated: 2026-12-19
 summary: >-
   A new model (released about 2026-11-10) with thin evidence: single-user runs reach about 80% identity from about 30
   images, and it learns and burns fast (useful epochs 10-20 of 30, overcooked by about 1,000-1,250 steps with AdamW),
@@ -52,6 +52,15 @@ facts:
   - text: "Two other recipes exist: AcademiaSD's defaults (1,500 steps, LR 4e-4, rank 16 / alpha 32, previews every 40 steps at 1024; a face test used 14 images at 768 px) and the Fizgig trainer's likeness preset (clean-end share by epoch, automagic v4 at 2.5e-4, 0.25 MP, 30 epochs, peak about epoch 15). Neither is measured here beyond the even-vs-40 tie."
     confidence: REP
     sources: [web_academiasd_2026_11, web_fizgig_2026_11]
+  - text: "Later reports are mixed: one user says it starts to converge at about 2,000-3,000 steps on 20-30 images (above this recipe's 1,500 cap), while defaults on 43 images for 4,300 steps gave no likeness for another, and a third found the likeness poor in the Fizgig trainer on a set that worked on other models. Another found AI Toolkit's default goes from meh to fried in about 100 steps and got good results with automagic v4 started low (1e-5, max 1e-4, min 1e-6, weight decay 0). Community reports, not measured here."
+    confidence: DISP
+    sources: [h3i_2026_12]
+  - text: "Training resolution: one user found 512 px-only training gave distorted faces and a big likeness drop when rendering at 4K; training the first half to three quarters of the steps at 512 and the rest at 2K or more restored it. Another found 0.3 MP and 3 MP not very different, a third trained 512 plus 768 and sampled fine at 6 MP, and the Fizgig adapter was called decent at 512 alone. Community reports, not measured here."
+    confidence: DISP
+    sources: [h3i_2026_12]
+  - text: "Full fine-tune: no H3-Image fine-tune was reported in the community logs reviewed; the trainer's fine-tune default (Adafactor 5e-5) rests on the Fizgig author's pod test only."
+    confidence: REP
+    sources: [h3i_2026_12]
   - text: "Licence: the MiniMax-H3-Image Community License differs from H3's (it excludes some regions without MiniMax's authorization and needs one above 1M USD revenue or for hosted services). Check it before use."
     confidence: DOC
     sources: [off_h3i_license]
@@ -386,6 +395,7 @@ open_questions:
   - "Whether Fizgig's likeness-optimization schedule beats the even draw (our even-vs-40 comparison was a tie)."
   - "Whether 512 px probes read the face low compared with 1,024 px."
   - "Whether an H3 video LoRA is a useful warm start."
+  - "Whether a 512 px stage followed by a 2K tail beats a single 1 MP bucket for likeness at 4 MP renders."
 sources:
   bano_h3i_2026_11:
     kind: community
@@ -450,6 +460,13 @@ sources:
     people: null
     url: null
     note: "Excludes some regions without MiniMax's authorization; needed above 1M USD revenue or for hosted services."
+  h3i_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3 and #training, banodoco Discord #minimax_h3_training"
+    date: "2026-12"
+    people: 6
+    url: null
+    note: "Reports from 2026-11 to 2026-12: converges at 2,000-3,000 steps on 20-30 images (one); defaults on 43 images at 4,300 steps without likeness (one); AI Toolkit default fried in about 100 steps, automagic v4 from 1e-5 (max 1e-4) worked (one); training only on the six fixed sigmas confirmed in AI Toolkit and diffusion-pipe (two); 512 px then a 2K tail for 4K renders (one); no fine-tune reports."
   meas_h3image_2026_11:
     kind: measured
     where: "RulZ AI Trainer own runs on rented RTX 5090 and 48 GB cards (MiniMax-H3-Image int8 and w4a8, a small fictional test set)"

@@ -31,8 +31,16 @@ async def recommend_klein(h):
     return await recommend_ready(h)
 
 
-def race_buttons(h):
-    return h.els(ui.button, lambda e: e.text == 'Race these', 'recommend')
+def _row_key(button):
+    """The setting a 'Race these' button belongs to: the first cell of its table row."""
+    row = button.parent_slot.parent.parent_slot.parent  # button -> td.why -> tr
+    first = next(e for e in row.descendants() if isinstance(e, ui.label))
+    return first.text
+
+
+def race_buttons(h, key='learning_rate'):
+    """The learning rate's 'Race these' button(s): flux2_klein also races network_type (LoRA or LoKr 4)."""
+    return h.els(ui.button, lambda e: e.text == 'Race these' and _row_key(e) == key, 'recommend')
 
 
 async def open_race(h):
