@@ -98,7 +98,7 @@ The OpenAI- and Anthropic-compatible endpoints the server answers, and what each
 | `POST /v1/completions` | OpenAI text completion. |
 | `POST /v1/embeddings` | Embeddings, if the loaded model supports them. |
 | `POST /v1/responses` | OpenAI Responses API. |
-| `POST /v1/messages`, `POST /v1/messages/count_tokens` | Anthropic Messages API. |
+| `POST /v1/messages`, `POST /v1/messages/count_tokens` | Anthropic Messages API. PDF and Office files in a request are read for the model, on these and on the Chat Completions and Responses endpoints: see [Documents in requests](#documents-in-requests-0850). |
 | `POST /tokenize`, `/detokenize`, `/apply-template`, `/infill`, `/reranking` | llama.cpp's own helper endpoints. `/completion`, `/completions`, `/embedding`, `/embeddings`, `/rerank`, `/v1/chat/completions/input_tokens` and `/v1/responses/input_tokens` are passed on to llama-server too. |
 | `POST /v1/models/{id}/unload` | Unloads every running copy of that model, including one you loaded from the app, and replies with the model's entry plus `unloaded` (how many it stopped). (0.8.0+) |
 | `GET` / `POST /v1/moe-cache` | Read, free or take back the GPU cache of loaded models. See [Free VRAM](#free-vram-0690). (0.69.0+) |
@@ -119,6 +119,58 @@ curl http://127.0.0.1:1234/v1/messages \
   -H "Content-Type: application/json" -H "anthropic-version: 2023-06-01" \
   -d '{"model":"YOUR-MODEL-NAME","max_tokens":256,"messages":[{"role":"user","content":"Hello!"}]}'
 ```
+
+</details>
+
+## Documents in requests (0.85.0)
+
+Another program can send a file along with its question, and the model gets the file's text. llama-server on its own leaves an Anthropic `document` out without saying so, and refuses the OpenAI kinds with an error.
+
+```
+curl http://127.0.0.1:1234/v1/messages \
+  -H "Content-Type: application/json" -H "anthropic-version: 2023-06-01" \
+  -d '{"model":"YOUR-MODEL-NAME","max_tokens":512,"messages":[{"role":"user","content":[
+        {"type":"document","title":"report.pdf","source":{"type":"base64","media_type":"application/pdf","data":"<the file as base64>"}},
+        {"type":"text","text":"What are the three main points?"}]}]}'
+```
+
+<details>
+<summary>More details</summary>
+
+**What can be sent**
+
+| Request | The part | The file |
+| --- | --- | --- |
+| `/v1/messages`, `/v1/messages/count_tokens` | `{"type":"document","source":{…}}`, also inside a `tool_result` | `source` of type `base64` (`media_type` and `data`), `text` (`data` is the text) or `content` (text and image blocks). `title` and `context` are passed on to the model. |
+| `/v1/chat/completions` | `{"type":"file","file":{"filename":…,"file_data":…}}` | `file_data` is a `data:` URL (`data:application/pdf;base64,…`) or plain base64. |
+| `/v1/responses` | `{"type":"input_file","filename":…,"file_data":…}` | The same as for Chat Completions. |
+
+**Which files are read**
+
+- **PDF**: the text of every page, each under a `--- Page N ---` line. Add `"pages": "1-5,8"` to the part to read only those pages.
+- **Scanned pages**: a page with little or no text is sent as its picture when the loaded model reads images (it has a vision projector). Otherwise the text says that the page has no readable text. At most 50 pictures per document are sent, and fewer when they take more than half a minute to read; the pages after that say so.
+- **Word, PowerPoint, Excel** (`.docx`, `.pptx`, `.xlsx`): the text only. A table row is its cells joined by ` | `, slides and sheets each get a `[slide N]` or `[sheet name]` line, and a spreadsheet cell shows its stored value, so a date shows as a number. Pictures, charts, comments and notes are left out. The old `.doc`, `.xls` and `.ppt` formats are not read.
+- **Text**: plain text, Markdown, CSV, JSON, XML, code and the like, as UTF-8 or UTF-16.
+
+The model sees each file as `<document name="report.pdf" pages="12">` … `</document>` at the place the file had in the message.
+
+**Limits**
+
+- A PDF may have up to 600 pages. For a longer one, name the pages to read with `pages`.
+- The whole request may be up to 64 MiB, and a file as base64 is a third larger than the file, so one file can be about 45 MB.
+- Up to 64 documents per request.
+- The file's text has to fit in the model's context length together with the rest of the request. Use `/v1/messages/count_tokens` to see how many tokens a file comes to.
+
+**What is refused**
+
+A file that cannot be read gets `400` with the reason, and nothing is sent to the model: a PDF with a password, a damaged file, a file type that is not read, or a file given by a `file_id` or a link. The server keeps no files and downloads none, so send the file's bytes.
+
+**Good to know**
+
+- The same file always becomes the same text, and a file that was read is remembered for a while. A program that sends the file again with every message does not wait again, and the model does not re-read the conversation.
+- The [request log](#request-log) shows what was read under **Before sending**, such as "1 document, 12 pages, 2 pictures read".
+- Models at OpenRouter get the request as it was sent; the app reads documents only for models it runs itself, on this PC or on a rental.
+- Reading is done on your PC, in the app. A large scanned PDF can take a few seconds.
 
 </details>
 
@@ -319,4 +371,4 @@ By default only this computer can connect. You can open it to your network and r
 
 ## Request log
 
-The right-hand panel lists each request with its time, status, endpoint, model, generated tokens, tokens per second and duration; click one for details. The log keeps the last 300 requests, lives in memory only, and is cleared when the app closes; the eraser button clears it now.
+The right-hand panel lists each request with its time, status, endpoint, model, generated tokens, tokens per second and duration; click one for details. When the app changed a request before the model got it, such as reading a [document](#documents-in-requests-0850), the details say so under **Before sending** (0.85.0). The log keeps the last 300 requests, lives in memory only, and is cleared when the app closes; the eraser button clears it now.
