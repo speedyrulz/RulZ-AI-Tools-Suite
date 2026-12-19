@@ -867,7 +867,9 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
     def api_runs(request: Request) -> Response:
         """?limit=<n, at most 500>&instance=<id>&state=<state>: every run the Fleet has seen, newest first:
         [{"key", "job", "instance", "gpu", "state", "group", "step", "total", "avg_loss", "best", "elapsed", "cost",
-        "ended", "downloaded" (kinds), "has_files", "downloading"}]."""
+        "ended", "downloaded" (kinds), "has_files", "downloading"}]. The one thing this read may write: a run on
+        record as running whose instance is not in the Fleet any more, or is marked gone, is closed as lost first
+        (Fleet.settle_orphans), or it would say running for good and Forget and Remove would refuse it."""
         q = request.query_params
         try:
             limit = max(1, min(RUNS_MAX, int(q.get("limit", "100"))))
@@ -875,7 +877,16 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
         except ValueError:
             raise bad("limit and instance are whole numbers.") from None
         f = fleet_()
-        found = f.runs(instance=instance, state=q.get("state") or None)[:limit]
+        wanted = {"instance": instance, "state": q.get("state") or None}
+        found = f.runs(**wanted)
+        try:  # (a run on record as running whose instance left the Fleet: closed, or it could never be removed)
+            known = {str(i) for i, inst in f.read()["instances"].items() if not inst.get("gone")}
+            if any(r.get("state") == "running" and str(r.get("instance")) not in known for r in found) \
+                    and f.settle_orphans():
+                found = f.runs(**wanted)
+        except Exception:  # noqa: BLE001  (a state file that cannot be read: the records as they are)
+            pass
+        found = found[:limit]
         going = {e.get("run") for e in f.downloads() if e.get("state") == "going"}
         return reply({"runs": [run_row(f, r, going) for r in found]})
 

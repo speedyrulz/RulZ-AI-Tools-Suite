@@ -10,7 +10,7 @@ import { RUNS_HREF, runHref } from './route'
 import { toast } from './toast'
 import { etaText } from './format'
 import {
-  applyOverrides, chainedPoll, errorText, instanceMenu, markText, newerText, openInstanceWebui, overlayFleet, perHour, releasedRemoved, runIdFor, runLine, sendLine, settledPending, STARTING_POLL_MS, stateLook, trainerText, webuiGate
+  applyOverrides, chainedPoll, errorText, instanceMenu, leftover, markText, newerText, openInstanceWebui, overlayFleet, perHour, releasedRemoved, removeLabel, runIdFor, runLine, sendLine, settledPending, STARTING_POLL_MS, stateLook, trainerText, webuiGate
 } from './gpusModel'
 import type { FleetTopic, MenuId, RenderAnswer, VastInstance, WebuiLink } from './gpusModel'
 import { sendJson } from './api'
@@ -89,6 +89,12 @@ export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | nu
         </div>
       )}
       {!run && !sending && inst.in_fleet && fl && !inst.stopped && <p className="rz-faint gp-small">No run going.</p>}
+      {leftover(inst) && (
+        <div className="gp-left" data-testid={`inst-left-${inst.id}`}>
+          <span className="rz-muted gp-small">It is not on your vast.ai account any more (destroyed, or the rental ended). It is listed because the Fleet still remembers it. Its runs stay on the Runs page.</span>
+          <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => props.onPick('fleet_remove', inst)}><I.ListX className="rz-icon" aria-hidden />{removeLabel(inst)}</button>
+        </div>
+      )}
       <div className="gp-tags">
         {mark && <span className="rz-badge rz-badge--sm">{inst.mark === 'favorite' ? <I.Sparkles className="rz-icon" aria-hidden /> : <I.EyeOff className="rz-icon" aria-hidden />}{mark}</span>}
         {inst.in_fleet && fl && !fl.accept && <span className="rz-badge rz-badge--sm" title="The Fleet queue does not send runs here">Queue off</span>}

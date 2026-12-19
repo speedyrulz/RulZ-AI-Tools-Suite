@@ -21958,6 +21958,9 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
     async def remove_runs(keys: list[str]):
         """Remove: one confirm dialog listing the runs and their downloaded MB, then each run is dropped and its
         folder moved to the Recycle Bin (a running run, or one being downloaded, is skipped)."""
+        settle = getattr(fl, "settle_orphans", None)
+        if settle is not None:  # (a run left "running" by an instance that is out of the fleet: it can go too)
+            await run.io_bound(settle)
         recs = [r for r in (fl.load_run(k) for k in keys) if r is not None]
         if not recs:
             ui.notify("Tick a run first.", type="warning")

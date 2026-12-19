@@ -12,7 +12,7 @@ import { ComfyFolderForm, loadComfyFolder } from './ComfyFolder'
 import { KeysSection } from './KeysSection'
 import type { ComfyFolderState } from './ComfyFolder'
 import type { AfterInfo, HistoryInfo, QueueInfo } from './runTypes'
-import { applyZoom, cleanZoom, readZoom, writeZoom, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from './zoom'
+import { applyZoom, cleanZoom, readZoom, writeZoom, ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from './zoom'
 
 interface SettingsData {
   local: boolean
@@ -174,7 +174,7 @@ export function forgetSettingsKeep(): void {
 }
 
 /**
- * The page size of the new UI in this browser (zoom.ts): 50 to 100 percent. The number follows the slider at once; the
+ * The page size of the new UI in this browser (zoom.ts): 50 to 100 percent, 90 until one is chosen. The number follows the slider at once; the
  * page itself is redrawn when the slider is let go (or a moment after the last key), so the slider does not move away
  * from under the pointer while it is dragged.
  */
@@ -194,7 +194,7 @@ export function DisplayCard() {
     return () => clearTimeout(t)
   }, [shown, applied, commit])
   return (
-    <Card title="Display" icon="Pc" note="How large the whole page is drawn, in this browser only. Smaller shows more at once, which suits a large monitor; it works like the browser's own zoom.">
+    <Card title="Display" icon="Pc" note={`How large the whole page is drawn, in this browser only. Smaller shows more at once, which suits a large monitor; it works like the browser's own zoom. It is ${ZOOM_DEFAULT}% until you choose another size.`}>
       <label className="st-zoom">
         <span>Page size</span>
         <input type="range" min={ZOOM_MIN} max={ZOOM_MAX} step={ZOOM_STEP} value={shown} aria-label="Page size" aria-valuetext={`${shown} percent`}
@@ -205,7 +205,7 @@ export function DisplayCard() {
         <b className="rz-tnum st-zoom__v">{shown}%</b>
       </label>
       <div className="st-zoom__acts">
-        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={applied === ZOOM_MAX && shown === ZOOM_MAX} onClick={() => commit(ZOOM_MAX)}>Back to 100%</button>
+        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={applied === ZOOM_DEFAULT && shown === ZOOM_DEFAULT} onClick={() => commit(ZOOM_DEFAULT)}>Back to {ZOOM_DEFAULT}%</button>
         {shown !== applied && <span className="rz-faint cv-hint" role="status">Let go to apply {shown}%.</span>}
       </div>
     </Card>

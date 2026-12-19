@@ -3979,7 +3979,7 @@ in the status answer, `likeness_of` in a saved file); no route was added.
 
 | Key | Value | Used by |
 | --- | --- | --- |
-| `rulz.zoom` | 50 to 95 in steps of 5; the key is absent at 100 | Settings > Display > Page size (`web/src/zoom.ts`). |
+| `rulz.zoom` | 50 to 100 in steps of 5; the key is absent at the default, 90 (since 4.142.0; before, 50 to 95 and absent at 100) | Settings > Display > Page size (`web/src/zoom.ts`). |
 | `rulz.picsize` | 100 to 640 in steps of 20 (px, the least width of a tile); 280 when absent | The Picture size slider of a run's Pictures tab (`PicturesView.tsx`). `rulz.samplecols` ("Pictures per row") is no longer read. |
 | `rulz.folded` | a JSON list of card ids, at most 400 | The folded cards of a run's page (`FoldCard.tsx`). |
 
@@ -3994,6 +3994,18 @@ pointer or the key is let go, on blur, or 600 ms after the last change (a redraw
 slider away from it). A distance measured with `getBoundingClientRect` and written back into a style is divided by
 `scaleOf(el)` (the Train page's `--tp-off`). The narrow-window layouts (the phone's bar, the folded rail) come at the
 same window width as before: the size does not change the width the style sheets' window rules see.
+
+Since 4.142.0 the size is 90 until one is chosen (`ZOOM_DEFAULT`): an absent, empty or unreadable key reads as 90, in
+`zoom.ts` and in the inline script alike (a test runs the script against `cleanZoom` for the same stored values), 100
+is stored like any other size, choosing 90 takes the key away, and the card's button is *Back to 90%*. A browser
+that had no key before (the earlier default, or 100 chosen, which took the key away) is drawn at 90 from then on.
+
+Charts under a page size (4.142.0): the browser gives a mouse event's `offsetX`/`offsetY` in screen pixels, and the
+chart code (zrender) reads them as the chart's own, which are bigger below 100%, so the hover line and the tooltip
+landed left of the mouse and above it. `fixChartPointer` (`web/src/chartPointer.ts`, mounted by `Chart.tsx` on the
+chart's host, capture phase) writes the place in the chart's own pixels onto each mouse and pointer event before the
+chart code sees it: `(clientX - target's left edge) / scaleOf(host)`. At 100% the event is left alone. Touch events
+are not changed: the chart code works their place out from the element's own box.
 
 ### A run's page
 
