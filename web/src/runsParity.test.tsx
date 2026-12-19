@@ -413,7 +413,7 @@ describe('Remove from the list', () => {
   })
 })
 
-describe('Remove with runs on vast.ai ticked (4.148.0)', () => {
+describe('Remove with runs on vast.ai ticked (4.149.0)', () => {
   const fleet = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `fleet:k${i}`, name: `run ${i}`, running: false, fleet: `k${i}` }))
   async function open(s: Server, items: { id: string; name: string; running: boolean; fleet?: string }[]): Promise<{ done: ReturnType<typeof vi.fn> }> {
     const done = vi.fn()

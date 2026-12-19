@@ -233,7 +233,7 @@ export function moveTarget(position: number, delta: number, count: number): numb
 
 /** Ids of the shown items that can be ticked (records and job folders; queued runs are not records). */
 export function tickable(items: Item[]): Item[] {
-  // (a run on a vast.ai instance too since 4.148.0: Remove forgets its record; a queued one is not a run yet)
+  // (a run on a vast.ai instance too since 4.149.0: Remove forgets its record; a queued one is not a run yet)
   return items.filter((it) => it.row != null)
 }
 

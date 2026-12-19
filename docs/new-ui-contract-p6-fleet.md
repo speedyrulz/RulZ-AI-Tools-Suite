@@ -109,7 +109,7 @@ turned off) and can name a dataset folder of this PC to upload (the inventory is
   "group", "step", "total", "avg_loss", "best", "best_step", "elapsed", "cost", "ended", "preset", "optimizer",
   "learning_rate", "network_type", "lora_rank", "downloaded", "error", "has_files", "downloading"}]}` (no folder path).
 - `POST /fleet/runs/{key}/forget` `{"start_key"}` (`Fleet.forget_run`; the files stay; 409 while it goes).
-- Many at once (since 4.148.0, Remove from the list on Runs with vast.ai rows ticked): `POST /fleet/runs/forget`
+- Many at once (since 4.149.0, Remove from the list on Runs with vast.ai rows ticked): `POST /fleet/runs/forget`
   `{"keys": [<=50 record keys], "start_key"}` -> `{"forgot": [keys], "failed": [text]}` (`Fleet.forget_run` for each;
   a run still going or not on record is left and named in `failed`; the page sends 50 at a time).
 - Remove with downloaded files: `POST /fleet/runs/remove-plan` `{"keys": [<=50 record keys]}` -> `{"runs": [{"key", "job",

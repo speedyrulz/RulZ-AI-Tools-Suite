@@ -206,7 +206,7 @@ describe('vast.ai rows in the Runs list', () => {
     expect([it.step, it.total, it.live?.etaSeconds, it.remote?.connection]).toEqual([500, 1000, 600, 'unreachable'])
     expect(overlayFleet([fleetRow({ state: 'finished' })], topic)[0].row.step).toBeNull()
   })
-  it('says the instance and connection under the name, and can be ticked (Remove forgets it; since 4.148.0)', () => {
+  it('says the instance and connection under the name, and can be ticked (Remove forgets it; since 4.149.0)', () => {
     const [it] = buildItems([fleetRow()], null, null, topic)
     const line = subLine(it, 1000)[0]
     expect(line).toMatchObject({ icon: 'error', tone: 'err' })
