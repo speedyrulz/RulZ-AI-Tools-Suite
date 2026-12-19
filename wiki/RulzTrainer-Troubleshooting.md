@@ -252,7 +252,8 @@ refuses loads only with the environment variable `RULZ_ALLOW_UNSAFE_STATE=1`; se
 
 ## A vast.ai send, download or Render on this PC does not go through
 
-Read the message first: a refused send now says why, for example that a run of that name is already being sent (4.25.1).
+Read the message first: a refused send now says why (4.25.1). Since 4.140.0 a job name that is taken is no reason any
+more: the send takes the next free name (`my_lora_001`, ...) and says so on its card.
 
 <details>
 <summary>More details</summary>

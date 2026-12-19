@@ -125,7 +125,7 @@ python scripts/vast/rulz_remote.py wait test1               # blocks until the r
 ```
 
 - `start` puts the run in the WebUI's queue, so it shows on the **Monitor** like one you queued yourself, waits its turn
-  behind a running job, and *Stop* on the page stops it. `--dry-run` shows what would change and queues nothing. With or without it, the settings get the trainer's full check first, so what training would refuse is refused here. `--config FILE` starts from a local config of any size. Since v3.20.0 a job name whose folder already holds an earlier run's files is refused with the next free name; `--overwrite` starts afresh under the same name by first moving the earlier run's folder aside to `<job>_replaced_<date-time>` (nothing is deleted).
+  behind a running job, and *Stop* on the page stops it. `--dry-run` shows what would change and queues nothing. With or without it, the settings get the trainer's full check first, so what training would refuse is refused here. `--config FILE` starts from a local config of any size. Since v3.20.0 a job name whose folder already holds an earlier run's files is refused with the next free name (`<job>_001`, `<job>_002` since v4.140.0; *Send to vast.ai* and the Fleet queue take that name for the run instead of failing, see below); `--overwrite` starts afresh under the same name by first moving the earlier run's folder aside to `<job>_replaced_<date-time>` (nothing is deleted).
 - `sync` copies your own checkout's code to the instance, to test a change before a release. It refuses while a job
   runs unless `--force`, and `--restart-webui` restarts the WebUI on the new code.
 - `push PATH datasets` copies a dataset up. Its hidden files and folders stay behind (v2.46.0), including its
@@ -286,8 +286,15 @@ running* was chosen. With stop or destroy a small watchdog on the instance stops
 many idle minutes**, 10 to 1440), so a closed computer does not keep the GPU billing; it needs the instance's own API
 key, and the send says when there is none. **Destroy** is offered only for an instance this app rented. When the
 instance runs an older RulZ AI Trainer than this computer, the dialog offers **Update RulZ AI Trainer on the instance
-first**. A send that is refused shows its reason (for example a run of that name already being sent) instead of a
-general message (4.25.1). Renting, starting and destroying work only in a browser on the computer that runs the WebUI.
+first**. A send that is refused shows its reason (for example an instance that is not on your account) instead of a
+general message (4.25.1). **A job name that is taken does not fail a send** (4.140.0; until then it did, at the
+instance's check, with the instance left running): when a run of that name is already queued or running, or the
+instance has a run of that name or a folder with an earlier run's files, the send takes the next free name
+(`my_lora_001`, `my_lora_002`, ...) before anything is queued, and its card and its check step say which. Only a
+second send of a name whose first send is still on its way (renting, booting, uploading) is refused, so that a click
+made twice never rents a second instance. The Fleet
+tab's *Add* and *Queue again* do the same when the run can go to one instance only. With several instances that
+could take the run, a name taken on one of them is tried on the others as before. Renting, starting and destroying work only in a browser on the computer that runs the WebUI.
 
 ### Save a dataset's cache for the next instance (4.125.0)
 

@@ -218,13 +218,13 @@ def test_run_again_puts_the_settings_in_under_a_free_name(world):
     r = to_draft(world, "history:alice-1", "again")
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["message"] == "Opened Alice in the Train tab as 'alice_2'."
+    assert out["message"] == "Opened Alice in the Train tab as 'alice_001'."
     assert out["warnings"] == [{"level": "warning",
                                 "message": "Ignored settings this version no longer has: gone_option."}]
     assert out["draft"]["base"] == {"source": "run", "name": "Alice"}
     assert out["draft"]["undo"]["what"] == "Run again: Alice"
     cfg = d.config()
-    assert (cfg.job_name, cfg.seed, cfg.output_dir) == ("alice_2", 42, str(world.out))
+    assert (cfg.job_name, cfg.seed, cfg.output_dir) == ("alice_001", 42, str(world.out))
     u = world.post("/draft/undo")
     assert u.status_code == 200 and d.config().to_dict() == before
 
@@ -437,21 +437,20 @@ def two_queue_agains(world, machine):  # noqa: F811
     return at_once(lambda: queue_again(world, ["history:alice-1"]), lambda: queue_again(world, ["history:alice-1"]))
 
 
-def test_two_queue_agains_at_once_one_entry(world, machine):  # noqa: F811
+def test_two_queue_agains_at_once_never_share_a_name(world, machine):  # noqa: F811
+    """Both are queued since 4.140.0 (the later one was refused until then), the later one under the next free name:
+    the add's own look at the names, under the locks, is what keeps two runs out of one folder."""
     a, b = two_queue_agains(world, machine)
     assert (a.status_code, b.status_code) == (200, 200)
-    done = sorted([a.json(), b.json()], key=lambda o: o["queued"])
-    assert [o["queued"] for o in done] == [0, 1]
-    assert done[0]["refused"] == [{"id": "history:alice-1", "message": (
-        "Alice (alice): Job name 'alice' is already running or queued; give this run another job name so it "
-        "doesn't overwrite that one's folder ('alice_2' is free).")}]
-    assert waiting() == [("alice", 42, "", "")]
+    assert [a.json()["queued"], b.json()["queued"]] == [1, 1] and a.json()["refused"] == b.json()["refused"] == []
+    assert waiting() == [("alice", 42, "", ""), ("alice_001", 42, "", "")]
 
 
 def test_without_the_lock_two_queue_agains_both_add(world, machine, monkeypatch):  # noqa: F811
     unlocked(monkeypatch)
     a, b = two_queue_agains(world, machine)
-    assert [a.json()["queued"], b.json()["queued"]] == [1, 1] and len(waiting()) == 2
+    assert [a.json()["queued"], b.json()["queued"]] == [1, 1]
+    assert waiting() == [("alice", 42, "", ""), ("alice", 42, "", "")]  # (one name twice: what the lock is for)
 
 
 def test_none_of_the_new_routes_is_local_only():

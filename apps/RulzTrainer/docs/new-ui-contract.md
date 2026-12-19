@@ -361,7 +361,8 @@ No token; the Host check applies. `Cache-Control: no-store`.
   `field` and `key` (the `form_key`) when a model's table (`capabilities.py`) raised it. Not in `issues`: what classic
   Start checks on this machine at that moment (`webui._start_training`: a job or LoRA test already running, Hugging
   Face access, the Merge LoRAs files, the dataset, model and Turbo LoRA files existing, the job name taken by the
-  queue): that comes with the Start route (phase 3). `validate()` resolves the dataset paths, so an
+  queue; since 4.140.0 a taken job name is no refusal, see "4.140.0: a taken job name is numbered"): that comes with
+  the Start route (phase 3). `validate()` resolves the dataset paths, so an
   issue can depend on the machine. Issues describe the draft's state and are computed on every answer. Working them
   out never fails an answer: whatever goes wrong while checking (a saved value the check cannot take, say a file name
   with a NUL character in a draft file from before the PATCH check) is itself the issue.
@@ -1198,7 +1199,8 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
     downloads, the Merge LoRAs files, the dataset, regularisation, model and Turbo LoRA files, another model's
     sampling files, the job name);
   - Add to queue only: `queue_run`'s own checks (the training state paths, Hugging Face downloads, the Merge LoRAs
-    files, a job name that is running, queued or taken) and the model link's own rules (`link_problem`, "Not
+    files, a job name that is running, queued or taken: since 4.140.0 only for a run that carries an earlier run
+    on from that run's own state, every other run is numbered) and the model link's own rules (`link_problem`, "Not
     queued: ..."). It does not check that the files exist now, and a running job does not stop it.
   - A model link on an automatic model type: the type is known only once the file is downloaded, so a refusal of
     `first_checks` blocks nothing when some family that takes single files would pass. It is a warning instead, in
@@ -4025,6 +4027,65 @@ instance has a send on its way (`sendFor`: the send the instance's `send` names,
 one) shows "Sending <job> here", "Step N of M: <label>" (skipped steps not counted), the step's own text and its
 share, in place of "No run going."; a failed or interrupted send shows its reason. Nothing is shown once the send's
 state is `running`, `done` or `cancelled` (the run line says how far the run is).
+
+## 4.140.0: a taken job name is numbered
+
+Until 4.140.0 a new run whose job name was taken was refused: by Start and Add to queue ("Job name 'x' already has
+an earlier run's files ... ('x_2' is free)", "Job name 'x' is already running or queued ..."), by a send's `create`
+("A run called x is already being sent or queued.") and by the instance's dry run in a send's `check` step ("The
+instance refused the run: [refused] output/x already exists and holds an earlier run's files ..."), which left a
+rented instance billing with nothing on it. Now the run takes the next free name. No route and no answer's shape
+changed: the texts did, and what was a 409 is a 200.
+
+- **The numbering (`runplan.numbered`, the one rule).** `x_001`, `x_002`, ...; a name that already ends in `_N`
+  counts on from N with as many digits as it has (`x_007` -> `x_008`, `x_2` -> `x_3`, `x_999` -> `x_1000`).
+  `next_free_name(name, busy, output_dir)` is the first of them that no name in `busy` uses and whose folder holds no
+  output (`output_dir=None`: no folder is looked at). Before 4.140.0 a name without a number went to `x_2`, `x_3`.
+  Run sets, Run again, Queue again and the check runs already took a free name: theirs follow the same numbering now.
+- **Local runs (`runplan.settle_job_name(cfg, busy, in_use)`).** Called under the start lock by Start
+  (`_start_run_checked`) and under the start lock and the queue's lock by Add to queue (`_queue_add_locked`), before
+  their other checks: a name whose folder holds an earlier run's output (`HAS_FILES`), or a name in use (`IN_USE`:
+  for Add to queue the running job's and the waiting runs', for Start the waiting runs', as Start is refused anyway
+  while a job runs), is replaced on the config that runs. The queue's OWN start of a waiting run (`_start_queued`,
+  `queued=True`) settles nothing: the run is looked for under the name it was queued with (the queue's lines, a
+  Fleet's `found_there` on an instance), so a folder that filled since the add refuses it as before ("Not started:
+  Job name 'x' already has an earlier run's files ... ('x_001' is free)"). A run that carries an earlier run on from one of that run's
+  own states keeps its name (`carries_on`), and so does out-of-memory recovery's restart; Add to queue still refuses
+  the first while that name runs or waits ("Job name 'x' is already running or queued; ... ('x_001' is free)."). A
+  refused start or add gives the config its name back. The draft is never changed: it keeps the name that was typed.
+- **What the answers say.** `POST /draft/start` and `/draft/queue`: `message` ends with "It is named 'x_001' because
+  'x' already has an earlier run's files." (or "... because 'x' is already running or queued."); `run` / `entry` are
+  the renamed run's. `GET /draft/summary`: a taken name is no longer in `start` / `queue` (it blocked both); it is one
+  `issues` row of level `warning` that blocks nothing: "This run will be named 'x_001': 'x' already has an earlier
+  run's files, and a new run never writes into an earlier run's folder. Give it another job name if you want one of
+  your own." (Add to queue's name when the two would differ.) Two adds of one name at once are both queued, under two
+  names; they can never share one.
+- **vast.ai (`rulz_fleet.check_entries`, `rulz_send`).** The name is settled on this PC, before anything is queued,
+  so the run is looked for under the name it has (`found_there`, `landed`, the run record):
+  - `SendManager.create`: a name a Fleet queue entry uses, or a live send whose run is queued (`queued` set),
+    compared without regard to case -> the next free name; the send's `job` and `config_in.job_name` carry it,
+    `renamed_from` the name it came with, and `warnings` gets "This run is named x_001: a run called x is already
+    queued or running." A live send of that name that has NOT queued its run yet is still refused, before anything
+    is rented ("A run called x is already being sent: wait until its run is queued (or cancel that send), then send
+    again."): the name is what stops a second try from renting a second instance while the first waits.
+  - A send's `check` step gives `check_entries` the other live sends' names (`taken=`), which no new name may be.
+  - `check_entries(fleet, entries)` renames an entry IN PLACE (`job`, `config.job_name` when the config has one,
+    `renamed_from`) and says so in its plan (`renamed_from`, and `note`: "named x_001: x already has an earlier run's
+    files on instance 7"), which the Add answers already show as notes. First against the Fleet queue's own names
+    (`enqueue` refuses a name twice), then at the dry run on the ONE instance the run can go to: on a refusal that is
+    about the name (`name_taken_refusal`: "is already running or queued", "already exists: ...", "already exists and
+    holds ...") the entry takes the instance's own free name when it is one of the numbering's (`free_name_hint`: an
+    instance on 4.140.0 or later names it, which skips every taken folder at once), else the next of the numbering,
+    and the instance is asked again, at most `NAME_TRIES` (30) times. A refusal for another reason, or the last one
+    of those tries, is raised as before and the entry gets the name it came with back.
+  - A send's `check` step then moves the send to the entry's name (`job`, `config_in.job_name`, `renamed_from`,
+    `warnings.renamed`: "This run is named x_001, not x: named x_001: x already has an earlier run's files on
+    instance 7.") and its step text ends ", named x_001".
+  - Not renamed (`may_be_renamed`): an entry with `overwrite` (the earlier run's folder is moved aside, as before),
+    a part of a split race (`group` / `split`: its name joins it to the other parts), and a run whose settings have a
+    `resume_state`. A run that several instances could take is left for the dispatch as before ("already exists" is
+    fine for later: another instance may have the name free; refused by all, it is set aside).
+  - `rulz_agent.py start` itself still refuses a taken name; its free name follows the numbering.
 
 ## 4.139.0: what stays put on a phone
 

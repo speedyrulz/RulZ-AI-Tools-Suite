@@ -3256,34 +3256,127 @@ def _unconfirmed_zips(entry: dict, why: str) -> None:
                       "with Send to vast.ai, or Download it here first and send its folder.")
 
 
-def check_entries(fleet: Fleet, entries: list[dict]) -> list[dict]:
+NAME_TRIES = 30  # how many job names check_entries asks an instance about before it gives the refusal back
+
+
+def free_name_hint(message: str) -> str | None:
+    """The free job name an instance's refusal names ("('run_001' is free)"), or None."""
+    m = re.search(r"\((['\"])([^'\"]+)\1 is free\)", message or "")
+    return m.group(2) if m else None
+
+
+def name_taken_refusal(message: str) -> bool:
+    """Is this refusal of an instance's start about the job name: a run of that name runs or waits there, or its
+    folder holds an earlier run's files (rulz_agent.py cmd_start's texts, old installs' included)?"""
+    return "is already running or queued" in message or bool(re.search(r"already exists(?::| and holds)", message))
+
+
+def may_be_renamed(entry: dict) -> bool:
+    """May check_entries give this run another job name when its own is taken? Not a run sent with --overwrite (the
+    earlier run's folder is moved aside instead), a part of a split race (its name joins it to the other parts), or
+    a run that carries on from a training state (it may be the run of that name)."""
+    config = entry.get("config") if isinstance(entry.get("config"), dict) else {}
+    return not (entry.get("overwrite") or entry.get("group") or entry.get("split")
+                or str(config.get("resume_state") or "").strip())
+
+
+def rename_entry(entry: dict, new: str) -> None:
+    """The entry under another job name: its job, its settings' job_name, and the name it came with (renamed_from,
+    kept from the first rename)."""
+    entry.setdefault("renamed_from", entry["job"])
+    entry["job"] = new
+    if isinstance(entry.get("config"), dict) and "job_name" in entry["config"]:
+        entry["config"] = dict(entry["config"], job_name=new)
+
+
+def check_entries(fleet: Fleet, entries: list[dict], taken=()) -> list[dict]:
     """The trainer's own checks on a reachable instance before anything is queued (start --dry-run). An entry that
     reads a Hugging Face zip dataset from the instance's datasets folder (hf_zip) is refused unless the dry run
-    passed (the instance has it)."""
+    passed (the instance has it).
+
+    Since 4.140.0 a job name that is taken is not refused: the entry is given the next free name (the trainer's own
+    numbering, runplan.numbered: run_001, run_002 ...), IN PLACE, before anything is queued, and its plan says so
+    ("renamed_from", and a "note" the pages show). Taken: a run of that name waits in the Fleet queue (or is
+    an earlier entry of this call), or the one instance the run can go to says a run of that name runs or waits there or its folder holds an
+    earlier run's files; the instance is asked again about each new name (NAME_TRIES at most). Not renamed: what
+    may_be_renamed names, and a run that several instances could take (another may have the name free, as before).
+    taken: more names no new name may be (the sends under way, which are not in the Fleet queue yet)."""
     st = fleet.read()
+    held = st.get("queue") or {}
+    ours = {e.get("id") for e in entries}
+    # (told apart as this PC's folders are told apart on Windows: a run's files are downloaded into one by its name)
+    more = {str(n).casefold() for n in taken}
+    taken = {str(e.get("job") or "").casefold() for e in (held.get("waiting") or []) + (held.get("active") or [])
+             if e.get("id") not in ours}
     plans = []
     for entry in entries:
-        pool = [i for iid, i in st["instances"].items() if i.get("enabled", True) and not i.get("gone")
-                and not i.get("down") and entry.get("instance") in (None, int(iid))]
-        if not pool:
-            _unconfirmed_zips(entry, "no instance in reach to check it on")
-            plans.append({"job": entry["job"], "checked": False, "note": "no instance in reach to check it on"})
-            continue
-        inst = pool[0]
+        may = may_be_renamed(entry)
+        came = {k: entry[k] for k in ("job", "config", "renamed_from") if k in entry}
+        try:
+            plans.append(_checked(fleet, st, entry, taken, may, more))
+        except BaseException:  # refused (or the look failed): the entry keeps the name it came with
+            entry.pop("renamed_from", None)
+            entry.update(came)
+            raise
+        taken.add(entry["job"].casefold())
+    return plans
+
+
+def _checked(fleet: Fleet, st: dict, entry: dict, taken: set, may: bool, more: set = frozenset()) -> dict:
+    """check_entries for one entry: its plan. taken: the names in the Fleet queue and of the entries before it, which
+    the entry's own name may not be; more: names a NEW name may not be either (check_entries' taken)."""
+    from rulztrainer import runplan
+
+    why = ""
+    if entry["job"].casefold() in taken and may:
+        why = f"a run called {entry['job']} is already in the Fleet queue"
+        rename_entry(entry, next(c for c in runplan.numbered(entry["job"]) if c.casefold() not in taken | more))
+    taken = taken | more  # (from here on only new names are picked)
+    pool = [i for iid, i in st["instances"].items() if i.get("enabled", True) and not i.get("gone")
+            and not i.get("down") and entry.get("instance") in (None, int(iid))]
+
+    def said(plan: dict) -> dict:
+        """The plan with what happened to the name."""
+        if entry.get("renamed_from") and why:
+            plan = dict(plan, renamed_from=entry["renamed_from"])
+            text = f"named {entry['job']}: {why}"
+            plan["note"] = f"{text}. {plan['note']}" if plan.get("note") else text
+        return plan
+
+    if not pool:
+        _unconfirmed_zips(entry, "no instance in reach to check it on")
+        return said({"job": entry["job"], "checked": False, "note": "no instance in reach to check it on"})
+    inst = pool[0]
+    tries = 0
+    while True:
         done = fleet.remote_for(inst).agent(*fleet.start_args(entry, dry_run=True),
                                             config=config_bytes(entry["config"]))
         if done.returncode == 0:
             plan = json.loads(done.stdout)
-            plans.append({"job": entry["job"], "checked": inst["id"], "arch": plan.get("arch"),
-                          "steps": plan.get("steps"), "datasets": plan.get("datasets"), "changed": plan.get("changed")})
-            continue
+            return said({"job": entry["job"], "checked": inst["id"], "arch": plan.get("arch"),
+                         "steps": plan.get("steps"), "datasets": plan.get("datasets"),
+                         "changed": plan.get("changed")})
         message = (done.stderr or b"").decode("utf-8", "replace").strip()
         lacking = [n for n in entry.get("hf_zip") or [] if "Dataset folder not found" in message
                    and re.search(rf"datasets[/\\]{re.escape(n)}(?:[/\\,]|$|\s)", message)]
         if lacking:  # a Hugging Face zip dataset the instance does not have: no push of this computer brings it
             raise Refused(f"{entry['job']} on instance {inst['id']}: " + " ".join(
-                f"{n} is a Hugging Face zip dataset that instance does not have: send this run with Send to vast.ai, "
-                "or Download it here first and send its folder." for n in lacking))
+                f"{n} is a Hugging Face zip dataset that instance does not have: send this run with Send to "
+                "vast.ai, or Download it here first and send its folder." for n in lacking))
+        # the job name is taken on the one instance this run can go to: the next free name, and the instance is
+        # asked again (its own free name when it follows the numbering, which skips every taken folder at once)
+        if (may and len(pool) == 1 and tries < NAME_TRIES and done.returncode != remote.SSH_FAILED
+                and name_taken_refusal(message)):
+            tries += 1
+            first = entry.get("renamed_from") or entry["job"]
+            hint = free_name_hint(message)
+            if not (hint and runplan.is_numbered_from(entry["job"], hint) and hint.casefold() not in taken):
+                hint = next(c for c in runplan.numbered(entry["job"]) if c.casefold() not in taken)
+            why = why or (f"a run called {first} is already running or queued on instance {inst['id']}"
+                          if "is already running or queued" in message
+                          else f"{first} already has an earlier run's files on instance {inst['id']}")
+            rename_entry(entry, hint)
+            continue
         # not a reason to refuse: the dataset is pushed at the start, another instance may have the name free, or
         # this one just dropped out of reach
         fine_later = (entry.get("push") and ("Dataset folder not found" in message
@@ -3292,8 +3385,7 @@ def check_entries(fleet: Fleet, entries: list[dict]) -> list[dict]:
         if not fine_later:
             raise Refused(f"{entry['job']} on instance {inst['id']}: {message}")
         _unconfirmed_zips(entry, f"instance {inst['id']}: {message[:200]}")
-        plans.append({"job": entry["job"], "checked": inst["id"], "note": message})
-    return plans
+        return said({"job": entry["job"], "checked": inst["id"], "note": message})
 
 
 def cmd_status(fleet: Fleet, args) -> int:

@@ -270,7 +270,9 @@ one primary button per view, status always a word plus an icon.
    `file-done` (long: sha256), `file-fetch`, `fetch-state`, `watchdog` have fitting timeouts; short ones go into
    `SHORT_COMMANDS`, all into `AGENT_COMMANDS`.
 5. **Entry id = send id.** `plan`/`enqueue` accept an `id`; the send's id is the entry's id, saved before enqueue.
-   A send matches its run only by the run record's `entry`, never by job name. A taken job name is refused in `check`.
+   A send matches its run only by the run record's `entry`, never by job name. A taken job name was refused in `check` until 4.140.0; since then the send takes the next free name there (and
+   at `create`, for a name being sent or queued), before anything is queued: see new-ui-contract.md, "4.140.0: a
+   taken job name is numbered".
 6. **Start and bids.** A boot / reach timeout after a Start or a rent sends stop. Every stop the manager or a click
    sends is followed until vast no longer reports the instance running (2 min checks, 10 min), else a loud alert.
 7. **Only the manager pushes.** The send's Fleet entry has `push=[]` and the final config, so an older looker can
