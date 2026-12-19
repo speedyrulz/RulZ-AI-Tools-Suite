@@ -1,0 +1,74 @@
+{
+  "schema": "mqo/1",
+  "kind": "job",
+  "name": "qwen-image-2.1-turbo",
+  "target": "vast",
+  "model": {
+    "source": "hf:Comfy-Org/Qwen-Image-2.1@aacf31a6d48e707f352ecba714cee0680da3479b/diffusion_models/qwen_image_2.1_turbo_bf16.safetensors"
+  },
+  "workflow": "workflow_api.json",
+  "extra_files": [
+    {
+      "comfy_folder": "text_encoders",
+      "name": "qwen3vl_8b_int8_convrot.safetensors",
+      "source": "hf:Comfy-Org/Qwen-Image-2.1@aacf31a6d48e707f352ecba714cee0680da3479b/text_encoders/qwen3vl_8b_int8_convrot.safetensors"
+    },
+    {
+      "comfy_folder": "vae",
+      "name": "qwen_image_2.1_vae_bf16.safetensors",
+      "source": "hf:Comfy-Org/Qwen-Image-2.1@aacf31a6d48e707f352ecba714cee0680da3479b/vae/qwen_image_2.1_vae_bf16.safetensors"
+    }
+  ],
+  "model_node": "1",
+  "calibration": {
+    "prompts": [
+      "a red fox standing in fresh snow at dawn, telephoto wildlife photo",
+      "close-up portrait of an elderly fisherman with a weathered face, natural window light",
+      "a busy night market street in Taipei with neon signs reflected in puddles",
+      "an isometric illustration of a cozy wooden cabin interior with a cat by the fireplace",
+      "a hand-lettered poster that reads \"OPEN LATE\" in bold red letters on cream paper",
+      "macro photo of dew drops on a green leaf, shallow depth of field"
+    ],
+    "seeds": [
+      1,
+      2,
+      3
+    ],
+    "steps": 8,
+    "max_tokens_per_layer": 512,
+    "timestep_samples": 4
+  },
+  "measure": {
+    "formats": [
+      "int8_convrot",
+      "nvfp4"
+    ],
+    "benchmark": true,
+    "bench_iters": 20
+  },
+  "verify": {
+    "enabled": false,
+    "seeds": [
+      11,
+      12,
+      13
+    ],
+    "lpips": false
+  },
+  "output": {
+    "dir": "../../runs/qwen-image-2.1-turbo"
+  },
+  "vast": {
+    "gpu_names": [
+      "RTX 5090"
+    ],
+    "min_vram_gb": 32,
+    "min_ram_gb": 48,
+    "max_dph": 0.9,
+    "max_total_usd": 2.5,
+    "max_hours": 3,
+    "disk_gb": 100,
+    "comfy_repo": "https://github.com/speedyrulz/ComfyUI",
+    "comfy_ref": "master"
+  }
+}
