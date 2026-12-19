@@ -150,3 +150,24 @@ This plan proposes them above. These were the open choices in it; the owner chos
 4. **Page size** setting (90 / 100 / 115%): in (proposed) or out.
 5. **Updating the live design guide** artifact afterwards with the WinForms rail as built, so the next apps
    (Image Grid, the Qt apps) follow it.
+
+## For the live design guide: the WinForms one-screen rail, as built (1.6.0)
+
+The guide marks the WinForms rail and the one-screen 72px rail "not designed yet". This is what Image Tournament
+built, ready to paste into the guide's Navigation section:
+
+- **Rail**: 72px at every width, `comfortable-rail` fill, 1px `border` at its right edge. Top: the mark, 34px tall,
+  20px from the top. Under it, 24px down: the app's **ProgressRing** at 56px (its "what is running" slot), hidden
+  when nothing is running, named in words for screen readers ("12 of 63 matches decided").
+- **Rail foot**: icon-only ghost buttons, 44px, 4px apart, 16px from the bottom, in this order from the top: Help
+  (circle-help), theme (sun in dark, moon in light), Settings (settings). Each has a tooltip and an accessible name.
+- **No page actions in the rail.** Add, view switches and undo go in the PageHeader at the right of the title. When
+  the title would get less than 320px, those buttons drop their words (icon only, tooltip kept).
+- **PageHeader**: card-title (24px) title, one 16px muted line of numbers, one 15px line saying what the main
+  action does to files (danger-text when it deletes). Side padding 32px, 24px under a 1456px window.
+- **Side panels** (Settings, Help): over the right of the window, up to 460px, panel fill, a 24px title with a
+  ghost close button, a scrolling body. Esc closes and gives focus back to the rail button that opened it.
+- **Equal pair of main actions** (Keep left / Keep right): two 58px outline buttons that fill on hover and while
+  their key is pressed, an exception to "one primary per view" because neither choice is preferred.
+- **Page size** setting: 90 / 100 / 115%, applied on top of Windows scaling.
+- **Which look to use**: RulZ Image Tournament: comfortable, one screen, 72px rail (preview from 1.6.0).
