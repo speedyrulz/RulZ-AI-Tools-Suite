@@ -38,6 +38,7 @@ describe('RulZ Model Quantization Optimizer', () => {
     )
     expect(workflow).toContain("if: env.APP == 'quantization-optimizer'")
     expect(workflow).toContain('python -m unittest -v tests.test_app')
+    expect(workflow).toContain('node --test tests/tools_bridge.test.js tests/dashboard_verify.test.js tests/dashboard_optimizer.test.js')
     const branches = read('.github/workflows/app-branches.yml')
     expect(branches).toContain("'apps/RulZ-Model-Quantization-Optimizer/**'")
     expect(branches).toContain("'quantization-optimizer-v*'")

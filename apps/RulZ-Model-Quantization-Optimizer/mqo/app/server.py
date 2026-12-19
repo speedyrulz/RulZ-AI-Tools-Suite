@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -41,6 +42,9 @@ from .jobs import JobManager, PROJECT, read_json, write_json
 
 APP_NAME = "RulZ Model Quantization Optimizer"
 STATIC = Path(__file__).resolve().parent / "static"
+DASHBOARD = PROJECT / "dashboard" / "index.html"  # the job builder, mix and verify tools (also a claude.ai artifact)
+READ_LIMITS = {".json": 64 << 20, ".png": 32 << 20}  # what /api/file serves, and its size limit
+SAVE_LIMIT = 16 << 20  # the largest job.json or recipe.json /api/savefile writes
 IDLE_EXIT_S = 30 * 60
 DEFAULT_PORT = 8765
 
@@ -123,18 +127,94 @@ def find_job_files(manager: JobManager) -> list[dict]:
     return out
 
 
+def read_user_file(path: str) -> tuple[bytes, str]:
+    """A .json or .png file the tools page opens (a report, a verify.json and its images): (bytes, content type)."""
+    p = Path(path)
+    if not path or not p.is_absolute():
+        raise ValueError("give the file's full path")
+    p = p.resolve()
+    limit = READ_LIMITS.get(p.suffix.lower())
+    if limit is None:
+        raise ValueError("only .json and .png files can be opened here")
+    if not p.is_file():
+        raise ValueError(f"no such file: {p}")
+    if p.stat().st_size > limit:
+        raise ValueError(f"{p.name} is larger than {limit >> 20} MB")
+    return p.read_bytes(), ("image/png" if p.suffix.lower() == ".png" else "application/json")
+
+
+def save_json_file(path: str, text: str, overwrite: bool, keep_out: Path) -> dict:
+    """Write a job.json or recipe.json from the tools page. Only .json, only valid JSON, into a folder that exists,
+    never into ``keep_out`` (the app's own data folder); an existing file only with ``overwrite``."""
+    p = Path(path)
+    if not path or not p.is_absolute():
+        raise ValueError("give the file's full path")
+    if p.suffix.lower() != ".json":
+        raise ValueError("only .json files can be saved here")
+    if not isinstance(text, str) or len(text.encode("utf-8")) > SAVE_LIMIT:
+        raise ValueError("nothing to save, or too much")
+    try:
+        json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"not valid JSON: {e}") from None
+    folder = p.parent.resolve()
+    if not folder.is_dir():
+        raise ValueError(f"no such folder: {folder}")
+    p = folder / p.name
+    keep_out = keep_out.resolve()
+    if p == keep_out or keep_out in p.parents:
+        raise ValueError("the app's own data folder is not for job files")
+    if p.is_dir():
+        raise ValueError(f"{p} is a folder")
+    if p.exists() and not overwrite:
+        raise FileExistsError(str(p))
+    tmp = p.with_name(f".{p.name}.{secrets.token_hex(4)}.tmp")
+    data = (text if text.endswith("\n") else text + "\n").encode("utf-8")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, p)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return {"path": str(p), "bytes": len(data)}
+
+
+def tools_page() -> bytes:
+    """The dashboard as the app serves it: the app's look and the bridge to the app's dialogs and files, added
+    without changing the file (which is also the standalone claude.ai artifact)."""
+    html = DASHBOARD.read_text(encoding="utf-8")
+    html = re.sub(r'<link rel="stylesheet" href="https://fonts\.googleapis\.com[^>]*>\n?', "", html)
+    # It is written as an artifact (no doctype, html or head): the skin goes after its own style, the bridge before its
+    # script, and a doctype in front so it renders in standards mode as it does on claude.ai.
+    for mark, add in (("</style>\n", '<link rel="stylesheet" href="tools-skin.css">\n'),
+                      ("<script>\n", None)):
+        at = html.find(mark)
+        if at < 0:
+            raise ValueError("dashboard/index.html has changed: the app cannot add its look and bridge to it")
+        if add:  # after the mark
+            html = html[:at + len(mark)] + add + html[at + len(mark):]
+        else:  # the bridge, just before the dashboard's script
+            html = html[:at] + '<script src="tools-bridge.js"></script>\n' + html[at:]
+    if not html.lstrip().lower().startswith("<!doctype"):
+        html = "<!DOCTYPE html>\n" + html
+    return html.encode("utf-8")
+
+
 def browse(kind: str, title: str, initial: str | None) -> str | None:
-    """A native Open dialog (tkinter, in its own process so it never blocks the server)."""
+    """A native Open or Save dialog (tkinter, in its own process so it never blocks the server)."""
     script = (
         "import sys, tkinter as tk\n"
         "from tkinter import filedialog\n"
         "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
-        "kind, title, init = sys.argv[1], sys.argv[2], sys.argv[3] or None\n"
+        "kind, title, init, name = sys.argv[1], sys.argv[2], sys.argv[3] or None, sys.argv[4] or None\n"
         "if kind == 'folder':\n"
         "    p = filedialog.askdirectory(title=title, initialdir=init)\n"
         "elif kind == 'save':\n"
         "    p = filedialog.asksaveasfilename(title=title, initialdir=init, defaultextension='.safetensors',\n"
         "        filetypes=[('safetensors', '*.safetensors'), ('All files', '*.*')])\n"
+        "elif kind == 'save-json':\n"
+        "    p = filedialog.asksaveasfilename(title=title, initialdir=init, initialfile=name,\n"
+        "        defaultextension='.json', filetypes=[('JSON', '*.json'), ('All files', '*.*')])\n"
         "else:\n"
         "    ft = {'json': [('JSON', '*.json'), ('All files', '*.*')],\n"
         "          'model': [('safetensors', '*.safetensors'), ('All files', '*.*')],\n"
@@ -142,14 +222,17 @@ def browse(kind: str, title: str, initial: str | None) -> str | None:
         "    p = filedialog.askopenfilename(title=title, initialdir=init, filetypes=ft)\n"
         "sys.stdout.write(p or '')\n"
     )
-    init = initial if initial and Path(initial).exists() else ""
+    init, name = initial or "", ""
+    if kind == "save-json" and init and not Path(init).is_dir():  # a suggested file: its folder and its name
+        init, name = str(Path(init).parent), Path(init).name
+    init = init if init and Path(init).exists() else ""
     if init and Path(init).is_file():
         init = str(Path(init).parent)
     python = sys.executable
     if os.name == "nt" and python.lower().endswith("pythonw.exe"):
         python = python[:-5] + ".exe"  # pythonw has no stdout to read the answer from
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-    r = subprocess.run([python, "-c", script, kind, title, init], capture_output=True, text=True, timeout=600,
+    r = subprocess.run([python, "-c", script, kind, title, init, name], capture_output=True, text=True, timeout=600,
                        **kwargs)
     if r.returncode != 0:
         raise RuntimeError("the file dialog could not open: " + (r.stderr.strip().splitlines() or ["no tkinter"])[-1])
@@ -238,7 +321,7 @@ def make_handler(app: App):
 
         def _body(self) -> dict:
             n = int(self.headers.get("Content-Length") or 0)
-            if n < 0 or n > 1_000_000:
+            if n < 0 or n > (SAVE_LIMIT * 2 if self.path.startswith("/api/savefile") else 1_000_000):
                 raise ValueError("request too large")
             raw = self.rfile.read(n) if n else b"{}"
             data = json.loads(raw or b"{}")
@@ -288,6 +371,9 @@ def make_handler(app: App):
                     return self._json(app.manager.detail(job_id, offset))
                 if url.path == "/api/vast":
                     return self._json(app.vast_view())
+                if url.path == "/api/file":
+                    body, ctype = read_user_file((q.get("path") or [""])[0])
+                    return self._send(200, body, ctype)
                 if url.path == "/api/jobfile":
                     p = Path((q.get("path") or [""])[0])
                     job = read_json(p)
@@ -337,6 +423,9 @@ def make_handler(app: App):
                 if url.path == "/api/open":
                     open_path(str(body.get("path") or ""))
                     return self._json({"ok": True})
+                if url.path == "/api/savefile":
+                    return self._json(save_json_file(str(body.get("path") or ""), body.get("text"),
+                                                     body.get("overwrite") is True, app.data))
                 if url.path == "/api/quit":
                     self._json({"ok": True, "running": m.active()})
                     threading.Thread(target=app.httpd.shutdown, daemon=True).start()
@@ -344,12 +433,21 @@ def make_handler(app: App):
                 return self._error(404, "not found")
             except KeyError:
                 return self._error(404, "no such job")
+            except FileExistsError as e:
+                return self._json({"error": "the file exists", "exists": str(e)}, 409)
             except subprocess.TimeoutExpired:
                 return self._error(408, "the dialog was open too long")
             except (ValueError, OSError, RuntimeError) as e:
                 return self._error(400, str(e))
 
         def _static(self, path: str) -> None:
+            if path == "/tools":
+                if not DASHBOARD.is_file():
+                    return self._error(404, "the tools page (dashboard/index.html) is missing from the program folder")
+                return self._send(200, tools_page(), "text/html; charset=utf-8", {
+                    "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; "
+                                               "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+                                               "connect-src 'self'; frame-ancestors 'self'"})
             if path in ("", "/"):
                 html = (STATIC / "index.html").read_text(encoding="utf-8")
                 return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", {

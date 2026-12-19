@@ -185,6 +185,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.47.0 | [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) 0.3.0: the **Job builder**, **Mix** and **Verify** pages, which open and save job, report, recipe and verify files on your PC. The app's description says so. |
 | 1.46.0 | [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) in the **Models** category, installed from source: it measures which layers of a model can go to nvfp4, builds the mix and checks it, as jobs on your GPU or on a rented vast.ai one. It uses the keys saved in **Keys** (the Hugging Face and Civitai tokens on your PC only), and its settings are in the settings backup. |
 | 1.45.1 | The guides of RulZ LLM Suite, RulZ LLM Trainer, RulZ Coding Agent and RulZ ComfyUI Launcher shown in the launcher had fallen behind the apps and are up to date again. RulZ Music Trainer's page names YuE2 and HeartMuLa (no longer "planned"), and RulZ Model Library's says it needs Python 3.11 or newer. |
 | 1.45.0 | **Settings backup** on the Maintenance page: the settings of 19 apps in one file, never a key, a command or an extra argument. **Restore...** lists what changes per app; settings that belong to one PC, addresses outside it and switches that open something or act by themselves are restored only when you tick them. **Undo** takes the last restore back. See [Settings backup](#settings-backup). |

@@ -784,7 +784,9 @@ export const CATALOG: CatalogApp[] = [
     description:
       'Finds, layer by layer, which parts of a ComfyUI image or video model can go to nvfp4 (smallest and fastest on ' +
       'RTX 50 cards) and which should stay at int8 or bf16, then builds one mixed .safetensors file that ComfyUI loads ' +
-      'as it is, and checks it against the original with SSIM and LPIPS on your own workflow. Start a measurement, ' +
+      'as it is, and checks it against the original with SSIM and LPIPS on your own workflow. Write the job in the ' +
+      'job builder, choose the mix from the measurement and compare the result with the original, all in the app. ' +
+      'Start a measurement, ' +
       'a dry run with the cost estimate, a verify or a build on this PC or on a rented vast.ai GPU, and follow each ' +
       'job live: its step, progress, time, cost and log. A vast.ai job destroys its instance when it ends or is ' +
       'stopped, and the vast.ai page shows every instance on your account.',

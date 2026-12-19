@@ -770,8 +770,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pytest -q -p no:cacheprovider
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      # Model Quantization Optimizer: only the app's tests (standard library, stand-in jobs). The engine's own tests need
-      # a ComfyUI install, which the runner does not have.
+      # Model Quantization Optimizer: only the app's tests (standard library, stand-in jobs) and its tools page (the
+      # dashboard and the app's bridge to it, plain Node). The engine's own tests need a ComfyUI install, which the
+      # runner does not have.
       - if: env.APP == 'quantization-optimizer'
         name: Run the Model Quantization Optimizer app tests
         working-directory: ${{ env.DIR }}
@@ -779,6 +780,8 @@ jobs:
           CUDA_VISIBLE_DEVICES: '-1'
         run: |
           python -m unittest -v tests.test_app
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test tests/tools_bridge.test.js tests/dashboard_verify.test.js tests/dashboard_optimizer.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Trainer Optimizer's tests need no GPU, network or real AI CLI.
       - if: env.APP == 'trainer-optimizer'
