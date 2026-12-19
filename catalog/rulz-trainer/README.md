@@ -165,6 +165,10 @@ icon button (a setting's (i), an instance's **...** menu, the small buttons of C
 toasts) is 40 px to press instead of 28 px, and the first-run guide shows Guided's three pictures on the step that
 tells Guided from All settings. One keyboard fault went with it: in the picture viewer the Tab key left the viewer for
 the page hidden under it; it stays inside now, as in every dialog.
+Since 4.140.0 a job name that is taken no longer stops a run: the run is numbered. *Start*, *Add to queue* and
+*Send to vast.ai* give it the next free name (`my_lora_001`, `my_lora_002`, ...) and say so, where they used to refuse
+it ("... already exists and holds an earlier run's files: pick a new job name"). The earlier run's folder is never
+written into; see **One name, one run** below.
 Since 4.139.0 the new UI leaves more of a phone's screen to the page. In All settings on the Train page the title,
 the Guided / All settings switch and the search box scroll away with the settings (they stayed put, so with two GPUs
 only about a quarter of the screen scrolled). The GPUs and memory under the top bar are one line ("VRAM 0.0/16 ·
@@ -450,18 +454,41 @@ Both are shown only on a page opened on the PC the WebUI runs on (not over Tails
 on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
 dialog shows it masked, and you type a new one to replace it.
 
-**One name, one run.** *Start training* and *Add to queue* also refuse a job name whose folder already holds an
-earlier run's files, and name the next free one (`my_lora_2`, `my_lora_3`, ...; a name that ends in a number counts on
-from it). Two runs in one folder mix their checkpoints, training states, samples and probe records, and the later one
-writes over files of the same step. What takes a folder: a LoRA file (`.safetensors`), a `state_XXXXXX` folder, or a
+**One name, one run.** A new run never goes into a folder that already holds an earlier run's files. Since 4.140.0
+*Start training* and *Add to queue* do not refuse such a job name any more (they did from 3.20.0): the run takes the
+next free name, `my_lora_001`, `my_lora_002`, ... (a name that already ends in a number counts on from it with as many
+digits as it has: `my_lora_007` becomes `my_lora_008`, `my_lora_2` becomes `my_lora_3`). The message after the click
+says so ("Started job 'my_lora_001' ... It is named 'my_lora_001' because 'my_lora' already has an earlier run's
+files."), and before the click the review lists it as a warning ("This run will be named 'my_lora_001' ..."). The
+job name on the page stays as you typed it, so the run after that is `my_lora_002`; type another name whenever you
+want one of your own. *Add to queue* does the same for a name that a running or waiting run uses, *Start* for a
+name that waits in the queue (the waiting run keeps the name and its folder), and so do *Run again* and *Queue
+again*. A run that already waits in the queue is never renamed when its turn comes: if its folder was filled since
+(by hand, or by a start outside this WebUI), it is refused then, with the free name. Two runs in one folder would
+mix their checkpoints, training states, samples and probe records, and the later one would write over files of the
+same step. What takes a folder: a LoRA file (`.safetensors`), a `state_XXXXXX` folder, or a
 picture or clip under `samples`, `probes` or `training_maps` from after step 0. A folder whose run saved none of
 these is free: a run that failed while loading, or one you stopped in its first minutes to fix a setting (it has its
 settings, logs, and the step-0 sample and probe a run makes before it trains). Carrying the same run on is not a new
 run: *Resume from training state* with a state folder of that job (or a file in it), and out-of-memory recovery's
-restarts, start as before. A run that starts from a LoRA file (*Resume from*), a fine-tune's *Continue from deltas*,
-a probe-picked seed soup and a probe noise check are runs of their own and need their own name: each would replace
-the earlier run's settings and logs in that folder. On Windows, names that differ only in upper and lower case are
-one folder and count as one name. After Fizgig's "one name, one run" (November 2026).
+restarts, start as before and keep their name (such a run cannot wait in the queue beside itself: that is still
+refused). A run that starts from a LoRA file (*Resume from*) or from another job's training state, a fine-tune's
+*Continue from deltas*, a probe-picked seed soup and a probe noise check are runs of their own and are numbered like
+any other: each would replace the earlier run's settings and logs in that folder. On Windows, names that differ only
+in upper and lower case are one folder and count as one name. After Fizgig's "one name, one run" (November 2026).
+
+On vast.ai the same holds (4.140.0). **Send to vast.ai** numbers a run whose name waits in the Fleet queue or runs
+from an earlier send, and, at the instance's own check before anything is queued, a run whose name is taken on that
+instance (a run of that name runs or waits there, or its folder there holds an earlier run's files): the send's card
+and its *The instance checks the run* step name the new name. One refusal stays: while a send of that name is still
+on its way (it rents, boots or uploads and has not queued its run), a second send of the name is refused ("A run
+called my_lora is already being sent: wait until its run is queued ..."), so that a click made twice, or a second
+try while the first still waits for vast.ai, never rents a second instance. Adding to the Fleet queue (the Fleet tab's *Add*, *Queue
+again*) does the same when the run can go to one instance only. Left as before: a run that several instances could
+take (another instance may have the name free; the run is set aside only when every one of them refuses it), a part
+of a split race, a run that carries on from a training state, and `--overwrite`, which still moves the earlier run's
+folder aside. The instance's own `start --job` command still refuses a taken name and names the free one: it is this
+PC that picks the new name, so the run is looked for under the name it really has.
 
 The Train tab shows one section at a time: pick it in the list on the left (a *Section* dropdown on a narrow
 screen). Each setting's explanation sits beside it; click a long one to read all of it.
@@ -665,7 +692,7 @@ python scripts/vast/rulz_remote.py wait test1               # blocks until the r
 | `status`, `jobs`, `job NAME` | GPU, disk and queue; every run; one run's numbers |
 | `log`, `probes`, `config NAME --diff OTHER` | Logs, likeness scores, and the settings two runs differ in |
 | `pull NAME` | Copies `--what logs` (default), `probes`, `samples`, `maps` (training maps), `loras`, `best` or `all`, optionally of one `--step`. Files already here at their size and time are skipped, so it can repeat during a run (a LoRA of a run made again under the same name has the same size: its time tells) |
-| `start --job NAME` | Queues a run from `--from JOB` or a local `--config FILE`, with `--set KEY=VALUE` and `--preset`. `--dry-run` shows what would change and queues nothing. With or without it, the settings get the trainer's full check first, so what training would refuse is refused here. It refuses a job name in use, and a job folder that holds an earlier run's files (it names the next free name; a folder whose run saved nothing is free). `--overwrite` starts afresh under that name: the earlier run's folder is first moved aside to `<job>_replaced_<date-time>`, nothing is deleted (if it cannot be moved, nothing is queued) |
+| `start --job NAME` | Queues a run from `--from JOB` or a local `--config FILE`, with `--set KEY=VALUE` and `--preset`. `--dry-run` shows what would change and queues nothing. With or without it, the settings get the trainer's full check first, so what training would refuse is refused here. It refuses a job name in use, and a job folder that holds an earlier run's files (it names the next free name, `<job>_001`, `<job>_002` ... since 4.140.0; a folder whose run saved nothing is free; Send to vast.ai and the Fleet queue take that name for the run instead of failing). `--overwrite` starts afresh under that name: the earlier run's folder is first moved aside to `<job>_replaced_<date-time>`, nothing is deleted (if it cannot be moved, nothing is queued) |
 | `wait NAME` | Blocks until the run ends (or `--step N`), riding out dropped connections. Exit status 0 finished, 1 failed, 2 `--timeout`, 3 unreachable |
 | `stop`, `stop --kill`, `queue` | The WebUI's Stop and Kill; the queue, with `queue pause`, `resume` and `remove ID` |
 | `sync` | Copies this checkout's code to the instance, to test a change before a release. It refuses while a job runs unless `--force`; `--restart-webui` restarts the WebUI on the new code. It only adds and overwrites |
@@ -7303,8 +7330,8 @@ failed checks and the comparison with the baseline in the notes. The verdicts:
 (`output/_checkrun/<tag>/manifest.json`, written by `queue`: every case's job name, settings and what counts as a
 pass). Its exit status is 0 when nothing failed, 1 with a failed case and 2 when runs have not finished. Job names are
 `check_<tag>_<case>` (`--tag`, default the date and time); a tag that an earlier check run used is refused, and a
-name that is running, waiting or whose folder already holds a run's files gets the next free one, as the trainer
-refuses to start a run there.
+name that is running, waiting or whose folder already holds a run's files gets the next free one (`..._001`,
+`..._002`), as the trainer never starts a run there.
 
 
 **`--vram`** is the card size in GB the block swap is planned for; without it the card is asked through nvidia-smi.

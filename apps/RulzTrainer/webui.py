@@ -867,7 +867,7 @@ def start_training_result(cfg: TrainConfig) -> dict:
 
 
 def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach: bool = True, merge_issues=None,
-                 guard: bool = False):
+                 guard: bool = False, names: bool = True):
     """Start's refusals in the order Start checks them, each a text as Start shows it; a caller takes the first
     (start_refusal) or all of them (the new UI's blocking). Writes nothing. reattach=False: the job state as this
     process knows it (jobs.current), without picking up a job another WebUI started (the new UI's summary; the click
@@ -924,7 +924,9 @@ def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach
                 "none.") if lost else None
 
     def name():
-        if recovery_note is not None:  # out-of-memory recovery carries the same run on in its own folder
+        # (since 4.140.0 the start gives a taken name the next free one first: _start_run_checked. names=False: the
+        # summary, which says that as a note instead, job_name_note)
+        if recovery_note is not None or not names:  # out-of-memory recovery carries the same run on in its own folder
             return None
         taken = job_name_refusal(cfg, _waiting_job_names())
         return f"Not started: {taken}" if taken else None
@@ -972,18 +974,34 @@ def _start_run(cfg: TrainConfig, recovery_note: str | None = None, defer: bool =
     waiting and the queue is not paused."""
     try:
         with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT):
-            return _start_run_checked(cfg, recovery_note)
+            return _start_run_checked(cfg, recovery_note, queued=defer)
     except modelstore.CleanupBusy as e:
         if defer:
             raise StartDeferred(str(e)) from None
         return {"ok": False, "message": f"Not started: {e}", "job_dir": None}
 
 
-def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None) -> dict:
+def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None, queued: bool = False) -> dict:
+    """queued: the queue's own start of a waiting run (start_training's defer)."""
+    from rulztrainer import runplan
     from rulztrainer.runplan import carries_on
 
+    # a job name that is taken is not refused (since 4.140.0): the run takes the next free name (<job>_001,
+    # <job>_002 ...). Taken: its folder holds an earlier run's files, or a run of that name waits in the queue (that
+    # run keeps the name and the folder it was queued with). Two starts keep their name:
+    # - out-of-memory recovery, which carries the same run on in its own folder;
+    # - the queue's own start. The name was settled when the run was added, and whoever watches for that run looks
+    #   for it under that name (the queue's lines, a vast.ai Fleet's look at an instance): a run that changed its
+    #   name here would be lost to them. Its folder filled since then (by a hand, by a start outside this WebUI): it
+    #   is refused with the free name, as before 4.140.0.
+    renamed = None
+    if recovery_note is None and not queued:
+        waiting = _waiting_job_names()
+        renamed = runplan.settle_job_name(cfg, waiting, waiting)
     refusal = start_refusal(cfg, recovery_note)
     if refusal is not None:
+        if renamed is not None:  # nothing started: the caller's settings keep the name they had
+            cfg.job_name = renamed[0]
         return {"ok": False, "message": refusal, "job_dir": None}
     # the global _job_dir is set only once the process runs: a failed save or start leaves it on the earlier job
     job_dir = cfg.job_dir()
@@ -1014,8 +1032,12 @@ def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None) -> di
                                 stdin=subprocess.DEVNULL, **detach)
         JOB.proc, JOB.adopted, JOB.job_dir = proc, None, job_dir  # known at once (closing the file could raise)
     _record_job(JOB.proc.pid, JOB.job_dir)
-    return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}",
+    done = {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}",
             "job_dir": job_dir}
+    if renamed is not None:
+        done["message"] += " " + runplan.renamed_note(renamed[0], cfg.job_name, renamed[1], done=True)
+        done["renamed_from"] = renamed[0]
+    return done
 
 
 def request_race_drop(job_dir: Path, name: str) -> None:
@@ -1128,10 +1150,23 @@ def job_name_refusal(cfg: TrainConfig, busy: set[str] = frozenset()) -> str | No
     return None if free is None else runplan.name_taken_message(cfg.job_name, cfg.job_dir(), free)
 
 
+def job_name_note(cfg: TrainConfig, busy=frozenset(), in_use=frozenset()) -> str | None:
+    """What a page says before the click when Start or Add to queue would give this run another job name
+    (runplan.settle_job_name, on a copy: cfg is not changed), or None when it keeps its name."""
+    import copy
+
+    from rulztrainer import runplan
+
+    trial = copy.copy(cfg)
+    was = runplan.settle_job_name(trial, busy, in_use)
+    return None if was is None else runplan.renamed_note(was[0], trial.job_name, was[1])
+
+
 def queue_run(cfg: TrainConfig) -> tuple[bool, str]:
-    """Add a run to the queue (it starts once nothing runs). Refuses a job name the running job or a waiting run
-    already uses, or whose folder holds an earlier run's output: the later run would write over the earlier one's
-    files."""
+    """Add a run to the queue (it starts once nothing runs). A job name the running job or a waiting run already
+    uses, or whose folder holds an earlier run's output, is not used twice (the later run would write over the
+    earlier one's files): since 4.140.0 the run is queued under the next free name (cfg.job_name is that name
+    afterwards, and the text says so); it was refused until then."""
     done = queue_add_result(cfg)
     return done["ok"], done["message"]
 
@@ -1156,7 +1191,9 @@ def queue_checks(cfg: TrainConfig, *, merge_issues=None, guard: bool = False):
 
 def queue_name_checks(cfg: TrainConfig, taken: set[str], guard: bool = False):
     """Add to queue's job-name refusals: a name the running job or a waiting run uses (taken), then a folder that holds
-    an earlier run's output. guard: as start_checks."""
+    an earlier run's output. guard: as start_checks. Since 4.140.0 Add to queue gives such a run the next free name
+    first (runplan.settle_job_name), so only a run that carries an earlier run on from that run's own state is still
+    refused here: it is that run, and it cannot be queued beside itself."""
     from rulztrainer import runplan
 
     def running_or_queued():
@@ -1198,8 +1235,15 @@ def _queue_add_locked(cfg: TrainConfig) -> dict:
         if refusal is not None:
             return {"ok": False, "message": refusal, "entry": None}
         with QUEUE.lock:
-            refusal = next(queue_name_checks(cfg, taken_job_names()), None)
+            from rulztrainer import runplan
+
+            taken = taken_job_names()
+            # a taken name is not refused (since 4.140.0): the run is queued under the next free one
+            renamed = runplan.settle_job_name(cfg, taken, taken)
+            refusal = next(queue_name_checks(cfg, taken), None)
             if refusal is not None:
+                if renamed is not None:
+                    cfg.job_name = renamed[0]
                 return {"ok": False, "message": refusal, "entry": None}
             entry = QUEUE.add(cfg.to_dict(), label=cfg.arch_name())
             try:  # (the entry is written: whatever fails from here on is a notice, never "Not queued")
@@ -1213,7 +1257,11 @@ def _queue_add_locked(cfg: TrainConfig) -> dict:
             message = f"Queued '{cfg.job_name}': nothing is running, so it starts in a moment."
         else:
             message = f"Queued '{cfg.job_name}' (#{n}): it starts when the runs before it are done."
-    return {"ok": True, "message": message, "entry": entry}
+    done = {"ok": True, "message": message, "entry": entry}
+    if renamed is not None:
+        done["message"] += " " + runplan.renamed_note(renamed[0], cfg.job_name, renamed[1], done=True)
+        done["renamed_from"] = renamed[0]
+    return done
 
 
 # ---------------------------------------------------------------- the new UI's run sets (release 3b: several seeds)
@@ -1482,14 +1530,22 @@ def blocking(cfg: TrainConfig, *, merge_issues=None) -> dict:
             merge_issues = merge_loras_issues(cfg)
         except Exception as e:  # noqa: BLE001
             merge_issues = [("error", _broke(e))]
-    start += list(start_checks(cfg, reattach=False, merge_issues=merge_issues, guard=True))
+    # (names=False: a taken job name stops nothing since 4.140.0, the run takes the next free name; the note below says so)
+    start += list(start_checks(cfg, reattach=False, merge_issues=merge_issues, guard=True, names=False))
     queue += list(queue_checks(cfg, merge_issues=merge_issues, guard=True))
     try:
         taken = taken_job_names()
     except Exception as e:  # noqa: BLE001
         queue.append(_broke(e))
         taken = set()
-    queue += list(queue_name_checks(cfg, taken, guard=True))
+    try:  # (what Add to queue would do with the name: its note, and what is left to refuse on a copy with that name)
+        trial = copy.copy(cfg)
+        was = runplan.settle_job_name(trial, taken, taken)
+        if was is not None:
+            warnings.append(runplan.renamed_note(was[0], trial.job_name, was[1]))
+        queue += list(queue_name_checks(trial, taken, guard=True))
+    except Exception as e:  # noqa: BLE001
+        queue.append(_broke(e))
     try:
         link = modellink.link_problem(cfg)
     except Exception as e:  # noqa: BLE001
@@ -7938,7 +7994,7 @@ def queue_again_here(picked: list[dict], runs: list[dict], seeds_text: str, expe
             ok, msg = False, str(e) or type(e).__name__
         if ok:
             queued += 1
-            busy.add(job)
+            busy |= {job, cfg.job_name}  # (the name it was queued under, when the add numbered it)
         else:
             refused.append((rec, f"{who} ({job}): {msg}"))
     return {"queued": queued, "refused": refused, "message": again_summary(queued, [t for _, t in refused])}
@@ -12296,9 +12352,10 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
             out += [("warning", w) for w in (start_warnings(cfg) if warnings is None else warnings)]
     if cfg.reg_dir and not Path(cfg.reg_dir).is_dir() and cfg.reg_dir not in hf_all:
         out.append(("error", f"Regularisation folder not found: {cfg.reg_dir}"))
-    taken = None if remote else job_name_refusal(cfg, _waiting_job_names())  # Start and Add to queue refuse it
+    # (a taken job name is no error since 4.140.0: Start and Add to queue give the run the next free name)
+    taken = None if remote else job_name_note(cfg, _waiting_job_names())
     if taken:
-        out.append(("error", taken))
+        out.append(("warning", taken))
     try:
         cfg.validate()
     except ValueError as e:
@@ -13414,9 +13471,10 @@ class Wizard(Guide):
         self.nav(back=False)
 
     def job_name_changed(self):
-        """Say under the field, as the name is typed, why Start would refuse it (its folder holds an earlier run)."""
+        """Say under the field, as the name is typed, that Start would give the run another name (its folder holds an
+        earlier run)."""
         try:
-            why = job_name_refusal(self.f.to_config(), _waiting_job_names())
+            why = job_name_note(self.f.to_config(), _waiting_job_names())
         except (TypeError, ValueError, OSError):
             why = None  # a field is mid-edit: nothing to say yet
         self.job_note.text = why or ""

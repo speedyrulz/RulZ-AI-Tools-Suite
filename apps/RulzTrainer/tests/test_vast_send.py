@@ -667,6 +667,86 @@ def test_a_refused_dry_run_fails_the_send_with_the_agents_message(world):
     assert [e["kind"] for e in events(world, "send_failed")] == ["send_failed"]
 
 
+HOLDS = ("output/{job} already exists and holds an earlier run's files: pick a new job name ({free!r} is free), or "
+         "--overwrite to move that run's folder aside and start afresh.")  # (rulz_agent.py cmd_start's text)
+
+
+def name_taker(machine, held, text=HOLDS):
+    """The instance refuses a start under a name in `held`, as the trainer's agent does (its own free name named)."""
+    from rulztrainer import runplan
+
+    orig = machine.answer
+
+    def answer(args, config):
+        if args[0] == "start" and args[args.index("--job") + 1] in held:
+            job = args[args.index("--job") + 1]
+            machine.calls.append(tuple(args))
+            return 1, b"", ("[refused] " + text.format(job=job, free=runplan.next_free_name(job, held))).encode()
+        return orig(args, config)
+
+    machine.answer = answer
+
+
+def test_a_job_name_taken_on_the_instance_is_numbered_not_refused(world):
+    """4.140.0. Until then: "Send failed: ... The instance refused the run: [refused] output/t1 already exists and
+    holds an earlier run's files", with the instance left billing. The send takes the next free name at the
+    instance's check, before anything is queued, and the run is looked for under that name from there on."""
+    name_taker(world.machines["1"], {"t1", "t1_001"})
+    send = world.create()
+    assert send["job"] == "t1"
+    world.until(lambda: world.view(send["id"])["step"] == "queue")
+    view = world.view(send["id"])
+    assert view["job"] == "t1_002" and view["state"] != "failed"
+    assert view["warnings"] == ["This run is named t1_002, not t1: t1 already has an earlier run's files on "
+                                "instance 1."]
+    check = next(x for x in view["steps"] if x["key"] == "check")
+    assert check["state"] == "done" and check["text"] == "krea2, 100 steps, named t1_002"
+    raw = world.mgr._raw(send["id"])
+    assert raw["renamed_from"] == "t1" and raw["config_in"]["job_name"] == "t1_002"
+    done = world.run_to_end(send["id"])
+    assert done["state"] == "done" and done["job"] == "t1_002", done
+    machine = world.machines["1"]
+    assert list(machine.jobs) == ["t1_002"] and machine.configs["t1_002"]["job_name"] == "t1_002"
+    rec = world.fleet.runs(instance=1)[0]
+    assert rec["job"] == "t1_002" and rec["entry"] == send["id"]
+    assert events(world, "send_failed") == []
+
+
+def test_a_run_of_that_name_on_the_instance_numbers_the_send_too(world):
+    name_taker(world.machines["1"], {"t1"}, "Job name {job!r} is already running or queued ({free!r} is free).")
+    send = world.create()
+    world.until(lambda: world.view(send["id"])["step"] == "queue")
+    view = world.view(send["id"])
+    assert view["job"] == "t1_001"
+    assert view["warnings"] == ["This run is named t1_001, not t1: a run called t1 is already running or queued on "
+                                "instance 1."]
+
+
+def test_a_new_name_at_the_check_never_takes_another_sends_name(world):
+    """t1's folder is taken on the instance while another send, t1_001, is on its way there (not in the Fleet queue
+    yet): the check skips that name although the instance has it free."""
+    name_taker(world.machines["1"], {"t1"})
+    other = world.create(job="t1_001")
+    send = world.create()
+    seen = []
+    real = fleet_module.check_entries
+
+    def spy(fleet, entries, taken=()):
+        seen.append(set(taken))
+        return real(fleet, entries, taken=taken)
+
+    fleet_module.check_entries, was = spy, fleet_module.check_entries
+    try:
+        world.until(lambda: world.view(send["id"])["step"] == "queue" and world.view(other["id"])["step"] == "queue")
+    finally:
+        fleet_module.check_entries = was
+    assert {"t1_001"} in seen and {"t1"} in seen  # (each send's check was given the other's name)
+    assert world.view(send["id"])["job"] == "t1_002" and world.view(other["id"])["job"] == "t1_001"
+    for sid in (send["id"], other["id"]):
+        assert world.run_to_end(sid)["state"] == "done"
+    assert sorted(world.machines["1"].jobs) == ["t1_001", "t1_002"]
+
+
 def test_the_error_shown_has_no_address_or_token(world):
     world.machines["1"].refuse = "see https://example.org/x?token=SECRET and hf_abcdefghijklmnop1234"
     send = world.create()
@@ -692,10 +772,32 @@ def test_a_dispatch_the_instance_refuses_fails_the_send(world):
     assert done["state"] == "failed" and "boom" in done["error"]
 
 
+def test_a_job_name_whose_run_is_queued_or_running_is_numbered_at_create(world):
+    """4.140.0 (refused until then: "A run called t1 is already being sent or queued"). A send of that name that has
+    NOT queued its run yet is still refused: see the next test."""
+    first = world.create(job="t1")
+    world.until(lambda: world.mgr._raw(first["id"])["queued"])
+    second = world.create(job="t1")
+    assert second["job"] == "t1_001"
+    assert second["warnings"] == ["This run is named t1_001: a run called t1 is already queued or running."]
+    raw = world.mgr._raw(second["id"])
+    assert raw["renamed_from"] == "t1" and raw["config_in"]["job_name"] == "t1_001"
+    # a name waiting in the Fleet queue (added there, not sent) is taken too
+    world.fleet.enqueue("other", {"steps": 5})
+    assert world.create(job="other")["job"] == "other_001"
+    assert sorted(x["job"] for x in world.mgr.sends()) == ["other_001", "t1", "t1_001"]
+    # the numbered send is on its way and not queued yet: one more of that name waits for it, like any other
+    with pytest.raises(SendError, match="A run called t1_001 is already being sent"):
+        world.create(job="t1_001")
+
+
 def test_a_taken_job_name_and_a_wrong_choice_are_refused_at_create(world, tmp_path):
+    """A send of the same name that has not queued its run yet is the same click twice, or a second try while the
+    first still rents or uploads: refused, so that a second instance is never rented by it."""
     world.create(job="t1")
-    with pytest.raises(SendError, match="already being sent"):
+    with pytest.raises(SendError, match="A run called t1 is already being sent: wait until its run is queued"):
         world.create(job="t1")
+    assert len(world.mgr.sends()) == 1 and world.market.of("rent") == []
     with pytest.raises(SendError, match="Not a job name"):
         world.create(job="../x")
     with pytest.raises(SendError, match="one instance, or an offer"):
@@ -1998,9 +2100,12 @@ def test_job_names_that_could_leave_their_folder_are_refused(world, job):
 
 
 def test_job_names_are_compared_without_regard_to_case(world):
-    world.create(job="Run One")
+    first = world.create(job="Run One")
     with pytest.raises(SendError, match="already being sent"):
         world.create(job="run one")
+    # (one folder on this PC, where the run's files are downloaded: once the first is queued, the later one is numbered)
+    world.until(lambda: world.mgr._raw(first["id"])["queued"])
+    assert world.create(job="run one")["job"] == "run one_001"
 
 
 def test_the_checks_before_a_destroy_run_in_a_worker_and_the_countdown_waits_for_a_fresh_answer(tmp_path):

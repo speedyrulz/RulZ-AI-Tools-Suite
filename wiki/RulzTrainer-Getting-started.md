@@ -101,13 +101,15 @@ Make a dataset of 20 to 60 varied pictures, let the Wizard pick the settings, pr
    *Stop* moves on to the next run. Each queued run keeps a copy of the settings it was added with, so you can set up
    the next one right away. Keep the WebUI running: it is what starts the next run (a WebUI restarted with runs
    waiting pauses the queue until you resume it).
-   **One name, one run** (v3.20.0): *Start training* and *Add to queue* refuse a job name whose folder already holds
-   an earlier run's files (a LoRA, a training state, or sample and probe pictures from after step 0) and tell you
-   the next free name, such as `my_lora_2`. Two runs in one folder would mix their files, and the later one would
-   write over files of the same step. A run you stopped in its first minutes to fix a setting leaves the name free.
-   To train a run further, use *Resume from training state* with one of its own `state_...` folders: that is the
-   same run and starts as before. A seed soup, a probe noise check and a run that starts from a LoRA file need a
-   name of their own.
+   **One name, one run**: a new run never goes into a folder that already holds an earlier run's files (a LoRA, a
+   training state, or sample and probe pictures from after step 0). Since v4.140.0 *Start training* and *Add to
+   queue* do not refuse such a job name any more (they did from v3.20.0): the run is numbered, `my_lora_001`,
+   `my_lora_002` and so on, and the message after the click says so. The name on the page stays as you typed it, and
+   the review warns before the click ("This run will be named 'my_lora_001' ..."). Two runs in one folder would mix
+   their files, and the later one would write over files of the same step. A run you stopped in its first minutes to
+   fix a setting leaves the name free. To train a run further, use *Resume from training state* with one of its own
+   `state_...` folders: that is the same run, it starts as before and keeps its name. A seed soup, a probe noise
+   check and a run that starts from a LoRA file are runs of their own and are numbered too.
    **Notifications and after-queue actions** (v4.15.0): **Notifications** in the *Queue* section sends a message to
    ntfy, a Discord webhook or a webhook of your own when a run finishes, fails or is stopped, when the queue is empty,
    or when a vast.ai run needs you (lost, failed, a watch went off). Job names, steps and instance numbers are sent,
