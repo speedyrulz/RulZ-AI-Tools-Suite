@@ -13,6 +13,7 @@ import { BatchApiError, type ReBatchApi } from '../re/batchApi'
 import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
 import type { PdfReader } from '../pdf/reader'
 import { DOCUMENT_PATHS, DocumentCache, DocumentProblem, documentNote, expandDocuments, hasDocuments } from './documents'
+import { ToolOrders, fixRequest } from './requestFixes'
 import {
   adapterChoiceList,
   adaptersFromRemote,
@@ -203,6 +204,8 @@ export class ApiServer {
   private leases = new Map<string, number>()
   /** Documents already read, by their bytes: a client resends a document on every turn of its conversation. */
   private readonly documents = new DocumentCache()
+  /** The orders other programs sent their tools in, so the same tools in another order do not change the prompt's start. */
+  private readonly toolOrders = new ToolOrders()
 
   constructor(private readonly deps: ApiServerDeps) {}
 
@@ -796,6 +799,21 @@ export class ApiServer {
           throw err
         } finally {
           onClientGone = null
+        }
+      }
+      // Small fixes that keep the model server's saved prompt usable and a reply from ending without an answer.
+      if (json && !model.cloud && method === 'POST') {
+        const fixed = fixRequest(path, json, {
+          toolOrders: this.toolOrders,
+          answerRoom: settings.answerRoom !== false,
+          thinkingOff: inst.config.thinking === 'off',
+          serverBudget: inst.config.thinkingBudget,
+          effort: inst.effort
+        })
+        if (fixed) {
+          json = fixed.json
+          rewritten = true
+          for (const line of fixed.notes) note(line)
         }
       }
       if (json && inst.config.sampling.override && SAMPLING_PATHS.has(path)) {

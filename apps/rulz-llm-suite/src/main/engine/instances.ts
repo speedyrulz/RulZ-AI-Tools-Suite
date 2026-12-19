@@ -17,6 +17,7 @@ import { describeExitCode, describeLoadLog, engineEnv, freePort } from './proces
 import { LogLineSplitter, nextProgress, progressFromDots } from './progress'
 import { PROMPT_CACHE_MIN_TOKENS, type PromptCache } from './promptCache'
 import type { RemoteLaunch, RemoteLauncher, ServerHandle } from './serverHandle'
+import { effortCapsOf } from '../server/requestFixes'
 
 const MAX_LOG_LINES = 3000
 const LOAD_TIMEOUT_MS = 20 * 60 * 1000
@@ -1249,6 +1250,8 @@ export class InstanceManager {
       }
       run.info.contextLength = props.default_generation_settings?.n_ctx ?? props.n_ctx ?? null
       run.info.hasVision = !!props.modalities?.vision
+      const effort = effortCapsOf(props)
+      if (effort) run.info.effort = effort
     } catch {
       // props are informational only
     }

@@ -197,7 +197,8 @@ export const settingsSchema = z.object({
       idleUnloadMinutes: z.number().min(0).max(100000).catch(D.apiServer.idleUnloadMinutes),
       defaultModelId: z.string().catch(D.apiServer.defaultModelId),
       unknownModelFallback: z.boolean().catch(D.apiServer.unknownModelFallback),
-      autoUnloadIdle: z.boolean().optional().catch(false)
+      autoUnloadIdle: z.boolean().optional().catch(false),
+      answerRoom: z.boolean().optional().catch(true)
     })
     .catch(D.apiServer),
   promptCache: z

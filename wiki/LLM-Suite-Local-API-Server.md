@@ -174,6 +174,29 @@ A file that cannot be read gets `400` with the reason, and nothing is sent to th
 
 </details>
 
+## Fixes to requests (0.86.0)
+
+The server makes four small changes to requests from other programs. None changes what was asked; each removes a way a request goes wrong on a local model.
+
+<details>
+<summary>More details</summary>
+
+| Fix | What went wrong before | What the server does |
+| --- | --- | --- |
+| **Claude Code's first line** | Claude Code starts its system prompt with a line that is different for every conversation. The model server keeps what it has read only while the start of the text stays the same, so every new conversation made it read the whole system prompt and tool list again, many thousands of tokens. | The part of that line that changes is replaced by zeros. Nothing else in the system prompt is touched. |
+| **Tool order** | The same tools sent in another order change the start of the text too, with the same re-reading. | Tools are put in the order they were first sent in. New tools follow at the end. |
+| **Effort levels** | A program asks for an effort level such as `medium` or `max`, the model's chat template does not have it, and llama-server answers `400`. Qwen4's template, for example, has only low, high and xhigh. | The nearest level the model has is sent (the higher of two equally near). This also applies to the app's own chat. |
+| **Room for the answer** | A model that thinks can use a reply's whole token limit for thinking and end without an answer. Claude Code asks for 31,999 thinking tokens of a 32,000 token limit. | Thinking stops while part of the limit is left: a quarter of it, at least 512 tokens and at most half. |
+
+- The [request log](#request-log) shows each change under **Before sending**, such as "thinking limited to 24,000 of 32,000 tokens (31,999 asked)" or "effort "max" sent as "high"".
+- **Room for the answer** can be turned off on the Developer page (**Leave room for the answer**). The other three are always on.
+- A request keeps its own thinking budget when that already leaves room. A budget of `0` (thinking off) or `-1` (no limit) is the request's own choice and is left alone, and so is a request with thinking turned off, without a token limit, or with a limit under 32 tokens.
+- A model loaded with a smaller **Thinking budget** keeps that budget.
+- The fixes apply to models the app runs itself, on this PC or on a rental, on `/v1/messages`, `/v1/chat/completions` and `/v1/responses`. Models at OpenRouter get the request as it was sent.
+- Effort levels need a llama.cpp build that reports them in `/props` (`chat_template_caps`). With an older build the level is sent as asked.
+
+</details>
+
 ## Load settings from other apps
 
 Other programs can read and change a model's saved load settings. RulZ Coding Agent uses this.
@@ -347,6 +370,8 @@ Inside Claude Code, `/status` shows which address it is using. To switch to a di
 
 Claude Code also sends part of its instructions as a system message partway through the conversation, which some chat templates (Qwen 3.5's, for example) refuse with *System message must be at the beginning*. Since **0.9.1** the server moves those messages into the request's system prompt on `/v1/messages`, so those models work too.
 
+Since **0.86.0** the server also keeps Claude Code from making the model read everything again for each new conversation, leaves room for the answer after thinking, and sends an effort level the model does not have as the nearest one it has. See [Fixes to requests](#fixes-to-requests-0860).
+
 Claude Code sends its own temperature with every request. To use the model's recommended settings instead, set its [sampling defaults](LLM-Suite-Loading-Models#api-server-sampling) and turn on **Override what programs send**.
 
 </details>
@@ -371,4 +396,4 @@ By default only this computer can connect. You can open it to your network and r
 
 ## Request log
 
-The right-hand panel lists each request with its time, status, endpoint, model, generated tokens, tokens per second and duration; click one for details. When the app changed a request before the model got it, such as reading a [document](#documents-in-requests-0850), the details say so under **Before sending** (0.85.0). The log keeps the last 300 requests, lives in memory only, and is cleared when the app closes; the eraser button clears it now.
+The right-hand panel lists each request with its time, status, endpoint, model, generated tokens, tokens per second and duration; click one for details. When the app changed a request before the model got it, such as reading a [document](#documents-in-requests-0850) or one of the [fixes](#fixes-to-requests-0860), the details say so under **Before sending** (0.85.0). The log keeps the last 300 requests, lives in memory only, and is cleared when the app closes; the eraser button clears it now.
