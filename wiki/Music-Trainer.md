@@ -599,6 +599,7 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.21.1:** **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself.
 - **0.21.0:** **HeartMuLa** as a fourth model family (see [HeartMuLa](#heartmula-0210)), checked with tests on a tiny model only.
 - **0.20.0:** **YuE2** as a third model family (see [YuE2](#yue2-0200)), checked with tests on a tiny model only.
 - **0.19.0:** A **Try it** page with a **Strength sweep** (see [Try it](#try-it-0190)), **Publish to Hugging Face**,

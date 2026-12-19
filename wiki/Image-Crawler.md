@@ -46,6 +46,7 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
 
 | Version | What changed |
 | --- | --- |
+| 1.15.1 | **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself. |
 | 1.15.0 | **Send to Image Preparer** on a finished search opens its kept pictures in RulZ Image Preparer. Needs launcher 1.44.0 or newer, which asks first; nothing is moved or copied. At most 20,000 pictures at once. See [Send to](Settings-and-Launcher-Updates#send-to) |
 | 1.14.1 | With **Respect robots.txt** on, a picture address that redirects is checked at every step, so a redirect can't lead to a picture the site's robots.txt rules out; addresses written in unusual ways (such as `/open/../private/`) are checked as the address they really lead to |
 | 1.14.0 | The launcher (1.39.0 or newer) can stop this app: **Stop** on its page in the launcher asks the tray icon to quit. If a job is running, or the app does not say whether one is, the tray asks first on its own Yes/No box (**No** keeps it running). **Quit** on the tray icon now also asks when it cannot tell whether a job is running. |
