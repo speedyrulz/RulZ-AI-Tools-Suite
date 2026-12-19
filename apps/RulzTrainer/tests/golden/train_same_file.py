@@ -245,10 +245,12 @@ class Run(CF.Run):
         r = client.get("/api/v1/draft/config.yaml")
         out["download"] = r.text if r.status_code == 200 else None
         job = ui.draft().config().job_name
+        # (a queue of its own before the Start too: the classic side's queue holds this case's job name, and since
+        # 4.140.0 a Start under a name that waits in the queue is numbered, where the classic side started with none)
+        queue = self.fresh_queue(f"n_{name}")
         r = client.post("/api/v1/draft/start", json=ident(), headers=head)
         out["start_answer"] = [r.status_code, r.json().get("message"), r.json().get("notices")]
         out["start"] = self.job_config(job)
-        queue = self.fresh_queue(f"n_{name}")
         r = client.post("/api/v1/draft/queue", json=ident(), headers=head)
         out["queue_answer"] = [r.status_code, r.json().get("message"), r.json().get("notices")]
         out["queue"] = self.queued_yaml(queue)
