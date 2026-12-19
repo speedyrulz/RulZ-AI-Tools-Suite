@@ -45,7 +45,8 @@ DISPLAY_ONLY = {
     "TrainAdvanced.__init__ | lambda _: self.apply()":
         "shows or hides the Advanced panels and sections that hold an experimental setting that is on",
     "Wizard.show_when | lambda _: self.update_visibility()": "shows or hides the wizard's settings",
-    "Wizard.unit_suffix | show": "the unit shown after the wizard's save / sample / probe every boxes",
+    "Wizard.every_box | show": ("the unit shown after the wizard's save / sample / probe every boxes, from each one's "
+                                "own steps-or-epochs choice"),
     "Wizard.build | lambda _: self.update_visibility()": "shows or hides the wizard's settings (the region weights)",
     "Wizard.step_start | lambda _: self.job_name_changed()": "the note under Job name saying why Start would refuse it",
     "Wizard.build_rules | lambda _: self.estimate_race()": "the wizard's race time estimate",
@@ -839,6 +840,8 @@ VISIBILITY_SITES = {
         ('training_maps_images',),
     "train tab | w['training_maps_every'].bind_visibility_from(w['training_maps'], 'value')":
         ('training_maps_every',),
+    "train tab | w['training_maps_every_unit'].bind_visibility_from(w['training_maps'], 'value')":
+        ('training_maps_every_unit',),
     "train tab | w['training_maps_trigger_off'].bind_visibility_from(w['training_maps'], 'value')":
         ('training_maps_trigger_off',),
     "train tab | iso_fields.bind_visibility_from(w['isolation'], 'value')":

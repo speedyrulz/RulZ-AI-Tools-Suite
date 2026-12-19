@@ -1133,3 +1133,39 @@ def test_stale_since_is_only_ever_a_good_look(tmp_path):
     fl.snap = dict(good, ok=False, error="ssh: refused", failed=t[0] - 1)  # (a good look kept after a failure)
     assert row() == {**row(), "connection": "unreachable", "stale_since": t[0] - 100}
     assert relay.view(fl.rec, kick=False)["stale_since"] == t[0] - 100
+
+
+def test_a_vast_run_removed_from_the_list_does_not_come_back_as_its_fleet_row(world):
+    """Remove of a downloaded vast.ai run deletes its record and puts its id on history's hidden list; its Fleet record
+    used to bring it back at once as a `fleet:` row ("Instance gone"). Since 4.149.0 it stays out, unless it runs."""
+    from rulztrainer import history as H
+
+    rows = get(world, "/runs").json()["runs"]
+    ended = [r for r in rows if r["kind"] == "fleet" and r["state"] != "running"]
+    going = [r for r in rows if r["kind"] == "fleet" and r["state"] == "running"]
+    assert ended and going
+    root = Path(world.ui.lister.res.history_root())
+    gone_key, live_key = ended[0]["id"].split(":", 1)[1], going[0]["id"].split(":", 1)[1]
+    H.delete_runs([H.VAST_PREFIX + gone_key, H.VAST_PREFIX + live_key], root)
+    ids = {r["id"] for r in world.ui.lister.build()["runs"]}
+    assert ended[0]["id"] not in ids
+    assert going[0]["id"] in ids  # (a run going on an instance is shown whatever the list says)
+
+
+def test_a_vast_run_removed_on_runs_stays_out_when_the_fleet_records_it_again(world):
+    """Remove on Runs forgets the Fleet record (POST /fleet/runs/forget) and hides the run from the list: an instance
+    that is still up makes the Fleet record the run again at its next look, and the list leaves it out all the same."""
+    import uuid
+
+    from rulztrainer import history as H
+
+    rows = get(world, "/runs").json()["runs"]
+    ended = next(r for r in rows if r["kind"] == "fleet" and r["state"] != "running")
+    key = ended["id"].split(":", 1)[1]
+    path = world.fleet.run_path(key)
+    kept = path.read_bytes()
+    r = post(world, "/fleet/runs/forget", {"keys": [key], "start_key": uuid.uuid4().hex})
+    assert r.status_code == 200 and r.json()["forgot"] == [key], r.text
+    assert H.VAST_PREFIX + key in H.hidden_vast(Path(world.ui.lister.res.history_root()))
+    path.write_bytes(kept)  # (the Fleet's next look records it again)
+    assert ended["id"] not in {x["id"] for x in world.ui.lister.build()["runs"]}

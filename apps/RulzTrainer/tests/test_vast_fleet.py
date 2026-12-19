@@ -3155,3 +3155,35 @@ def test_the_free_name_an_instance_names_is_read_only_from_its_own_sentence():
     assert fleet_module.name_taken_refusal("Job name 'q' is already running or queued.")
     assert not fleet_module.name_taken_refusal("Dataset folder not found: datasets/a")
     assert not fleet_module.name_taken_refusal("A setting is invalid: the cache already exists")
+
+
+# ---------------------------------------------------------------- 4.149.0: each interval's own unit on an instance
+
+def test_a_unit_an_older_trainer_would_drop_is_sent_as_a_setting_of_its_own():
+    """A Trainer before 4.149.0 drops the unknown names of a sent config and would count the interval in its old unit
+    without a word: a unit other than that goes as --set too, which such a Trainer refuses."""
+    assert fleet_module.unit_overrides({"probe_every_unit": "steps", "region_sweep_every_unit": "epochs"}) == []
+    assert fleet_module.unit_overrides({"probe_every_unit": "epochs", "region_sweep_every_unit": "steps",
+                                        "save_every": 2}) == ["--set", "probe_every_unit=epochs",
+                                                              "--set", "region_sweep_every_unit=steps"]
+    assert fleet_module.unit_overrides(None) == []
+    entry = {"job": "j", "config": {"save_every_unit": "epochs"}}
+    assert fleet_module.Fleet.start_args(None, entry)[-3:] == ["--set", "save_every_unit=epochs", "--resume-queue"]
+
+
+def test_an_older_trainer_refusing_a_unit_is_told_to_update(world):
+    entry = world.fleet.plan("q", {"steps": 5, "probe_every": 2, "probe_every_unit": "epochs"})[0]
+    for m in ("1", "2"):
+        world.machines[m].refuse = ("A setting is invalid: TrainConfig.__init__() got an unexpected keyword argument "
+                                    "'probe_every_unit'")
+    with pytest.raises(Refused, match=r"too old to read \(before 4\.149\.0\): update it first"):
+        fleet_module.check_entries(world.fleet, [entry])
+
+
+def test_this_versions_agent_takes_a_unit_given_as_a_setting(install, capsys):
+    make_job("base")
+    code, plan = agent_json(capsys, "start", "--job", "units", "--from", "base", "--set", "probe_every_unit=epochs",
+                            "--set", "region_sweep_every_unit=steps", "--dry-run")
+    assert code == 0, plan
+    assert plan["changed"]["probe_every_unit"] == ["steps", "epochs"]
+    assert plan["changed"]["region_sweep_every_unit"] == ["epochs", "steps"]

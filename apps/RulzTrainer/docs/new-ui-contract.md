@@ -4171,3 +4171,53 @@ they and the Train page's head took all but a quarter of a phone's screen. No ro
 - **The Start bar** is at least 60 px high with a 48 px Start (72 px and the large button from 700 to 1239 px).
 - **Runs.** The list's root (`.rn.rn--list`) is what scrolls on a phone, so the filters go with the runs; in a wider
   window `.rn-scroll` scrolls under the filters as before. Compare and the Tests page keep their heads.
+
+## 4.149.0: a Steps / Epochs choice for each interval, vast.ai runs on Remove
+
+### The settings
+
+- `every_unit` is gone. Each interval has its own unit, `steps` (default) or `epochs`: `save_every_unit`,
+  `save_state_every_unit`, `sample_every_unit`, `probe_every_unit` (`config.EVERY_KEYS`), and
+  `training_maps_every_unit` (outside EVERY_KEYS: 0 is "each epoch" in either unit, and the old `every_unit` never
+  counted the training maps) and `region_sweep_every_unit` (default `epochs`, what the sweeps always counted;
+  `TrainConfig.region_sweep_steps` / `region_sweep_text`). The trainer turns an epochs interval into steps from the first batcher
+  (`Trainer._every_to_steps`, `TrainConfig.training_maps_steps`). A race needs `probe_every_unit: steps`.
+- **What came before** goes through `TrainConfig.upgrade` in one place: `from_dict` and `parse_report` / `load_report`
+  give each of the four units the old `every_unit` where the data does not hold that unit already, and drop
+  `every_unit`. The draft does the same for a saved draft's form and origins (`draft.upgrade_controls`,
+  `draft.upgrade_origins`: whoever owned `every_unit` owns each unit) and for a recipe's settings
+  (`apply_recipe_checked`). A run record or config of an older version is read the same way by the estimates
+  (`estimates.value`) and the OOM recovery (`oom_recovery.state_interval`).
+- An instance's Trainer older than 4.149.0 drops the new names of a sent config. So the Fleet sends each unit that
+  differs from what such a Trainer would count as `--set <key>=<value>` too (`rulz_fleet.unit_overrides`, in
+  `Fleet.start_args`): a new Trainer takes it either way, an older one refuses it ("A setting is invalid"), and
+  `check_entries` words that refusal as "too old to read (before 4.149.0): update it first".
+
+### The new UI
+
+- `buildLayout` puts a unit setting into its interval's item: `item.unit` names it, and it is one of `item.controls`
+  (after the interval), so the counts, a tile's reset, a jump, the changed lists and the yours mark take it in as any
+  control. `trainModel.EVERY_UNIT` maps each interval to its unit. Only when the interval's item is drawn with that one
+  control; otherwise the unit is a setting of its own.
+- `ItemView` draws the interval's box and, beside it, `UnitToggle`: a `gv-seg` group (`aria-label "<label>: counted
+  in"`, `data-key` the unit) of two buttons, the one in use `aria-pressed`; a press sends `draftStore.set(unit, value)`
+  at once. Guided cards and All settings tiles alike.
+
+### Runs: vast.ai runs can be ticked
+
+- `runsModel.tickable` is every row with a record (not a queued entry). `removeItem(item)` gives the Remove dialog
+  `{id, name, running, fleet?}`: `fleet` is the Fleet record key of a `fleet:` row; `staysRunning(item)` is false for a
+  vast.ai run whose instance is gone, whatever its record says (`Fleet.forget_run` settles it).
+- The Remove dialog sends the saved runs to `POST /runs/remove` as before (never a `fleet:` id) and the vast.ai runs to
+  `POST /fleet/runs/forget` 50 keys at a time, each call with its own start key (docs/new-ui-contract-p6-fleet.md).
+  With *Also delete the files* ticked it reads `POST /fleet/runs/remove-plan` per 50 too, shows the downloaded folders
+  and MB, and confirms each batch with `POST /fleet/runs/remove` and that batch's `plan_hash`.
+- Compare reads runs saved on this PC: with a vast.ai run ticked it is off and says to untick it.
+- `POST /fleet/runs/forget` also puts each forgotten run on the run records' hidden list (`history.delete_runs` of
+  `vast-<key>`), and `runlist.fleet_rows` leaves out the Fleet row of an ended run on that list: a run removed on Runs
+  (its downloaded record, or its Fleet row) stays out of the list when the Fleet records it again.
+
+### A vast.ai run's page
+
+- The "next look" line (`queuedLine`) keeps its place while the instance can be looked at (`.rm-wait`, empty and
+  `visibility: hidden` between looks, one line with an ellipsis); none once the instance is gone.

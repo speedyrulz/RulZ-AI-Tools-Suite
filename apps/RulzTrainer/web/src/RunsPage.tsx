@@ -29,7 +29,7 @@ import type { RaceParts } from './useCompare'
 import { etaText, whenText } from './format'
 import {
   applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, NO_FILTER, percentText, placeText,
-  stateLook, stepsText, subLine, tickable
+  removeItem, stateLook, staysRunning, stepsText, subLine, tickable
 } from './runsModel'
 
 const CHIPS: { id: ChipId; label: string }[] = [
@@ -197,7 +197,7 @@ function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: Queu
       onDrop={q ? (e) => { e.preventDefault(); if (ops.dragging && ops.dragging !== q.entry) ops.move(ops.dragging, q.position); ops.setDragging(null) } : undefined}
       onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button, input')) navigate(href) }}
     >
-      <td>{r && r.kind !== 'fleet' ? <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} /> : null}</td>
+      <td>{r ? <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} /> : null}</td>
       <td>
         <AppLink href={href} className="rn-name">{item.name}</AppLink>
         <SubLine item={item} />
@@ -221,7 +221,7 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
   return (
     <div className="rn-card" data-id={item.id} data-ticked={props.ticked} onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button, input')) navigate(href) }}>
       <div className="rn-card__top">
-        {r && r.kind !== 'fleet' && <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} />}
+        {r && <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} />}
         <div className="rn-card__name">
           <AppLink href={href}>{item.name}</AppLink>
           <SubLine item={item} />
@@ -294,7 +294,8 @@ export function RunsPage() {
   // Compare takes 2 to 12 runs; a race stands for its configurations, so one ticked race alone is enough
   const raceTicked = all.some((it) => validTicked.includes(it.id) && it.row?.race)
   const raceAlone = n === 1 && raceTicked
-  const compareOff = raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
+  const fleetTicked = all.filter((it) => validTicked.includes(it.id) && it.row?.kind === 'fleet').length
+  const compareOff = fleetTicked ? `Compare reads runs saved on this PC: untick the ${fleetTicked === 1 ? 'run' : `${fleetTicked} runs`} on vast.ai (download one to compare it)` : raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
   const compareLabel = raceAlone ? 'Compare configurations' : 'Compare'
   const compare = () => { if (!compareOff) navigate(compareHref(validTicked)) }
   // Fleet split parts: asked of the server only when a row's menu is opened (404: the run is not a split part, no button)
@@ -336,7 +337,7 @@ export function RunsPage() {
   const togglePause = () => queueCall(() => sendJson('POST', '/api/v1/queue/pause', { paused: !queue?.paused }).then(() => toast(queue?.paused ? 'The queue is running again.' : 'The queue is paused. The running one goes on; the next waits.')))
   const tickedItems = all.filter((it) => validTicked.includes(it.id))
   const canRename = n === 1 && tickedItems[0]?.row?.kind === 'history'
-  const canRemove = tickedItems.some((it) => it.row && it.row.state !== 'running')  // (a running one stays: the dialog says so)
+  const canRemove = tickedItems.some((it) => it.row && !staysRunning(it))  // (a running one stays: the dialog says so)
   const afterRemove = () => { setTicked(new Set()); reload() }
   const againTicked = tickedItems.filter((it) => it.row?.actions?.queue_again).map((it) => it.id)
   const queueAgainFor = (ids: string[]) => { setAgainIds(ids); setDialog('again') }
@@ -421,7 +422,7 @@ export function RunsPage() {
         <span className="rn-sel rn-desktop-only">{n ? `${n} ticked` : 'Tick runs to rename or remove them'}</span>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRename} title={canRename ? 'Name the ticked run' : 'Tick one saved run to name it'} onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden />Rename</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={againTicked.length === 0} title={againTicked.length ? 'Queue the ticked runs again, on this PC or on the Fleet' : 'Tick runs that can be queued again'} onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden />Queue again</button>
-        <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick saved runs to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
+        <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick runs that are not running to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-import" disabled={!local || importing} title={!local ? LOCAL_ONLY_TEXT : importing ? 'Importing the earlier runs' : 'Bring in runs from before the history existed, and the Fleet\'s vast.ai runs'} onClick={importOld}><I.Archive className="rz-icon" aria-hidden />{importing ? 'Importing' : 'Import old runs'}</button>
         {COMPARE_READY && (
           <button type="button" className="rz-btn rz-btn--primary rn-desktop-only" disabled={!!compareOff} title={compareOff || 'Compare the ticked runs'} onClick={compare}>
@@ -493,7 +494,7 @@ export function RunsPage() {
         </div>
       )}
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
-      {dialog === 'remove' && <RemoveDialog items={tickedItems.map((it) => ({ id: it.id, name: it.name, running: it.row?.state === 'running' }))} hasVast={tickedItems.some((it) => /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
+      {dialog === 'remove' && <RemoveDialog items={tickedItems.map(removeItem)} hasVast={tickedItems.some((it) => it.row?.kind !== 'fleet' && /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} vast={againVast} onClose={() => setDialog(null)} onDone={reload} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
       {fleetDlg?.what === 'download' && (

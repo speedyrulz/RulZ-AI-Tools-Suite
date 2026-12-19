@@ -50,7 +50,7 @@ from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCH
     alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
-from .config import side_to_mp, training_adapter_in_finetune
+from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
 from . import high_noise
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
                       dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
@@ -6341,7 +6341,7 @@ class Trainer(RaceParallelMixin):
 
             train, held = self._sweep_pictures(self.batcher.items, cfg)
             probes = [probe(it, False) for it in train] + [probe(it, True) for it in held]
-            every = cfg.sweep_every_epochs() * self._maps_epoch_steps(copies)[0]
+            every = cfg.region_sweep_steps(self._maps_epoch_steps(copies)[0])
             # (a race's sweeps are report only: no patience, so none of them ever asks to stop)
             levels = regionsweep.LOOKAHEAD_SIGMAS if not tag and cfg.lookahead_holdout_on() else regionsweep.SIGMAS
             staged = not tag and cfg.step_up_by_holdout()  # (its stop replaces holdout_patience, as the probes' does
@@ -6506,13 +6506,12 @@ class Trainer(RaceParallelMixin):
             return
         train, held = self._sweep_pictures(items, cfg)
         n = len(self.race.variants)
-        every = cfg.sweep_every_epochs()
         log.info("Region sweeps in the race: %d configurations, each with its own sweep of %d training pictures%s and "
-                 "%d held-out, every %d epoch%s of its own steps (%d forward passes per sweep of each), measured "
+                 "%d held-out, every %s of its own steps (%d forward passes per sweep of each), measured "
                  "against its own first sweep. Report only: they never stop or steer the race, and the winner's "
                  "goes on in its own region_sweep.race<i> files after the others leave", n, len(train),
                  f" ({cfg.region_sweep_pictures} in turn per sweep)" if cfg.region_sweep_pictures > 0 else "",
-                 len(held), every, "" if every == 1 else "s",
+                 len(held), cfg.region_sweep_text(),
                  ((min(len(train), cfg.region_sweep_pictures) if cfg.region_sweep_pictures > 0 else len(train))
                   + len(held)) * len(regionsweep.SIGMAS))
         if cfg.holdout_patience > 0 or cfg.holdout_track_best:
@@ -6821,21 +6820,21 @@ class Trainer(RaceParallelMixin):
             log.debug("slowdown watch skipped: %s", e)
 
     def _every_to_steps(self, cfg) -> None:
-        """every_unit epochs: save_every, save_state_every, sample_every and probe_every become steps, once, from the
-        first batcher this run builds (a later one, a resolution step-up's, keeps them). The values are changed on the
-        live config only (every_unit then reads steps, so nothing converts twice): config.yaml was written before and
-        keeps the user's epochs, so a resume or restart converts again from the same numbers."""
-        if cfg.every_unit != "epochs":
+        """Each of save_every, save_state_every, sample_every and probe_every whose own unit is epochs becomes steps,
+        once, from the first batcher this run builds (a later one, a resolution step-up's, keeps them). The values are
+        changed on the live config only (the unit then reads steps, so nothing converts twice): config.yaml was written
+        before and keeps the user's epochs, so a resume or restart converts again from the same numbers."""
+        if all(getattr(cfg, unit) != "epochs" for unit in EVERY_KEYS.values()):
             return
         spe = self._maps_epoch_steps()[0]
         notes = []
         for key, label in (("save_every", "Saves"), ("save_state_every", "Training states"),
                            ("sample_every", "Samples"), ("probe_every", "Likeness probes")):
             n = int(getattr(cfg, key) or 0)
-            if n > 0:
-                setattr(cfg, key, cfg.every_in_steps(n, spe))
+            if getattr(cfg, EVERY_KEYS[key]) == "epochs" and n > 0:
+                setattr(cfg, key, cfg.every_in_steps(key, spe))
                 notes.append(f"{label.lower()} every {n} epoch{'s' if n != 1 else ''} = {getattr(cfg, key)} steps")
-        cfg.every_unit = "steps"
+            setattr(cfg, EVERY_KEYS[key], "steps")
         if notes:
             log.info("%s (%d steps per epoch)", "; ".join(notes).capitalize(), spe)
         self.status.update(steps_per_epoch=spe)
@@ -7267,7 +7266,7 @@ class Trainer(RaceParallelMixin):
                     progress=lambda i, n: self.status.update(step=i, total=n), recache=cfg.recache)
                 nf, nb = classify_counts(self.item_face_frac)
                 log.info("Curriculum: %d face-heavy and %d body/other images in the dataset", nf, nb)
-        every = (f"probe every {cfg.probe_every} {cfg.every_unit}" if cfg.probe_every > 0
+        every = (f"probe every {cfg.every_text('probe_every')}" if cfg.probe_every > 0
                  else "no probes during the steps but the last") \
             + (f", every {cfg.reward_probe_every} reward steps" if self._reward_probes() else "")
         log.info("Likeness controller on: %s (%s), best=%s patience=%d lr_control=%s curriculum=%s",
@@ -7573,7 +7572,10 @@ class Trainer(RaceParallelMixin):
             if not probes:
                 log.warning("Training maps: no whole photos to map in this dataset")
                 return
-            every = cfg.training_maps_every or self._maps_epoch_steps()[0]
+            every = cfg.training_maps_steps(self._maps_epoch_steps()[0])
+            if cfg.training_maps_every_unit == "epochs" and cfg.training_maps_every > 0:
+                log.info("Training maps every %d epoch%s = %d steps", cfg.training_maps_every,
+                         "" if cfg.training_maps_every == 1 else "s", every)
             self.maps = trainmaps.TrainingMaps(self.job_dir, probes, every, reader=reader_of(self.arch))
             self.maps.start(step, resume=bool(cfg.resume_state) and step > 0, pictures=pictures,
                             words=self._trigger_words([cfg]))

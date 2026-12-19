@@ -34,7 +34,7 @@ from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (AUTOMAGIC, KEEL, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
+from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN_EXPERTS,
@@ -4272,7 +4272,7 @@ class Form:
             logit_mean=float(v("logit_mean")), logit_std=float(v("logit_std")), loss_weighting=v("loss_weighting"),
             loss_type=v("loss_type") or "mse",
             run_report=bool(v("run_report")),
-            **({"every_unit": v("every_unit") or "steps"} if "every_unit" in self.w else {}),
+            **{unit: v(unit) or "steps" for unit in EVERY_KEYS.values() if unit in self.w},
             save_every=int(v("save_every")), keep_checkpoints=int(v("keep_checkpoints") or 0),
             sample_every=int(v("sample_every")), sample_prompts=prompts,
             sample_start_images=[p.strip() for p in (v("sample_start_images") or "").splitlines()
@@ -4375,11 +4375,13 @@ class Form:
             region_steer_holdout=float(v("region_steer_holdout") or 0),
             region_steer_subject_ahead=float(v("region_steer_subject_ahead") or 0),
             region_sweep_every=int(v("region_sweep_every") or 0),
+            region_sweep_every_unit=v("region_sweep_every_unit") or "epochs",
             region_sweep_pictures=int(v("region_sweep_pictures") or 0),
             holdout_images=int(v("holdout_images") or 0), holdout_track_best=bool(v("holdout_track_best")),
             holdout_patience=int(v("holdout_patience") or 0), holdout_percent=float(v("holdout_percent") or 0),
             training_maps=bool(v("training_maps")), training_maps_images=int(v("training_maps_images") or 3),
             training_maps_every=int(v("training_maps_every") or 0),
+            training_maps_every_unit=v("training_maps_every_unit") or "steps",
             training_maps_trigger_off=bool(v("training_maps_trigger_off")),
             isolation=bool(v("isolation")), isolation_class=s("isolation_class"),
             isolation_kind=v("isolation_kind") or "auto", dop_weight=float(v("dop_weight")),
@@ -6286,6 +6288,16 @@ def path_field(label: str, kind: str, value: str = "", width: str = "w-96", file
         ui.button(icon="folder_open" if kind == "dir" else "description", on_click=browse) \
             .props("flat dense round").tooltip(BROWSE_TIP[native])
     return inp
+
+
+EVERY_UNIT_CHOICES = {"steps": "Steps", "epochs": "Epochs"}
+
+
+def unit_select(value: str, what: str):
+    """The steps-or-epochs choice beside an "every N" box of the Train tab (what: the box's name, for the tooltip)."""
+    return ui.select(EVERY_UNIT_CHOICES, value=value or "steps", label="Counted in").classes("w-32") \
+        .tooltip(f"What {what} counts: steps, or epochs (a pass over the dataset: the trainer works the steps out from "
+                 "the dataset when the run starts and writes them in the log).")
 
 
 def path_input(f: Form, key: str, label: str, kind: str, value: str = "", width: str = "w-96", filetypes=None):
@@ -11727,7 +11739,7 @@ RACE_LABELS = {
     "region_steer_boost": "Region steering: boost", "region_steer_prior": "Region steering: background prior",
     "region_steer_min": "Region steering: lowest weight", "region_steer_step": "Region steering: step",
     "region_steer_strength": "Region steering: strength", "region_steer_signal": "Region steering: reading",
-    "region_steer_holdout": "Region steering: held-out gap", "region_sweep_every": "Region sweep every (epochs)",
+    "region_steer_holdout": "Region steering: held-out gap", "region_sweep_every": "Region sweep every", "region_sweep_every_unit": "Region sweep counted in",
     "region_steer_subject_ahead": "Region steering: subject ahead",
     "region_sweep_pictures": "Region sweep: pictures per sweep", "holdout_images": "Held-out photos",
     "holdout_percent": "Held-out photos (percent)",
@@ -12537,7 +12549,7 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                                    "to judge the checkpoints by (Samples & probes page)."))
     elif cfg.sample_every <= 0 or not cfg.sample_prompts:
         out.append(("info", "No sample prompts (or sampling is off): there will be no preview images while training."))
-    if cfg.every_unit == "steps" and cfg.save_every > cfg.steps:
+    if cfg.save_every_unit == "steps" and cfg.save_every > cfg.steps:
         out.append(("info", "Save every is more than the number of steps, so only the final LoRA is saved."))
     return out
 
@@ -12567,7 +12579,7 @@ def likeness_review_text(cfg: TrainConfig, focus: str) -> str:
     folders, so they are not counted as photos), and how often the probes run."""
     refs = " and ".join(([f"face"] if focus != "body_only" else []) + ([f"body"] if focus != "face_only" else []))
     return (f"{CHARACTER_FOCUS[focus][1].lower()}: references from your photos ({refs}), likeness check every "
-            f"{cfg.probe_every} {cfg.every_unit}")
+            f"{cfg.probe_every} {cfg.probe_every_unit}")
 
 
 def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list[tuple[str, str]]:
@@ -12603,7 +12615,7 @@ def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list
         ("GPUs", f"{multi}; model quant {cfg.transformer_quant}, text encoder quant {cfg.text_encoder_quant}"),
         *extra_review_rows(cfg),
         ("Experimental", ", ".join(ex["title"] for ex in EXPERIMENTS if experiment_on(ex)) or "none"),
-        ("Saving", f"every {cfg.save_every} {cfg.every_unit}; samples every {cfg.sample_every} {cfg.every_unit} "
+        ("Saving", f"every {cfg.save_every} {cfg.save_every_unit}; samples every {cfg.sample_every} {cfg.sample_every_unit} "
                    f"({len(cfg.sample_prompts)} prompts)"),
     ]
     if cfg.preset == "identity":
@@ -13100,11 +13112,17 @@ class Wizard(Guide):
         widget.on_value_change(lambda _: self.refresh())
         return widget
 
-    def unit_suffix(self, widget):
-        """A number box counted in steps or epochs: its suffix follows the Count in choice (every_unit)."""
+    def every_box(self, key: str, label: str, least: int = 0):
+        """A number box counted in steps or epochs with its own unit beside it (`key`'s EVERY_KEYS entry), both bound to
+        the form's controls: the box's suffix follows that choice."""
+        unit = EVERY_KEYS[key]
+        with ui.row().classes("w-full items-center gap-2 no-wrap"):
+            widget = self.bind(ui.number(label, min=least, precision=0, suffix="steps"), key).classes("grow")
+            self.bind(ui.select(EVERY_UNIT_CHOICES, label="Counted in"), unit).classes("w-32")
+
         def show(*_):
-            widget.props(f'suffix={self.w["every_unit"].value or "steps"}')
-        self.w["every_unit"].on_value_change(show)
+            widget.props(f'suffix={self.w[unit].value or "steps"}')
+        self.w[unit].on_value_change(show)
         show()
         return widget
 
@@ -14065,26 +14083,19 @@ class Wizard(Guide):
             self.bind(ui.textarea("Sample prompts (one per line)"), "sample_prompts").classes("w-full")
             ui.button("Suggest prompts", icon="lightbulb", on_click=self.suggest).props("flat")
         with self.setting("sample_every", "Preview pictures every",
-                          "Steps (or epochs) between sample sets (0 = never). Training pauses while they render; they show on the "
+                          "Steps or epochs (the choice beside it) between sample sets (0 = never). Training pauses while they render; they show on the "
                           "Monitor and Samples tabs."):
-            self.unit_suffix(self.bind(ui.number("Sample every", min=0, precision=0, suffix="steps"),
-                                            "sample_every")).classes("w-full")
+            self.every_box("sample_every", "Sample every", 0)
         with self.setting("save_every", "Save a checkpoint every",
-                          "Steps (or epochs) between saved LoRAs. Several of them let you pick a different one afterwards; on a "
+                          "Steps or epochs (the choice beside it) between saved LoRAs. Several of them let you pick a different one afterwards; on a "
                           "character run the best by likeness is saved as <job>_best.safetensors anyway."):
-            self.unit_suffix(self.bind(ui.number("Save every", min=1, precision=0, suffix="steps"),
-                                            "save_every")).classes("w-full")
-        with self.setting("every_unit", "Count them in",
-                          "Steps or epochs (a pass over all your photos) for the three settings above and the "
-                          "likeness check below. The run's log says how many steps the epochs come to.", adv=True):
-            self.bind(ui.select({"steps": "Steps", "epochs": "Epochs"}, label="Count in"), "every_unit").classes("w-full")
+            self.every_box("save_every", "Save every", 1)
         with self.setting("probe_every", "Likeness check every",
                           "A quick, small headshot (and full-body shot) every N steps, scored against your photos. "
                           "Frequent checks pick the best checkpoint more precisely; each takes a few seconds.",
                           when=self.is_character):
-            self.unit_suffix(self.bind(ui.number("Probe every", min=0, precision=0, suffix="steps"),
-                                            "probe_every")).classes("w-full")
-        adv_keys = ["sample_every", "save_every", "every_unit", "probe_every", "sample_model_path", "keep_checkpoints", "turbo_mode",
+            self.every_box("probe_every", "Probe every", 0)
+        adv_keys = ["sample_every", "sample_every_unit", "save_every", "save_every_unit", "probe_every", "probe_every_unit", "sample_model_path", "keep_checkpoints", "turbo_mode",
                     "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt",
                     "sample_mp", "sample_downscale", "probe_size"]
         with ui.column().classes("w-full") as bar:
@@ -23706,9 +23717,10 @@ def build_page(local: bool = True):
                                                             value=d.save_state) \
                                     .tooltip("Lets a stopped or crashed run continue where it was. Each state "
                                              "takes about 3 times the size of the LoRA in fp32")
-                                w["save_state_every"] = ui.number("State every N (steps or epochs; 0 = with each LoRA save)",
+                                w["save_state_every"] = ui.number("State every N (0 = with each LoRA save)",
                                                                   value=d.save_state_every, precision=0) \
-                                    .classes("w-80")
+                                    .classes("w-72")
+                                w["save_state_every_unit"] = unit_select(d.save_state_every_unit, "State every")
                                 w["keep_states"] = ui.number("States to keep (rolling, 0 = all)", value=d.keep_states,
                                                              precision=0).classes("w-60")
                             path_input(f, "resume_state", "Resume from training state folder (state_XXXXXX, optional)",
@@ -24358,15 +24370,11 @@ def build_page(local: bool = True):
                                 "checkpoint marked, examples of the dataset and the training maps; and a longer PDF with "
                                 "every probe step, every changed setting, captions and the log's warnings. Takes about "
                                 "half a minute at the end. Previous Runs makes the same for an earlier run.")
-                            w["save_every"] = ui.number("Save every N (steps or epochs)", value=d.save_every, precision=0) \
+                            w["save_every"] = ui.number("Save every N", value=d.save_every, precision=0) \
                                 .classes("w-44") \
-                                .tooltip("Saves a checkpoint every this many steps (or epochs: see Count saves, samples "
-                                         "and probes in). 0 saves the final file only.")
-                            w["every_unit"] = ui.select({"steps": "Steps", "epochs": "Epochs"}, value=d.every_unit,
-                                                        label="Count saves, samples and probes in").classes("w-60") \
-                                .tooltip("What Save every, Sample every, Probe every and State every count: steps, or "
-                                         "epochs (a pass over the dataset: the trainer works the steps out from the "
-                                         "dataset when the run starts and writes them in the log).")
+                                .tooltip("Saves a checkpoint every this many steps or epochs (the choice beside it). 0 "
+                                         "saves the final file only.")
+                            w["save_every_unit"] = unit_select(d.save_every_unit, "Save every")
                             w["keep_checkpoints"] = ui.number("Checkpoints to keep (0 = all)",
                                                               value=d.keep_checkpoints, min=0, precision=0) \
                                 .classes("w-56").tooltip(
@@ -24376,11 +24384,13 @@ def build_page(local: bool = True):
                             w["lora_save_dtype"] = ui.select(["bf16", "fp16", "fp32"], value=d.lora_save_dtype,
                                                              label="Save LoRA as").classes("w-36") \
                                 .tooltip("The number format of the saved LoRA files.")
-                            w["sample_every"] = ui.number("Sample every N (steps or epochs; 0 = off)", value=d.sample_every,
-                                                          precision=0).classes("w-60") \
-                                .tooltip("Renders the sample prompts every this many steps. 0 renders none during "
+                            w["sample_every"] = ui.number("Sample every N (0 = off)", value=d.sample_every,
+                                                          precision=0).classes("w-52") \
+                                .tooltip("Renders the sample prompts every this many steps or epochs (the choice beside "
+                                         "it). 0 renders none during "
                                          "the run; with sample prompts set, the final samples are still made at the "
                                          "end.")
+                            w["sample_every_unit"] = unit_select(d.sample_every_unit, "Sample every")
                             w["lora_ema"] = ui.number("Weight average decay (0 = off)", value=d.lora_ema, min=0,
                                                       max=0.999, step=0.005, format="%.3f").classes("w-56") \
                                 .tooltip("Checkpoints, samples and likeness probes use a running average of the LoRA "
@@ -25095,7 +25105,7 @@ def build_page(local: bool = True):
                                 "being learned far ahead of the others'. The only per-picture rule for the person "
                                 "themselves.")
                         with fields():
-                            w["region_sweep_every"] = ui.number("Region sweep every N epochs (0 = off)",
+                            w["region_sweep_every"] = ui.number("Region sweep every N (0 = off)",
                                                                 value=d.region_sweep_every, min=0, precision=0) \
                                 .classes("w-72").tooltip(
                                 "Experimental. Runs the model again on the training pictures at three fixed noise "
@@ -25104,6 +25114,7 @@ def build_page(local: bool = True):
                                 "picture per sweep, so sweeping every picture every epoch about doubles the "
                                 "training time; the first sweep always takes all of them. In a race the sweeps "
                                 "only report. Not with the resolution step-up.")
+                            w["region_sweep_every_unit"] = unit_select(d.region_sweep_every_unit, "Region sweep every N")
                             w["region_sweep_pictures"] = ui.number("Pictures per sweep (0 = all, -1 = held-out only)",
                                                                    value=d.region_sweep_pictures, min=-1,
                                                                    precision=0).classes("w-80").tooltip(
@@ -25188,9 +25199,12 @@ def build_page(local: bool = True):
                             w["training_maps_images"] = ui.number("Pictures", value=d.training_maps_images, min=1,
                                                                   max=12, precision=0).classes("w-28") \
                                 .bind_visibility_from(w["training_maps"], "value")
-                            w["training_maps_every"] = ui.number("Every N steps (0 = each epoch)",
+                            w["training_maps_every"] = ui.number("Every N (0 = each epoch)",
                                                                  value=d.training_maps_every, min=0,
                                                                  precision=0).classes("w-56") \
+                                .bind_visibility_from(w["training_maps"], "value")
+                            w["training_maps_every_unit"] = unit_select(d.training_maps_every_unit,
+                                                                        "the training maps' Every N") \
                                 .bind_visibility_from(w["training_maps"], "value")
                             w["training_maps_trigger_off"] = ui.switch("Trigger-off pass",
                                                                        value=d.training_maps_trigger_off) \
@@ -25302,8 +25316,9 @@ def build_page(local: bool = True):
                              "/ timesteps toward whichever of face or body is lagging. Works with any optimizer. Needs "
                              "face/body references (Identity similarity).")
                         with fields():
-                            w["probe_every"] = ui.number("Probe every N (steps or epochs; 0 = off)", value=d.probe_every,
-                                                         precision=0).classes("w-60")                                 .tooltip("Also probed once at the last step, so the final LoRA has its own score")
+                            w["probe_every"] = ui.number("Probe every N (0 = off)", value=d.probe_every,
+                                                         precision=0).classes("w-52")                                 .tooltip("Also probed once at the last step, so the final LoRA has its own score")
+                            w["probe_every_unit"] = unit_select(d.probe_every_unit, "Probe every")
                             w["probe_at_start"] = ui.switch("Probe at step 0 (baseline)", value=d.probe_at_start)
                             w["probe_async"] = ui.switch("Render probes on the second GPU", value=d.probe_async) \
                                 .tooltip("A copy of the model on the other GPU renders each probe while training goes "

@@ -660,3 +660,15 @@ def test_a_refused_use_changes_nothing(webui):
     # a Use that is taken reads the new rows inside its one change
     body = r.use(["steps"])
     assert body["guide"]["gpus"][0]["total"] == 8192.0
+
+
+def test_a_recipe_from_before_4_146_with_the_one_every_unit_applies_to_each_interval(webui):
+    """A recipe saved before 4.149.0 holds every_unit: each interval takes that unit, and nothing is reported as not a
+    setting of this version."""
+    r = Replay(webui, "one_24")
+    r.patch({"model_preset": "Krea-2-Raw"})
+    body = apply_recipe(r, {"model_preset": "Krea-2-Raw", "every_unit": "epochs", "save_every": 2})
+    units = ("save_every_unit", "save_state_every_unit", "sample_every_unit", "probe_every_unit")
+    assert all(body["values"][k] == "epochs" for k in units) and body["values"]["save_every"] == 2
+    assert "every_unit" not in body["values"]
+    assert not any("every_unit" in str(n) for n in body.get("notices") or [])

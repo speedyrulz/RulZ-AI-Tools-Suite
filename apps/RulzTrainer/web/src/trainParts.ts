@@ -95,12 +95,15 @@ export function partValue(id: SectionId, draft: Draft, cat?: GuideCatalog | null
       }
       const every = num(v.probe_every)
       if (every == null) return ''
-      return every > 0 ? `Probes every ${every.toLocaleString('en-US')}` : 'No probes'
+      if (every <= 0) return 'No probes'
+      // (steps, the usual, read as the bare number; epochs say so)
+      return v.probe_every_unit === 'epochs' ? `Probes every ${count(every, 'epoch', 'epochs')}` : `Probes every ${every.toLocaleString('en-US')}`
     }
     case 'previews': {
       const every = num(v.save_every)
       if (every == null || every <= 0) return ''
-      return `Every ${count(every, v.every_unit === 'epochs' ? 'epoch' : 'step', v.every_unit === 'epochs' ? 'epochs' : 'steps')}`
+      const epochs = v.save_every_unit === 'epochs'
+      return `Every ${count(every, epochs ? 'epoch' : 'step', epochs ? 'epochs' : 'steps')}`
     }
     case 'experiment':
       return draft.run_as?.mode === 'seeds' ? 'Several seeds' : 'One run'

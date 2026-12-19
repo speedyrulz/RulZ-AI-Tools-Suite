@@ -2069,6 +2069,7 @@ class Fleet:
             args += ["--preset", entry["preset"]]
         for item in entry.get("set") or []:
             args += ["--set", item]
+        args += unit_overrides(entry.get("config"))
         if entry.get("race_rows"):
             args += ["--race-rows", ",".join(entry["race_rows"])]
         if entry.get("overwrite"):
@@ -3329,6 +3330,37 @@ def rename_entry(entry: dict, new: str) -> None:
         entry["config"] = dict(entry["config"], job_name=new)
 
 
+# each interval's own steps-or-epochs setting (since 4.149.0) and what a Trainer before it counts that interval in
+UNIT_DEFAULTS = {"save_every_unit": "steps", "save_state_every_unit": "steps", "sample_every_unit": "steps",
+                 "probe_every_unit": "steps", "training_maps_every_unit": "steps", "region_sweep_every_unit": "epochs"}
+UNITS_SINCE = "4.149.0"
+
+
+def unit_overrides(config) -> list[str]:
+    """--set for each interval the run counts otherwise than a Trainer before 4.149.0 would: such a Trainer drops
+    the unknown names of a sent config (load_report) and would count the interval in its old unit without a word; an
+    explicit --set it refuses instead ("A setting is invalid"), which check_entries turns into "update it first".
+    A Trainer from 4.149.0 on takes the same value either way."""
+    if not isinstance(config, dict):
+        return []
+    out = []
+    for key, old in UNIT_DEFAULTS.items():
+        value = config.get(key)
+        if isinstance(value, str) and value != old:
+            out += ["--set", f"{key}={value}"]
+    return out
+
+
+def units_refusal(message: str, job: str, iid) -> str:
+    """The words for a dry run an older Trainer refused over a unit it does not know, else ""."""
+    named = [k for k in UNIT_DEFAULTS if k in message]
+    if not named or "invalid" not in message.lower():
+        return ""
+    return (f"{job} counts an interval in its own unit ({', '.join(named)}), which the Trainer on instance {iid} is "
+            f"too old to read (before {UNITS_SINCE}): update it first (GPUs, Update), or count that interval in "
+            f"{'epochs' if named == ['region_sweep_every_unit'] else 'steps'}.")
+
+
 def check_entries(fleet: Fleet, entries: list[dict], taken=()) -> list[dict]:
     """The trainer's own checks on a reachable instance before anything is queued (start --dry-run). An entry that
     reads a Hugging Face zip dataset from the instance's datasets folder (hf_zip) is refused unless the dry run
@@ -3423,7 +3455,8 @@ def _checked(fleet: Fleet, st: dict, entry: dict, taken: set, may: bool, more: s
                                              or "Regularisation folder not found" in message)) \
             or ("already exists" in message and len(pool) > 1) or done.returncode == remote.SSH_FAILED
         if not fine_later:
-            raise Refused(f"{entry['job']} on instance {inst['id']}: {message}")
+            raise Refused(units_refusal(message, entry["job"], inst["id"])
+                          or f"{entry['job']} on instance {inst['id']}: {message}")
         _unconfirmed_zips(entry, f"instance {inst['id']}: {message[:200]}")
         return said({"job": entry["job"], "checked": inst["id"], "note": message})
 

@@ -168,6 +168,22 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
+Since 4.149.0 each "every N" setting has **its own Steps / Epochs choice**, in place of the one *Count saves, samples
+and probes in* for all of them: *Save every N* (`save_every_unit`), *State every N* (`save_state_every_unit`),
+*Sample every N* (`sample_every_unit`), *Probe every N* (`probe_every_unit`) and, new, the training maps' *Every N*
+(`training_maps_every_unit`) and *Region sweep every N* (`region_sweep_every_unit`, which counts epochs by default, as
+before). In the new UI the choice is two buttons inside the setting's tile; on the classic page
+a *Counted in* list beside the box. A config, draft or recipe from before keeps working: its one `every_unit` becomes
+each interval's unit (the training maps stay in steps and the region sweeps in epochs, as they were). An instance
+whose Trainer is older than 4.149.0 does not know the new names: a run that counts an interval in a unit such a Trainer
+would not is refused there with "update it first", never started counting the wrong thing.
+On **Runs**, runs on vast.ai can be ticked too, so *Tick all* and **Remove** clear them with the rest: they are
+forgotten 50 at a time (the files you downloaded stay unless *Also delete the files* is ticked; nothing on an instance
+is touched); a run whose instance is gone counts as ended. A downloaded vast.ai run removed from the list no longer
+comes straight back as its Fleet's row ("Instance gone"), and one removed while its instance is still up stays out
+when the Fleet records it again. A run on vast.ai cannot be compared until it is downloaded,
+so Compare says to untick it. And on a vast.ai run's page the line "The next look at the instance is queued." no
+longer pushes the page down and back up each time it comes and goes: its place is kept.
 Since 4.148.0 a **FLUX.2 Klein** full fine-tune is recommended 2e-6 (was 1e-5), after the same logs: a Klein
 fine-tune learned at 1e-6 and failed at 1e-5.
 Since 4.147.0 the **character** set-up was checked against the same community logs (runs people trained and
@@ -1879,8 +1895,9 @@ over, and the log says so. The image order, the per-image loss watch and the ide
 
 ## Checkpoints to keep (`keep_checkpoints`)
 
-`save_every` writes a LoRA or LoKr file every N steps, or every N epochs with `every_unit: epochs` (which `save_state_every`,
-`sample_every` and `probe_every` follow too; the log says how many steps the epochs come to; a race counts in steps)
+`save_every` writes a LoRA or LoKr file every N steps, or every N epochs with `save_every_unit: epochs` (since 4.149.0
+each interval has its own unit: `save_state_every_unit`, `sample_every_unit`, `probe_every_unit`; the log says how many
+steps the epochs come to; a race counts its probes in steps)
 (`<job>_000250.safetensors`, and `_r<rank>` files beside it for a
 fine-tune's extra ranks). `keep_checkpoints: N` keeps only the newest N of those and deletes the oldest each time a new
 one is saved; 0 (the default) keeps them all. The final file (`<job>.safetensors`), the best-likeness file
