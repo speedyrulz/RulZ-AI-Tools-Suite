@@ -174,7 +174,7 @@ export function forgetSettingsKeep(): void {
 }
 
 /**
- * The page size of the new UI in this browser (zoom.ts): 50 to 100 percent, 90 until one is chosen. The number follows the slider at once; the
+ * The page size of the new UI in this browser (zoom.ts): 75 to 110 percent, 90 until one is chosen. The number follows the slider at once; the
  * page itself is redrawn when the slider is let go (or a moment after the last key), so the slider does not move away
  * from under the pointer while it is dragged.
  */

@@ -13,15 +13,15 @@
         var t = localStorage.getItem('rulz.theme')
         document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark')
       } catch (e) {}
-      // The page size (src/zoom.ts, Settings > Display): 50 to 100 percent in steps of 5, kept for this browser; 90
-      // until one is chosen, also when the storage cannot be read.
+      // The page size (src/zoom.ts, Settings > Display): 75 to 110 percent in steps of 5, kept for this browser; 90
+      // until one is chosen, also when the storage cannot be read. 100 needs no zoom style.
       var z = 90
       try {
         var s = localStorage.getItem('rulz.zoom')
         var n = s === null || s.trim() === '' ? NaN : Number(s)
-        if (isFinite(n)) z = Math.max(50, Math.min(100, Math.round(n / 5) * 5))
+        if (isFinite(n)) z = Math.max(75, Math.min(110, Math.round(n / 5) * 5))
       } catch (e) {}
-      if (z < 100) document.documentElement.style.zoom = String(z / 100)
+      if (z !== 100) document.documentElement.style.zoom = String(z / 100)
       // the focus ring keeps its two screen pixels at a smaller page size (zoom.ts: ringWidth)
       if (z < 100) document.documentElement.style.setProperty('--rz-ring', (205 / z).toFixed(3) + 'px')
     </script>
