@@ -17,6 +17,8 @@ What changed in every version is in the [release history](Settings-and-Launcher-
 - **1.45.0** adds **Settings backup** to the Maintenance page. One file holds the settings of your installed apps, never a
   key. A restore shows what changes, asks for a tick where a setting belongs to one PC or opens something, and can be
   undone. See [Settings backup](Settings-and-Launcher-Updates#settings-backup).
+- **1.46.0** adds [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) to the **Models** category: it
+  measures which layers of a model can go to nvfp4, builds the mix and checks it, as jobs on your GPU or on vast.ai.
 - **1.44.0** adds **Send to**: seven apps can hand their work to the next app, from found pictures up to a trained LoRA.
   The launcher asks before it opens anything, and nothing is moved or copied. See
   [Send to](Settings-and-Launcher-Updates#send-to).
@@ -119,6 +121,7 @@ Click an app's name for its guide. The sidebar on the right lists every page of 
 | [Rulz Training Captioner](Training-Captioner) | Datasets | Writes captions for training images with a vision model on your GPUs or a rented one |
 | [RulZ Image Preparer](Image-Preparer) | Datasets | Cleans up training images (noise, JPEG damage, dark shadows) and crops them to what you describe |
 | [RulZ Huggingface Manager](HF-Manager) | Models | Manages your Hugging Face repos and buckets, and sends models to a vast.ai instance |
+| [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) | Models | Measures which layers of a model can go to nvfp4, builds the mix and checks it, on your GPU or a rented vast.ai one |
 | [RulZ Model Library](Model-Library) | Models | Lists every model file on your PC, finds duplicates and damaged copies, and renames, moves or deletes them safely |
 | [RulZ Image Organizer](Image-Organizer) | Images | Groups the faces in your photo library by person and searches it, fully offline |
 | [RulZ Image Tournament](Image-Tournament) | Images | Finds your favourite picture, two at a time |

@@ -1,0 +1,28 @@
+{
+  "schema": "mqo/1",
+  "kind": "job",
+  "name": "flux2-klein-9b-mix",
+  "target": "local",
+  "model": { "source": "C:/ai/ComfyUI/models/diffusion_models/flux2klein/flux-2-klein-9b.safetensors" },
+  "workflow": "workflow_api.json",
+  "extra_files": [],
+  "model_node": "1",
+  "calibration": {
+    "prompts": [
+      "a red fox standing in fresh snow at dawn, telephoto wildlife photo",
+      "close-up portrait of an elderly fisherman with a weathered face, natural window light",
+      "a busy night market street in Taipei with neon signs reflected in puddles",
+      "an isometric illustration of a cozy wooden cabin interior with a cat by the fireplace",
+      "a hand-lettered poster that reads \"OPEN LATE\" in bold red letters on cream paper",
+      "macro photo of dew drops on a green leaf, shallow depth of field"
+    ],
+    "seeds": [1, 2, 3],
+    "steps": 4,
+    "max_tokens_per_layer": 512,
+    "timestep_samples": 4
+  },
+  "measure": { "formats": ["int8_convrot", "nvfp4"], "benchmark": true, "bench_iters": 20 },
+  "verify": { "enabled": true, "seeds": [11, 12, 13], "lpips": true, "seed_floor": true, "references": ["int8_convrot"] },
+  "output": { "dir": "../../runs/flux2-klein-9b-mix", "model_dir": "C:/ai/ComfyUI/models/diffusion_models/flux2klein" },
+  "local": { "comfy_root": "C:/ai/ComfyUI", "cuda_device": 1 }
+}

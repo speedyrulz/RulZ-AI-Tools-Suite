@@ -1,0 +1,629 @@
+"""Jobs the app launched: start, queue, stop, and what their logs say.
+
+Standard library only: the app may run on a Python without the engine's dependencies.
+
+Each job has a folder ``<data>/jobs/<id>/`` with ``job.json`` (the app's record, not an mqo job file), ``log.txt``
+(the command's stdout and stderr), and, written by :mod:`mqo.app.child`, ``exit_code`` when it ended and ``stop``
+when a stop was requested. The command runs as its own process with its output going to the file, so it keeps
+running, and is tracked again, when the app is closed and opened.
+
+Local jobs that load models (a local ``run``, ``verify``, ``calibrate``, ``measure``, ``build``) share one GPU and
+the RAM, so they wait in a queue: at most ``max_local`` run at once. vast.ai runs and dry runs start at once.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+PROJECT = Path(__file__).resolve().parents[2]
+ACTIVE = ("queued", "starting", "running", "stopping")
+HEAVY = ("run", "verify", "calibrate", "measure", "build")
+LOG_TAIL = 256 * 1024
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    _k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _k32.GenerateConsoleCtrlEvent.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    _k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    if os.name == "nt":
+        handle = _k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            return bool(_k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            _k32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def proc_start(pid: int | None) -> int | None:
+    """When the process started, as an opaque number, to tell it from a later process that got the same id.
+    None when the process is gone or the start cannot be read."""
+    if not pid:
+        return None
+    if os.name == "nt":
+        handle = _k32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return None
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not _k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+                return None
+            return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        finally:
+            _k32.CloseHandle(handle)
+    try:
+        stat = Path(f"/proc/{int(pid)}/stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def same_process(pid, start) -> bool:
+    """The process ``pid`` is alive and is the one that started at ``start`` (not a later one with a reused id)."""
+    if not isinstance(pid, int) or not pid_alive(pid):
+        return False
+    return start is None or proc_start(pid) == start
+
+
+def read_json(path: Path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: Path, data) -> None:
+    path = Path(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def default_python() -> str:
+    """The ComfyUI venv's Python when there is one (the engine needs ComfyUI's packages), else this one."""
+    from mqo.comfy_env import default_root
+
+    root = default_root()
+    for candidate in (root / "venv" / "Scripts" / "python.exe", root / "venv" / "bin" / "python",
+                      root / ".venv" / "Scripts" / "python.exe", root / ".venv" / "bin" / "python"):
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+def vast_label_prefix(job: dict) -> str:
+    """The start of the label mqo.remote.vast._label gives a run of this job: mqo-<name>-, then an 8-hex run id."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(job.get("name") or "job")).strip("-")[:40] or "job"
+    return f"mqo-{name}-"
+
+
+def run_dir_for(job: dict, job_path: Path) -> Path:
+    """Same rule as mqo.pipeline.run_dir_for (not imported: it pulls in the engine)."""
+    out = (job.get("output") or {}).get("dir") or f"runs/{job.get('name', 'run')}"
+    p = Path(out)
+    return Path(os.path.normpath(p if p.is_absolute() else job_path.parent / p))
+
+
+# --- what the log says -------------------------------------------------------------------------------------------
+
+_OFFER = re.compile(r"^Offer (\S+): (.+?), \$([\d.]+)/hour; estimate ([\d.]+) hours, \$([\d.]+) \(limit \$([\d.]+)\)")
+_CREATED = re.compile(r"^Vast instance (\d+) created \((\S+)\)")
+_RATE = re.compile(r"^Instance rate \$([\d.]+)/hour")
+_DESTROY_FAILED = re.compile(r"Could not destroy|Destroy failed|Reaper gave up")
+_STEPS = (
+    (re.compile(r"\[mqo\] calibration run (\d+)/(\d+)"), "Calibrating"),
+    (re.compile(r"\[mqo\] measured (\d+)/(\d+) layers"), "Measuring layers"),
+)
+_PHASES = (
+    (re.compile(r"\[mqo\] model-output test"), "Model-output test"),
+    (re.compile(r"\[mqo\] timing run"), "Timing run"),
+    (re.compile(r"\[mqo\] verify (\S+) seed="), "Verifying"),
+    (re.compile(r"\[mqo\] wrote .*report\.json"), "Report written"),
+    (re.compile(r"\[mqo\] wrote .*verify\.json"), "Verify written"),
+    (re.compile(r"\[mqo\] wrote .*\.safetensors"), "Model built"),
+    (re.compile(r"\[mqo\] uploaded "), "Uploading"),
+    (re.compile(r"\[mqo\] \d+ quantizable layers"), "Model inspected"),
+    (re.compile(r"^Vast instance \d+ created"), "Instance starting"),
+    (re.compile(r"^starting$"), "Instance setting up"),
+    (re.compile(r"^running$"), "Running on instance"),
+    (re.compile(r"^complete$"), "Copying results"),
+    (re.compile(r"reached its time or spend limit"), "Cap reached"),
+    (re.compile(r"\[mqo\] done: "), "Done"),
+)
+
+
+def parse_log(text: str) -> dict:
+    """Progress facts from a job log: phase, step counts, and the vast.ai offer, instance and rate."""
+    info: dict = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        m = _OFFER.match(line)
+        if m:
+            info.update(offer_id=m.group(1), gpu=m.group(2), rate=float(m.group(3)),
+                        estimate_hours=float(m.group(4)), estimate_usd=float(m.group(5)), limit_usd=float(m.group(6)))
+            info["phase"] = "Offer found"
+            continue
+        m = _CREATED.match(line)
+        if m:
+            info.update(instance=int(m.group(1)), label=m.group(2))
+        m = _RATE.match(line)
+        if m:
+            info["rate"] = float(m.group(1))
+        for rx, name in _STEPS:
+            m = rx.search(line)
+            if m:
+                info.update(phase=name, step=int(m.group(1)), steps=int(m.group(2)))
+                break
+        else:
+            for rx, name in _PHASES:
+                m = rx.search(line)
+                if m:
+                    info["phase"] = name
+                    info.pop("step", None)
+                    info.pop("steps", None)
+                    if name == "Verifying":
+                        info["detail"] = m.group(1)
+                    break
+        if line.startswith("mqo: error:") or line.startswith("[mqo-app] crashed") or "RAM guard" in line:
+            info["error"] = line
+        if _DESTROY_FAILED.search(line):
+            info["error"] = info["destroy_failed"] = line
+    return info
+
+
+def tail(path: Path, limit: int = LOG_TAIL) -> str:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - limit))
+            data = f.read()
+    except OSError:
+        return ""
+    text = data.decode("utf-8", errors="replace")
+    if size > limit:
+        text = text.split("\n", 1)[-1]
+    return text
+
+
+def read_log(path: Path, offset: int = -1) -> dict:
+    """Whole lines of the log from byte ``offset`` (the last LOG_TAIL bytes when -1 or out of range).
+
+    ``end`` is the offset to ask for next: a line still being written is left for then."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return {"text": "", "start": 0, "end": 0, "reset": True}
+    reset = offset < 0 or offset > size
+    start = max(0, size - LOG_TAIL) if reset else offset
+    with open(path, "rb") as f:
+        f.seek(start)
+        raw = f.read(LOG_TAIL)
+    if reset and start > 0:
+        cut = raw.find(b"\n")
+        start, raw = (start + cut + 1, raw[cut + 1:]) if cut >= 0 else (start, raw)
+    cut = raw.rfind(b"\n")
+    if cut >= 0:
+        raw = raw[:cut + 1]
+    elif len(raw) < LOG_TAIL:  # a line longer than LOG_TAIL is sent in pieces
+        raw = b""
+    return {"text": raw.decode("utf-8", errors="replace"), "start": start, "end": start + len(raw), "reset": reset}
+
+
+RESULT_FILES = ("report.json", "verify.json", "compare.json", "remote_run.json", "recipe.json", "plan.json",
+                "remote_progress.log")
+
+
+def results(run_dir: Path) -> dict:
+    out = {"dir": str(run_dir), "exists": run_dir.is_dir(), "files": []}
+    if not run_dir.is_dir():
+        return out
+    for name in RESULT_FILES:
+        p = run_dir / name
+        if p.is_file():
+            st = p.stat()
+            out["files"].append({"name": name, "bytes": st.st_size, "mtime": st.st_mtime})
+    remote = read_json(run_dir / "remote_run.json")
+    if isinstance(remote, dict):
+        out["remote_run"] = {k: remote.get(k) for k in ("gpu", "instance_id", "hours", "cost_usd", "outcome")}
+    try:
+        out["images"] = sum(1 for _ in run_dir.rglob("*.png"))
+    except OSError:
+        pass
+    return out
+
+
+# --- the manager -------------------------------------------------------------------------------------------------
+
+def describe(command: str, args: list[str]) -> str:
+    if os.name == "nt":
+        return "mqo " + subprocess.list2cmdline([command, *args])
+    return "mqo " + " ".join(shlex.quote(a) for a in [command, *args])
+
+
+class JobManager:
+    def __init__(self, data_dir: Path, *, entry: str = "mqo.cli:main", poll_s: float = 1.0):
+        self.data = Path(data_dir)
+        self.jobs_dir = self.data / "jobs"
+        self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        self.entry = entry
+        self.lock = threading.RLock()
+        self.procs: dict[str, subprocess.Popen] = {}
+        self.jobs: dict[str, dict] = {}
+        for d in sorted(self.jobs_dir.iterdir()):
+            rec = read_json(d / "job.json")
+            if isinstance(rec, dict) and rec.get("id") == d.name:
+                self.jobs[d.name] = rec
+        self.settings = self._load_settings()
+        self._stop = threading.Event()
+        self._cleanups: list[threading.Thread] = []
+        self._thread = threading.Thread(target=self._loop, args=(poll_s,), daemon=True, name="mqo-app-jobs")
+        self.refresh()
+
+    # settings
+    def _load_settings(self) -> dict:
+        s = read_json(self.data / "settings.json", {}) or {}
+        s.setdefault("python", default_python())
+        s.setdefault("max_local", 1)
+        return s
+
+    def update_settings(self, changes: dict) -> dict:
+        with self.lock:
+            if "python" in changes:
+                py = str(changes["python"]).strip()
+                if not Path(py).is_file():
+                    raise ValueError(f"no such Python: {py}")
+                self.settings["python"] = py
+            if "max_local" in changes:
+                n = int(changes["max_local"])
+                if not 1 <= n <= 8:
+                    raise ValueError("max_local must be 1 to 8")
+                self.settings["max_local"] = n
+            write_json(self.data / "settings.json", self.settings)
+            return dict(self.settings)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        for t in self._cleanups:  # a vast.ai cleanup finishes its current look before the app quits
+            t.join(30)
+
+    # records
+    def _save(self, rec: dict) -> None:
+        write_json(self.jobs_dir / rec["id"] / "job.json", rec)
+
+    def _dir(self, job_id: str) -> Path:
+        return self.jobs_dir / job_id
+
+    def get(self, job_id: str) -> dict:
+        with self.lock:
+            if job_id not in self.jobs:
+                raise KeyError(job_id)
+            return self.jobs[job_id]
+
+    # creating
+    def submit(self, command: str, args: list[str], *, job_file: str | None = None, label: str | None = None) -> dict:
+        """Queue ``mqo <command> <args>``. ``job_file`` (an mqo job.json) gives the name, target and run folder."""
+        if command not in ("run", "verify", "build", "calibrate", "measure", "check-sources", "inspect", "node-packs"):
+            raise ValueError(f"unknown command: {command}")
+        meta: dict = {"name": label or command, "target": "local", "run_dir": None}
+        if job_file:
+            path = Path(job_file).expanduser().resolve()
+            job = read_json(path)
+            if not isinstance(job, dict):
+                raise ValueError(f"cannot read the job file {path}")
+            meta.update(name=label or str(job.get("name") or path.stem), job_file=str(path),
+                        target=str(job.get("target") or "local"), run_dir=str(run_dir_for(job, path)))
+        dry = "--dry-run" in args
+        local = meta["target"] != "vast" or "--force-local" in args or command != "run"
+        if command == "run" and "--force-local" in args:
+            meta["target"] = "local"
+        with self.lock:
+            for other in self.jobs.values():
+                if (other["status"] in ACTIVE and other["command"] == command and other["args"] == list(args)
+                        and other.get("job_file") == meta.get("job_file")):
+                    raise ValueError(f"the same job is already {other['status']} ({other['id']})")
+        job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        rec = {"id": job_id, **meta, "command": command, "args": list(args), "dry_run": dry,
+               "heavy": command in HEAVY and local and not dry, "status": "queued", "created": time.time(),
+               "started": None, "ended": None, "exit_code": None, "pid": None, "python": self.settings["python"],
+               "display": describe(command, args)}
+        if meta["target"] == "vast" and command == "run" and not dry and job_file:
+            # The start of the label mqo.remote.vast._label gives this job's rentals (mqo-<name>-<run id>), so that
+            # End at once can find a rental its runner was killed before it could log.
+            rec["vast_label_prefix"] = vast_label_prefix(job)
+        with self.lock:
+            self._dir(job_id).mkdir(parents=True)
+            self.jobs[job_id] = rec
+            self._save(rec)
+        self.refresh()
+        return rec
+
+    def _launch(self, rec: dict) -> None:
+        d = self._dir(rec["id"])
+        cmd = [rec["python"], "-m", "mqo.app.child", "--job-dir", str(d), "--entry", self.entry, "--",
+               rec["command"], *rec["args"]]
+        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+        env["PYTHONPATH"] = str(PROJECT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        kwargs: dict = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=str(PROJECT), env=env)
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            kwargs["start_new_session"] = True
+        rec.update(status="starting", started=time.time())
+        try:
+            with open(d / "log.txt", "ab") as log:
+                log.write(f"[mqo-app] {time.strftime('%Y-%m-%d %H:%M:%S')} {rec['display']}\n".encode())
+                log.flush()
+                proc = subprocess.Popen(cmd, stdout=log, **kwargs)
+        except OSError as e:
+            rec.update(status="failed", ended=time.time(), error=f"could not start {rec['python']}: {e}")
+            self._save(rec)
+            return
+        self.procs[rec["id"]] = proc
+        rec.update(pid=proc.pid, pid_start=proc_start(proc.pid), status="running")
+        self._save(rec)
+
+    # stopping
+    def stop(self, job_id: str) -> dict:
+        """Ask the job to stop as Ctrl+C would: a vast.ai run destroys its instance before it exits."""
+        with self.lock:
+            rec = self.get(job_id)
+            if rec["status"] == "queued":
+                rec.update(status="cancelled", ended=time.time())
+                self._save(rec)
+                return rec
+            if rec["status"] not in ("starting", "running", "stopping"):
+                return rec
+            (self._dir(job_id) / "stop").write_text("stop", encoding="utf-8")
+            pid = rec.get("pid")
+            if pid and job_id in self.procs:
+                try:
+                    if os.name == "nt":
+                        _k32.GenerateConsoleCtrlEvent(1, int(pid))  # CTRL_BREAK_EVENT to the job's process group
+                    else:
+                        os.killpg(int(pid), signal.SIGINT)
+                except OSError:
+                    pass
+            rec.update(status="stopping", stop_requested=time.time())
+            self._save(rec)
+            return rec
+
+    def kill(self, job_id: str) -> dict:
+        """End the job's process at once. Only that process: a vast.ai run's detached reaper must live on, and it
+        destroys the instance when it sees the process gone."""
+        with self.lock:
+            rec = self.get(job_id)
+            if rec["status"] == "queued":
+                return self.stop(job_id)
+            if rec["status"] not in ("starting", "running", "stopping"):
+                raise ValueError("the job has already ended")
+            proc = self.procs.get(job_id)
+            real, real_start = self._real_pid(job_id)
+            if real is None and proc is not None and proc.poll() is None:
+                # The job has only just started and the interpreter has not written its id yet.
+                for _ in range(30):
+                    time.sleep(0.1)
+                    real, real_start = self._real_pid(job_id)
+                    if real is not None:
+                        break
+            for pid, start in ((real, real_start), (rec.get("pid"), rec.get("pid_start"))):
+                if not same_process(pid, start):
+                    continue
+                try:
+                    if os.name == "nt":
+                        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+                    else:
+                        os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            if proc is not None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            rec["killed"] = True
+            if rec.get("vast_label_prefix"):
+                rec["cleanup"] = {"state": "checking", "destroyed": []}
+                t = threading.Thread(target=self._vast_cleanup, args=(job_id,), daemon=True)
+                self._cleanups.append(t)
+                t.start()
+            self._save(rec)
+        self.refresh()
+        return rec
+
+    def _real_pid(self, job_id: str) -> tuple[int | None, int | None]:
+        real = read_json(self._dir(job_id) / "pid")
+        start = read_json(self._dir(job_id) / "pid_start")
+        return (real if isinstance(real, int) else None), (start if isinstance(start, int) else None)
+
+    def _vast_cleanup(self, job_id: str, *, rounds: int = 12, wait_s: float = 15) -> None:
+        """After End at once on a vast.ai run. The runner may have been killed while its rental was being made,
+        before its reaper started, and then nothing else would destroy the instance. Look for this job's rental on
+        the account for a few minutes (a create in flight can still land) and destroy it."""
+        from mqo.app import vastacct
+
+        rec = self.jobs.get(job_id)
+        if not rec:
+            return
+        prefix = rec["vast_label_prefix"]
+        started = rec.get("started") or rec["created"]
+        known = self.summary(rec)["progress"].get("instance")
+        destroyed: list[int] = []
+        error = None
+        cut = False
+        for i in range(rounds):
+            try:
+                with self.lock:
+                    claimed = {(self.summary(r)["progress"].get("label")) for r in self.jobs.values()
+                               if r["id"] != job_id and r["status"] in ACTIVE}
+                for inst in self._vast_instances(vastacct):
+                    label = str(inst.get("label") or "")
+                    ours = inst.get("id") == known or (
+                        label.startswith(prefix) and re.fullmatch(r"[0-9a-f]{8}", label[len(prefix):]) is not None
+                        and label not in claimed and (inst.get("start_date") or started) >= started - 120)
+                    if ours and inst.get("id") not in destroyed:
+                        self._vast_destroy(vastacct, int(inst["id"]))
+                        destroyed.append(int(inst["id"]))
+                error = None
+            except Exception as e:  # noqa: BLE001 - reported on the job, then tried again
+                error = str(e)
+            with self.lock:
+                rec["cleanup"] = {"state": "checking", "destroyed": destroyed, "error": error}
+                self._save(rec)
+            if i + 1 < rounds and self._stop.wait(wait_s):
+                cut = True  # the app is quitting
+                break
+        with self.lock:
+            state = "failed" if error else "cut short" if cut else "done"
+            rec["cleanup"] = {"state": state, "destroyed": destroyed, "error": error}
+            self._save(rec)
+
+    # seams for the tests
+    @staticmethod
+    def _vast_instances(vastacct) -> list[dict]:
+        return vastacct.instances()
+
+    @staticmethod
+    def _vast_destroy(vastacct, instance_id: int) -> None:
+        vastacct.destroy(instance_id)
+
+    def remove(self, job_id: str) -> None:
+        import shutil
+
+        with self.lock:
+            rec = self.get(job_id)
+            if rec["status"] in ACTIVE:
+                raise ValueError("stop the job first")
+            self.jobs.pop(job_id)
+            self.procs.pop(job_id, None)
+            shutil.rmtree(self._dir(job_id), ignore_errors=True)
+
+    def retry(self, job_id: str) -> dict:
+        rec = self.get(job_id)
+        return self.submit(rec["command"], rec["args"], job_file=rec.get("job_file"),
+                           label=rec["name"] if not rec.get("job_file") else None)
+
+    # tracking
+    def refresh(self) -> None:
+        with self.lock:
+            for job_id, rec in self.jobs.items():
+                if rec["status"] not in ("starting", "running", "stopping"):
+                    continue
+                proc = self.procs.get(job_id)
+                code = proc.poll() if proc is not None else None
+                written = read_json(self._dir(job_id) / "exit_code")
+                real, real_start = self._real_pid(job_id)
+                alive = (code is None if proc is not None else
+                         not isinstance(written, int) and same_process(rec.get("pid"), rec.get("pid_start"))) or \
+                    same_process(real, real_start)
+                if alive:
+                    continue
+                if isinstance(written, int):
+                    code = written
+                self.procs.pop(job_id, None)
+                rec.update(exit_code=code, ended=time.time())
+                if rec.get("killed"):
+                    rec["status"] = "killed"
+                elif code == 0:
+                    rec["status"] = "succeeded"
+                elif code == 130 or rec.get("stop_requested"):
+                    rec["status"] = "stopped"
+                elif code == 86:
+                    rec.update(status="failed", error="stopped by the RAM guard (exit 86)")
+                elif code is None:
+                    rec.update(status="lost", error="the process ended without an exit code")
+                else:
+                    rec["status"] = "failed"
+                self._save(rec)
+            heavy_running = sum(1 for r in self.jobs.values()
+                                if r["heavy"] and r["status"] in ("starting", "running", "stopping"))
+            for rec in sorted(self.jobs.values(), key=lambda r: r["created"]):
+                if rec["status"] != "queued":
+                    continue
+                if rec["heavy"]:
+                    if heavy_running >= self.settings["max_local"]:
+                        continue
+                    heavy_running += 1
+                self._launch(rec)
+
+    def _loop(self, poll_s: float) -> None:
+        while not self._stop.wait(poll_s):
+            try:
+                self.refresh()
+            except Exception as e:  # noqa: BLE001 - the tracker must keep going
+                print(f"[mqo-app] refresh failed: {e!r}", file=sys.stderr, flush=True)
+
+    def active(self) -> int:
+        with self.lock:
+            return sum(1 for r in self.jobs.values() if r["status"] in ACTIVE)
+
+    # views
+    def summary(self, rec: dict) -> dict:
+        out = dict(rec)
+        log = tail(self._dir(rec["id"]) / "log.txt", 64 * 1024)
+        out["progress"] = progress = parse_log(log)
+        # A long job's log scrolls the offer and instance lines out of the tail: keep them on the record.
+        seen = {k: progress[k] for k in ("instance", "label", "rate", "gpu", "limit_usd") if k in progress}
+        if seen and any(rec.get("vast", {}).get(k) != v for k, v in seen.items()):
+            rec["vast"] = {**rec.get("vast", {}), **seen}
+            self._save(rec)
+        for k, v in rec.get("vast", {}).items():
+            progress.setdefault(k, v)
+        now = rec.get("ended") or time.time()
+        out["elapsed"] = (now - rec["started"]) if rec.get("started") else 0
+        rate = out["progress"].get("rate")
+        if rate and out["progress"].get("instance") and not rec["dry_run"]:
+            out["cost_so_far"] = rate * out["elapsed"] / 3600  # an upper bound: the instance came a bit later
+        if rec.get("run_dir"):
+            remote = read_json(Path(rec["run_dir"]) / "remote_run.json")
+            if (isinstance(remote, dict) and remote.get("instance_id") == out["progress"].get("instance")
+                    and remote.get("cost_usd") is not None):
+                out["cost_final"] = remote["cost_usd"]
+        if rec["status"] == "queued":
+            out["queue_note"] = "waiting for a running local job to finish"
+        return out
+
+    def list(self) -> list[dict]:
+        with self.lock:
+            return [self.summary(r) for r in sorted(self.jobs.values(), key=lambda r: r["created"], reverse=True)]
+
+    def detail(self, job_id: str, offset: int = -1) -> dict:
+        with self.lock:
+            rec = self.get(job_id)
+            out = self.summary(rec)
+        out["log"] = read_log(self._dir(job_id) / "log.txt", offset)
+        if rec.get("run_dir"):
+            out["results"] = results(Path(rec["run_dir"]))
+        return out
