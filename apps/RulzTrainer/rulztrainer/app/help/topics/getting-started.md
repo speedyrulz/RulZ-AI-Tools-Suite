@@ -20,7 +20,7 @@ RulZ AI Trainer sets up a run, watches it, and helps you judge the result. This 
 
 ## The five places
 
-- **Train**: set a run up. You work either in **Guided** (a wizard-like path that fills in the basics) or in **All settings** (every setting). A summary panel shows what the run will do and has **Start** and **Add to queue**.
+- **Train**: set a run up. You work either in **Guided** (a short path of steps that fills in the basics) or in **All settings** (every setting). A summary panel shows what the run will do and has **Start** and **Add to queue**.
 - **Runs**: the list of runs, and the queue. Each run has its own page with **Charts**, **Training maps**, **Log**, **Files** and **Settings**.
 - **Compare**: runs side by side, pictures, blind compare, **Test LoRAs** and **Pick this file**.
 - **Datasets**: your picture folders. See [Datasets](topic:datasets).
@@ -33,7 +33,7 @@ Two more things sit beside them:
 
 ## Guided or All settings
 
-**Guided** is for a first run. It fills in the basics for you, including recommendations from your GPUs and photos, and asks only what you must decide. See [Wizard](topic:wizard).
+**Guided** is for a first run. It fills in the basics for you, including recommendations from your GPUs and photos, and asks only what you must decide. See [Guided setup](topic:wizard).
 
 **All settings** shows every setting. Both edit the same settings, so you can switch between them at any time.
 
@@ -45,7 +45,7 @@ Press **Ctrl+K** to search. Use it to find a setting, a help topic or a place.
 
 | Classic UI | New UI |
 | --- | --- |
-| Train tab, Wizard | Train (Guided is the wizard-like path) |
+| Train tab, Wizard | Train (Guided takes the Wizard's place) |
 | Monitor | Runs, on a run's page |
 | Previous Runs | Runs and Compare |
 | Test LoRAs | Compare > Test LoRAs |

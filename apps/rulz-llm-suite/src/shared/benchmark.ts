@@ -125,7 +125,7 @@ export const BENCH_PROMPT_TOKENS = [512, 2048, 8192] as const
 export const MIN_KIND_PROMPT_TOKENS = 512
 export const MAX_BENCH_COMBOS = 48
 export const MAX_BENCH_AXIS_VALUES = 8
-/** Which way of estimating a saved estimate was made with; unset = before 0.88.1, which counted too much for some models (see calibrate). */
+/** Which way of estimating a saved estimate was made with; unset = before 0.88.3, which counted too much for some models (see calibrate). */
 export const ESTIMATE_VERSION = 2
 
 /** Why a combination that the estimate calls too big was not tried (the table shows other skip reasons in full). */

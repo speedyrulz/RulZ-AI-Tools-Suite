@@ -765,6 +765,8 @@ export interface ModelEntry {
   draft?: SidecarFile
   /** A separate draft file in the same folder, even when built-in layers are preferred. */
   draftSidecar?: SidecarFile
+  /** Every separate draft file in the models folder, also in folders without a model; the same list on each model. */
+  libraryDrafts?: SidecarFile[]
   info: GgufInfo | null
   error?: string
   modifiedAt: number

@@ -12,8 +12,9 @@ import { setCount } from './TrainRunAs'
 import { ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
 import { showNoiseCheck } from './guideModel'
-import { holdText, sortIssues, valueText, type SectionId } from './trainModel'
-import { runParts } from './trainParts'
+import { fixLink, fixPart, shownIssues, shownWhy, type Fix, type ShownIssue } from './blockers'
+import { holdText, sortIssues, valueText, type Layout, type SectionId } from './trainModel'
+import { folderName, runParts } from './trainParts'
 import { useModal } from './ui'
 import { ConfigMenu } from './TrainConfigMenu'
 import { SendDialog } from './SendDialog'
@@ -75,8 +76,8 @@ export interface Gate {
   startWhy: string
   queueCan: boolean
   queueWhy: string
-  /** The issues to list: the summary's, else the draft's own. */
-  issues: SummaryIssue[]
+  /** The issues to list: the summary's, else the draft's own; the wordings of one cause as one line (blockers.ts). */
+  issues: ShownIssue[]
 }
 
 const OLD_SERVER = 'This server is too old to start a run from this page. Use the classic UI.'
@@ -84,31 +85,79 @@ const OLD_SERVER = 'This server is too old to start a run from this page. Use th
 /** What the buttons and the issue list say, from the summary or, while the server has none, from the draft. */
 export function gate(summary: Summary | null, unsupported: boolean, draftIssues: { message: string }[], wait: string | null = null): Gate {
   if (summary) {
-    if (wait) return { startCan: false, startWhy: wait, queueCan: false, queueWhy: wait, issues: sortIssues(summary.issues) }
-    return { startCan: summary.start.can, startWhy: summary.start.why, queueCan: summary.queue.can, queueWhy: summary.queue.why, issues: sortIssues(summary.issues) }
+    const issues = shownIssues(sortIssues(summary.issues), summary.queue.can)
+    if (wait) return { startCan: false, startWhy: wait, queueCan: false, queueWhy: wait, issues }
+    return { startCan: summary.start.can, startWhy: summary.start.why, queueCan: summary.queue.can, queueWhy: summary.queue.why, issues }
   }
   const own: SummaryIssue[] = draftIssues.map((i) => ({ level: 'error', message: i.message, blocks: ['start', 'queue'] }))
-  if (unsupported) return { startCan: false, startWhy: OLD_SERVER, queueCan: false, queueWhy: OLD_SERVER, issues: sortIssues(own) }
+  if (unsupported) return { startCan: false, startWhy: OLD_SERVER, queueCan: false, queueWhy: OLD_SERVER, issues: shownIssues(sortIssues(own)) }
   const why = wait ?? 'Checking the settings...'
-  return { startCan: false, startWhy: why, queueCan: false, queueWhy: why, issues: sortIssues(own) }
+  return { startCan: false, startWhy: why, queueCan: false, queueWhy: why, issues: shownIssues(sortIssues(own)) }
 }
 
 const LEVEL_ICON = { error: I.Error, warning: I.Warn, info: I.Info } as const
 const LEVEL_WORD = { error: 'Error', warning: 'Warning', info: 'Note' } as const
 const BLOCKS_TEXT: Record<string, string> = { start: 'Stops Start', queue: 'Stops Add to queue' }
 
-function Issue({ i }: { i: SummaryIssue }) {
+/** Where a fix's link goes: to a part of the run through the page's own way there (`onPart`), or to another page. */
+export type GoTo = (fix: Fix) => void
+/** The page's way to a part of the run; `key`: the setting to show there (the page opens it where the part's card does not draw it). */
+export type OnPart = (id: SectionId, key?: string) => void
+
+/** The way to a fix from a ticket: null where the page gives no way to a part and the fix is one. */
+export function useGoTo(layout: Layout | null, onPart?: OnPart): { link: (fix: Fix | null) => string | null; go: GoTo } {
+  const link = (fix: Fix | null): string | null => {
+    if (!fix) return null
+    if (!('href' in fix.go) && !onPart) return null
+    return fixLink(fix.go, layout)
+  }
+  const go: GoTo = (fix) => {
+    if ('href' in fix.go) return navigate(fix.go.href)
+    const part = fixPart(fix.go, layout)
+    if (part && onPart) onPart(part, 'key' in fix.go ? fix.go.key : undefined)
+  }
+  return { link, go }
+}
+
+/** The link under a line that says what is wrong: "Go to Dataset". A button: it moves within the page as often as it leaves it. */
+function FixLink({ fix, to }: { fix: Fix | null; to: ReturnType<typeof useGoTo> }) {
+  const text = to.link(fix)
+  if (!fix || !text) return null
+  return (
+    <button type="button" className="sp-go" data-fix={fix.rule} onClick={() => to.go(fix)}>
+      {text}<I.ArrowRight className="rz-icon" aria-hidden />
+    </button>
+  )
+}
+
+function Issue({ i, to }: { i: ShownIssue; to: ReturnType<typeof useGoTo> }) {
   const Icon = LEVEL_ICON[i.level] ?? I.Info
   return (
-    <li className={`sp-issue sp-issue--${i.level}`}>
+    <li className={`sp-issue sp-issue--${i.level}`} data-rule={i.fix?.rule}>
       <Icon className="rz-icon" aria-hidden />
       <span>
         <span className="rz-sr">{LEVEL_WORD[i.level]}: </span>
         {i.message}
-        {i.blocks && i.blocks.length > 0 && <small className="sp-issue__blocks">{i.blocks.map((b) => BLOCKS_TEXT[b] ?? b).join(', ')}</small>}
+        {i.blocks.length > 0 && <small className="sp-issue__blocks">{i.blocks.map((b) => BLOCKS_TEXT[b] ?? b).join(', ')}</small>}
+        <FixLink fix={i.fix} to={to} />
+        {/* the page's own line stands for these: the checks' words, as they came */}
+        {i.said.length > 0 && (
+          <details className="sp-said">
+            <summary>{i.said.length === 1 ? 'What the check said' : `What the ${i.said.length} checks said`}</summary>
+            <ul>{i.said.map((t) => <li key={t}>{t}</li>)}</ul>
+          </details>
+        )}
       </span>
     </li>
   )
+}
+
+/** A changed value in a few words: dataset rows by their folder ("anna", "3 folders"), anything else as `valueText` has it. */
+export function changeText(v: unknown): string {
+  if (Array.isArray(v) && v.length > 0 && v.every((r) => r != null && typeof r === 'object' && typeof (r as { path?: unknown }).path === 'string' && (r as { path: string }).path !== '')) {
+    return v.length === 1 ? folderName((v[0] as { path: string }).path) : `${v.length} folders`
+  }
+  return valueText(v)
 }
 
 function Changes({ s }: { s: Summary }) {
@@ -122,8 +171,8 @@ function Changes({ s }: { s: Summary }) {
         {list.map((c) => (
           <li key={c.key}>
             <span className="sp-chg__name">{c.label}</span>
-            <span className="sp-chg__val" title={`${valueText(c.value)} (the app would use ${valueText(c.app)})`}>{valueText(c.value)}</span>
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Reset ${c.label} to ${valueText(c.app)}`} title={`Reset to ${valueText(c.app)}`} onClick={() => draftStore.reset(c.key)}>
+            <span className="sp-chg__val" title={`${changeText(c.value)} (the app would use ${changeText(c.app)})`}>{changeText(c.value)}</span>
+            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Reset ${c.label} to ${changeText(c.app)}`} title={`Reset to ${changeText(c.app)}`} onClick={() => draftStore.reset(c.key)}>
               <I.RotateCcw className="rz-icon" aria-hidden />
             </button>
           </li>
@@ -170,7 +219,13 @@ function Estimates({ st }: { st: EstimatesState | undefined }) {
                     <b>{label}</b>
                     <span className="rz-sr"> ({levelSay(k, e.level)})</span>
                     {' '}{e.text}
-                    {e.basis && <small className="sp-issue__blocks sp-est__basis">{e.basis}</small>}
+                    {/* how the guess is made: the long sentence, one click away */}
+                    {e.basis && (
+                      <details className="sp-said sp-est__basis">
+                        <summary>How this is worked out</summary>
+                        <p>{e.basis}</p>
+                      </details>
+                    )}
                   </span>
                   <Mark className="rz-icon sp-est__m" aria-hidden />
                 </li>
@@ -185,7 +240,7 @@ function Estimates({ st }: { st: EstimatesState | undefined }) {
 }
 
 /** The ticket's rows: one per part of the run, with a tick or an amber mark. A row is a button where the page gives a way to its part. */
-function Parts({ onPart }: { onPart?: (id: SectionId) => void }) {
+function Parts({ onPart }: { onPart?: OnPart }) {
   const ctx = useTrain()
   const parts = runParts(ctx.draft, ctx.layout, ctx.counts ?? {}, ctx.schema?.guide)
   if (!parts.length) return null
@@ -217,22 +272,25 @@ export function sendGate(draft: { id?: string; run_as?: { mode?: string } | null
   return { can: true, why: '' }
 }
 
-export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why: '' }, checking = false }: { g: Gate; a: Actions; later?: string; noise?: boolean; runs?: number; send?: { can: boolean; why: string }; checking?: boolean }) {
-  const sameWhy = g.startWhy === g.queueWhy
-  const listed = g.issues.some((i) => i.message === g.queueWhy)
+export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why: '' }, checking = false, to }: { g: Gate; a: Actions; later?: string; noise?: boolean; runs?: number; send?: { can: boolean; why: string }; checking?: boolean; to?: ReturnType<typeof useGoTo> }) {
+  // what holds each button, as the page says it (blockers.ts): the line and, where the page knows the way, a link
+  const startWhy = shownWhy(g.startWhy, g.queueCan)
+  const queueWhy = shownWhy(g.queueWhy, g.queueCan)
+  const sameWhy = startWhy.text === queueWhy.text
+  const listed = g.issues.some((i) => i.message === queueWhy.text)
   const [sending, setSending] = useState(false)
   return (
     <div className="sp-btns">
       {a.refusal && <p className="sp-refusal" role="alert"><I.Error className="rz-icon" aria-hidden />{a.refusal}</p>}
-      {/* the one status line: ready, or what holds Start back (the server's own words) */}
+      {/* the one status line: ready, or what holds Start back (the server's own words, or the page's line for a cause it knows) */}
       {g.startCan
         ? <p className="sp-status sp-status--ok"><I.Check className="rz-icon" aria-hidden />Ready to start</p>
-        : g.startWhy && <p className={`sp-status sp-why${checking ? ' sp-status--wait' : ''}`}>{checking ? <I.Clock className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}<span>{g.startWhy}</span></p>}
+        : g.startWhy && <p className={`sp-status sp-why${checking ? ' sp-status--wait' : ''}`}>{checking ? <I.Clock className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}<span>{startWhy.text}{!checking && to && <FixLink fix={startWhy.fix} to={to} />}</span></p>}
       <button type="button" className="rz-btn rz-btn--primary rz-btn--lg sp-start" disabled={!g.startCan || a.busy != null} onClick={a.start}>
         <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting...' : runsText('Start', runs)}
       </button>
       <div className="sp-pair">
-        <button type="button" className="rz-btn rz-btn--secondary sp-queue" disabled={!g.queueCan || a.busy != null} title={!g.queueCan ? g.queueWhy || undefined : undefined} onClick={a.queue}>
+        <button type="button" className="rz-btn rz-btn--secondary sp-queue" disabled={!g.queueCan || a.busy != null} title={!g.queueCan ? queueWhy.text || undefined : undefined} onClick={a.queue}>
           <I.ListPlus className="rz-icon" aria-hidden />{a.busy === 'queue' ? 'Adding...' : runs >= 2 ? `Queue ${runs} runs` : 'Add to queue'}
         </button>
         <ConfigMenu />
@@ -241,7 +299,7 @@ export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why:
         </button>
       </div>
       {/* why Add to queue is off, where the status line and the issue list above do not say it already */}
-      {!g.queueCan && g.queueWhy && !sameWhy && !listed && <p className="sp-why sp-why--queue">{g.queueWhy}</p>}
+      {!g.queueCan && g.queueWhy && !sameWhy && !listed && <p className="sp-why sp-why--queue">{queueWhy.text}</p>}
       {sending && <SendDialog onClose={() => setSending(false)} />}
       {/* its own rule: LoRA files listed (the caller's `noise`) and nothing running; it needs no datasets and no steps, so the
           normal Start's gate does not apply, and the server's 409 `refused` text explains anything else */}
@@ -262,7 +320,7 @@ function folderNeedsEye(ctx: ReturnType<typeof useTrain>, keys: string[]): boole
 }
 
 /** The whole summary: scrolls in its column; the status line and the buttons stay at the bottom. `onPart` goes to a part of the run. */
-export function SummaryPanel({ st, a, onPart }: { st: SummaryState; a: Actions; onPart?: (id: SectionId) => void }) {
+export function SummaryPanel({ st, a, onPart }: { st: SummaryState; a: Actions; onPart?: OnPart }) {
   const ctx = useTrain()
   const s = st.summary
   const hold = holdText(ctx.unsent)
@@ -274,6 +332,7 @@ export function SummaryPanel({ st, a, onPart }: { st: SummaryState; a: Actions; 
   const [folder, setFolder] = useState(false)
   const out = restKeys.map((k) => ctx.shown[k] ?? ctx.draft.values[k]).filter((v) => typeof v === 'string' && v !== '').join(', ')
   const extra = s ? [s.notes.race, s.notes.noise].filter(Boolean) : []
+  const to = useGoTo(ctx.layout, onPart)
   return (
     <div className="sp">
       <div className="sp-scroll">
@@ -316,14 +375,14 @@ export function SummaryPanel({ st, a, onPart }: { st: SummaryState; a: Actions; 
         {g.issues.length > 0 && (
           <section className="sp-sec" aria-label="Issues">
             <h3 className="sp-h">Issues</h3>
-            <ul className="sp-issues">{g.issues.map((i, n) => <Issue key={`${n}-${i.message}`} i={i} />)}</ul>
+            <ul className="sp-issues">{g.issues.map((i, n) => <Issue key={`${n}-${i.message}`} i={i} to={to} />)}</ul>
           </section>
         )}
         {s && <Changes s={s} />}
         {!s && st.unsupported && <p className="sp-note">This server has no summary yet; only the settings' own problems are listed.</p>}
         {s?.later && <p className="sp-later">{s.later}</p>}
       </div>
-      <div className="sp-foot"><Buttons g={g} a={a} noise={showNoiseCheck(ctx.draft)} runs={setCount(ctx.draft, ctx.shown)} send={sendGate(ctx.draft, hold)} checking={!hold && (!s || st.wait != null) && !st.unsupported} /></div>
+      <div className="sp-foot"><Buttons g={g} a={a} noise={showNoiseCheck(ctx.draft)} runs={setCount(ctx.draft, ctx.shown)} send={sendGate(ctx.draft, hold)} checking={!hold && (!s || st.wait != null) && !st.unsupported} to={to} /></div>
     </div>
   )
 }
@@ -332,18 +391,28 @@ export function SummaryPanel({ st, a, onPart }: { st: SummaryState; a: Actions; 
  * The phone's summary (and a narrow desktop's): the bar, or while the sheet is open the sheet alone, so only one Start is
  * drawn. The sheet is a modal dialog; closing it puts the focus back on the bar's button.
  */
-export function PhoneSummary({ st, a, open, onOpen, onClose, onPart }: { st: SummaryState; a: Actions; open: boolean; onOpen: () => void; onClose: () => void; onPart?: (id: SectionId) => void }) {
+export function PhoneSummary({ st, a, open, onOpen, onClose, onPart }: { st: SummaryState; a: Actions; open: boolean; onOpen: () => void; onClose: () => void; onPart?: OnPart }) {
   const barBtn = useRef<HTMLButtonElement>(null)
   const wasOpen = useRef(open)
+  // a part asked for from the sheet: gone to once the sheet has closed (while it is open the page behind it is inert and
+  // its card could not take the focus), in place of the focus going back to the bar
+  const part = useRef<[SectionId, string | undefined] | null>(null)
+  const toPart = useRef(onPart)
+  toPart.current = onPart
   useEffect(() => {
-    if (wasOpen.current && !open) barBtn.current?.focus()
+    if (wasOpen.current && !open) {
+      const to = part.current
+      part.current = null
+      if (to && toPart.current) toPart.current(to[0], to[1])
+      else barBtn.current?.focus()
+    }
     wasOpen.current = open
   }, [open])
   if (!open) return <SummaryBar st={st} a={a} onOpen={onOpen} btn={barBtn} />
-  return <Sheet st={st} a={a} onClose={onClose} onPart={onPart} />
+  return <Sheet st={st} a={a} onClose={onClose} onPart={onPart ? (id, key) => { part.current = [id, key]; onClose() } : undefined} />
 }
 
-function Sheet({ st, a, onClose, onPart }: { st: SummaryState; a: Actions; onClose: () => void; onPart?: (id: SectionId) => void }) {
+function Sheet({ st, a, onClose, onPart }: { st: SummaryState; a: Actions; onClose: () => void; onPart?: OnPart }) {
   const box = useRef<HTMLDivElement>(null)
   useModal(box, onClose)
   return (
@@ -352,7 +421,7 @@ function Sheet({ st, a, onClose, onPart }: { st: SummaryState; a: Actions; onClo
         <h2 className="tp-sheet__t">Your run</h2>
         <button type="button" className="rz-iconbtn" aria-label="Close the summary" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
       </div>
-      <SummaryPanel st={st} a={a} onPart={onPart ? (id) => { onClose(); onPart(id) } : undefined} />
+      <SummaryPanel st={st} a={a} onPart={onPart} />
     </div>
   )
 }
@@ -366,7 +435,7 @@ export function SummaryBar({ st, a, onOpen, btn }: { st: SummaryState; a: Action
   // a run that can start with only notes to read says "Ready", not the first note cut short
   const notes = !hold && g.startCan && g.issues.length > 0 && g.issues.every((i) => i.level === 'info')
   const first = hold || notes ? undefined : g.issues[0]
-  const text = hold ?? (first ? first.message : g.startCan ? 'Ready' : g.startWhy)
+  const text = hold ?? (first ? first.message : g.startCan ? 'Ready' : shownWhy(g.startWhy, g.queueCan).text)
   const Icon = hold ? I.Warn : first ? LEVEL_ICON[first.level] : g.startCan ? I.Check : I.Info
   const rest = hold ? g.issues.length : g.issues.length - 1
   const more = notes ? (g.issues.length === 1 ? 'and 1 note' : `and ${g.issues.length} notes`) : rest > 0 ? `and ${rest} more` : ''

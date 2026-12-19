@@ -25,7 +25,7 @@
 .rp-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0 var(--space-3); }
 .rp-tab { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--control-md); padding: 0 var(--space-4); border-radius: var(--radius-full); border: 1px solid var(--border); background: var(--panel); color: var(--body); text-decoration: none; font: var(--text-button); white-space: nowrap; }
 .rp-tab:hover { color: var(--text); background: var(--hover); }
-.rp-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rp-tab:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .rp-tab[aria-current="page"] { border-color: var(--text); background: var(--text); color: var(--bg); }
 .rp-tab .rz-icon { flex: none; }
 
@@ -87,9 +87,9 @@
 .rp-num dd small { font: var(--text-caption); color: var(--muted); }
 .rp-pair { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-4); }
 .rp-pair > span { white-space: nowrap; }
-.rp-plain { margin: 2px 0 0; font: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
+.rp-plain, .rp-num dd.rp-plain { margin: 2px 0 0; font: var(--text-caption); font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
 .rp-plain b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-.rp-plain--ok, .rp-plain--ok b { color: var(--ok-text); }
+.rp-plain--ok, .rp-num dd.rp-plain--ok, .rp-plain--ok b { color: var(--ok-text); }
 
 /* notices */
 .rp-banners { display: flex; flex-direction: column; gap: var(--space-2); flex: none; }
@@ -141,7 +141,7 @@
 /* the whole picture, never a crop: a picture that is not square gets bars of the tile's own colour */
 .rp-pic img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .rp-pic:hover { border-color: var(--border-strong); }
-.rp-pic:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rp-pic:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .rp-pic__cap, .rp-pic__score { position: absolute; bottom: var(--space-2); padding: 2px var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); color: var(--text); font: var(--text-caption); font-weight: 700; font-variant-numeric: tabular-nums; }
 .rp-pic__cap { left: var(--space-2); }
 .rp-pic__score { right: var(--space-2); }

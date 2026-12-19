@@ -5,11 +5,11 @@
 #rz-main.rz-main--work { overflow: hidden; }
 
 /* ---------- controls the guide has no part for yet (the mocks' look) ---------- */
-.rz-input, .rz-select { width: 100%; height: var(--control-md); padding: 0 var(--space-3); border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--panel); color: var(--text); font: var(--text-ui); outline: none; font-variant-numeric: tabular-nums; }
-.rz-input:hover, .rz-select:hover { border-color: var(--border-strong); }
+.rz-input, .rz-select { width: 100%; height: var(--control-md); padding: 0 var(--space-3); border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); font: var(--text-ui); outline: none; font-variant-numeric: tabular-nums; }
+.rz-input:hover, .rz-select:hover { border-color: var(--muted); }
 .rz-input:focus, .rz-select:focus { border-color: var(--accent); }
 /* the keyboard's ring, drawn over the border (inside the box, so nothing that clips its children cuts it) */
-.rz-input:focus-visible, .rz-select:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.rz-input:focus-visible, .rz-select:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: -1px; }
 .rz-select { appearance: none; padding-right: 32px; cursor: pointer; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
 .rz-select option { background: var(--panel-2); color: var(--text); }
 /* the small icon button is the small control height (40 px; it was 28 px until 4.136.0): its icon stays the small one */
@@ -20,9 +20,16 @@
 .rz-popmenu.rz-popmenu--left { right: auto; left: 0; }
 .rz-popmenu.rz-popmenu--up { top: auto; bottom: calc(100% + var(--space-1\.5)); }
 .rz-menu button.rz-menu__item { width: 100%; border: 0; background: none; font: inherit; text-align: left; }
-.rz-menu__item[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+/* A greyed entry dims its name and icon, never the note under it: the note says why it is off. */
+.rz-menu__item[aria-disabled="true"] { cursor: not-allowed; color: color-mix(in srgb, var(--text) 45%, transparent); }
+.rz-menu__item--danger[aria-disabled="true"] { color: color-mix(in srgb, var(--danger-text) 45%, transparent); }
+.rz-menu__item[aria-disabled="true"] .rz-menu__note { color: var(--muted); }
 .rz-check__box { cursor: pointer; }
 .rz-btn:disabled, .rz-btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; box-shadow: none; }
+/* A greyed primary button keeps a label that can be read (white on the faded red could not, least of all in light). */
+.rz-btn--primary:disabled, .rz-btn--primary[aria-disabled="true"] { opacity: 1; background: var(--accent-disabled-bg); color: var(--accent-disabled-fg); }
+/* In dark the guide's hover red is brighter than the button, and white on it is 3.8:1: the button darkens instead. */
+:root:not([data-theme="light"]) .rz-btn--primary:hover:not(:disabled):not([aria-disabled="true"]) { background: color-mix(in srgb, var(--accent) 86%, var(--bg)); }
 .rz-btn--sm .rz-icon, .rz-iconbtn--sm .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
 
 /* dialog over the page (the guide's Dialog look) */
@@ -112,7 +119,8 @@
   /* the Runs list scrolls its filters away with the runs: on a phone they took a quarter of the screen */
   .rn.rn--list { display: block; overflow-x: hidden; overflow-y: auto; }
   .rn.rn--list > .rn-scroll { overflow: visible; }
-  .rn-h1 { display: none; }
+  /* a phone has no room for the page's name; it stays for a screen reader (the clip of .rz-sr) */
+  .rn-h1 { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .rn-chips { flex-wrap: nowrap; overflow-x: auto; flex: 1 1 100%; padding-bottom: 2px; scrollbar-width: none; }
   .rn-chips::-webkit-scrollbar { display: none; }
   .rn-chips .rz-chip { flex: none; }

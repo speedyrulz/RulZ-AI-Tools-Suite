@@ -168,6 +168,34 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
+Since 4.145.0 the new UI's **Guided** path was gone over as someone opening it for the first time would see it,
+from an empty draft to Start (the third part of the overhaul's last phase). What holds the run back now reads as
+**one line that says what to do, with a link to the place that puts it right**. With no dataset the ticket used to
+list three errors in the classic UI's words ("Dataset folder not found: (none picked)", a setting's internal name,
+"Photos page"); it now reads "No dataset picked yet. Add or tick one under Dataset." with **Go to Dataset**, in the
+list of issues and over the Start button. The check's own words are kept, folded under **What the check said**.
+The same goes for a run already going (**Open Runs**), a missing regularisation folder or model file (the link opens
+that setting), no reference pictures (**Go to Likeness**), no pictures or no captions (**Open Datasets**); a cause
+the page does not know is printed as it came. With no dataset on the PC at all, the Dataset step says how to get
+one and links to the Datasets page. Smaller ones: a message at the bottom right no longer opens over the ticket's
+Start button; a recommendation reads "Now 0.25 MP" instead of "Now 1 item"; *Your changes* names the dataset's
+folder; the model list is labelled "Model"; the estimates' long explanation is folded under *How this is worked
+out*; and the Help panel's topic is **Guided setup**, written from the steps as they are drawn.
+Since 4.144.0 the new UI is easier to use **with the keyboard and with a screen reader** (the second part of the
+overhaul's last phase). The **focus ring** is two screen pixels thick again at every page size: since the page was
+drawn at 90% it had been one. The first press of Tab shows **Skip to the page**, which jumps past the rail to the
+page itself. With **reduce motion** on in your system or browser nothing fades, slides, turns or pulses; a busy
+ring or bar stays drawn, still. For a screen reader: a table or summary that scrolls by itself can be reached and
+scrolled with the keys, Runs and Compare keep their heading on a phone, the cards of Guided are headed one level
+under the page, a picture's button says the score or the word printed on it, and a search with no result says so
+outside the list of results.
+Since 4.143.0 the new UI has had its **light theme** gone over, screen by screen (the first part of the overhaul's
+last phase). The words an empty field shows are dark enough to read in light. Every field, drop-down and search box
+has a clearer outline, in dark as well, so it can be told from the page around it. A red button that cannot be pressed
+now keeps a label you can read (it was white on a faded red), and a greyed entry in a menu no longer greys the line
+under it that says why it is off. Smaller ones: a link under the pointer, the label of a setting that does not apply
+now, and the red button under the pointer in dark all reach the 4.5:1 the plan asks for. And a run at step 399 of 400
+reads **99%**, not 100%: it says 100% only when it is done.
 Since 4.142.0 the new UI is drawn at **90%** until you choose another size in **Settings > Display > Page size**
 (it was 100%; a size you chose before is kept, and 100% can be chosen like any other). An instance card on the GPUs
 page whose instance is **not on the account** any more (destroyed, or the rental ended) says why it is still listed

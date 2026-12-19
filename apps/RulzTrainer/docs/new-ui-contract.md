@@ -224,6 +224,38 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
   job name when there is no step) and the time left. Page and card titles use the next size down there.
 - **Theme:** dark by default; reads and writes `localStorage["rulz.theme"]` (`"light"` or `"dark"`), the classic UI's
   key, so the look carries over. The toggle is the sun/moon icon button.
+- **Both themes, since the light pass (4.143.0):** these are rules of the app's own sheets, and `lightPass.test.ts`
+  does the sums from the guide's tokens for dark and light. A field (`.rz-input`, `.rz-select`, a caption box, a
+  search box) is outlined with `--border-strong`, 3:1 against a panel, a raised panel and the page (`--border` is a
+  dividing line, 1.3 to 1.5:1); the search box on the rail mixes 15% of the text colour in, because the rail is
+  darker than a panel in light. `::placeholder` is `--faint` at full opacity (the browser's grey is 3.5:1 on a light
+  panel). A greyed primary button is `--accent-disabled-bg` under `--accent-disabled-fg`, not the button at 45%
+  (other greyed buttons stay at 45%). A greyed menu entry dims its name and icon with `color-mix`, and the note
+  under it, which says why it is off, is `--muted` at full strength. A setting that does not apply now (`.tf--off`)
+  is at 60%, which keeps its label at 4.5:1. A link turns to `--accent-text` while the pointer is on it and it has
+  the hover fill. In dark the primary button darkens under the pointer (86% accent over the page colour): the
+  guide's `--accent-hover` is brighter there, and white on it is 3.8:1.
+- **Keyboard and screen reader, since 4.144.0** (`a11yPass.test.ts` reads these from the source):
+  - *The focus ring* is `outline: var(--rz-ring, 2px) solid var(--accent)` in every sheet of the app, never a
+    literal 2 px. `--rz-ring` is 2 px at 100% and is set with the page size, by `applyZoom` and by `index.html`
+    before the first paint (`ringWidth` in `zoom.ts`): a browser draws an outline in whole screen pixels and rounds
+    down, so a 2 px ring was one pixel thick at every page size under 100.
+  - *Skip to the page* (`.rz-skip`) is the first element of the app, drawn only while it has the focus; it puts the
+    focus on `<main id="rz-main" tabIndex={-1}>`. The Tab order is then the rail (brand, the five places, the
+    running card, search, help, theme, settings), then the page; on a phone the top bar, the page, then the places
+    in the bottom bar, as they are drawn. A page change keeps the focus where it was.
+  - *Reduce motion* (`prefers-reduced-motion: reduce`): one rule in `styles.css` takes every animation and
+    transition away, the guide's included; the only scroll made in script (Guided's path of steps) asks first.
+  - *A box that scrolls by itself* (a wide table, a long summary) is drawn by `ScrollBox` in `ui.tsx`: a Tab stop
+    with the role `region` and a name while it holds more than fits, and no stop while everything fits. The
+    search's list box is the exception: its field's arrow keys move through it.
+  - A dialog is a `section`, not an `aside`; a list of radios keeps its `ul` and the `radiogroup` is around it; a
+    list box holds options only; a `dl` holds `dt` and `dd` only; no column head is empty; what is printed on a
+    picture's button (a score, "video") is in its name; a page has one `h1` at every width and a card's heading
+    comes one level under it.
+- **A percent says 100 only when the whole is reached** (`wholePercent` in `format.ts`, 4.143.0): the rail's ring
+  (and its spoken name), the run page's band, the Runs list and an instance's card read 99% at step 399 of 400.
+  It is a run's own percent only: a send, a dataset job, a scoring and a setup stage round as before.
 - **Back to the classic UI:** a link in the settings menu and on every empty place page, to `/`.
 - Colours, type, spacing and radii only from the design guide's tokens (CSS custom properties); no raw colour values
   in `web/src` outside `web/src/guide/`. That folder is the guide's copy (`SOURCE.md` there says how it is made):
@@ -1209,6 +1241,26 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
 - `issues`, sorted error, warning, info: what blocks, then `blocking`'s warnings, then what `review_issues` and
   `start_warnings` say (one text is listed once, with the level of the first of these that names it). `blocks` lists what the issue stops (`start`, `queue`), `[]` for none. An error of the review that
   blocks nothing is still shown as an error: the classic Train tab starts such a run, so this page does too.
+- **How the page words an issue (since 4.145.0, `web/src/blockers.ts`).** The server's texts are not changed. The
+  page keeps a table of the ones it knows (`RULES`): a pattern, where the fix is (a part of the run, a setting's
+  key, or another page), and for three of them the page's own line (`say`): no dataset picked ("No dataset picked
+  yet. Add or tick one under Dataset."), a run going on this PC (one ending while Add to queue is on, another while
+  it is off), no reference pictures. `shownIssues(issues, queue.can)` folds the issues of one rule with a line into
+  one row at the first's place, with the gravest level and the union of `blocks`; the texts as they came are kept
+  (`said`) and drawn folded under "What the check said". `start.why` and `queue.why` go through the same table
+  (`shownWhy`), so the foot, the phone's bar and the Add to queue tooltip say the same line. An issue no rule
+  matches is printed as it came, with no link. The link (`fixLink`): "Go to <part>" for a part or a setting, or the
+  other page's name. In Guided a part with a card goes to the card; a setting the card does not draw opens All
+  settings at the setting for this visit (`performJump(..., {keepView: true})`: the remembered view is not
+  written). On a phone the sheet closes before the page moves. `blockers.test.tsx` reads `webui.py` and
+  `rulztrainer/config.py` and fails when a piece of text a rule matches is gone from them.
+- **As drawn on Train since 4.145.0.** A toast never covers the ticket: on a wide page the toasts sit left of the
+  ticket's column (Guided is centred on a window wider than its 1480 px page, and the rule counts that margin in), on a phone above the summary bar, and at the top while the sheet is open (`guided.css`, by
+  `body:has(...)`). The estimates' basis is folded under "How this is worked out". A row of "Your changes" for the
+  datasets reads the folder's name (or "N folders"), `changeText`. A setting is named by the setting whose key is
+  its first control when there is one beside it in the same group (the picker reads "Datasets"); a setting with
+  several controls of which one shows, and that one not its own, takes that control's label (and for
+  `model_preset` its own hint). The fix link and the folded words are 44 px to press on a phone.
 - `changes`: the owner's keys whose value differs from the app's value, in the settings list's order, without keys
   that are hidden or greyed out now. The page shows four and "and N more", each with a reset (`PATCH reset`).
 - `start.can` / `queue.can`: false while something blocks; `why` is the first text.
@@ -1650,7 +1702,7 @@ same code. The classic page is unchanged apart from Try the new UI, which now op
            "extras": {"isolation": {"shown": true, "on": false, "off": false}},
            "gpus": [{"index": 0, "name": "RTX 5090", "total": 32607.0}],
            "scan": {"images": 62, "captioned": 62, "median_mp": 1.0, "outliers": 0, "missing": 0}},
- "offers": [{"key": "steps", "value": 4000, "text": "4000", "reason": "Small dataset: more steps.",
+ "offers": [{"key": "steps", "value": 4000, "text": "4000", "now": "3000", "reason": "Small dataset: more steps.",
              "applied": false, "auto": true, "visible": true}]}
 ```
 
@@ -1658,6 +1710,9 @@ same code. The classic page is unchanged apart from Try the new UI, which now op
   `face_only`, `body_focus`, `body_only`), kept for the other goals but unused.
 - `model_auto` is null until the set-up; `scan` is null without a scan; `gpus` is `[]` until the rows were read.
 - `offers`: every recommendation the Guide has now, in its order: `text` the value as the classic Wizard shows it,
+  `now` (since 4.145.0) what the control holds now in the same wording ("0.25 MP" beside "0.25 MP, 0.5 MP, 1 MP";
+  "none" for no value, "" when it cannot be worded, and the page then words the bare value: up to four numbers or
+  words joined with commas, else a count),
   `applied` whether the draft already holds it, `auto` whether Use makes the key follow again, `visible` whether the
   control is shown now.
 - The draft file keeps the Guide's record (`guide`: goal, focus, set-up, focus stash, the Extras answer, the Kinds'

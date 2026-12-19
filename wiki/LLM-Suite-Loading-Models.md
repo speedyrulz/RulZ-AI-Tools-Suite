@@ -97,7 +97,7 @@ Below the settings, an estimate shows what the load is expected to need: the **w
 - **Likely out of memory**
 - **VRAM unknown** — `nvidia-smi` isn't available
 
-In hybrid models such as Qwen4, Qwen3.5 and Qwen3-Next, only some layers (often one in four) keep a KV cache that grows with the context. Since 0.88.1 the estimate counts only those. Corrections from [benchmarks](LLM-Suite-Model-Library#benchmarking-load-settings) made before 0.88.1 are not used for these models; a benchmark of exactly the same settings still is.
+In hybrid models such as Qwen4, Qwen3.5 and Qwen3-Next, only some layers (often one in four) keep a KV cache that grows with the context. Since 0.88.3 the estimate counts only those. Corrections from [benchmarks](LLM-Suite-Model-Library#benchmarking-load-settings) made before 0.88.3 are not used for these models; a benchmark of exactly the same settings still is.
 
 Under the totals, each GPU the model would use gets its own line: its share of the model, the estimated VRAM it needs against the VRAM it has free, and a bar that turns red when that GPU would overflow. **Fits in VRAM** only appears when *every* GPU fits on its own, so a split that overloads a smaller card is flagged even if the cards have enough room in total.
 
@@ -288,7 +288,7 @@ With speculative decoding on, **Draft model** picks which draft to use:
 | --- | --- |
 | **Automatic** | What was found with the model: its built-in MTP layers, or else a draft file in the same folder. The label shows which. |
 | **Built-in MTP layers** | The model's own layers (listed only when it has them). |
-| *A file name* | Any draft file anywhere in your models folder, with its folder in brackets. This lets several quantizations of one model share a single head, for example a Q6_K using the `mtp-*.gguf` that sits next to the Q5_K_M. |
+| *A file name* | Any draft file anywhere in your models folder, with its folder in brackets; since 0.88.2 also one in a folder without a model. This lets several quantizations of one model share a single head, for example a Q6_K using the `mtp-*.gguf` that sits next to the Q5_K_M. |
 
 The draft must come from the **same base model**. A mismatched one fails to load or only slows things down. The choice is saved with the model's settings and the memory estimate follows it. To switch drafting off completely, use the switch above.
 

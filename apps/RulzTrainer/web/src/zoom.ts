@@ -39,11 +39,24 @@ export function writeZoom(percent: number, given?: Store | null): void {
   }
 }
 
+/**
+ * The focus ring's width at a page size ('' at 100, where the sheets' own 2 px stands). A browser draws an outline in
+ * whole screen pixels and rounds down, so the 2 px ring was one pixel thick at every size under 100: the width grows
+ * as the page shrinks (a hair over 2 px on the screen, so the rounding lands on 2).
+ */
+export function ringWidth(percent: number): string {
+  const p = cleanZoom(percent)
+  return p === ZOOM_MAX ? '' : `${(205 / p).toFixed(3)}px`
+}
+
 /** Draw the page at this size (100 takes the style away again). index.html does the same before the first paint. */
 export function applyZoom(percent: number): void {
   const p = cleanZoom(percent)
   const style = document.documentElement.style as CSSStyleDeclaration & { zoom?: string }
   style.zoom = p === ZOOM_MAX ? '' : String(p / 100)
+  const ring = ringWidth(p)
+  if (ring) style.setProperty('--rz-ring', ring)
+  else style.removeProperty('--rz-ring')
   // the pages that measure the window re-measure (the Train page's summary, a list's fold)
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('resize'))
 }

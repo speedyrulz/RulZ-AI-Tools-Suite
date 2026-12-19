@@ -8,7 +8,7 @@
    keeps its height and the (i) stays where it was */
 .hp-info { color: var(--faint); margin: -6px; }
 .hp-info:hover { color: var(--text); }
-.tf--found { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--radius-lg); }
+.tf--found { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 4px; border-radius: var(--radius-lg); }
 
 /* ---------- the panel ---------- */
 .hp-body { display: flex; flex-direction: column; gap: var(--space-2); }
@@ -25,7 +25,7 @@
 .hp-note { padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg); color: var(--muted); }
 .hp-note p { margin: 0 0 var(--space-2); }
 .hp-title { margin: 0; font: var(--text-card-title); overflow-wrap: anywhere; }
-.hp-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hp-title:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .hp-kicker { margin: 0 0 var(--space-2); font: var(--text-caption); }
 .hp-hint { margin: 0 0 var(--space-3); color: var(--muted); }
 .hp-md > :first-child { margin-top: 0; }
@@ -59,7 +59,9 @@
 .sr__t { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
 .sr__s { color: var(--muted); font: var(--text-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sr__n { display: flex; align-items: center; gap: var(--space-1\.5); color: var(--warn-text); font: var(--text-caption); }
-.sr__none { margin: var(--space-4); color: var(--muted); }
+.sr__list[hidden] { display: none; }
+/* the words of an empty list take the list's place (they are beside the list box: it holds options only) */
+.sr__none { flex: 1 1 auto; min-height: 120px; margin: 0; padding: var(--space-4) calc(var(--space-4) + var(--space-2)); color: var(--muted); }
 .sr__foot { margin: 0; padding: var(--space-2) var(--space-4); border-top: 1px solid var(--border); font: var(--text-caption); }
 
 /* ---------- the first-run guide ---------- */

@@ -14,7 +14,7 @@
 .gv-seg__b { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); height: var(--control-sm); padding: 0 var(--space-5); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); font: var(--text-button); cursor: pointer; white-space: nowrap; }
 .gv-seg__b:hover { color: var(--text); background: var(--hover); }
 .gv-seg__b[aria-pressed="true"] { color: var(--bg); background: var(--text); }
-.gv-goal:focus-visible, .gv-opt:focus-visible, .gv-seg__b:focus-visible, .gp__btn:focus-visible, .sp-part__b:focus-visible, .sp-fold > summary:focus-visible, .gv-done > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gv-goal:focus-visible, .gv-opt:focus-visible, .gv-seg__b:focus-visible, .gp__btn:focus-visible, .sp-part__b:focus-visible, .sp-fold > summary:focus-visible, .gv-done > summary:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 
 /* ---------- Guided: one scrolling page; the ticket stays in view beside it ---------- */
 .tp-cols { --tp-h: 100dvh; --tp-off: 0px; }
@@ -28,7 +28,7 @@
 .tp-cols--guided .tp-sum { position: sticky; top: var(--space-5); max-height: calc(var(--tp-h) - max(var(--tp-off), var(--space-5)) - var(--space-5)); border: 1px solid var(--border); border-radius: var(--radius-2xl); background: var(--panel); overflow: hidden auto; }
 /* (in a window too low for the title and the foot together, the ticket itself scrolls: nothing is cut off) */
 .tp-sum:focus { outline: none; }
-.tp-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tp-sum:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: -2px; }
 .tp-sum__h { flex: none; margin: 0; padding: var(--space-5) var(--space-5) 0; font: var(--text-card-title); color: var(--text); }
 
 /* ---------- the path ---------- */
@@ -62,7 +62,7 @@
 .gv-facts .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
 .gv-card { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-6); border: 1px solid var(--border); border-radius: var(--radius-2xl); background: var(--panel); scroll-margin-top: var(--space-5); min-width: 0; }
 .gv-card:focus { outline: none; }
-.gv-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gv-card:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .gv-card__top { display: flex; align-items: center; gap: var(--space-3) var(--space-3\.5); flex-wrap: wrap; }
 .gv-card__i { flex: none; }
 .gv-card__tt { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -122,6 +122,7 @@
 .gv-offer > .rz-badge { flex: none; align-self: flex-start; }
 .gv-rec__more { align-self: flex-start; }
 .gv .gv-rec__more.rz-btn { color: var(--link); padding-left: var(--space-2); padding-right: var(--space-3); }
+.gv .gv-rec__more.rz-btn:hover { color: var(--accent-text); }
 .gv-done > summary { cursor: pointer; padding: var(--space-2) 0; font: var(--text-ui); color: var(--muted); border-radius: var(--radius-md); }
 .gv-done[open] > summary { margin-bottom: var(--space-2); }
 .gv-offers--done { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
@@ -218,6 +219,16 @@ button.sp-part__b:hover { background: var(--hover); }
 .sp-issue--info { background: var(--panel-2); color: var(--muted); }
 .sp-issue__blocks { display: block; margin-top: 2px; font: var(--text-caption); color: var(--muted); }
 .sp-issue--error .sp-issue__blocks, .sp-issue--warning .sp-issue__blocks { color: inherit; opacity: .85; }
+/* the way to a fix, under the line that says what is wrong ("Go to Dataset"): the line's own colour, underlined */
+.sp-go { display: flex; align-items: center; gap: var(--space-1); min-height: 28px; margin-top: var(--space-1); padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: inherit; font: var(--text-ui); font-weight: 600; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.sp-issue .sp-go .rz-icon, .sp-status .sp-go .rz-icon { width: 16px; height: 16px; margin-top: 0; color: inherit; }
+.sp-go:focus-visible, .sp-said > summary:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
+/* words folded under a line: the checks' own texts under the page's, how an estimate is made under the estimate */
+.sp-said { margin-top: var(--space-1); font: var(--text-caption); }
+.sp-said > summary { padding: var(--space-1) 0; border-radius: var(--radius-sm); cursor: pointer; }
+.sp-said ul { margin: 0; padding-left: var(--space-4); }
+.sp-said p { margin: 0; }
+.sp-est__basis { color: var(--muted); }
 .sp-chg li { display: flex; align-items: center; gap: var(--space-2); font: var(--text-ui); }
 .sp-chg__name { color: var(--text); flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .sp-chg__val { color: var(--muted); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
@@ -266,12 +277,18 @@ button.sp-part__b:hover { background: var(--hover); }
 }
 
 /* ---------- the bar and the sheet: any window that has the narrow rail (below 1240 px), and a phone ---------- */
+/* toasts keep clear of Start: beside the ticket's column; over the bar where the ticket is one; at the top while its sheet is open */
+body:has(.tp-sum) .rz-toasts { right: calc(380px + var(--space-8) + var(--space-4)); }
+/* (the Guided page is centred once the window is wider than it: the first term is that margin; a percentage here is of the window as the page size draws it) */
+body:has(.tp-cols--guided .tp-sum) .rz-toasts { right: calc(max(0px, (100% - var(--frame-left) - 1480px) / 2) + 380px + var(--space-8) + var(--space-4)); }
+body:has(.tp-bar) .rz-toasts { bottom: calc(72px + var(--space-4)); }
+body:has(.tp-sheet) .rz-toasts { top: calc(var(--frame-top) + 72px); bottom: auto; }
 .tp-bar { display: none; }
 @media (max-width: 1239.98px) {
   .tp-two { grid-template-columns: minmax(0, 1fr); }
   .tp-bar { display: flex; align-items: center; gap: var(--space-3); flex: none; min-height: 72px; padding: var(--space-2) var(--space-4); border-top: 1px solid var(--border); background: var(--panel); }
   .tp-bar__txt { flex: 1 1 auto; min-width: 0; min-height: var(--control-md); display: flex; align-items: center; gap: var(--space-2\.5); padding: 0; border: 0; background: transparent; color: var(--muted); font: var(--text-body); text-align: left; cursor: pointer; }
-  .tp-bar__txt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-md); }
+  .tp-bar__txt:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; border-radius: var(--radius-md); }
   .tp-bar__txt .rz-icon { flex: none; }
   .tp-bar__txt--error { color: var(--danger-text); }
   .tp-bar__txt--warning { color: var(--warn-text); }
@@ -322,6 +339,10 @@ button.sp-part__b:hover { background: var(--hover); }
   .ra__seg { align-self: stretch; }
   /* slimmer on a phone: with the top bar and the places it is always on the screen */
   .tp-bar { min-height: 60px; padding: var(--space-1\.5) var(--space-3); }
+  body:has(.tp-bar) .rz-toasts { bottom: calc(68px + 60px + var(--space-2)); }
+  /* a finger's target: the link to a fix and the folded words under a line are 40 px high */
+  .sp-go { min-height: 44px; margin-top: 0; }
+  .sp-said > summary { padding: var(--space-3) 0; }
   .tp-bar .tp-bar__start { height: 48px; min-height: 48px; padding: 0 var(--space-5); }
   /* the bar's line may take two lines beside the larger Start; how many more there are is in the sheet (and in the button's name) */
   .tp-bar__line { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font: var(--text-ui); }

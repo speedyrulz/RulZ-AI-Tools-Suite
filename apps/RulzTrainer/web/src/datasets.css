@@ -67,11 +67,11 @@
 .ds-pic__tog .rz-chip { padding: 0 var(--space-2\.5); }
 
 .ds-cap { display: flex; flex-direction: column; gap: var(--space-1); }
-.ds-cap__box { width: 100%; min-height: 72px; padding: var(--space-2) var(--space-2\.5); border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--bg); color: var(--text); font: var(--text-ui); resize: vertical; outline: none; }
-.ds-cap__box:hover { border-color: var(--border-strong); }
+.ds-cap__box { width: 100%; min-height: 72px; padding: var(--space-2) var(--space-2\.5); border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); font: var(--text-ui); resize: vertical; outline: none; }
+.ds-cap__box:hover { border-color: var(--muted); }
 .ds-cap__box:focus { border-color: var(--accent); }
 /* the same ring as an input's (runs.css): a border's colour alone is not a visible focus */
-.ds-cap__box:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.ds-cap__box:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: -1px; }
 .ds-cap__box--json { font: var(--text-caption); font-family: var(--font-mono); }
 .ds-cap__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font: var(--text-caption); color: var(--muted); }
 .ds-cap__state { display: inline-flex; align-items: center; gap: var(--space-1); }

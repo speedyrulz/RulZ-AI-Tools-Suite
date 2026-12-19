@@ -18,7 +18,7 @@ import {
   shortPrompt, strengthText, testPath, whenText, whereLabel, winnerLine
 } from './testsModel'
 import { useTestView } from './useTests'
-import { Dialog } from './ui'
+import { Dialog, ScrollBox } from './ui'
 import { toast } from './toast'
 import { Viewer, ViewerItem } from './Viewer'
 import { slotLook } from './compareModel'
@@ -336,9 +336,9 @@ export function TestPage({ where, id }: { where: string; id: string }) {
             {v.results && columns.length > 0 && (
               <section className="rp-card tr-scores" aria-label="Scores">
                 <div className="rp-card__h"><h2>Scores</h2></div>
-                <div className="cv-tablewrap">
+                <ScrollBox className="cv-tablewrap" label="Scores, table">
                   <table className="cv-table cp-vtable" aria-label="Scores per LoRA and strength">
-                    <thead><tr><th className="cv-left">LoRA</th><th>Strength</th><th>Face</th><th>Body</th><th>Gold</th><th>Combined</th><th>n</th><th className="cv-left" /></tr></thead>
+                    <thead><tr><th className="cv-left">LoRA</th><th>Strength</th><th>Face</th><th>Body</th><th>Gold</th><th>Combined</th><th>n</th><th className="cv-left"><span className="rz-sr">Result</span></th></tr></thead>
                     <tbody>
                       {ordered.map((o) => {
                         const c = o.col
@@ -358,7 +358,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                       })}
                     </tbody>
                   </table>
-                </div>
+                </ScrollBox>
                 <p className="cp-hint tr-hint">Face, body, gold and combined are the scorers' averages over the pictures of the column (n pictures).{v.results.render ? ` Rendered at ${v.results.render.width ?? '?'}x${v.results.render.height ?? '?'}, ${v.results.render.steps ?? '?'} steps.` : ''}</p>
               </section>
             )}

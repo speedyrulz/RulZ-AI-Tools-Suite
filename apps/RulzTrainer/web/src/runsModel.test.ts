@@ -45,6 +45,12 @@ describe('the live job overlay', () => {
     const [s] = buildItems([row('history:a', { state: 'running', step: 0, total: 3000 })], null, live({ step: 0, frac: 0, setup: true }))
     expect(percentText(s)).toBe(0)
   })
+  it('says 100% only when the run is done: step 399 of 400 is 99%', () => {
+    const [nearly] = buildItems([row('history:a', { state: 'running', step: 0, total: 400 })], null, live({ step: 399, frac: 0.9975 }))
+    expect(percentText(nearly)).toBe(99)
+    const [done] = buildItems([row('history:a', { state: 'running', step: 0, total: 400 })], null, live({ step: 400, frac: 1 }))
+    expect(percentText(done)).toBe(100)
+  })
 })
 
 describe('filter', () => {

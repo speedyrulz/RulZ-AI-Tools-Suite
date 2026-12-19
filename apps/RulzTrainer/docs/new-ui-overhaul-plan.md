@@ -555,11 +555,165 @@ Done in 4.136.0 (Settings, dialogs, toasts, help, search, first run, the viewer)
   do and links to where.
 - Retake every wiki and `docs/screenshots` picture.
 
+The phase is built in four parts, each its own release, like phase 5: (a) the light theme pass, (b) reduced motion,
+focus order and screen-reader names, (c) the first-time pass over Train Guided, (d) the pictures, last, so they show
+the finished screens.
+
+What the earlier phases left for this one, and the part that takes each: the primary button's hover colour in dark,
+a run at step 399 of 400 reading 100% and the label of a greyed-out setting in light are in part a; toasts that
+open over the ticket's foot, the ticket's long sentences in the estimates, a recommendation that reads "1 item" and
+the Help panel's "wizard" wording are in part c, with the rest of the first-time pass over Train.
+
+Part a (the light theme pass) done in 4.143.0. What was decided while building it:
+
+- **How it was looked at.** Every screen the earlier phases list (about 95: each page, tab, dialog, menu, the
+  first-run steps, the viewer) was opened in light at 1280, 1440 and 1920 wide and at 390x844, on the demo
+  server, at the 90% page size the app now starts with, and a script read from the drawn page: the contrast of
+  every text, of the words in empty fields, of each field's outline against what is around it, of icons, of the
+  chart colours against the panel, of text under the pointer, the text sizes, and whether the page scrolls
+  sideways. The dark theme was run the same way after the fixes, because most of them are not light-only.
+- **What light got right already.** Nothing scrolled sideways, nothing was cut off, no text was under 14 px and no
+  page reported an error at any of the four sizes. The colours come from the guide's light tokens, which were
+  chosen for 4.5:1, so plain text passed everywhere.
+- **What it missed, and the fix.** (1) The words an empty field shows were the browser's own grey, 3.5:1 on a
+  light panel: `::placeholder` is now `--faint` at full opacity. (2) A field's outline was `--border`, 1.3 to
+  1.5:1 in light and 1.4:1 in dark, though phase 0 had said inputs take `--border-strong`: `.rz-input`,
+  `.rz-select`, the caption box and the search boxes now do (3:1 on a panel, a raised panel and the page), and
+  the search box on the rail, which is darker than a panel in light, mixes 15% of the text colour in to stay at
+  3:1. This is the one change a dark-theme user sees straight away: fields have a clearer edge. (3) A greyed
+  primary button was the red at 45%, white on pale pink at 1.7:1 in light: it now uses the guide's
+  `--accent-disabled-bg` and `--accent-disabled-fg`, which the guide had and the app did not use. (4) A greyed
+  menu entry was dimmed whole, so the line under it that says why it is off was at 1.9:1: the name and icon dim,
+  the note does not. (5) The label of a setting that does not apply now was 4.2:1 at 55%: 60% keeps it at 4.5:1.
+  (6) A link with the hover fill behind it (*More settings*, a recipe's *More*) was 4.4:1: it turns to
+  `--accent-text` while the pointer is on it. (7) In dark the primary button under the pointer used the guide's
+  `--accent-hover`, which is brighter there, and white on it is 3.8:1: in dark it darkens instead.
+- **No guide token was changed.** Every fix is in the app's own sheets and uses tokens the guide already has, so
+  no other app is touched. `lightPass.test.ts` reads `tokens.json` and the rules and does the sums for both
+  themes, so a later change to either is caught.
+- **Left as they are, on purpose.** The chart colours: four of the six are under 3:1 against a light panel, which
+  is the usual price of a palette whose colours stay apart for colour-blind readers; the palette passes every hard
+  check of the palette validator, and every chart names its lines in a legend, a tooltip or a label, so a line is
+  never told by colour alone. Greyed secondary and ghost buttons stay at the guide's 45% (a greyed control is
+  outside the 4.5:1 rule; the primary one was fixed because white on pale pink read as broken, not as off). The
+  goal cards on Guided and the look tiles of the first-run dialog keep their faint edge: they are told by their
+  picture and their tint, not by an outline.
+- **Left from phase 5 and put right.** A run at step 399 of 400 read 100% on the rail's ring and in its spoken
+  name, on the run page's band, in the Runs list and on an instance's card, because the share was rounded:
+  `wholePercent` in `format.ts` says 100 only when the whole is reached. The rule is for a run's own percent; a
+  send, a dataset job, a scoring and a setup stage round as before.
+- **Not tried.** Firefox, Safari, Windows, a real phone, a screen reader (part b), forced colours / Windows high
+  contrast, and a monitor in daylight: the numbers are the computed colours of the drawn page in Chromium, not
+  what a given screen shows.
+
+Part b (reduced motion, focus order, screen-reader names) done in 4.144.0. What was decided while building it:
+
+- **How it was looked at.** An accessibility checker (axe) was run on every screen of the sweep (about 100) at
+  1440x900 and 390x844 with "reduce motion" on, for names, roles and states (its contrast rule was left to part a's
+  script), and a second script listed everything that still had an animation or a transition. The Tab key was
+  walked through the rail and seven pages, and the rail, Guided and All settings were read as the tree a screen
+  reader gets.
+- **The focus ring had been one pixel thick since 4.142.0.** A browser draws an outline in whole screen pixels and
+  rounds down, so the 2 px ring was 1.8, drawn as 1, at the 90% page size the app now starts with (and at every
+  size under 100). The ring's width is now a variable set with the page size (`--rz-ring`, `ringWidth` in
+  `zoom.ts`), a hair over two screen pixels, and every ring in the app's sheets takes it. Measured after: two
+  screen pixels at 100, 90, 75 and 50%.
+- **The rail is eleven Tab stops before the page.** A link, *Skip to the page*, is now the first stop; it is drawn
+  only while it has the focus and puts the focus on the page. Moving the focus by itself on every page change was
+  not done: it changes what the keyboard does today and what the tests of every page expect. On a phone the order
+  is the top bar, the page, then the places in the bottom bar, as they are drawn; that was left.
+- **Reduce motion.** Three busy marks already stopped. Now one rule stops every animation and transition, the
+  guide's own button and bar transitions included, without a change to the guide's file. A busy ring is a still
+  quarter ring and a busy bar a still striped bar, each beside its words ("Loading the model"), so it still reads
+  as busy. The charts never animated.
+- **What the checker found, and the fix.** A page with no heading on a phone (Runs and Compare hid their `h1`: it
+  is clipped now, not removed). A table or summary that scrolls by itself and could not be reached by keyboard
+  (`ScrollBox`: a Tab stop only while it holds more than fits, so a desktop gets no extra stop, and named after its
+  table, so two on a page are told apart). The words of an
+  empty search inside the list box (they are beside it now, and the field says the list is closed). List items
+  under a list that had the role of a radio group (the group is around the list). A `dl` that held paragraphs (the
+  small line under a number is a second `dd`). Headings that skipped a level on Guided and in a
+  dataset's Check (a card is `h2`, a group in it `h3`). An `aside` with
+  the role of a dialog (a `section`). Two empty column heads (named for a screen reader). A picture's button whose
+  name left out the score or the word printed on it.
+- **Left, with the reason.** The running card on the rail: the checker wants the visible words to be one unbroken
+  part of the link's name, and the name is "Runs. Idle. No run yet", with the place first and a stop between the
+  parts. Every visible word is in the name, in order; the stops are how it is read out, and a test pins the string.
+  The *More* button under a long hint keeps its one word: the hint it opens is already read in full.
+- **Read and found good:** the path of steps (each step's number, name, value and "Needs attention"), the ring
+  (inside a link that carries the whole state as its name), the switches (role `switch` with the setting's name),
+  the option cards (role `radio` in a named group) and the steppers.
+- **Not tried:** a screen reader itself (NVDA, JAWS, VoiceOver, TalkBack): the tree and the checker say what one
+  is given, not how it sounds. Windows high contrast, Firefox, Safari, a real phone, and voice control.
+
+Part c (the first-time pass over Train Guided) done in 4.145.0. What was decided while building it:
+
+- **How it was looked at.** A fresh draft on the demo server was walked from the goal to Start at 1440x900 and
+  390x844, reading every line a newcomer meets, and each card's labels were listed from the drawn page. The causes
+  that cannot be made on a demo (a run going, a missing model file, a dataset with no pictures) were shown by
+  answering the summary's request in the browser with made-up issues; nothing was sent.
+- **What the walk found.** With no dataset the ticket listed three errors that are one fact, in the classic UI's
+  words: "Dataset folder not found: (none picked)", "pick at least one (datasets), or set dataset_dir" and "(Photos
+  page), or create one on the Dataset tab". None had a link, and the foot over Start printed the first. Ticking one
+  dataset is all that stood between a fresh draft and Start.
+- **The page's own line for a cause it knows, the server's words under it** (`web/src/blockers.ts`). The server's
+  texts are not changed: the classic UI prints them, the trainer raises some, and the Fleet matches one by its
+  words. The page keeps a table of the ones it knows: a pattern, where the fix is, and for three of them its own
+  line. Issues of one rule that has a line are folded into one row (three no-dataset checks, the two "already
+  running" ones), with the gravest level and everything they stop; the texts as they came are under *What the check
+  said*. An issue the table does not know is printed as it came, with no link. A test reads the Python sources and
+  fails when a piece of text a rule matches is no longer in them, so a reworded check cannot quietly lose its link.
+- **Where a link goes.** A part of the run: the step's card in Guided (the focus goes to the card), the section in
+  All settings. A setting Guided does not draw (the reference pictures, a model file, the regularisation folder):
+  All settings at that setting, opened and focused, for this visit only; the view the browser remembers stays
+  Guided. Another page: Runs, Datasets, Compare. On a phone the link closes the sheet first, since the page under an
+  open sheet cannot take the focus.
+- **"A run is going on this PC"** has two endings: "Add this one to the queue, or stop that run first." while Add to
+  queue is on, "Start is off until it ends or is stopped." while it is off too, so the line never points at a
+  greyed button.
+- **Toasts moved, not the ticket.** On a wide page they sit left of the ticket's column, on a phone above the
+  summary bar, and at the top while the sheet is open, so none covers Start or the line that says why it is off.
+  Guided is centred once the window is wider than the page, so the rule counts that margin in: a first version
+  that did not put a toast 165 px over the ticket at 1920 wide. Measured after at 1240, 1280, 1456, 1920 and 2560
+  wide and at the 50, 90 and 100% page sizes: 8 to 57 px clear of the ticket, in Guided and in All settings.
+- **Words.** A recommendation's "Now" is worded by the server as the recommendation is (`now` on an offer: "0.25
+  MP", not "1 item"); short lists read as their values. *Your changes* names a dataset's folder. The picker is named
+  by its own setting ("Datasets", not "Dataset folder"), and a setting whose only visible control is not its own
+  takes that control's name ("Model", not "Custom path or HF repo id"; the model list has its own hint). The
+  estimates' basis is folded under *How this is worked out*. The reasons of the recommendations and the Extras
+  texts no longer name classic pages ("Photos page", "the Wizard"); both UIs show the same new words.
+- **The Help panel.** The topic is titled "Guided setup" and its steps are the eight on the path, written from the
+  cards as drawn; Getting started and Quick start link to it by that name.
+- **Left, with the reason.** The server's refusals keep their classic place names; they are read only by someone
+  who opens *What the check said*. The cards' headings ("Goal and model", "Previews and saving") are longer than
+  the path's names for the same steps ("Model", "Saving"). The classic UI's own help text was not touched.
+- **Not tried:** a person new to the app (the walk was mine), a real run going on the PC, a phone itself.
+
+Part d (the pictures) done after 4.145.0, with no version of its own: only files under `docs/` change, and the
+ship rules make no release for that. What was decided while doing it:
+
+- **Which pictures.** The four of the new UI (`docs/screenshots/08` to `11`: the rail beside Runs, Guided, All
+  settings, a run's page). They were taken during phases 1 to 4 at the 100% page size; the app has started at 90%
+  since 4.142.0, and the pages have changed since. Pictures `01` to `07` are the classic UI, which is still what the
+  app opens with and has not changed; they stay until phase 7 makes the new UI the default.
+- **How.** Dark, 1440 wide at two device pixels per pixel, the sizes they had (1440x864 for 09, 1440x1080 for 10
+  and 11; 08 is 1440x768, a little shorter, so it ends under a whole row), at the page size the app starts with.
+  08 and 11 are from the repo's mock server (made-up runs, coloured squares for pictures), taken soon after it
+  started, so the run that is going is partway (41% and 44%), not at 100% as in the old ones. 09 and 10 are from a demo server with a made-up dataset ticked, so the ticket reads "Ready to
+  start"; 10 shows Training > Length and learning rate, as before.
+- **The wiki** shows these four by their address on `main` (Getting started), so its pages did not change: they
+  show the new pictures once this is merged. The captions still say what is in each picture.
+- **Not done:** a light-theme or a phone picture; the classic pictures.
+
 ## Phase 7: 5.0.0
 
 The switch-over the feature map already describes (phase 8 there): the new UI becomes the default, the "Try the new
 UI" button and "Back to the classic UI" link swap. It happens only after the owner has looked at phases 1 to 6 on
 their own machine and said so.
+
+Owed here from phase 6: the pictures of the classic UI (`docs/screenshots/01` to `07`, the README and wiki places
+that show them, and the catalog's own under `catalog/rulz-trainer/screenshots`) were left as they are, because the
+classic UI is what the app opens with until this phase. They are retaken or replaced with the switch.
 
 ## What this plan does not do
 
