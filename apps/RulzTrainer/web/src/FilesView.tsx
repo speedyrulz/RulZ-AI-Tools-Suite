@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from 'react'
 import * as I from './icons'
 import { ApiError, runPath, sendJson } from './api'
-import { Dialog } from './ui'
+import { Dialog, ScrollBox } from './ui'
 import { FoldCard, foldSlug } from './FoldCard'
 import { toast } from './toast'
 import { groupInt, whenText } from './format'
@@ -205,9 +205,9 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
           <p className="cv-sum rz-tnum">{loras ? `${loras} LoRA ${loras === 1 ? 'file' : 'files'}, ${sizeText(total)}${folder ? ` in ${folder}` : ''}` : 'No LoRA saved yet.'}</p>
           {blocks.map((b) => (
             <FoldCard key={b.title} fold={`files:${foldSlug(b.title)}`} title={b.title} className="cv-sec">
-              <div className="cv-tablewrap">
+              <ScrollBox className="cv-tablewrap" label={`${b.title}, table`}>
                 <table className="cv-table" aria-label={b.title}>
-                  <thead><tr><th className="cv-left">File</th><th>Step</th><th>Likeness</th><th>Size</th><th>Saved</th><th /></tr></thead>
+                  <thead><tr><th className="cv-left">File</th><th>Step</th><th>Likeness</th><th>Size</th><th>Saved</th><th><span className="rz-sr">Actions</span></th></tr></thead>
                   <tbody>
                     {b.groups.map((g) => (
                       <Fragment key={g.title}>
@@ -217,7 +217,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ScrollBox>
             </FoldCard>
           ))}
           {d.states.length > 0 && <p className="cv-sum"><b>Training states:</b> {d.states.map((s) => `${s.name} (${sizeText(s.size)})`).join(', ')}</p>}

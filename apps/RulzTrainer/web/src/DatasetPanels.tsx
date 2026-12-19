@@ -87,7 +87,7 @@ export function CheckPanel({ id, store, inUse, onShow, onChanged }: { id: string
           </ul>
           {report.resolutions && (
             <div className="ds-res">
-              <h3 className="ds-h3">Picture sizes</h3>
+              <h2 className="ds-h3">Picture sizes</h2>
               {typeof report.resolutions.buckets === 'number' && <p className="rz-muted">{plural(report.resolutions.buckets, 'aspect bucket')}{typeof report.resolutions.target_mp === 'number' ? ` at ${report.resolutions.target_mp} MP` : ''}.</p>}
               {entriesOf(report.resolutions.sizes).length > 0 && <p className="rz-muted">Sizes: {entriesOf(report.resolutions.sizes).map(([k, v]) => `${k} (${v})`).join(', ')}</p>}
               {countOf(report.resolutions.upscaled) > 0 && (
@@ -99,7 +99,7 @@ export function CheckPanel({ id, store, inUse, onShow, onChanged }: { id: string
           )}
           {groups.length > 0 && (
             <div className="ds-dups">
-              <h3 className="ds-h3">Near-duplicates</h3>
+              <h2 className="ds-h3">Near-duplicates</h2>
               <p className="rz-muted">Keep one picture of each group. The others go to the excluded_by_look folder inside the dataset, and leave the reference lists.</p>
               {groups.map((g, i) => (
                 <fieldset key={i} className="ds-dup">

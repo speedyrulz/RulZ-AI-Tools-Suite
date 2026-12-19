@@ -235,6 +235,24 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
   is at 60%, which keeps its label at 4.5:1. A link turns to `--accent-text` while the pointer is on it and it has
   the hover fill. In dark the primary button darkens under the pointer (86% accent over the page colour): the
   guide's `--accent-hover` is brighter there, and white on it is 3.8:1.
+- **Keyboard and screen reader, since 4.144.0** (`a11yPass.test.ts` reads these from the source):
+  - *The focus ring* is `outline: var(--rz-ring, 2px) solid var(--accent)` in every sheet of the app, never a
+    literal 2 px. `--rz-ring` is 2 px at 100% and is set with the page size, by `applyZoom` and by `index.html`
+    before the first paint (`ringWidth` in `zoom.ts`): a browser draws an outline in whole screen pixels and rounds
+    down, so a 2 px ring was one pixel thick at every page size under 100.
+  - *Skip to the page* (`.rz-skip`) is the first element of the app, drawn only while it has the focus; it puts the
+    focus on `<main id="rz-main" tabIndex={-1}>`. The Tab order is then the rail (brand, the five places, the
+    running card, search, help, theme, settings), then the page; on a phone the top bar, the page, then the places
+    in the bottom bar, as they are drawn. A page change keeps the focus where it was.
+  - *Reduce motion* (`prefers-reduced-motion: reduce`): one rule in `styles.css` takes every animation and
+    transition away, the guide's included; the only scroll made in script (Guided's path of steps) asks first.
+  - *A box that scrolls by itself* (a wide table, a long summary) is drawn by `ScrollBox` in `ui.tsx`: a Tab stop
+    with the role `region` and a name while it holds more than fits, and no stop while everything fits. The
+    search's list box is the exception: its field's arrow keys move through it.
+  - A dialog is a `section`, not an `aside`; a list of radios keeps its `ul` and the `radiogroup` is around it; a
+    list box holds options only; a `dl` holds `dt` and `dd` only; no column head is empty; what is printed on a
+    picture's button (a score, "video") is in its name; a page has one `h1` at every width and a card's heading
+    comes one level under it.
 - **A percent says 100 only when the whole is reached** (`wholePercent` in `format.ts`, 4.143.0): the rail's ring
   (and its spoken name), the run page's band, the Runs list and an instance's card read 99% at step 399 of 400.
   It is a run's own percent only: a send, a dataset job, a scoring and a setup stage round as before.

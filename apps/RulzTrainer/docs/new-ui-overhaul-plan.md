@@ -606,6 +606,46 @@ Part a (the light theme pass) done in 4.143.0. What was decided while building i
   contrast, and a monitor in daylight: the numbers are the computed colours of the drawn page in Chromium, not
   what a given screen shows.
 
+Part b (reduced motion, focus order, screen-reader names) done in 4.144.0. What was decided while building it:
+
+- **How it was looked at.** An accessibility checker (axe) was run on every screen of the sweep (about 100) at
+  1440x900 and 390x844 with "reduce motion" on, for names, roles and states (its contrast rule was left to part a's
+  script), and a second script listed everything that still had an animation or a transition. The Tab key was
+  walked through the rail and seven pages, and the rail, Guided and All settings were read as the tree a screen
+  reader gets.
+- **The focus ring had been one pixel thick since 4.142.0.** A browser draws an outline in whole screen pixels and
+  rounds down, so the 2 px ring was 1.8, drawn as 1, at the 90% page size the app now starts with (and at every
+  size under 100). The ring's width is now a variable set with the page size (`--rz-ring`, `ringWidth` in
+  `zoom.ts`), a hair over two screen pixels, and every ring in the app's sheets takes it. Measured after: two
+  screen pixels at 100, 90, 75 and 50%.
+- **The rail is eleven Tab stops before the page.** A link, *Skip to the page*, is now the first stop; it is drawn
+  only while it has the focus and puts the focus on the page. Moving the focus by itself on every page change was
+  not done: it changes what the keyboard does today and what the tests of every page expect. On a phone the order
+  is the top bar, the page, then the places in the bottom bar, as they are drawn; that was left.
+- **Reduce motion.** Three busy marks already stopped. Now one rule stops every animation and transition, the
+  guide's own button and bar transitions included, without a change to the guide's file. A busy ring is a still
+  quarter ring and a busy bar a still striped bar, each beside its words ("Loading the model"), so it still reads
+  as busy. The charts never animated.
+- **What the checker found, and the fix.** A page with no heading on a phone (Runs and Compare hid their `h1`: it
+  is clipped now, not removed). A table or summary that scrolls by itself and could not be reached by keyboard
+  (`ScrollBox`: a Tab stop only while it holds more than fits, so a desktop gets no extra stop, and named after its
+  table, so two on a page are told apart). The words of an
+  empty search inside the list box (they are beside it now, and the field says the list is closed). List items
+  under a list that had the role of a radio group (the group is around the list). A `dl` that held paragraphs (the
+  small line under a number is a second `dd`). Headings that skipped a level on Guided and in a
+  dataset's Check (a card is `h2`, a group in it `h3`). An `aside` with
+  the role of a dialog (a `section`). Two empty column heads (named for a screen reader). A picture's button whose
+  name left out the score or the word printed on it.
+- **Left, with the reason.** The running card on the rail: the checker wants the visible words to be one unbroken
+  part of the link's name, and the name is "Runs. Idle. No run yet", with the place first and a stop between the
+  parts. Every visible word is in the name, in order; the stops are how it is read out, and a test pins the string.
+  The *More* button under a long hint keeps its one word: the hint it opens is already read in full.
+- **Read and found good:** the path of steps (each step's number, name, value and "Needs attention"), the ring
+  (inside a link that carries the whole state as its name), the switches (role `switch` with the setting's name),
+  the option cards (role `radio` in a named group) and the steppers.
+- **Not tried:** a screen reader itself (NVDA, JAWS, VoiceOver, TalkBack): the tree and the checker say what one
+  is given, not how it sounds. Windows high contrast, Firefox, Safari, a real phone, and voice control.
+
 ## Phase 7: 5.0.0
 
 The switch-over the feature map already describes (phase 8 there): the new UI becomes the default, the "Try the new

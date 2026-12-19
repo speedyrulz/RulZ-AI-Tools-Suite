@@ -14,7 +14,7 @@
 .gv-seg__b { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); height: var(--control-sm); padding: 0 var(--space-5); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); font: var(--text-button); cursor: pointer; white-space: nowrap; }
 .gv-seg__b:hover { color: var(--text); background: var(--hover); }
 .gv-seg__b[aria-pressed="true"] { color: var(--bg); background: var(--text); }
-.gv-goal:focus-visible, .gv-opt:focus-visible, .gv-seg__b:focus-visible, .gp__btn:focus-visible, .sp-part__b:focus-visible, .sp-fold > summary:focus-visible, .gv-done > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gv-goal:focus-visible, .gv-opt:focus-visible, .gv-seg__b:focus-visible, .gp__btn:focus-visible, .sp-part__b:focus-visible, .sp-fold > summary:focus-visible, .gv-done > summary:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 
 /* ---------- Guided: one scrolling page; the ticket stays in view beside it ---------- */
 .tp-cols { --tp-h: 100dvh; --tp-off: 0px; }
@@ -28,7 +28,7 @@
 .tp-cols--guided .tp-sum { position: sticky; top: var(--space-5); max-height: calc(var(--tp-h) - max(var(--tp-off), var(--space-5)) - var(--space-5)); border: 1px solid var(--border); border-radius: var(--radius-2xl); background: var(--panel); overflow: hidden auto; }
 /* (in a window too low for the title and the foot together, the ticket itself scrolls: nothing is cut off) */
 .tp-sum:focus { outline: none; }
-.tp-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tp-sum:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: -2px; }
 .tp-sum__h { flex: none; margin: 0; padding: var(--space-5) var(--space-5) 0; font: var(--text-card-title); color: var(--text); }
 
 /* ---------- the path ---------- */
@@ -62,7 +62,7 @@
 .gv-facts .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
 .gv-card { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-6); border: 1px solid var(--border); border-radius: var(--radius-2xl); background: var(--panel); scroll-margin-top: var(--space-5); min-width: 0; }
 .gv-card:focus { outline: none; }
-.gv-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gv-card:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .gv-card__top { display: flex; align-items: center; gap: var(--space-3) var(--space-3\.5); flex-wrap: wrap; }
 .gv-card__i { flex: none; }
 .gv-card__tt { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -272,7 +272,7 @@ button.sp-part__b:hover { background: var(--hover); }
   .tp-two { grid-template-columns: minmax(0, 1fr); }
   .tp-bar { display: flex; align-items: center; gap: var(--space-3); flex: none; min-height: 72px; padding: var(--space-2) var(--space-4); border-top: 1px solid var(--border); background: var(--panel); }
   .tp-bar__txt { flex: 1 1 auto; min-width: 0; min-height: var(--control-md); display: flex; align-items: center; gap: var(--space-2\.5); padding: 0; border: 0; background: transparent; color: var(--muted); font: var(--text-body); text-align: left; cursor: pointer; }
-  .tp-bar__txt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-md); }
+  .tp-bar__txt:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; border-radius: var(--radius-md); }
   .tp-bar__txt .rz-icon { flex: none; }
   .tp-bar__txt--error { color: var(--danger-text); }
   .tp-bar__txt--warning { color: var(--warn-text); }

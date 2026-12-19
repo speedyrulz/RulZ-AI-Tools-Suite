@@ -31,7 +31,7 @@ export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id
 
   return (
     <div className="rz-overlay cp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <aside className="cp-panel" role="dialog" aria-modal="true" aria-label={`Pick a file of ${name}`} ref={box}>
+      <section className="cp-panel" role="dialog" aria-modal="true" aria-label={`Pick a file of ${name}`} ref={box}>
         <div className="cp-panel__head">
           <div>
             <h2 className="cp-panel__title">Pick this file</h2>
@@ -52,7 +52,8 @@ export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id
                   : pre.pick ? `Nothing was saved at step ${stepText}: nearest saved: step ${groupInt(pre.nearest ?? 0)}.`
                   : `Nothing was saved at or before step ${stepText}: choose a file below.`}
               </p>
-              <ul className="cp-files" role="radiogroup" aria-label="Saved files"> {/* native radio inputs: arrows move and select, Tab leaves the group */}
+              <div role="radiogroup" aria-label="Saved files"> {/* native radio inputs: arrows move and select, Tab leaves the group */}
+              <ul className="cp-files">
                 {list.map((c) => {
                   const on = c.key === current?.key
                   return (
@@ -71,6 +72,7 @@ export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id
                   )
                 })}
               </ul>
+              </div>
               <div className="cp-actions">
                 {current && current.files.map((f) => (
                   <a key={f.name} className="rz-btn rz-btn--primary" href={f.url} download>
@@ -87,7 +89,7 @@ export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id
             </>
           )}
         </div>
-      </aside>
+      </section>
       {comfy.dialogs}
     </div>
   )

@@ -168,6 +168,14 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
+Since 4.144.0 the new UI is easier to use **with the keyboard and with a screen reader** (the second part of the
+overhaul's last phase). The **focus ring** is two screen pixels thick again at every page size: since the page was
+drawn at 90% it had been one. The first press of Tab shows **Skip to the page**, which jumps past the rail to the
+page itself. With **reduce motion** on in your system or browser nothing fades, slides, turns or pulses; a busy
+ring or bar stays drawn, still. For a screen reader: a table or summary that scrolls by itself can be reached and
+scrolled with the keys, Runs and Compare keep their heading on a phone, the cards of Guided are headed one level
+under the page, a picture's button says the score or the word printed on it, and a search with no result says so
+outside the list of results.
 Since 4.143.0 the new UI has had its **light theme** gone over, screen by screen (the first part of the overhaul's
 last phase). The words an empty field shows are dark enough to read in light. Every field, drop-down and search box
 has a clearer outline, in dark as well, so it can be told from the page around it. A red button that cannot be pressed

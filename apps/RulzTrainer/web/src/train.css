@@ -68,7 +68,7 @@
 .tf__why > span { min-width: 0; }
 .tf__jump { position: relative; display: inline; padding: 0; border: 0; background: transparent; color: var(--link); font: inherit; text-decoration: underline; cursor: pointer; }
 .tf__jump:hover { background: var(--hover); }
-.tf__jump:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tf__jump:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .tf__exp { flex: none; }
 .tf-key { font: var(--text-code); padding: 0 var(--space-1\.5); border-radius: var(--radius-sm); background: var(--panel-2); color: var(--muted); }
 .tf-yours { font: var(--text-caption); display: inline-flex; align-items: center; gap: 4px; font-weight: 500; color: var(--accent-text); }
