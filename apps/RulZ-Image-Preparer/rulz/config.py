@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Preparer"
-APP_VERSION = "0.10.0"
+APP_VERSION = "0.11.0"
 
 
 def background_mode() -> bool:
