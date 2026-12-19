@@ -3,18 +3,27 @@
 import {
   BENCH_AXIS_KEYS,
   BENCH_AXIS_NAMES,
+  BENCH_KIND_NAMES,
   BENCH_PROMPT_DEFAULTS,
+  BENCH_TEXT_KINDS,
   benchBuildLabels,
   benchRequestProblem,
   buildNameFor,
+  headlineSpread,
+  isNoisy,
   MAX_FILL_LIMIT_GB,
   MIN_FILL_LIMIT_GB,
+  noisyKinds,
+  NOISY_SPREAD,
   type BenchAxis,
   type BenchAxisKey,
   type BenchGpuChoice,
+  type BenchKindResult,
   type BenchmarkRequest,
   type BenchmarkRun,
-  type BenchResult
+  type BenchResult,
+  type BenchSpread,
+  type BenchTextKind
 } from '@shared/benchmark'
 import { resolveDraft } from '@shared/draft'
 import { KV_CACHE_TYPES, type EngineBuildChoice, type LoadConfig, type ModelEntry } from '@shared/types'
@@ -60,6 +69,8 @@ export interface BenchForm {
   promptTokens: number
   genTokens: number
   repeats: number
+  /** The kinds of text to write (Text to write); at least one stays ticked. */
+  kinds: BenchTextKind[]
   skipLikelyOom: boolean
   label: string
 }
@@ -242,6 +253,7 @@ export function defaultBenchForm(): BenchForm {
     promptTokens: BENCH_PROMPT_DEFAULTS.promptTokens,
     genTokens: BENCH_PROMPT_DEFAULTS.genTokens,
     repeats: BENCH_PROMPT_DEFAULTS.repeats,
+    kinds: [...BENCH_PROMPT_DEFAULTS.kinds],
     skipLikelyOom: true,
     label: ''
   }
@@ -327,11 +339,27 @@ export function buildBenchRequest(
     modelId: ctx.modelId,
     base: ctx.base,
     axes,
-    prompt: { promptTokens: form.promptTokens, genTokens: form.genTokens, repeats: form.repeats },
+    prompt: { promptTokens: form.promptTokens, genTokens: form.genTokens, repeats: form.repeats, kinds: BENCH_TEXT_KINDS.filter((k) => form.kinds.includes(k)) },
     skipLikelyOom: form.skipLikelyOom,
     label: form.label.trim()
   }
   return { request, problem: parseProblem ?? benchRequestProblem(request) }
+}
+
+/** Ticks or unticks a kind of text. The last ticked one stays: a run has to write something. */
+export function toggleKind(kinds: BenchTextKind[], kind: BenchTextKind, on: boolean): BenchTextKind[] {
+  const next = BENCH_TEXT_KINDS.filter((k) => (k === kind ? on : kinds.includes(k)))
+  return next.length ? next : kinds
+}
+
+/**
+ * What a run costs, for the line beside Start: the timed requests of each combination. Every kind of text is timed
+ * `repeats` times, so three kinds take three times the requests of one.
+ */
+export function runSizeNote(combos: number, repeats: number, kinds: number): string {
+  const each = repeats * kinds
+  const perKind = kinds === 1 ? '' : ` (${repeats} for each of the ${kinds} kinds of text)`
+  return `${combos} combination${combos === 1 ? '' : 's'}, each ${each} timed request${each === 1 ? '' : 's'}${perKind} after a warm-up`
 }
 
 /** A short line describing the settings a benchmark starts from. Builds are named from `buildLabels` (BenchmarkRun.buildLabels), else by folder. */
@@ -377,6 +405,11 @@ export function fmtMs(ms: number | null | undefined): string {
 /** Tokens per second with one decimal. */
 export function fmtTps(n: number | null | undefined): string {
   return ok(n) ? n.toFixed(1) : dash
+}
+
+/** "40.1 to 43.0": the smallest and largest value of the repeats. */
+export function fmtTpsRange(s: { min: number; max: number }): string {
+  return `${fmtTps(s.min)} to ${fmtTps(s.max)}`
 }
 
 /** A 0..1 ratio as a whole percent. */
@@ -428,6 +461,58 @@ export function etaMs(run: Pick<BenchmarkRun, 'results' | 'startedAt' | 'status'
 
 export function resultVramDiff(r: BenchResult): number | null {
   return vramDiffPct(r.peakVramMiB, r.estimate?.gpuBytes)
+}
+
+// ---- kinds of text ----
+
+/** The kinds a run measured, in the order shown; none for a run saved before the kinds existed. */
+export function runKinds(run: Pick<BenchmarkRun, 'prompt'>): BenchTextKind[] {
+  return BENCH_TEXT_KINDS.filter((k) => run.prompt.kinds?.includes(k))
+}
+
+/** Whether the run was measured with the old prompt: one sentence repeated up to the prompt length. */
+export function isOldPromptRun(run: Pick<BenchmarkRun, 'prompt'>): boolean {
+  return runKinds(run).length === 0
+}
+
+/** Said on a run measured before the kinds of text existed. */
+export const OLD_PROMPT_NOTE =
+  'Measured with the old prompt, one sentence repeated up to the prompt length. That is the best case for draft tokens and Faster repeated text, so those settings look faster here than they are in real use.'
+
+const spreadPct = (s: BenchSpread): string => `${Math.round(((s.max - s.min) / s.median) * 100)}%`
+
+/** What one kind measured, for the tooltip on its cell: the range of the repeats and the draft acceptance. */
+export function kindDetail(kind: BenchTextKind, k: BenchKindResult): string {
+  const parts = [`${BENCH_KIND_NAMES[kind]}: ${fmtTps(k.genTps.median)} t/s, ${fmtTpsRange(k.genTps)} over the repeats`]
+  if (isNoisy(k.genTps)) parts.push(`noisy: the repeats differ by ${spreadPct(k.genTps)} of the middle value`)
+  if (k.draftAcceptance) {
+    const d = k.draftAcceptance
+    parts.push(`draft hit ${fmtRatioPct(d.median)}${d.min === d.max ? '' : ` (${fmtRatioPct(d.min)} to ${fmtRatioPct(d.max)})`}`)
+  }
+  return `${parts.join(' · ')}.`
+}
+
+/** The draft acceptance of each kind, for the tooltip on the row's draft figure; '' when nothing was drafted. */
+export function draftDetail(r: Pick<BenchResult, 'kinds'>): string {
+  const parts = BENCH_TEXT_KINDS.flatMap((k) => {
+    const d = r.kinds?.[k]?.draftAcceptance
+    return d ? [`${BENCH_KIND_NAMES[k]} ${fmtRatioPct(d.median)}`] : []
+  })
+  return parts.join(' · ')
+}
+
+/** Why a row is marked noisy, naming the kinds whose repeats disagree; '' when it is not. */
+export function noisyNote(r: Pick<BenchResult, 'kinds'>): string {
+  const kinds = noisyKinds(r)
+  if (!kinds.length) return ''
+  const list = kinds.map((k) => `${BENCH_KIND_NAMES[k].toLowerCase()} ${fmtTpsRange(r.kinds![k]!.genTps)} t/s`).join(', ')
+  return `The repeats differ by more than ${Math.round(NOISY_SPREAD * 100)}% of their middle value (${list}), so a small difference to another row may be chance. Run it again with more repeats and nothing else using the GPUs.`
+}
+
+/** Why a row is marked about as fast as the fastest one, given the fastest row. */
+export function aboutAsFastNote(best: Pick<BenchResult, 'kinds'>): string {
+  const s = headlineSpread(best)
+  return s ? `Within the range of the fastest row's own repeats (${fmtTpsRange(s)} t/s), so the two cannot be told apart.` : ''
 }
 
 /** Runs of one model, newest first. */

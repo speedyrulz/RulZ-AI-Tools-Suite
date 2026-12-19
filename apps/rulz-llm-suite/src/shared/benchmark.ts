@@ -1,4 +1,4 @@
-// Load-settings benchmark: one fixed prompt run over every combination of a few load settings, measuring
+// Load-settings benchmark: the same prompts run over every combination of a few load settings, measuring
 // speed and VRAM, so the settings can be chosen by measurement instead of by the estimate alone.
 // Pure; shared by main and renderer.
 import type { EngineBuildChoice, KvCacheType, LoadConfig, MemoryEstimate } from './types'
@@ -65,17 +65,64 @@ export type BenchAxis = { [K in BenchAxisKey]: { key: K; values: BenchAxisValues
 /** One combination: a value for each varied setting. Settings not in it keep the base config's value. */
 export type BenchCombo = Partial<BenchAxisValues>
 
+/**
+ * A kind of text the model writes in a measurement. What a model writes decides how much speculative decoding and
+ * Faster repeated text help, so each kind is measured on its own:
+ * - conversation: the answer to a practical question, in the model's own chat format;
+ * - structured: more records of a JSON array (highly predictable);
+ * - prose: the next paragraphs of a short story.
+ */
+export type BenchTextKind = 'conversation' | 'structured' | 'prose'
+
+/** In the order they are measured and shown. */
+export const BENCH_TEXT_KINDS: readonly BenchTextKind[] = ['conversation', 'structured', 'prose']
+
+export const BENCH_KIND_NAMES: Record<BenchTextKind, string> = {
+  conversation: 'Conversation',
+  structured: 'Structured',
+  prose: 'Prose'
+}
+
+/** What the model writes for each kind, for the form and the table. */
+export const BENCH_KIND_HINTS: Record<BenchTextKind, string> = {
+  conversation: 'a chat answer to a practical question',
+  structured: 'more records of a JSON list',
+  prose: 'the next part of a short story'
+}
+
+/** The seed of the kinds that are sampled, so every repeat and every combination draws the same random numbers. */
+export const BENCH_SEED = 4242
+
+/**
+ * How each kind is sampled (the convention of the Basalt engine's benchmark): conversation and prose at temperature 0.6
+ * with a fixed seed, as such text is written in real use; structured text at temperature 0, where the seed plays no part.
+ * Everything else about sampling is what the model was loaded with.
+ */
+export const BENCH_KIND_SAMPLING: Record<BenchTextKind, { temperature: number; seed?: number }> = {
+  conversation: { temperature: 0.6, seed: BENCH_SEED },
+  structured: { temperature: 0 },
+  prose: { temperature: 0.6, seed: BENCH_SEED }
+}
+
 export interface BenchPrompt {
   /** Prompt length in tokens (the prompt is built and cut to this many with the model's own tokenizer). */
   promptTokens: number
   /** Tokens generated per measurement (end-of-text is ignored, so every measurement writes this many). */
   genTokens: number
-  /** Timed measurements per combination, after one untimed warm-up request; results are medians. */
+  /** Timed measurements per kind of text in each combination, after one untimed warm-up request; results are medians. */
   repeats: number
+  /**
+   * The kinds of text measured (in BENCH_TEXT_KINDS order, whatever their order here). Absent on a run saved before the
+   * kinds existed: that run was measured with one prompt, a single sentence repeated up to the prompt length, at
+   * temperature 0.
+   */
+  kinds?: BenchTextKind[]
 }
 
-export const BENCH_PROMPT_DEFAULTS: BenchPrompt = { promptTokens: 2048, genTokens: 128, repeats: 2 }
+export const BENCH_PROMPT_DEFAULTS: BenchPrompt & { kinds: BenchTextKind[] } = { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: [...BENCH_TEXT_KINDS] }
 export const BENCH_PROMPT_TOKENS = [512, 2048, 8192] as const
+/** The shortest prompt a run with kinds can use: each kind's own text (a few hundred tokens) has to fit in it whole. */
+export const MIN_KIND_PROMPT_TOKENS = 512
 export const MAX_BENCH_COMBOS = 48
 export const MAX_BENCH_AXIS_VALUES = 8
 /** Why a combination that the estimate calls too big was not tried (the table shows other skip reasons in full). */
@@ -88,7 +135,8 @@ export interface BenchmarkRequest {
   /** Settings every combination starts from (normally the model's saved defaults or the form's values). */
   base: LoadConfig
   axes: BenchAxis[]
-  prompt: BenchPrompt
+  /** A new run always says what to write (at least one kind). */
+  prompt: BenchPrompt & { kinds: BenchTextKind[] }
   /** Skip combinations the memory estimate calls likely out of memory ('tight'), instead of trying them. */
   skipLikelyOom: boolean
   /** Shown in the run list. */
@@ -113,6 +161,21 @@ export interface BenchGpuPeak {
   peakMiB: number
 }
 
+/** The middle, smallest and largest value of one figure over the repeats. */
+export interface BenchSpread {
+  median: number
+  min: number
+  max: number
+}
+
+/** What one combination measured for one kind of text. */
+export interface BenchKindResult {
+  /** Generation speed (llama-server timings.predicted_per_second) over the repeats. */
+  genTps: BenchSpread
+  /** Drafted tokens accepted / drafted of each repeat that drafted (timings.draft_n_accepted / draft_n); null when none did. */
+  draftAcceptance: BenchSpread | null
+}
+
 export interface BenchResult {
   combo: BenchCombo
   status: BenchResultStatus
@@ -121,14 +184,22 @@ export interface BenchResult {
   loadMs?: number
   /** Context size the server reported once ready. */
   contextLength?: number | null
-  /** Median wall time from sending the request until the first generated token arrived. */
+  /** Median wall time from sending the request until the first generated token arrived, over every timed request. */
   ttftMs?: number
-  /** Median prompt processing speed (llama-server timings.prompt_per_second). */
+  /** Median prompt processing speed (llama-server timings.prompt_per_second), over every timed request. */
   promptTps?: number
-  /** Median generation speed (timings.predicted_per_second). */
+  /**
+   * The headline generation speed: the mean of the kinds' medians. On a run saved before the kinds existed, the median
+   * over the repeats of its one prompt (timings.predicted_per_second).
+   */
   genTps?: number
-  /** Drafted tokens accepted / drafted, summed over the timed measurements; null when nothing was drafted. */
+  /**
+   * The mean of the kinds' median draft acceptance; null when nothing was drafted. On a run saved before the kinds
+   * existed, drafted tokens accepted / drafted, summed over the timed measurements.
+   */
   draftAcceptance?: number | null
+  /** Per kind of text that was measured. Absent on a run saved before the kinds existed. */
+  kinds?: Partial<Record<BenchTextKind, BenchKindResult>>
   /** Sum over GPUs of BenchGpuPeak.peakMiB. Null when nvidia-smi is unavailable. */
   peakVramMiB?: number | null
   perGpu?: BenchGpuPeak[]
@@ -166,6 +237,11 @@ export interface BenchmarkRun {
   engineVersion?: string
   /** Names of the llama.cpp builds the run can name, by engineDir ('' = the app's engine); only when builds are involved. */
   buildLabels?: Record<string, string>
+  /**
+   * How the conversation prompt was laid out: 'template' = with the model's own chat template, 'plain' = as "User: … Assistant:"
+   * lines because the template could not be applied. Set once the conversation prompt is built; absent when it is not measured.
+   */
+  chatLayout?: 'template' | 'plain'
 }
 
 /** "b13411" from llama-server's version line ("13411 (a1b2c3d)"), or the line itself. */
@@ -315,6 +391,69 @@ export function median(values: number[]): number | undefined {
   return xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2
 }
 
+/** Median, smallest and largest of the finite numbers; null when there are none. */
+export function spreadOf(values: number[]): BenchSpread | null {
+  const xs = values.filter((v) => Number.isFinite(v))
+  const mid = median(xs)
+  return mid === undefined ? null : { median: mid, min: Math.min(...xs), max: Math.max(...xs) }
+}
+
+const mean = (xs: number[]): number => xs.reduce((s, x) => s + x, 0) / xs.length
+
+/** One kind's result from its repeats: the generation speed of each, and the draft acceptance of each (null = nothing drafted). */
+export function kindResult(genTps: number[], acceptance: (number | null)[]): BenchKindResult | null {
+  const speed = spreadOf(genTps)
+  return speed && { genTps: speed, draftAcceptance: spreadOf(acceptance.filter((a): a is number => a !== null)) }
+}
+
+/** The kinds a result has figures for, in BENCH_TEXT_KINDS order. */
+function measuredKinds(r: Pick<BenchResult, 'kinds'>): [BenchTextKind, BenchKindResult][] {
+  return BENCH_TEXT_KINDS.flatMap((k): [BenchTextKind, BenchKindResult][] => (r.kinds?.[k] ? [[k, r.kinds[k]]] : []))
+}
+
+/**
+ * The row figures of a combination from its kinds: the headline speed is the mean of the kinds' medians, so no kind
+ * counts for more than another, and the draft acceptance likewise (over the kinds that drafted).
+ */
+export function headlineOf(kinds: Partial<Record<BenchTextKind, BenchKindResult>>): { genTps: number | undefined; draftAcceptance: number | null } {
+  const list = measuredKinds({ kinds }).map(([, k]) => k)
+  const drafted = list.flatMap((k) => (k.draftAcceptance ? [k.draftAcceptance.median] : []))
+  return { genTps: list.length ? mean(list.map((k) => k.genTps.median)) : undefined, draftAcceptance: drafted.length ? mean(drafted) : null }
+}
+
+/**
+ * The spread of the headline speed: the mean of the kinds' smallest and of their largest values, the range the headline
+ * would have had from the slowest and the fastest repeats. Null for a result without kinds.
+ */
+export function headlineSpread(r: Pick<BenchResult, 'kinds'>): { min: number; max: number } | null {
+  const list = measuredKinds(r).map(([, k]) => k.genTps)
+  return list.length ? { min: mean(list.map((s) => s.min)), max: mean(list.map((s) => s.max)) } : null
+}
+
+/** A spread wider than this share of its median is too wide to tell close results apart. */
+export const NOISY_SPREAD = 0.1
+
+/** Whether the repeats of one figure disagree by more than NOISY_SPREAD of their median. */
+export function isNoisy(s: BenchSpread): boolean {
+  return s.max - s.min > NOISY_SPREAD * s.median
+}
+
+/** The kinds of a result whose generation speed was noisy; a row with any is marked noisy. */
+export function noisyKinds(r: Pick<BenchResult, 'kinds'>): BenchTextKind[] {
+  return measuredKinds(r).flatMap(([k, v]) => (isNoisy(v.genTps) ? [k] : []))
+}
+
+/**
+ * Whether a finished result is about as fast as the fastest one: its headline speed lies within the fastest result's own
+ * spread, so the repeats cannot tell the two apart. Never for the fastest itself, or when the fastest has no spread
+ * (a run saved before the kinds existed).
+ */
+export function aboutAsFast(r: BenchResult, best: BenchResult | null): boolean {
+  if (!best || r === best || r.status !== 'ok' || r.genTps === undefined) return false
+  const spread = headlineSpread(best)
+  return !!spread && r.genTps >= spread.min
+}
+
 const isIntIn = (v: unknown, lo: number, hi: number): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi
 
@@ -371,12 +510,16 @@ export function validAxisValue(key: BenchAxisKey, v: unknown): boolean {
   }
 }
 
+/** Why a run cannot start without kinds. */
+export const NO_KINDS_ERROR = 'Pick at least one kind of text to write.'
+
 /**
  * Checks a request's axes and prompt. Returns the problem as text, or null when it can run. Each key may
  * appear once, with 1..MAX_BENCH_AXIS_VALUES distinct valid values, and the product must stay within
- * MAX_BENCH_COMBOS.
+ * MAX_BENCH_COMBOS. A prompt without kinds passes: that is a run saved before the kinds existed (a new run is
+ * refused without them by the runner).
  */
-export function benchRequestProblem(req: Pick<BenchmarkRequest, 'axes' | 'prompt'>): string | null {
+export function benchRequestProblem(req: { axes: BenchAxis[]; prompt: BenchPrompt }): string | null {
   const seen = new Set<BenchAxisKey>()
   for (const axis of req.axes) {
     if (!BENCH_AXIS_KEYS.includes(axis.key)) return `Unknown setting: ${String(axis.key)}`
@@ -397,10 +540,18 @@ export function benchRequestProblem(req: Pick<BenchmarkRequest, 'axes' | 'prompt
   if (!isIntIn(p.promptTokens, 16, 131_072)) return 'Prompt length must be 16 to 131072 tokens.'
   if (!isIntIn(p.genTokens, 8, 4096)) return 'Generated tokens must be 8 to 4096.'
   if (!isIntIn(p.repeats, 1, 10)) return 'Repeats must be 1 to 10.'
+  if (p.kinds !== undefined) {
+    const kinds: unknown = p.kinds
+    if (!Array.isArray(kinds) || !kinds.length) return NO_KINDS_ERROR
+    const bad = kinds.find((k) => !(BENCH_TEXT_KINDS as readonly unknown[]).includes(k))
+    if (bad !== undefined) return `Text to write: ${JSON.stringify(bad)} is not allowed.`
+    if (new Set(kinds).size !== kinds.length) return 'Text to write has the same kind twice.'
+    if (p.promptTokens < MIN_KIND_PROMPT_TOKENS) return `Prompt length must be at least ${MIN_KIND_PROMPT_TOKENS} tokens.`
+  }
   return null
 }
 
-/** The fastest finished result by generation speed (ties: lower peak VRAM), or null when none finished. */
+/** The fastest finished result by headline generation speed (ties: lower peak VRAM), or null when none finished. */
 export function bestResult(results: BenchResult[]): BenchResult | null {
   let best: BenchResult | null = null
   for (const r of results) {
