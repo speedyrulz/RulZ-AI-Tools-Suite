@@ -533,6 +533,8 @@ export interface ApiRequestLog {
   completionTokens?: number
   tokensPerSecond?: number
   error?: string
+  /** What the server changed in the request before the model got it, in plain words (documents read, for one). */
+  notes?: string[]
   /** 'loading' while the server waits for a model to load. */
   phase?: 'loading' | 'running' | 'done'
 }

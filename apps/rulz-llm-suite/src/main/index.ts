@@ -589,6 +589,7 @@ async function main(): Promise<void> {
     cloudAllowed: (id) => cloud.allowedForApps(id),
     getAdapters: () => library.listAdapters(),
     getSettings: () => settings.get().apiServer,
+    documentReader: pdfReader,
     getLoadDefaults: (id) => settings.getModelDefaults(id),
     setLoadDefaults: (id, config) => settings.setModelDefaults(id, config),
     estimate,
