@@ -4025,3 +4025,21 @@ instance has a send on its way (`sendFor`: the send the instance's `send` names,
 one) shows "Sending <job> here", "Step N of M: <label>" (skipped steps not counted), the step's own text and its
 share, in place of "No run going."; a failed or interrupted send shows its reason. Nothing is shown once the send's
 state is `running`, `done` or `cancelled` (the run line says how far the run is).
+
+## 4.139.0: what stays put on a phone
+
+Below 700 px the top bar, the GPUs and memory, the Start bar and the places are always on the screen. With two GPUs
+they and the Train page's head took all but a quarter of a phone's screen. No route and no answer changed.
+
+- **GPUs and memory (`GpuBarView`).** One line until it is tapped: a button (`.rz-gpubar__fold`, `aria-expanded`,
+  named "Show the GPUs and memory: <line>") with `gpuBarShort`'s text: each GPU's VRAM for one or two GPUs ("VRAM
+  0.0/16 · 1.2/16 GB"), the count and the sum for more ("4 GPUs · VRAM 3.5/96 GB"), then "Mem 20/96 GB"; cut short
+  with an ellipsis, never scrolled sideways. Open, the chips are drawn under it as before. `localStorage["rulz.gpubar"]`
+  is `"open"` while it is open and absent otherwise.
+- **Train, All settings.** On a phone (`PHONE_QUERY`) the head (title, Guided / All settings, Find a setting) is the
+  first child of the part that scrolls (`.tp-cols--all`), as Guided's always was; in a wider window it stays above the
+  columns, which scroll on their own. An opened section is scrolled to its own top ("All sections" and its title),
+  not to the head above it.
+- **The Start bar** is at least 60 px high with a 48 px Start (72 px and the large button from 700 to 1239 px).
+- **Runs.** The list's root (`.rn.rn--list`) is what scrolls on a phone, so the filters go with the runs; in a wider
+  window `.rn-scroll` scrolls under the filters as before. Compare and the Tests page keep their heads.

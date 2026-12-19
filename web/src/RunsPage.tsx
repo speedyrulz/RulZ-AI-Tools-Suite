@@ -398,7 +398,7 @@ export function RunsPage() {
   }
 
   return (
-    <div className="rn">
+    <div className="rn rn--list">
       <div className="rn-bar">
         <h1 className="rn-h1">Runs</h1>
         <div className="rn-chips" role="group" aria-label="Filter by state">

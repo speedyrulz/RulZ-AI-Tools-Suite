@@ -119,12 +119,18 @@ button { font: inherit; color: inherit; }
 .rz-disk--stale { opacity: .55; }
 /* with many GPUs the meters scroll: the free disk space stays in sight at their foot, since its warning matters most */
 .rz-disk { position: sticky; bottom: 0; margin: 0 calc(-1 * var(--space-3)); padding: var(--space-1\.5) var(--space-3); background: var(--comfortable-rail); border-top: 1px solid var(--border); }
-/* the phone's own bar of GPUs and memory (GpuBarView), under its top bar: it wraps (no sideways scrolling) with a
-   shorter name and no little bar, so every GPU and the memory show in full */
-.rz-gpubar { padding: var(--space-1\.5) var(--space-4); border-bottom: 1px solid var(--border); background: var(--bg); }
+/* the phone's own bar of GPUs and memory (GpuBarView), under its top bar. It is one line until it is tapped (every
+   GPU's chip under the bar took a quarter of a phone's screen); open, it wraps (no sideways scrolling) with a shorter
+   name and no little bar, so every GPU and the memory show in full */
+.rz-gpubar { padding: var(--space-0\.5) var(--space-4); border-bottom: 1px solid var(--border); background: var(--bg); }
+.rz-gpubar[data-open] { padding-bottom: var(--space-2); }
 .rz-gpubar__short { display: none; }
+.rz-gpubar__fold { flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: var(--space-2); min-height: 36px; padding: 0 var(--space-1); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); font: var(--text-caption); font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+.rz-gpubar__fold:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rz-gpubar__fold > .rz-icon { flex: none; }
+.rz-gpubar__line { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 767px) {
-  .rz-gpubar { flex-wrap: wrap; padding: var(--space-1\.5) var(--space-3); }
+  .rz-gpubar { flex-wrap: wrap; padding: var(--space-0\.5) var(--space-3); }
   .rz-gpubar .rp-gpu { flex-wrap: wrap; white-space: normal; max-width: 100%; border-radius: var(--radius-lg); }
   .rz-gpubar .rp-mini, .rz-gpubar .rp-gpu .rz-icon { display: none; }
   .rz-gpubar__long { display: none; }

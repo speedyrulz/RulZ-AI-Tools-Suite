@@ -109,6 +109,9 @@
 @media (max-width: 699.98px) {
   .rn-bar { padding: var(--space-2\.5) var(--space-3); gap: var(--space-2); }
   .rn-scroll { padding: 0 var(--space-3) var(--space-4); }
+  /* the Runs list scrolls its filters away with the runs: on a phone they took a quarter of the screen */
+  .rn.rn--list { display: block; overflow-x: hidden; overflow-y: auto; }
+  .rn.rn--list > .rn-scroll { overflow: visible; }
   .rn-h1 { display: none; }
   .rn-chips { flex-wrap: nowrap; overflow-x: auto; flex: 1 1 100%; padding-bottom: 2px; scrollbar-width: none; }
   .rn-chips::-webkit-scrollbar { display: none; }
