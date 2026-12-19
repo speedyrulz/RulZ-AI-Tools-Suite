@@ -47,6 +47,12 @@
 .tf__ctl { min-width: 0; }
 .tf__ctl--multi { display: flex; flex-direction: column; gap: var(--space-2); }
 .tf__sub { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* an "every N" box and its own Steps / Epochs choice (EVERY_UNIT): side by side, the choice under the box in a narrow tile */
+.tf-every { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.tf-every > :first-child { flex: 1 1 6rem; min-width: 0; }
+.tf-unit { flex: none; }
+.tf-unit .gv-seg__b { padding: 0 var(--space-3); }
+.tf-unit .gv-seg__b:disabled { cursor: default; opacity: .6; }
 .tf__sublabel { font: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
 .tf__hint { margin: 4px 0 0; font: var(--text-caption); color: var(--faint); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .tf__hint--open { display: block; -webkit-line-clamp: unset; }

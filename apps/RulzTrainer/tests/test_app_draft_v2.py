@@ -597,3 +597,37 @@ def test_the_blocks_field_is_left_out_when_the_count_cannot_be_told(server, monk
     monkeypatch.setattr(rules.RulesEngine, "n_blocks", boom)
     body = server.get()
     assert "lora_blocks" in body["fields"] and "blocks" not in body["fields"]["lora_blocks"]
+
+
+# ---------------------------------------------------------------- 4.146.0: one steps-or-epochs choice per interval
+
+UNITS = ("save_every_unit", "save_state_every_unit", "sample_every_unit", "probe_every_unit")
+
+
+def test_a_saved_draft_with_the_one_every_unit_gives_each_interval_its_unit(server):
+    """A draft saved before 4.146.0 held one every_unit control (the owner's when they set it): after the update each
+    interval counts in that unit, and each unit is the owner's; the training maps' own unit is new (steps)."""
+    server.change({"seed": 7})
+    saved = json.loads(server.file.read_text(encoding="utf-8"))
+    for k in UNITS + ("training_maps_every_unit",):
+        saved["form"].pop(k, None)
+    saved["form"]["every_unit"] = "epochs"
+    saved["origins"] = [k for k in saved["origins"] if k not in UNITS] + ["every_unit"]
+    server.file.write_text(json.dumps(saved), encoding="utf-8")
+    server.restart()
+    body = server.get()
+    assert "every_unit" not in body["values"]
+    assert all(body["values"][k] == "epochs" and yours(body, k) for k in UNITS)
+    assert body["values"]["training_maps_every_unit"] == "steps" and not yours(body, "training_maps_every_unit")
+    assert yours(body, "seed")
+
+
+def test_the_carry_over_helpers_leave_a_new_draft_as_it_is():
+    new = {"save_every_unit": "steps", "probe_every_unit": "epochs"}
+    assert draft.upgrade_controls(new) == new
+    assert draft.upgrade_controls({"every_unit": "epochs", "probe_every_unit": "steps"}) == {
+        "save_every_unit": "epochs", "save_state_every_unit": "epochs", "sample_every_unit": "epochs",
+        "probe_every_unit": "steps"}  # (a unit the values hold already wins)
+    assert draft.upgrade_origins(["seed"]) == ["seed"] and draft.upgrade_origins(None) is None
+    assert draft.upgrade_origins(["every_unit", "seed", "probe_every_unit"]) == [
+        "seed", "probe_every_unit", "save_every_unit", "save_state_every_unit", "sample_every_unit"]

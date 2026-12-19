@@ -353,6 +353,27 @@ export function ControlView({ k, label, describedBy, drawn }: { k: string; label
   }
 }
 
+// ---------------------------------------------------------------- steps or epochs
+
+/**
+ * The steps-or-epochs choice of an "every N" setting (trainModel's EVERY_UNIT), beside its box: two buttons, the one in
+ * use pressed. A press is sent at once, like a switch.
+ */
+export function UnitToggle({ k, of, disabled }: { k: string; of: string; disabled?: boolean }) {
+  const ctx = useTrain()
+  const value = valueOf(ctx, k) === 'epochs' ? 'epochs' : 'steps'
+  const off = disabled || ctx.draft.fields[k]?.enabled === false || !!ctx.resetting[k]
+  return (
+    <div className="gv-seg tf-unit" role="group" aria-label={`${of}: counted in`} data-key={k}>
+      {(['steps', 'epochs'] as const).map((u) => (
+        <button key={u} type="button" className="gv-seg__b" aria-pressed={value === u} disabled={off} onClick={() => value !== u && draftStore.set(k, u)}>
+          {u === 'steps' ? 'Steps' : 'Epochs'}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------- the "yours" mark
 
 /**
@@ -479,13 +500,18 @@ export function ItemView({ item, rows }: { item: Item; rows?: boolean }) {
   const id = useId()
   const st = itemState(item, ctx.draft, ctx.layout)
   if (!st.shown) return null
-  const keys = item.controls.filter((k) => ctx.draft.fields[k]?.visible !== false && k in ctx.draft.values)
+  // (an "every N" box's own steps-or-epochs choice is one of the item's controls, but drawn beside the box, not as a box)
+  const parts = item.unit ? item.controls.filter((k) => k !== item.unit) : item.controls
+  const keys = parts.filter((k) => ctx.draft.fields[k]?.visible !== false && k in ctx.draft.values)
   const single = keys.length === 1
+  // its mark, notes and reset are the setting's
+  const unit = single && item.unit && item.unit in ctx.draft.values ? item.unit : null
+  const own = unit ? [...keys, unit] : keys
   if (item.composite) return <CompositeItem item={item} keys={keys} enabled={st.enabled} rows={rows} />
   const first = keys[0]
   // one control of several shows and it is not the setting's own (the Model list while the custom path is hidden, a
   // file's mode while its file box is): the row takes that control's name, not the hidden one's ("Custom path or HF repo id")
-  const lone = single && item.controls.length > 1 && item.setting.form_key != null && first !== item.setting.form_key ? subLabel(first, ctx) : null
+  const lone = single && parts.length > 1 && item.setting.form_key != null && first !== item.setting.form_key ? subLabel(first, ctx) : null
   const label = lone ?? itemLabel(item, ctx.schema, ctx.draft)
   const kind = controlKind(first, ctx.schema)
   const inline = single && (kind === 'switch' || kind === 'checkbox')
@@ -497,8 +523,8 @@ export function ItemView({ item, rows }: { item: Item; rows?: boolean }) {
   const plain = typeof head === 'string' ? head : first
   const bare = bareLabel(plain, rows)
   const badge = item.experimental || (rows && bare !== plain)
-  const marks = keys.flatMap((k) => ctx.marks[k] ?? [])
-  const notes = keys.map((k) => ctx.draft.fields[k]?.note).filter((n, i, a): n is string => !!n && a.indexOf(n) === i)
+  const marks = own.flatMap((k) => ctx.marks[k] ?? [])
+  const notes = own.map((k) => ctx.draft.fields[k]?.note).filter((n, i, a): n is string => !!n && a.indexOf(n) === i)
   // (the Model list alone: the setting's hint is the hidden box's, "A custom Hugging Face repo id or local folder...")
   const hint = lone != null && first in LONE_HINT ? LONE_HINT[first] : item.setting.hint
   // what cannot be picked now (the server's answer): a switch of its own greys the row out, the reasons print under the controls
@@ -512,7 +538,7 @@ export function ItemView({ item, rows }: { item: Item; rows?: boolean }) {
         <span className="tf__label" id={`${id}-l`}>{typeof head === 'string' ? bareLabel(head, rows) : head}</span>
         {badge && <span className="rz-badge rz-badge--sm tf__exp">Experimental</span>}
         <InfoButton settingKey={item.setting.key} label={bare} hint={rows ? hint : undefined} />
-        <YoursMark keys={keys} label={bare} />
+        <YoursMark keys={own} label={bare} />
         {inline && !rows && <span className="tf__inline"><ControlView k={first} label={plain} describedBy={described} /></span>}
       </div>
       {inline && rows && <div className="tf__ctl tf__ctl--inline"><ControlView k={first} label={bare} describedBy={described} /></div>}
@@ -526,7 +552,14 @@ export function ItemView({ item, rows }: { item: Item; rows?: boolean }) {
                   <InfoButton settingKey={ctx.schema?.settings.find((s) => s.key === k || s.form_key === k)?.key ?? item.setting.key} label={subLabel(k, ctx) ?? k} />
                 </span>
               )}
-              <ControlView k={k} label={single ? bare : subLabel(k, ctx) ?? k} describedBy={single ? described : undefined} drawn={rows} />
+              {unit ? (
+                <div className="tf-every">
+                  <ControlView k={k} label={bare} describedBy={described} drawn={rows} />
+                  <UnitToggle k={unit} of={bare} disabled={!st.enabled} />
+                </div>
+              ) : (
+                <ControlView k={k} label={single ? bare : subLabel(k, ctx) ?? k} describedBy={single ? described : undefined} drawn={rows} />
+              )}
             </div>
           ))}
           {single && first === 'lora_blocks' && <BlockPicker k={first} disabled={!st.enabled || ctx.draft.fields[first]?.enabled === false || !!ctx.resetting[first]} />}

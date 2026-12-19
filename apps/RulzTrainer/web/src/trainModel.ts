@@ -125,7 +125,22 @@ export interface Item {
   /** The control that switches this experimental extra on (it is hidden while that is off). */
   owner?: string
   experimental: boolean
+  /** The steps-or-epochs control of an "every N" setting (EVERY_UNIT), drawn beside its box, not as a setting of its own. */
+  unit?: string
 }
+
+/**
+ * The "every N" settings and the setting that says what each counts (config.EVERY_KEYS): since 4.146.0 each has its own
+ * steps-or-epochs choice, drawn inside the interval's tile.
+ */
+export const EVERY_UNIT: Record<string, string> = {
+  save_every: 'save_every_unit',
+  save_state_every: 'save_state_every_unit',
+  sample_every: 'sample_every_unit',
+  probe_every: 'probe_every_unit',
+  training_maps_every: 'training_maps_every_unit',
+}
+const UNIT_OF_SETTING = new Map(Object.entries(EVERY_UNIT).map(([every, unit]) => [unit, every]))
 
 export interface Group {
   id: string
@@ -221,6 +236,19 @@ export function buildLayout(schema: Schema): Layout {
     if (!levelShows(s) || !s.form_keys.length) continue
     const controls = s.form_keys.filter((k) => !claimed.has(k))
     if (!controls.length) continue
+    // a steps-or-epochs choice joins its interval's tile (when that is drawn: else it is a setting of its own)
+    const interval = UNIT_OF_SETTING.get(s.key)
+    const host = interval != null && controls.length === 1 ? byControl.get(interval) : undefined
+    if (host && host.controls.length === 1 && host.controls[0] === interval && !host.unit) {
+      // (a control of the tile like any other for the counts, resets, jumps and changed lists; ItemView draws it as the toggle)
+      host.unit = controls[0]
+      host.controls.push(controls[0])
+      claimed.add(controls[0])
+      byControl.set(controls[0], host)
+      const at = sectionOf.get(interval)
+      if (at) sectionOf.set(controls[0], at)
+      continue
+    }
     controls.forEach((k) => claimed.add(k))
     const composite: Composite | undefined = s.key === 'lora_targets' ? 'targets' : controls[0] === 'datasets' ? 'datasets' : controls[0] === 'race_configs' ? 'race' : controls[0] === 'merge_loras' ? 'merge' : undefined
     const owner = ownerSetting(s, schema.settings)

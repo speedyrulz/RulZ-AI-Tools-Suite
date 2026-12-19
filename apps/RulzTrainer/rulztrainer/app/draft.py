@@ -462,6 +462,23 @@ def _bad_kept(kept) -> str | None:
 PICK_MEMBERS = {"now": "_now", "run": "_run", "gap_anchor": "_gap_anchor"}
 
 
+def upgrade_controls(values: dict) -> dict:
+    """Control values of an older version in this one's keys (a saved draft's form, a recipe): the one every_unit
+    control (until 4.145.0) becomes each interval's own unit control, where the values do not hold that one already
+    (TrainConfig.upgrade, which config files go through). A copy when anything changed."""
+    from rulztrainer.config import TrainConfig
+    return TrainConfig.upgrade(values) if isinstance(values, dict) else values
+
+
+def upgrade_origins(origins):
+    """The owner's keys of a saved draft in this version's keys: every_unit's owner owns each unit that replaced it."""
+    if not isinstance(origins, list) or "every_unit" not in origins:
+        return origins
+    from rulztrainer.config import EVERY_KEYS
+    out = [k for k in origins if k != "every_unit"]
+    return out + [u for u in EVERY_KEYS.values() if u not in out]
+
+
 def from_version_1(data: dict) -> dict:
     """A version 1 file (4.74.0 to 4.75.x) as a version 2 state, without its origins (rule 8 needs a fresh form:
     Draft._load works them out). Its engine state was kept at the top level; a file of 4.74.0 to 4.75.0 lacks the
@@ -776,6 +793,7 @@ class Draft:
             bad = _bad_engine(data)
             if bad:
                 raise ValueError(bad)
+            data["form"] = upgrade_controls(data["form"])
             return {"id": None, **from_version_1(data)}
         ident = data.get("id")
         if not isinstance(ident, str) or not ID_RE.fullmatch(ident):
@@ -793,7 +811,8 @@ class Draft:
         bad = _bad_kept(kept)
         if bad:
             raise ValueError(bad)
-        return {"id": ident, "rev": rev, "form": data["form"], "origins": origins, "base": data.get("base"),
+        return {"id": ident, "rev": rev, "form": upgrade_controls(data["form"]), "origins": upgrade_origins(origins),
+                "base": data.get("base"),
                 "base_source": data.get("base_source"), "engine": data["engine"], "kept": kept,
                 "guide": data.get("guide"),  # (absent before 4.88.0: not set up; guide_record reads any shape)
                 "run_as": data.get("run_as")}  # (absent before release 3b: one run; clean_run_as reads any shape)
@@ -2045,6 +2064,8 @@ class Draft:
         key the recipe does not hold is the app's value. Whose each value is: the recipe's values the owner's, the
         run-bound keys as they were. The Guide's record stays (goal, focus, set-up, Kinds), its family values' record
         decided again for the new form (restore_model_auto)."""
+        settings = upgrade_controls(settings)  # (a recipe saved before 4.146.0: its one every_unit, per interval)
+
         def inner():
             current = json_safe(self.form.snapshot(self._values))
             known = set(self.keys())

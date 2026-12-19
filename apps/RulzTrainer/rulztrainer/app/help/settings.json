@@ -540,12 +540,6 @@
    "adapters"
   ]
  },
- "every_unit": {
-  "long": "What **Save every N (steps or epochs)**, **Sample every N (steps or epochs; 0 = off)**, **Probe every N (steps or epochs; 0 = off)** and **State every N (steps or epochs; 0 = with each LoRA save)** count. Default steps. Epochs: one epoch is a pass over the dataset, so with 2 epochs the checkpoints, samples or probes come every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step. It does not change the training maps, the region sweeps or the reward stage's own probe interval, and a race counts in steps.",
-  "topics": [
-   "getting-started"
-  ]
- },
  "experiment": {
   "long": "A name that groups runs so **Compare** can set them side by side (the classic UI lists them under Previous Runs > Experiments). It only tags the run: training does not change. The limit is 80 characters. Default: empty.\n\nAn experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. Give every run of the experiment the same **Experiment** name, one **Arm** name per configuration, and a different **Seed** for each run. The other way to make one is to tick finished runs and use Queue again with Seeds such as `1-4` and an experiment name (since 4.16.0).\n\nThe experiment view then gives each arm's mean, spread and 95% interval, and a verdict against the baseline arm.",
   "topics": [
@@ -1787,7 +1781,14 @@
   ]
  },
  "probe_every": {
-  "long": "Renders the likeness probes every N steps (or epochs, see **Count saves, samples and probes in**). Default: 0, which is off. It needs face references and/or body references ([Face reference images](setting:face_refs), [Body reference images](setting:body_refs)). An ordinary run is also probed once at the last step, so the final LoRA has its own score (not in a race). The probes feed the best checkpoint, early stop, the controller options and race decisions.",
+  "long": "Renders the likeness probes every N steps, or epochs: the choice beside the box ([Probe every: counted in](setting:probe_every_unit)). Default: 0, which is off. It needs face references and/or body references ([Face reference images](setting:face_refs), [Body reference images](setting:body_refs)). An ordinary run is also probed once at the last step, so the final LoRA has its own score (not in a race). The probes feed the best checkpoint, early stop, the controller options and race decisions.",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "probe_every_unit": {
+  "long": "What **Probe every N** counts: steps (the default) or epochs. Since 4.146.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step. A race counts its probe rounds in steps: it refuses epochs here.",
   "topics": [
    "likeness-probes",
    "identity-training"
@@ -2301,7 +2302,13 @@
   ]
  },
  "sample_every": {
-  "long": "Renders the sample prompts every this many steps, or epochs when **Count saves, samples and probes in** is Epochs. Default 250 steps. 0 renders none during the run; with sample prompts set, the final samples are still made at the end.",
+  "long": "Renders the sample prompts every this many steps, or epochs: the choice beside the box ([Sample every: counted in](setting:sample_every_unit)). Default 250 steps. 0 renders none during the run; with sample prompts set, the final samples are still made at the end.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_every_unit": {
+  "long": "What **Sample every N** counts: steps (the default) or epochs. Since 4.146.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "getting-started"
   ]
@@ -2437,7 +2444,13 @@
   ]
  },
  "save_every": {
-  "long": "Saves a checkpoint every this many steps, or epochs when **Count saves, samples and probes in** is Epochs. Default 250 steps. 0 saves the final file only. Use **Checkpoints to keep** to limit how many step checkpoints stay on disk.",
+  "long": "Saves a checkpoint every this many steps, or epochs: the choice beside the box ([Save every: counted in](setting:save_every_unit)). Default 250 steps. 0 saves the final file only. Use **Checkpoints to keep** to limit how many step checkpoints stay on disk.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "save_every_unit": {
+  "long": "What **Save every N** counts: steps (the default) or epochs. Since 4.146.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "getting-started"
   ]
@@ -2449,7 +2462,13 @@
   ]
  },
  "save_state_every": {
-  "long": "Steps (or epochs, see **Count saves, samples and probes in**) between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N (steps or epochs)**). Set a value to save states less often than LoRAs.",
+  "long": "Steps or epochs (the choice beside the box, [State every: counted in](setting:save_state_every_unit)) between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N**, in its own unit). Set a value to save states less often than LoRAs.",
+  "topics": [
+   "training-states"
+  ]
+ },
+ "save_state_every_unit": {
+  "long": "What **State every N** counts: steps (the default) or epochs. Since 4.146.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "training-states"
   ]
@@ -2724,7 +2743,13 @@
   ]
  },
  "training_maps_every": {
-  "long": "Steps between training-map captures. Default 0, which means once per epoch.",
+  "long": "Steps between training-map captures, or epochs when [Training maps every: counted in](setting:training_maps_every_unit) is Epochs. Default 0, which means once per epoch.",
+  "topics": [
+   "training-maps"
+  ]
+ },
+ "training_maps_every_unit": {
+  "long": "Whether the training maps' Every N counts steps or epochs (a pass over the dataset). With epochs the trainer works the steps out from the dataset when the run starts and writes them in the log. Default steps.",
   "topics": [
    "training-maps"
   ]

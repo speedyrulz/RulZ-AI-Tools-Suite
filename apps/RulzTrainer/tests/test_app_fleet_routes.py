@@ -815,3 +815,26 @@ def test_a_folder_that_changed_after_the_confirm_is_never_deleted(env):
     r = post(env, "/fleet/runs/remove", {"keys": [mine["key"]], "confirm": True, "plan_hash": plan["plan_hash"]})
     assert r.status_code == 200 and r.json()["removed"] == [] and "changed" in r.json()["failed"][0]
     assert other_folder.is_dir() and env.binned == []  # (delete_run refused: its own re-read found another folder)
+
+
+def test_many_runs_are_forgotten_at_once_and_a_running_one_is_left(env):
+    """Remove from the list on Runs with vast.ai rows ticked (4.146.0): one call forgets up to 50 records; their
+    downloaded files stay; a run still going and a key not on record are left and said."""
+    done = downloaded_run(env, "old")
+    folder = env.fleet.run_folder(done)
+    env.world.machines["1"].run("live")
+    env.world.tick()
+    live = env.fleet.find_run("live")
+    keys = [done["key"], live["key"], "no-such-run"]
+    assert post(env, "/fleet/runs/forget", {"keys": keys}, key=False).status_code == 400  # (a start key is needed)
+    key = new_key()
+    r = post(env, "/fleet/runs/forget", {"keys": keys}, key=key)
+    assert r.status_code == 200, r.text
+    assert r.json()["forgot"] == [done["key"]] and len(r.json()["failed"]) == 2
+    assert any("still going" in t for t in r.json()["failed"]) and any("not on record" in t for t in r.json()["failed"])
+    assert env.fleet.load_run(done["key"]) is None and folder.is_dir()  # (the files stay)
+    assert env.fleet.load_run(live["key"]) is not None
+    assert post(env, "/fleet/runs/forget", {"keys": keys}, key=key).json()["repeat"] is True
+    assert [a for a, _ in called(env, "forget_run")] == [(done["key"],), (live["key"],)]
+    for bad in ({"keys": []}, {"keys": "a"}, {"keys": [1]}, {"keys": ["../x"]}, {"keys": [str(i) for i in range(51)]}):
+        assert post(env, "/fleet/runs/forget", bad, key=new_key()).status_code == 400, bad

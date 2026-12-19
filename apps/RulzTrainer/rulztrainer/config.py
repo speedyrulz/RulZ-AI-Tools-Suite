@@ -1234,6 +1234,9 @@ TIMESTEP_SAMPLINGS = ("logit_normal", "sigmoid", "uniform", "identity", "content
                       "shift")
 LOSS_WEIGHTINGS = ("none", "min_snr", "sigma_sqrt")
 EVERY_UNITS = ("steps", "epochs")  # what save_every, sample_every, probe_every and save_state_every count
+# each interval and the field that says what it counts (since 4.146.0 one per interval; before, one every_unit for all)
+EVERY_KEYS = {"save_every": "save_every_unit", "save_state_every": "save_state_every_unit",
+              "sample_every": "sample_every_unit", "probe_every": "probe_every_unit"}
 # what the classic page's Timestep sampling offers, and so what keel_lookahead_switch1 / 2 offer ("shift" is the legacy
 # alias of uniform, which timestep_sampling still accepts in a file)
 KEEL_SWITCH_SAMPLINGS = ("logit_normal", "sigmoid", "uniform", "identity", "content", "style", "logsnr", "reference")
@@ -1510,6 +1513,7 @@ class TrainConfig:
     #                           (on the card). Same numbers; the update runs on a CPU thread while the next step trains
     save_state: bool = True  # also save optimizer/scheduler/RNG state (resumable), and the final state with it
     save_state_every: int = 0  # steps between state saves; 0 = same as save_every
+    save_state_every_unit: str = "steps"  # steps | epochs: what save_state_every counts
     keep_states: int = 1  # rolling number of state folders to keep; 0 = keep all
     resume_state: str = ""  # path to a state_XXXXXX directory to resume training from
     # off: resuming refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA
@@ -1675,10 +1679,11 @@ class TrainConfig:
     loss_type: str = "mse"  # mse | band (experimental, AI-Toolkit: frequency bands the noise has buried drop out)
 
     # --- saving / sampling ---
-    every_unit: str = "steps"  # steps | epochs: what save_every, save_state_every, sample_every and probe_every count
     save_every: int = 250
+    save_every_unit: str = "steps"  # steps | epochs: what save_every counts (each interval has its own since 4.146.0)
     keep_checkpoints: int = 0  # rolling number of the step checkpoints (LoRA / LoKr files) to keep; 0 = keep all
     sample_every: int = 250
+    sample_every_unit: str = "steps"  # steps | epochs: what sample_every counts
     sample_prompts: list[str] = field(default_factory=list)
     sample_start_images: list[str] = field(default_factory=list)  # Wan 2.2 I2V-A14B: the start picture of each sample prompt (by index); MiniMax H3 (FL2VA): the first frame of each sample clip (empty = none)
     sample_end_images: list[str] = field(default_factory=list)  # MiniMax H3 (FL2VA): the last frame of each sample clip (by index; needs sample_start_images)
@@ -1794,7 +1799,8 @@ class TrainConfig:
     # --- training maps (trainmaps.py): heatmaps over a few training pictures, before training and about each epoch ---
     training_maps: bool = False  # observe only: nothing about training changes
     training_maps_images: int = 3  # pictures (at least one per dataset, so more with several datasets)
-    training_maps_every: int = 0  # steps between captures; 0 = one epoch's worth of steps
+    training_maps_every: int = 0  # steps (or epochs) between captures; 0 = one epoch's worth of steps
+    training_maps_every_unit: str = "steps"  # steps | epochs: what training_maps_every counts (since 4.146.0)
     training_maps_trigger_off: bool = False  # also map each picture with the trigger word taken out of its caption:
     #                                          what the LoRA changes unasked ("bleed"; 2 more forwards per noise level)
     # --- look consistency filter (Dataset tab): ease the scan's outliers in ---
@@ -1927,6 +1933,7 @@ class TrainConfig:
     noise_seeds: int = 16  # seeds per file (the same ones for every file: paired)
     # --- likeness probes & controller (character LoRAs) ---
     probe_every: int = 0  # steps between probe renders; 0 = off (needs face_refs and/or body_refs)
+    probe_every_unit: str = "steps"  # steps | epochs: what probe_every counts (a race needs steps)
     probe_frames: int = 1  # a video model (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B): frames per probe render; its middle frame is scored. 1 = a still
     probe_at_start: bool = True  # also probe at step 0 for a baseline
     probe_face_prompt: str = ""  # headshot prompt; empty = no face probe
@@ -2717,7 +2724,9 @@ class TrainConfig:
         if self.training_maps and not 1 <= self.training_maps_images <= 12:
             raise ValueError("training_maps_images must be 1 to 12 (each picture adds 3-9 forwards per capture)")
         if self.training_maps_every < 0:
-            raise ValueError("training_maps_every must be 0 (once an epoch) or a number of steps")
+            raise ValueError("training_maps_every must be 0 (once an epoch) or a number of steps or epochs")
+        if self.training_maps_every_unit not in EVERY_UNITS:
+            raise ValueError(f"training_maps_every_unit must be steps or epochs, got {self.training_maps_every_unit!r}")
         if not 0.0 <= self.likeness_curriculum_framing <= 1.0:
             raise ValueError("likeness_curriculum_framing must be 0 (off) to 1")
         self.validate_prompt_check()
@@ -2728,10 +2737,11 @@ class TrainConfig:
                              f"{'; '.join(foreign)}. Clear them (or set auto) after switching models")
         if self.loss_type not in ("mse", "band"):
             raise ValueError(f"loss_type must be mse or band, got {self.loss_type!r}")
-        if self.every_unit not in EVERY_UNITS:
-            raise ValueError(f"every_unit must be steps or epochs, got {self.every_unit!r}")
-        if self.every_unit == "epochs" and self.race:
-            raise ValueError("a race counts its probe rounds in steps: set every_unit to steps")
+        for unit in EVERY_KEYS.values():
+            if getattr(self, unit) not in EVERY_UNITS:
+                raise ValueError(f"{unit} must be steps or epochs, got {getattr(self, unit)!r}")
+        if self.probe_every_unit == "epochs" and self.race:
+            raise ValueError("a race counts its probe rounds in steps: set probe_every_unit to steps")
         for key, allowed in (("lr_scheduler", LR_SCHEDULERS), ("timestep_sampling", TIMESTEP_SAMPLINGS),
                              ("loss_weighting", LOSS_WEIGHTINGS)):
             if getattr(self, key) not in allowed:
@@ -3643,13 +3653,29 @@ class TrainConfig:
                 raise ValueError("keel_lookahead_switch1 / 2 are not supported with a full fine-tune: its resume does "
                                  "not keep the stage")
 
-    def every_in_steps(self, n: int, steps_per_epoch: int) -> int:
-        """A save_every / sample_every / probe_every / save_state_every value in steps: n as it is when every_unit is
-        steps, n epochs of steps_per_epoch steps (at least one) when it is epochs; 0 (off) stays 0."""
-        n = int(n or 0)
-        if n <= 0 or self.every_unit != "epochs":
+    def every_in_steps(self, key: str, steps_per_epoch: int) -> int:
+        """The interval `key` (save_every / save_state_every / sample_every / probe_every) in steps: its value as it is
+        when its own unit (EVERY_KEYS) is steps, that many epochs of steps_per_epoch steps (at least one) when it is
+        epochs; 0 (off) stays 0."""
+        n = int(getattr(self, key) or 0)
+        if n <= 0 or getattr(self, EVERY_KEYS[key]) != "epochs":
             return n
         return max(1, n * max(1, int(steps_per_epoch)))
+
+    def training_maps_steps(self, steps_per_epoch: int) -> int:
+        """Steps between training-map captures: training_maps_every steps, or that many epochs when its unit is
+        epochs; 0 (either unit) is one epoch."""
+        spe = max(1, int(steps_per_epoch))
+        n = int(self.training_maps_every or 0)
+        if n <= 0:
+            return spe
+        return n * spe if self.training_maps_every_unit == "epochs" else n
+
+    def every_text(self, key: str) -> str:
+        """The interval `key` as words: "250 steps", "1 epoch"."""
+        n = int(getattr(self, key) or 0)
+        unit = getattr(self, EVERY_KEYS[key])
+        return f"{n} {unit[:-1] if n == 1 else unit}"
 
     def sweep_every_epochs(self) -> int:
         return max(1, int(self.region_sweep_every))
@@ -3728,8 +3754,21 @@ class TrainConfig:
             out[key] = number
         return out
 
+    @staticmethod
+    def upgrade(data: dict) -> dict:
+        """`data` with the keys of an older version put into this one's: every_unit (until 4.145.0 one unit for the four
+        intervals) becomes each interval's own unit, where the data does not give that one already. A copy."""
+        if not isinstance(data, dict) or "every_unit" not in data:
+            return data
+        out = dict(data)
+        old = out.pop("every_unit")
+        for unit in EVERY_KEYS.values():
+            out.setdefault(unit, old if old is not None else "steps")
+        return out
+
     @classmethod
     def from_dict(cls, data: dict) -> "TrainConfig":
+        data = cls.upgrade(data)
         known = {f.name for f in dataclasses.fields(cls)}
         unknown = set(data) - known
         if unknown:
@@ -3756,6 +3795,7 @@ class TrainConfig:
         data = yaml.safe_load(text) or {}
         if not isinstance(data, dict):
             raise ValueError(f"{source} is not a RulZ AI Trainer config (expected a mapping of options)")
+        data = cls.upgrade(data)
         known = [f.name for f in dataclasses.fields(cls)]
         unknown = sorted(k for k in data if k not in known)
         missing = [k for k in known if k not in data]

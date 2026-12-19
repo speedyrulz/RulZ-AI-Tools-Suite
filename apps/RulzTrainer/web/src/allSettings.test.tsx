@@ -6,10 +6,13 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
-import { buildLayout, isStepper, stepFloor, stepValue } from './trainModel'
+import { describe, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { draftStore } from './trainData'
+import { EVERY_UNIT, buildLayout, isStepper, stepFloor, stepValue } from './trainModel'
 import { Ctx, type TrainCtx } from './trainCtx'
-import { ControlView, ItemView } from './TrainControls'
+import { ControlView, ItemView, UnitToggle } from './TrainControls'
 import { RampArt, SCHEDULE_ART, ScheduleArt, canDrawSchedule, rampShare } from './SettingArt'
 import { SECTION_LOOK } from './trainParts'
 import { draftFixture, optionsFixture, schemaFixture, setting } from './trainFixtures'
@@ -126,6 +129,71 @@ describe('where a drawn control is used', () => {
     expect(list).not.toContain('role="radiogroup"')
     expect(html(createElement(ControlView, { k: 'lr_scheduler', label: 'LR schedule' }))).toContain('<select')
     expect(html(createElement(ControlView, { k: 'batch_size', label: 'Batch size' }))).not.toContain('tf-step')
+  })
+})
+
+describe('an "every N" setting and its own steps-or-epochs choice (4.146.0)', () => {
+  const at = { section: 'Likeness', section_order: 5, subgroup: 'Probes' }
+  const base = schemaFixture()
+  const schema: Schema = {
+    ...base,
+    settings: [
+      ...base.settings,
+      setting({ key: 'probe_every', type: 'int', label: 'Probe every N (0 = off)', default: 0, ...at }),
+      setting({ key: 'probe_every_unit', type: 'str', label: 'Probe every: counted in', default: 'steps', ...at })
+    ],
+    controls: { ...base.controls, probe_every: { kind: 'number', label: 'Probe every N (0 = off)' }, probe_every_unit: { kind: 'select', label: 'Counted in' } }
+  }
+  const layout = buildLayout(schema)
+  const d = draftFixture()
+  const draftOf = (unit: string, yours = false) => ({
+    ...d,
+    values: { ...d.values, probe_every: 5, probe_every_unit: unit },
+    fields: { ...d.fields, probe_every: { enabled: true, visible: true, yours: false }, probe_every_unit: { enabled: true, visible: true, yours } }
+  })
+  const ctxOf = (draft: ReturnType<typeof draftOf>): TrainCtx => ({ schema, layout, draft, shown: {}, marks: {}, options: optionsFixture, changed: new Set(), unsent: {}, epochs: {}, resetting: {} })
+  const html = (ctx: TrainCtx, el: ReturnType<typeof createElement>) => renderToStaticMarkup(createElement(Ctx.Provider, { value: ctx }, el))
+
+  it('every interval has its own unit setting, and the unit is drawn inside the interval\'s tile, not as a tile of its own', () => {
+    expect(EVERY_UNIT).toEqual({ save_every: 'save_every_unit', save_state_every: 'save_state_every_unit', sample_every: 'sample_every_unit', probe_every: 'probe_every_unit', training_maps_every: 'training_maps_every_unit' })
+    const item = layout.byControl.get('probe_every')!
+    expect(item.unit).toBe('probe_every_unit')
+    expect(layout.byControl.get('probe_every_unit')).toBe(item)
+    // a control of the tile: the counts, the tile's reset, a jump to it and the changed lists see it
+    expect(item.controls).toEqual(['probe_every', 'probe_every_unit'])
+    const items = layout.sections.flatMap((s) => s.groups.flatMap((g) => g.items))
+    expect(items.filter((it) => it.id === 'probe_every_unit')).toEqual([])
+  })
+  it('the tile shows the number box and two buttons, the one in use pressed', () => {
+    const item = layout.byControl.get('probe_every')!
+    for (const [unit, pressed] of [['steps', 'Steps'], ['epochs', 'Epochs']]) {
+      const out = html(ctxOf(draftOf(unit)), createElement(ItemView, { item, rows: true }))
+      expect(out).toContain('class="tf-every"')
+      expect(out).toContain('type="number"')
+      expect(out).toMatch(/role="group" aria-label="[^"]*: counted in" data-key="probe_every_unit"/)
+      expect(out).toMatch(new RegExp(`aria-pressed="true"[^>]*>${pressed}<`))
+      expect(out.match(/aria-pressed="true"/g)!.length).toBe(1)
+    }
+  })
+  it('the unit being the owner\'s marks the setting as theirs', () => {
+    const item = layout.byControl.get('probe_every')!
+    expect(html(ctxOf(draftOf('steps')), createElement(ItemView, { item, rows: true }))).not.toContain('yours')
+    expect(html(ctxOf(draftOf('epochs', true)), createElement(ItemView, { item, rows: true }))).toContain('yours')
+  })
+  it('a press sends the new unit at once; pressing the one in use sends nothing', async () => {
+    const set = vi.spyOn(draftStore, 'set').mockImplementation(() => undefined as never)
+    const box = document.createElement('div')
+    document.body.append(box)
+    const root = createRoot(box)
+    await act(async () => root.render(createElement(Ctx.Provider, { value: ctxOf(draftOf('steps')) }, createElement(UnitToggle, { k: 'probe_every_unit', of: 'Probe every N' }))))
+    const [steps, epochs] = [...box.querySelectorAll('button')]
+    await act(async () => steps.click())
+    expect(set).not.toHaveBeenCalled()
+    await act(async () => epochs.click())
+    expect(set).toHaveBeenCalledWith('probe_every_unit', 'epochs')
+    await act(async () => root.unmount())
+    box.remove()
+    set.mockRestore()
   })
 })
 
