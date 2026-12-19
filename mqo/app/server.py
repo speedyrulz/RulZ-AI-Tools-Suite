@@ -127,11 +127,20 @@ def find_job_files(manager: JobManager) -> list[dict]:
     return out
 
 
+def _local_path(path: str) -> Path:
+    """A full path on this PC's own drives. Network paths (\\\\server\\share, //server/share) and device paths
+    (\\\\?\\, \\\\.\\) are refused: just looking at one makes Windows contact that server with the user's login."""
+    if not isinstance(path, str) or not path or path[:2] in ("\\\\", "//", "\\/", "/\\"):
+        raise ValueError("give the full path of a file on this PC (not a network path)")
+    p = Path(path)
+    if not p.is_absolute():
+        raise ValueError("give the file's full path")
+    return p
+
+
 def read_user_file(path: str) -> tuple[bytes, str]:
     """A .json or .png file the tools page opens (a report, a verify.json and its images): (bytes, content type)."""
-    p = Path(path)
-    if not path or not p.is_absolute():
-        raise ValueError("give the file's full path")
+    p = _local_path(path)
     p = p.resolve()
     limit = READ_LIMITS.get(p.suffix.lower())
     if limit is None:
@@ -146,11 +155,11 @@ def read_user_file(path: str) -> tuple[bytes, str]:
 def save_json_file(path: str, text: str, overwrite: bool, keep_out: Path) -> dict:
     """Write a job.json or recipe.json from the tools page. Only .json, only valid JSON, into a folder that exists,
     never into ``keep_out`` (the app's own data folder); an existing file only with ``overwrite``."""
-    p = Path(path)
-    if not path or not p.is_absolute():
-        raise ValueError("give the file's full path")
+    p = _local_path(path)
     if p.suffix.lower() != ".json":
         raise ValueError("only .json files can be saved here")
+    if any(c in p.name for c in ':<>"|?*') or p.name != p.name.strip(" ."):
+        raise ValueError(f"{p.name!r} is not a usable file name")
     if not isinstance(text, str) or len(text.encode("utf-8")) > SAVE_LIMIT:
         raise ValueError("nothing to save, or too much")
     try:
@@ -172,10 +181,21 @@ def save_json_file(path: str, text: str, overwrite: bool, keep_out: Path) -> dic
     data = (text if text.endswith("\n") else text + "\n").encode("utf-8")
     try:
         tmp.write_bytes(data)
-        os.replace(tmp, p)
+        if overwrite:
+            os.replace(tmp, p)
+        else:
+            # A new file only: a hard link fails when the name exists, so two saves at once (or another program)
+            # cannot be replaced unasked, and the file appears whole. Folders without hard links (FAT, some network
+            # drives) get an exclusive create instead.
+            try:
+                os.link(tmp, p)
+            except FileExistsError:
+                raise FileExistsError(str(p)) from None
+            except OSError:
+                with open(p, "xb") as f:
+                    f.write(data)
     finally:
-        if tmp.exists():
-            tmp.unlink()
+        tmp.unlink(missing_ok=True)
     return {"path": str(p), "bytes": len(data)}
 
 
@@ -223,7 +243,9 @@ def browse(kind: str, title: str, initial: str | None) -> str | None:
         "sys.stdout.write(p or '')\n"
     )
     init, name = initial or "", ""
-    if kind == "save-json" and init and not Path(init).is_dir():  # a suggested file: its folder and its name
+    if kind == "save-json" and init and not Path(init).is_absolute():  # just a name: the user's own folder
+        init, name = str(Path.home() / "Documents"), Path(init).name
+    elif kind == "save-json" and init and not Path(init).is_dir():  # a suggested file: its folder and its name
         init, name = str(Path(init).parent), Path(init).name
     init = init if init and Path(init).exists() else ""
     if init and Path(init).is_file():

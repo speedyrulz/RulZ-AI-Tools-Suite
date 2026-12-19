@@ -243,6 +243,22 @@ class ManagerTest(unittest.TestCase):
                     os.kill(real, 9)
 
 
+class SaveFileTest(unittest.TestCase):
+    def test_a_file_that_appears_after_the_check_is_not_replaced(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as app_data:
+            target = Path(d) / "job.json"
+            target.write_text('{"theirs": 1}', encoding="utf-8")
+            # as if another save made it between the existence check and the write
+            with mock.patch.object(Path, "exists", lambda self: False), self.assertRaises(FileExistsError):
+                server.save_json_file(str(target), '{"mine": 1}', False, Path(app_data))
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"theirs": 1})
+            self.assertEqual([p.name for p in Path(d).iterdir()], ["job.json"])  # no temporary file left
+            server.save_json_file(str(target), '{"mine": 1}', True, Path(app_data))
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"mine": 1})
+
+
 class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -362,7 +378,8 @@ class ServerTest(unittest.TestCase):
         with self.raw(q(folder / "a.png")) as r:
             self.assertEqual(r.headers["Content-Type"], "image/png")
         self.assertEqual(self.code(q(folder / "report.json"), token=False), 403)
-        for bad in (folder / "notes.txt", folder / "missing.json", "report.json", ""):
+        for bad in (folder / "notes.txt", folder / "missing.json", "report.json", "",
+                    r"\\server\share\a.png", "//server/share/a.png", r"\\?\C:\x.json", r"\\.\C:\x.json"):
             self.assertEqual(self.code(q(bad)), 400, bad)
 
     def test_savefile_writes_json_asks_before_replacing_and_keeps_out_of_app_data(self):
@@ -380,10 +397,13 @@ class ServerTest(unittest.TestCase):
         for body in ({"path": str(folder / "x.txt"), "text": "{}"}, {"path": str(folder / "b.json"), "text": "nope"},
                      {"path": "rel.json", "text": "{}"}, {"path": str(folder / "no" / "c.json"), "text": "{}"},
                      {"path": str(folder / "d.json"), "text": 5},
+                     {"path": str(folder / "x.json:s.json"), "text": "{}"}, {"path": str(folder / "a?.json"), "text": "{}"},
+                     {"path": r"\\server\share\job.json", "text": "{}"},
                      {"path": str(self.data / "server.json"), "text": "{}", "overwrite": True}):
             self.assertEqual(self.code("/api/savefile", body), 400, body)
         self.assertEqual(self.code("/api/savefile", {"path": str(folder / "e.json"), "text": "{}"}, token=False), 403)
         self.assertFalse((folder / "e.json").exists())
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["job.json"])  # nothing stray from the refusals
         self.assertIn("token", json.loads((self.data / "server.json").read_text()))  # untouched
 
 

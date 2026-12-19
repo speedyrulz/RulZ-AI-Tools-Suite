@@ -41,9 +41,10 @@
   const sep = (p) => (p.indexOf('\\') !== -1 ? '\\' : '/');
   const dirOf = (p) => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')));
   const baseOf = (p) => p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1);
-  const isAbs = (p) => /^([A-Za-z]:[\\/]|[\\/])/.test(p);
+  // An image a verify.json names, in its folder or below; null for anything else (a full path, a network path,
+  // ..), so opening a verify.json from someone else reads nothing outside its own folder.
   function join(dir, rel) {
-    if (isAbs(rel)) return rel;
+    if (/^([A-Za-z]:|[\\/])/.test(rel) || rel.split(/[\\/]+/).some((part) => part === '..')) return null;
     const s = sep(dir);
     return dir + s + rel.replace(/[\\/]+/g, s);
   }
@@ -84,7 +85,9 @@
     const missing = [];
     for (const rel of pngPaths(parsed).slice(0, 400)) {
       try {
-        files.push(new File([await (await readFile(join(dirOf(path), rel))).blob()], baseOf(rel), { type: 'image/png' }));
+        const full = join(dirOf(path), rel);
+        if (!full) throw new Error('outside the folder');
+        files.push(new File([await (await readFile(full)).blob()], baseOf(rel), { type: 'image/png' }));
       } catch (e) {
         missing.push(rel);
       }
@@ -136,6 +139,7 @@
   }
 
   function row(after, noteId, buttons) {
+    if (!after || !after.parentNode) return null;  // the dashboard changed: no row, the other buttons still come
     const r = document.createElement('div');
     r.className = 'mqo-host-row';
     buttons.forEach((b) => r.appendChild(b));
@@ -204,7 +208,7 @@
         const warn = document.getElementById('recipe-example-warning');
         if (warn && !warn.hidden && !window.confirm('This recipe is for the example report, not a model of yours. Save it anyway?')) return;
         await save(document.getElementById('recipe-json-textarea').value,
-          last.report ? join(dirOf(last.report), 'recipe.json') : 'recipe.json', 'mqo-recipe-note');
+          last.report ? dirOf(last.report) + sep(last.report) + 'recipe.json' : 'recipe.json', 'mqo-recipe-note');
       }), recipeBtn);
       recipeBtn.className = 'btn btn-sm';
       row(recipeBtn.closest('.code-toolbar'), 'mqo-recipe-note', []);
@@ -212,16 +216,26 @@
     const jobBtn = document.getElementById('btn-copy-job');
     if (jobBtn) {
       let saved = '';
-      const run = button('Run this job…', false, async () => { window.parent.mqoApp.runJob(saved); });
+      let savedText = '';
+      const text = () => document.getElementById('job-json-textarea').value;
+      const run = button('Run this job…', false, async () => {
+        // The builder may have changed since the save: run only what is in the file.
+        if (text() !== savedText) {
+          run.hidden = true;
+          return note('mqo-job-note', 'The job has changed since it was saved: save it again to run it.', 'bad');
+        }
+        window.parent.mqoApp.runJob(saved);
+      });
       run.hidden = true;
       jobBtn.parentNode.insertBefore(button('Save job.json…', true, async () => {
         let dir = '';
         try { dir = localStorage.getItem('rulz-mqo-job-dir') || ''; } catch (e) {}
         const name = (document.getElementById('job-name').value.trim() || 'job').replace(/[^A-Za-z0-9._-]+/g, '-');
-        const path = await save(document.getElementById('job-json-textarea').value,
-          dir ? join(dir, name + '.json') : name + '.json', 'mqo-job-note');
+        const current = text();
+        const path = await save(current, dir ? dir + sep(dir) + name + '.json' : name + '.json', 'mqo-job-note');
         if (!path) return;
         saved = path;
+        savedText = current;
         try { localStorage.setItem('rulz-mqo-job-dir', dirOf(path)); } catch (e) {}
         run.hidden = !(window.parent && window.parent.mqoApp);
       }), jobBtn);
