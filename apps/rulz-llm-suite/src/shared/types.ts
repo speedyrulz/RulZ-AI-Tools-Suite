@@ -505,6 +505,10 @@ export interface ApiServerSettings {
    * load (true); otherwise the request is refused with 409 model_wont_fit. Absent = off.
    */
   autoUnloadIdle?: boolean
+  /**
+   * Limit a reply's thinking so that part of its token limit is left for the answer (requestFixes.ts). Absent = on.
+   */
+  answerRoom?: boolean
 }
 
 export interface ApiServerStatus {
@@ -887,6 +891,11 @@ export interface LoadedInstance {
   /** Actual context size reported by the server once ready. */
   contextLength: number | null
   hasVision: boolean
+  /**
+   * What the model's chat template does with effort levels, as llama-server reports it: the levels it has and the ones
+   * it refuses. Absent when the build does not say or the template has no levels.
+   */
+  effort?: { levels: string[]; rejected: string[] }
   estimate: MemoryEstimate | null
   /** Adapters this instance loaded, in llama-server id order (index = id). Empty when none. */
   adapters: InstanceAdapter[]

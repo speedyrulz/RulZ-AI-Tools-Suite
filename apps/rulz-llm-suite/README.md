@@ -254,6 +254,12 @@ Document folders (RAG) and the other features still to come are planned (see [do
   model gets it, page by page for a PDF, and a scanned page goes as a picture to a model that reads images. llama-server
   alone drops or refuses these. A file that cannot be read is answered with `400` and the reason, and the request log
   shows what was read.
+  **Request fixes** (0.86.0): the line at the start of Claude Code's system prompt that changes with every conversation
+  is pinned and tools keep the order they were first sent in, so the model server does not read the whole system
+  prompt and tool list again for each new conversation; an effort level the model's chat template refuses (llama-server
+  answers `400`) is sent as the nearest level the model has, in the app's own chat too; and **Leave room for the
+  answer** (on by default) stops thinking while part of the reply's token limit is left, so a reply no longer ends
+  without an answer. The request log shows each change.
   `GET /v1/models/{id}/load-config` returns a model's saved load settings, and `POST` with
   `{ "config": { … }, "reload": true }` changes them (other apps, like RulZ Coding Agent, use this). `POST` accepts only
   context length, GPU layers, MoE expert offload (`cpuMoe`: `"off"`, `"all"` or a layer count; a change of `cpuMoe` alone turns

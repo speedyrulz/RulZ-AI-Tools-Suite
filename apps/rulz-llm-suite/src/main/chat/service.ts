@@ -18,6 +18,7 @@ import type { RagSource } from '@shared/rag'
 import type { InstanceManager } from '../engine/instances'
 import { ownerOf } from '../engine/promptCache'
 import { parseChatAdapters } from '../settings/schema'
+import { withSupportedEffort } from '../server/requestFixes'
 import { fitToContext, IMAGE_TOKENS, imageCount, textOf, type ContextApi } from './context'
 import { errorCodeFromBody, errorFromBody, interpretChunk, SseParser, statsFromTimings, statsFromUsage, ToolCallAccumulator, type ChunkUsage } from './sse'
 import { jsonifyToolCallArgs, templateStringifiesArgs } from './toolArgs'
@@ -764,7 +765,9 @@ export class ChatService {
         messages = jsonifyToolCallArgs(messages)
       }
 
-      const body = buildRequestBody(inst.modelName, messages, req.sampling, req.disableThinking, requestLora(inst.adapters ?? [], parseChatAdapters(req.adapters)))
+      const built = buildRequestBody(inst.modelName, messages, req.sampling, req.disableThinking, requestLora(inst.adapters ?? [], parseChatAdapters(req.adapters)))
+      // An effort level the model's template refuses is answered with an error, so the nearest level it has is sent.
+      const body = (inst.cloud ? null : withSupportedEffort('/v1/chat/completions', built, inst.effort))?.json ?? built
       if (plan.accepted.length) body.tools = plan.accepted
       // The prompt lists fewer tools than the server accepts: the template prints this list instead of the request's.
       if (plan.override) body.chat_template_kwargs = { ...(body.chat_template_kwargs as Record<string, unknown> | undefined), tools: plan.defs }

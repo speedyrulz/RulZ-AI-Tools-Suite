@@ -36,7 +36,7 @@ New in 0.57.0. The model's thinking default, set when it loads, for every reques
 | Setting | What it does |
 | --- | --- |
 | **Thinking** | **Auto** (the model's template decides), **On** or **Off**. Passed as `--reasoning on` / `--reasoning off`; Auto adds nothing. |
-| **Reasoning effort** | **Default** (nothing sent) or a level, passed as `--reasoning-effort`. The model's template must accept the level or every request fails: Qwen4, for example, takes low, high and xhigh. Hidden when Thinking is Off. |
+| **Reasoning effort** | **Default** (nothing sent) or a level, passed as `--reasoning-effort`. The model's template must accept the level or every request fails: Qwen4, for example, takes low, high and xhigh. (A level in a single request is different: since 0.86.0 one the template does not have is sent as the nearest one it has.) Hidden when Thinking is Off. |
 | **Thinking budget** | The most tokens it may think before the answer is forced (`--reasoning-budget`, 0 to 1,000,000); empty = unlimited. Hidden when Thinking is Off. |
 
 Writing and Adventure always send their requests with thinking off, so on those modes' load screens a note says these settings only affect other programs that use the model. Since 0.57.0 those requests also work when the model was loaded with a reasoning effort (here or as `--reasoning-effort` in **Extra llama-server arguments**).
