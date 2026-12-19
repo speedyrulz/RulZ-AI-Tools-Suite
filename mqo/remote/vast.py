@@ -25,7 +25,7 @@ from pathlib import Path
 import requests
 
 from mqo import sources, upload
-from mqo.config import launcher_only, load_secrets
+from mqo.config import secret_sources
 from mqo.remote import reaper
 
 BASE = reaper.BASE
@@ -374,9 +374,14 @@ def _plan_inputs(job_path, job):
     return remote_job, workflow, uploads
 
 
-def _rental_tokens(secrets):
+def _keys():
+    """The keys and the names only the launcher's Settings hold, from one read, so the two always agree."""
+    found = secret_sources()
+    return {k: v for k, (v, _) in found.items()}, {k for k, (_, src) in found.items() if src == "launcher"}
+
+
+def _rental_tokens(secrets, held):
     """The tokens a rental gets. One that only the launcher's Settings holds stays on this PC (see mqo.config)."""
-    held = launcher_only()
     return {k: ("" if k in held else secrets.get(k) or "") for k in ("HF_TOKEN", "CIVITAI_TOKEN")}
 
 
@@ -387,7 +392,7 @@ def _held_note(name, sent, secrets):
     return ""
 
 
-def _check_remote_sources(job):
+def _check_remote_sources(job, secrets, held):
     """Before renting: every hf:/civitai: source the instance will download must exist and be fetchable there."""
     wanted = []
     if isinstance(job.get("model"), dict):
@@ -396,8 +401,7 @@ def _check_remote_sources(job):
     wanted.extend(source for source, _ in sources.input_file_specs(job) if source.startswith("hf:"))
     wanted = [s for s in dict.fromkeys(wanted) if isinstance(s, str)]
     tokens = _send_tokens(job)  # what the rental will have
-    secrets = load_secrets()
-    sent = _rental_tokens(secrets) if tokens else {}
+    sent = _rental_tokens(secrets, held) if tokens else {}
     bad = []
     for result in sources.probe_sources(wanted, use_tokens=sent if tokens else False):
         status, detail, source = result["status"], result["detail"], sources.shown_source(result["source"])
@@ -574,7 +578,7 @@ def _positive(value):
 def run_vast(job_path, job, out_dir, *, dry_run=False):
     job_path, out_dir = Path(job_path).resolve(), Path(out_dir).resolve()
     v = job.get("vast", {})
-    secrets = load_secrets()
+    secrets, held = _keys()  # read once: the checks and the rental use the same tokens
     key = secrets["VAST_API_KEY"]
     if not key:
         raise ValueError("VAST_API_KEY is required")
@@ -582,10 +586,10 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     if not math.isfinite(max_cost) or not math.isfinite(max_hours) or max_cost <= 0 or max_hours <= 0:
         raise ValueError("Positive finite max_total_usd and max_hours are required")
     remote_job, workflow, uploads = _plan_inputs(job_path, job)
-    sent = _rental_tokens(secrets) if _send_tokens(job) else {"HF_TOKEN": "", "CIVITAI_TOKEN": ""}
+    sent = _rental_tokens(secrets, held) if _send_tokens(job) else {"HF_TOKEN": "", "CIVITAI_TOKEN": ""}
     if (job.get("build") or {}).get("upload") and _held_note("HF_TOKEN", sent, secrets):
         raise ValueError("build.upload needs HF_TOKEN on the rental" + _held_note("HF_TOKEN", sent, secrets))
-    _check_remote_sources(job)
+    _check_remote_sources(job, secrets, held)
     offer = _offer(job, key)
     rate, estimate = float(offer["dph_total"]), _hours(job)
     machine_id = _machine_id(offer)
