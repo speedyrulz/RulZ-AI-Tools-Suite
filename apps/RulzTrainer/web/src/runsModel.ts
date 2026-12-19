@@ -1,7 +1,7 @@
 // Everything the Runs list derives from /api/v1/runs and the live topics, as plain functions (tested).
 import type { QueueInfo, QueueRow, RowRemote, RowState, RunRow } from './runTypes'
 import type { Run } from './types'
-import { etaText, groupInt, percentOf } from './format'
+import { etaText, groupInt, percentOf, wholePercent } from './format'
 import { ownCountLabel, ownCountText } from './statusModel'
 import { rowRemoteLine, type FleetTopic } from './remoteModel'
 
@@ -188,7 +188,7 @@ export function stepsText(it: Item): string {
 /** Percent for the row's bar: the live fraction, else step over total. */
 export function percentText(it: Item): number | null {
   if (it.row?.state === 'running' && ownCountLabel(it.live?.stage)) return null
-  if (it.live && it.live.frac != null && !it.live.setup) return Math.round(it.live.frac * 100)
+  if (it.live && it.live.frac != null && !it.live.setup) return wholePercent(it.live.frac)
   return percentOf(it.step, it.total)
 }
 

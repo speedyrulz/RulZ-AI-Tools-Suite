@@ -60,6 +60,9 @@ describe('pill guards and labels', () => {
     expect(label).toBe('Runs. Running. elena_v3. step 1,200 / 3,000. 40 percent. 44 min left. 2 queued. reconnecting')
     expect(pillLabel(pillModel(st({ state: 'failed', eta_seconds: null })), false, false)).toContain('Failed')
     expect(pillLabel(pillModel(null), false, true)).toBe('Runs. Connecting')
+    // 100 percent is said only when the run is done, as the ring shows it
+    expect(pillLabel(pillModel(st({ step: 399, total: 400, frac: 0.9975 })), false, false)).toContain('99 percent')
+    expect(pillLabel(pillModel(st({ step: 400, total: 400, frac: 1 })), false, false)).toContain('100 percent')
   })
   it('chip label carries level and credit', () => {
     const c = chipModel({ ...EMPTY_STATE, machine: { free_gb: 9, level: 'critical', rows: [] }, credit: { dollars: 1, hours_left: 2 } })!

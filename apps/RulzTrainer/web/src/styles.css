@@ -21,6 +21,13 @@
 
 html { color-scheme: dark; }
 html[data-theme="light"] { color-scheme: light; }
+/* The words a field shows while it is empty: the browser's own grey is under 4.5:1 on a light panel. */
+::placeholder { color: var(--faint); opacity: 1; }
+/* A search box is outlined like every other field (runs.css: .rz-input), so it can be told from the page around it. */
+.rz-search input { border-color: var(--border-strong); }
+.rz-search input:hover { border-color: var(--muted); }
+/* on the rail, which is darker than a panel in light, the plain outline falls just under 3:1 */
+.rz-rail .rz-search input { border-color: color-mix(in srgb, var(--border-strong) 85%, var(--text)); }
 html, body, #root { height: 100%; }
 *, *::before, *::after { box-sizing: border-box; }
 body { font: var(--text-body); background: var(--bg); color: var(--text); overflow: hidden; }

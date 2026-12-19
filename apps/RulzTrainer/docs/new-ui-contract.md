@@ -224,6 +224,20 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
   job name when there is no step) and the time left. Page and card titles use the next size down there.
 - **Theme:** dark by default; reads and writes `localStorage["rulz.theme"]` (`"light"` or `"dark"`), the classic UI's
   key, so the look carries over. The toggle is the sun/moon icon button.
+- **Both themes, since the light pass (4.143.0):** these are rules of the app's own sheets, and `lightPass.test.ts`
+  does the sums from the guide's tokens for dark and light. A field (`.rz-input`, `.rz-select`, a caption box, a
+  search box) is outlined with `--border-strong`, 3:1 against a panel, a raised panel and the page (`--border` is a
+  dividing line, 1.3 to 1.5:1); the search box on the rail mixes 15% of the text colour in, because the rail is
+  darker than a panel in light. `::placeholder` is `--faint` at full opacity (the browser's grey is 3.5:1 on a light
+  panel). A greyed primary button is `--accent-disabled-bg` under `--accent-disabled-fg`, not the button at 45%
+  (other greyed buttons stay at 45%). A greyed menu entry dims its name and icon with `color-mix`, and the note
+  under it, which says why it is off, is `--muted` at full strength. A setting that does not apply now (`.tf--off`)
+  is at 60%, which keeps its label at 4.5:1. A link turns to `--accent-text` while the pointer is on it and it has
+  the hover fill. In dark the primary button darkens under the pointer (86% accent over the page colour): the
+  guide's `--accent-hover` is brighter there, and white on it is 3.8:1.
+- **A percent says 100 only when the whole is reached** (`wholePercent` in `format.ts`, 4.143.0): the rail's ring
+  (and its spoken name), the run page's band, the Runs list and an instance's card read 99% at step 399 of 400.
+  It is a run's own percent only: a send, a dataset job, a scoring and a setup stage round as before.
 - **Back to the classic UI:** a link in the settings menu and on every empty place page, to `/`.
 - Colours, type, spacing and radii only from the design guide's tokens (CSS custom properties); no raw colour values
   in `web/src` outside `web/src/guide/`. That folder is the guide's copy (`SOURCE.md` there says how it is made):
