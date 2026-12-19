@@ -118,7 +118,8 @@ holds just their folder, and update with `git pull`.
 <summary>More details</summary>
 
 The branches are `app/rulz-trainer`, `app/music-trainer`, `app/llm-trainer`, `app/trainer-optimizer`, `app/training-captioner`,
-`app/rulz-image-crawler`, `app/image-preparer`, `app/hf-manager` and `app/model-library`.
+`app/rulz-image-crawler`, `app/image-preparer`, `app/hf-manager`, `app/model-library`, `app/pose-match`,
+`app/workflow-to-bucket` and `app/quantization-optimizer`.
 `.github/workflows/app-branches.yml` rebuilds them from `main` with `git subtree split` on every change. It also gives
 each release a source tag (such as `rulz-trainer-src-v4.123.2`), which **Other versions** in the launcher installs from;
 `auto-tag.yml` starts it after tagging a release of one of these apps.
@@ -126,7 +127,9 @@ each release a source tag (such as `rulz-trainer-src-v4.123.2`), which **Other v
 The older apps were imported from their own repositories with their full history (those repositories are archived),
 so the branch continues the old repository commit for commit and copies cloned from there update with a
 fast-forward. The launcher switches such copies over to the branch on their next update. Apps that started in the
-suite have branches that start at their first commit here.
+suite have branches that start at their first commit here. RulZ Model Quantization Optimizer was imported as one
+squashed commit (`git subtree add --squash`), so its branch starts at that commit. The squash names a commit of the
+repository it came from, which the suite does not have, so `app-branches.yml` splits that app with `--ignore-joins`.
 
 Without Git, the launcher downloads the latest source as a zip instead.
 
@@ -141,7 +144,8 @@ README into `catalog/` and add 2–4 screenshots.
 <summary>More details</summary>
 
 1. Put its source in `apps/<folder>/` (to keep an existing repository's history:
-   `git subtree add --prefix=apps/<folder> <url> <branch>`).
+   `git subtree add --prefix=apps/<folder> <url> <branch>`; with `--squash`, also give the app `--ignore-joins`
+   in `app-branches.yml`, or its split fails).
 2. Add an entry to `src/shared/catalog.ts`. `install.kind` is `zip` (a portable zip on its latest release),
    `installer` (an NSIS setup .exe on its latest release) or `source` (its `app/<id>` branch plus setup commands),
    and `launch.target` is the program to start, relative to the install folder. `launch.options` adds switches to

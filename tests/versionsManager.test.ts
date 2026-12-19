@@ -255,8 +255,14 @@ describe('the App branches workflow', () => {
   it('always splits main\'s latest commit, also on a tag run (never the tag\'s own commit)', () => {
     expect(yml).not.toContain('ref_type')
     expect(yml).toContain('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main')
-    expect(yml).toContain('git subtree split --prefix="apps/$dir" refs/remotes/origin/main')
+    expect(yml).toContain('git subtree split $joins --prefix="apps/$dir" refs/remotes/origin/main')
     expect(yml).not.toMatch(/subtree split[^\n]*HEAD/)
+  })
+
+  it('splits the squashed quantization-optimizer import without following its join, and only that app', () => {
+    // its squash commit names a commit of the private repository, which a split that follows joins can't find
+    expect(yml).toContain('if [ "$id" = quantization-optimizer ]; then joins=--ignore-joins; fi')
+    expect(yml.match(/--ignore-joins/g)).toHaveLength(1)
   })
 
   it('names source tags as the app does: the final v of the prefix becomes src-v', () => {
