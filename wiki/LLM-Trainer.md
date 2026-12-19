@@ -307,6 +307,7 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.8.1:** **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself.
 - **0.8.0:** The launcher (1.43.0 or newer) tells you when a training run ends: a Windows notification and a line in its list.
   Runs you stopped are not reported, and the WebUI has to stay open until the run ends. See [Job notifications](Settings-and-Launcher-Updates#job-notifications).
 - **0.6.0:** **Quit stops the app properly.** Tray **Quit** now asks the app to shut down on its own first and waits for it (up to 10 seconds) before it falls back to ending it by force, so the app can close its connections and clean up. Then it ends anything the app started that is still running.
