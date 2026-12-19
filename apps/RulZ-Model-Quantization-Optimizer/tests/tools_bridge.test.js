@@ -54,12 +54,14 @@ test('finds every image a verify.json names, once each', () => {
   assert.deepEqual(Array.from(pngPaths(verify)), ['verify/11_bf16.png', 'verify/11_mix.png', 'verify/11_int8.png', 'VERIFY/12_MIX.PNG']);
 });
 
-test('resolves image paths against the verify.json folder, Windows or POSIX', () => {
+test('reads a verify.json\'s images from its folder, Windows or POSIX, and nothing outside it', () => {
   const { join, dirOf, baseOf } = load('').tools._internal;
   assert.equal(dirOf('C:\\runs\\a\\verify.json'), 'C:\\runs\\a');
   assert.equal(join('C:\\runs\\a', 'verify/11_mix.png'), 'C:\\runs\\a\\verify\\11_mix.png');
   assert.equal(join('/home/me/runs/a', 'verify\\11_mix.png'), '/home/me/runs/a/verify/11_mix.png');
-  assert.equal(join('C:\\runs\\a', 'D:/elsewhere/x.png'), 'D:/elsewhere/x.png');  // already a full path
-  assert.equal(join('/home/me', '/tmp/x.png'), '/tmp/x.png');
+  for (const bad of ['D:/elsewhere/x.png', 'C:x.png', '/tmp/x.png', '\\\\server\\share\\x.png', '//server/share/x.png',
+    '../x.png', 'verify/../../x.png', 'verify\\..\\x.png']) {
+    assert.equal(join('C:\\runs\\a', bad), null, bad);
+  }
   assert.equal(baseOf('C:/runs/a/verify\\11_mix.png'), '11_mix.png');
 });
