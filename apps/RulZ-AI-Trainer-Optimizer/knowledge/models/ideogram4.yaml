@@ -3,7 +3,7 @@
 id: ideogram4
 name: Ideogram 4
 kind: image
-updated: 2026-11-20
+updated: 2026-12-19
 summary: >-
   Community character runs commonly use full-rank LoKr factor 4, automagic3 at 1e-5, weighted timesteps and
   mixed 512/768/1024 buckets. Start near 200 steps per image and compare several checkpoints: likeness can appear
@@ -46,6 +46,21 @@ facts:
   - text: "The unconditional model is a perturbed, worse copy; training the concept into it may cancel the guidance gap. The empty caption stays empty in RulZ AI Trainer, so caption dropout trains that branch."
     confidence: REP
     sources: [id_uncond_2026_06, doc_trainer_3_28]
+  - text: "Automagic v3's start rate by set size: one heavy trainer runs 1e-5 to 1.5e-4 depending on the set, 2e-4 for 86 images ('perfect results'), and says a low start ignores tattoos until very late; two others watched the automagic rate climb for the whole run on 50 and 400 images. Others simply left automagic at 1e-4 and it worked. The 1e-5 start here comes from the most detailed small-set recipe. Community reports, not measured here."
+    confidence: DISP
+    sources: [id_lr_size_2026_06, id_at_focused_2026_06]
+  - text: "Tattoos, moles and freckles need 1024 px: switching a run from 512 to 1024 made a missing tattoo pop in after 8,000 steps, and 1024 was used for freckles and moles; a tattoo missing at 1 MP rendered on every seed at 2 MP (inference). Mirrored copies put tattoos on the wrong arm, so keep flips off. Captioned tattoos or details were not baked in, uncaptioned ones were (one user). Community reports, not measured here."
+    confidence: CONF
+    sources: [id_detail_2026_07]
+  - text: "Other optimizers that finished faces: AdamW8bit at 1e-4 for 3,000-4,000 steps (near-perfect likeness with freckles and moles, at LoRA weight 0.5) or at 5e-5 (98% likeness at weight 0.65); Prodigy-plus-schedule-free hit one distinctive tattoo in every image at 3,000 steps where 6,000 automagic steps were inconsistent, but shifted colours and broke past 5,000-6,000; Adafactor with linear timesteps locked tattoos faster but overcooked by 3,000 steps on 11 images. Single reports each, no head-to-head; not measured here."
+    confidence: REP
+    sources: [id_optim_alt_2026_06]
+  - text: "Ideogram 4.6 takes a different character recipe (a rank-128 LoRA, plain AdamW at 1e-5, 1024 px only; see its own file); Ideogram 4 settings do not carry over. Community reports, not measured here."
+    confidence: REP
+    sources: [id_ideo46_2026_12]
+  - text: "Full fine-tune: no completed Ideogram 4 full fine-tune with a result appears in the community logs. No true bf16 master is public: the bf16 files are the fp8 release upcast, so a fine-tune starts from fp8 weights. Community reports, not measured here."
+    confidence: REP
+    sources: [id_ft_2026_07]
 base:
   network_type:
     value: lokr
@@ -222,7 +237,7 @@ adjust:
       text_encoder_quant: {value: int8, why: "Halves the 17.5 GB text encoder.", confidence: DOC, sources: [doc_trainer_3_28]}
     note: "A mixed-resolution LoKr 4 run worked on 16 GB in AI Toolkit; memory and offload behavior differ between trainers."
 evaluate:
-  strength: "Conditional 1.0; try unconditional 0.2-0.5 and compare, as its ideal strength is disputed."
+  strength: "Conditional 1.0 (many users settle at 0.6-0.7); try unconditional 0.2-0.5 and compare, as its ideal strength is disputed."
   sampler: "Judge exported checkpoints in ComfyUI with the LoRA on both conditional and unconditional models, without Turbo."
   steps: "About 20-30 full-model steps; Turbo at CFG 1 damaged character results."
   cfg: "About 3-5, or 6-7 with a lower guidance override on the last steps."
@@ -259,6 +274,10 @@ flaws:
         why: "Reports of 5,000-6,500 steps for 26 images and a best epoch at step 7,750 for 50."
         confidence: REP
         sources: [id_steps_2026_06]
+      - action: "On a large set (80+ images) or if tattoos stay missing, start automagic higher (3e-5 to 1e-4; one trainer used 2e-4 for 86 images)."
+        why: "A low start 'ignores tattoos until super late' for one heavy trainer; others ran automagic from 1e-4 without trouble."
+        confidence: REP
+        sources: [id_lr_size_2026_06]
       - set: {isolation: {value: false}}
         why: "DOP made identity arrive very late for two users."
         confidence: REP
@@ -348,6 +367,7 @@ open_questions:
   - "Which caption format and timestep distribution work best for a particular single-character set? Reports conflict."
   - "How much does unconditional LoRA strength help, and does caption dropout affect the perturbed unconditional branch?"
   - "How do these community settings transfer to RulZ AI Trainer? They have not been measured on a real Ideogram model here."
+  - "Should automagic's start rate rise with the set size (1e-5 for about 30 images, up to 2e-4 for 80+)? One trainer's rule, no A/B."
 sources:
   id_at_focused_2026_06:
     kind: community
@@ -447,6 +467,41 @@ sources:
     people: 1
     url: null
     note: "Much later, about Ideogram: shift was the only timestep that worked for him. Contradicts the earlier weighted-style defaults."
+  id_lr_size_2026_06:
+    kind: community
+    where: "AI Toolkit Discord #training and #ideogram"
+    date: "2026-06"
+    people: 3
+    url: null
+    note: "Automagic v3 start 1e-5 to 1.5e-4 by set size, 2e-4 for 86 images; a low start ignores tattoos until late; the rate climbed all run on 50 and 400 images for two others."
+  id_ideo46_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #ideogram and banodoco Discord #ideogram"
+    date: "2026-12"
+    people: 4
+    url: null
+    note: "Ideogram 4.6 characters: rank 128, plain AdamW 1e-5, 1024 px; AdamW8bit 1e-4 burnt them."
+  id_detail_2026_07:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-07"
+    people: 4
+    url: null
+    note: "512 to 1024 made a tattoo appear after 8,000 steps; 1024 for freckles and moles; a tattoo absent at 1 MP present at 2 MP; mirrored data put tattoos on the wrong arm; captioned details not baked in."
+  id_optim_alt_2026_06:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-06"
+    people: 4
+    url: null
+    note: "AdamW8bit 1e-4 for 3,000-4,000 steps and 5e-5 at 98% likeness; Prodigy-plus-schedule-free nailed a tattoo at 3,000 but broke past 5,000-6,000; Adafactor plus linear fast on tattoos, overcooked by 3,000 on 11 images."
+  id_ft_2026_07:
+    kind: community
+    where: "banodoco Discord #ideogram and OneTrainer Discord #training-discussion"
+    date: "2026-07"
+    people: 3
+    url: null
+    note: "No Ideogram 4 full fine-tune result; the bf16 conversions are the fp8 release upcast or dequantised."
   web_estylon_2026_06:
     kind: web
     where: "estylon.substack.com Ideogram 4 LoRA training write-up"

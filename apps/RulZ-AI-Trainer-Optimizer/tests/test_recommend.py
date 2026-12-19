@@ -32,7 +32,7 @@ def test_zimage_base_and_turbo():
     assert base['model_arch'] == 'zimage'
     assert base['model_path'] == 'Tongyi-MAI/Z-Image'
     assert base['lora_rank'] == 16 and base['lora_alpha'] == 16.0
-    assert base['learning_rate'] == 1e-4
+    assert base['learning_rate'] == 2e-4  # Base trains at 2e-4 (RulZ AI Trainer 4.147.0); Turbo keeps 1e-4
     assert base['timestep_sampling'] == 'reference'
     assert (base['sample_steps'], base['sample_cfg']) == (30, 4.0)
     assert base['training_adapter'] == ''
@@ -41,6 +41,7 @@ def test_zimage_base_and_turbo():
     assert turbo['training_adapter'] == 'auto'
     assert (turbo['sample_steps'], turbo['sample_cfg']) == (8, 1.0)
     assert (turbo['probe_steps'], turbo['probe_cfg']) == (8, 1.0)
+    assert turbo['learning_rate'] == 1e-4
 
 
 def test_anima_variants():
@@ -268,3 +269,19 @@ def test_steps_and_base(knowledge, dataset, tmp_path):
     spec['epochs'] = 2
     assert recommend(knowledge, 'krea2', data, Goals()).steps == 1000
     assert rec.config()['probe_every'] and rec.config()['face_refs'] and rec.config()['body_refs']
+
+
+def test_ideogram46_character_recipe_follows_the_trainers_wizard():
+    """Ideogram 4.6 (knowledge 2026-12-19): RulZ AI Trainer 4.147.0's character set-up from the community's runs."""
+    from rulz_optimizer.knowledge import load
+    knowledge = load()
+    model = knowledge.models['ideogram46']
+    assert model.model_path == 'ideogram-ai/Ideogram-4.6-dev'
+    config = recommend(knowledge, 'ideogram46', None, Goals(vram_gb=24)).config()
+    assert config['model_arch'] == 'ideogram46'
+    assert (config['lora_rank'], config['lora_alpha']) == (128, 128.0)
+    assert (config['optimizer'], config['learning_rate']) == ('adamw', 1e-5)
+    assert config['resolutions'] == [1.0] and config['timestep_sampling'] == 'reference'
+    assert (config['sample_steps'], config['sample_cfg']) == (12, 1.0)
+    small = recommend(knowledge, 'ideogram46', None, Goals(vram_gb=16)).config()
+    assert small['optimizer'] == 'adamw8bit' and small['learning_rate'] == 1e-5

@@ -3,7 +3,7 @@
 id: fibo2
 name: FIBO 2
 kind: image
-updated: 2026-11-16
+updated: 2026-12-19
 summary: >-
   FIBO 2 has no published person-likeness recipe: the evidence is a vendor object recipe (rank 64, 1e-4, 1,000 steps), one
   object test, two users who saw likeness at about 300 steps (batch 2) and useful results by 500, and a few warnings.
@@ -41,9 +41,12 @@ facts:
   - text: "Memory: about 22 GB at 1024, batch 1 with AdamW 8-bit (one user; another report of 15 GB at batch 2 is probably a different quantisation); the trainer switches the transformer to int8 on GPUs under 22 GB and the text encoder is about 9 GB. AI Toolkit's qfloat8 gave black samples; the ConvRot int8 route works."
     confidence: REP
     sources: [fb_memory_2026_10, doc_trainer_3_28]
-  - text: "No person-likeness evidence: the only community question 'has anyone found a way to train fibo2 yet?' (2026-10-22) went unanswered, and no run of RulZ AI Trainer on FIBO 2 characters has been measured. Treat every base setting here as a starting guess."
+  - text: "No person-likeness evidence: the only community question 'has anyone found a way to train fibo2 yet?' (2026-10-22) went unanswered, and no run of RulZ AI Trainer on FIBO 2 characters has been measured. No full fine-tune of FIBO 2 was reported either. Treat every base setting here as a starting guess."
     confidence: GUESS
     sources: []
+  - text: "Two users who trained their own sets were unimpressed: AI Toolkit's default template with automagic v3 (shift and weighted both tried) gave 'learning okayish, pretty horrific in some cases' at 2,000 steps on a complex set, and another got 'so-so' results and went back to Krea 2. Others called FIBO easy to train, for style and edit pairs. Speed: about 5 s/it at 512 px for one user against 1.2-1.5 s/it for Qwen-Image 2.1 on the same machine (another saw 1-2 s/it). Community reports, not measured here."
+    confidence: REP
+    sources: [fb_mixed_2026_10]
 base:
   network_type:
     value: lora
@@ -366,3 +369,10 @@ sources:
     people: 1
     url: null
     note: "15 plush-dragon images, plain captions wrapped as JSON, rank 64/64, 1e-4 constant, 400 steps, likeness from step 200 and best at 300; test on dev without speed LoRAs; 23 GiB peak. An object, not a person."
+  fb_mixed_2026_10:
+    kind: community
+    where: "AI Toolkit Discord #new_models and banodoco Discord #fibo and #ideogram"
+    date: "2026-10"
+    people: 4
+    url: null
+    note: "Default template with automagic v3, 2,000 steps on a complex set: 'okayish, horrific in some cases'; 'so-so', back to Krea 2; 'easiest to train' for edit pairs and style; about 5 s/it at 512 px against 1.2-1.5 s/it on Qwen-Image 2.1 (another user 1-2 s/it)."

@@ -3,7 +3,7 @@
 id: flux3_klein
 name: FLUX.3 Klein
 kind: image
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   Do not start a person here if another model is an option: in the first weeks after release (October 2026) several
   independent users got no likeness or a poor one on FLUX.3 Klein where FLUX.2 Klein 9B, Krea 2 and Qwen-Image 2.1 worked
@@ -20,7 +20,7 @@ facts:
   - text: "Styles, concepts and edits with target and control images train well on FLUX.3 (the most stable training one user had seen, best photoreal style likeness he had seen with the base preserved, limited by base anatomy). That is style, not a person. Two users say edit pairs get memorised instead of the style being learned."
     confidence: REP
     sources: [f3_neg_2026_10]
-  - text: "The only reported partial success for a person: Adafactor with sigmoid timesteps 'started doing something' after automagic v3 did not; another user had found that pair good on FLUX.2. Nobody posted a finished FLUX.3 character, and nobody posted an automagic floor (2e-5 to 3e-5, the Qwen and MOSS fix) on it."
+  - text: "The only reported partial success for a person: Adafactor with sigmoid timesteps 'started doing something' after automagic v3 did not; another user had found that pair good on FLUX.2. Nobody posted a finished FLUX.3 character, and nobody posted an automagic floor (2e-5 to 3e-5, the Qwen and MOSS fix) on it. For a concept, not a person, automagic v3 held about 1e-4 and the LoRA locked in at 1,000 steps for one user."
     confidence: REP
     sources: [f3_adafactor_2026_10]
   - text: "Rank was not the difference: ranks 16 and 32 at defaults both gave little character success. One user suspects the captions do not match the model's prompt upsampler (the model expects LLM-expanded prompts); untested."
@@ -44,6 +44,12 @@ facts:
   - text: "FLUX.2 was trained at lower timestep shifts than the ones used at inference (about 4.63 against 6.93 in a blog figure relayed by users, and a OneTrainer developer says training at the inference shifts fails completely), which bears on this recipe's guessed shift of 6.93; it is not known whether FLUX.3 Klein did the same. One relayed report, not measured here."
     confidence: REP
     sources: [f3_shift_2026_07]
+  - text: "Captions: JSON captions with bounding boxes converged at about 50% of a run against about 70% without them (one user, a style LoRA); plain-text captions without boxes work fine for another. Community reports, not measured here."
+    confidence: REP
+    sources: [f3_captions_2026_10]
+  - text: "Full fine-tune: no FLUX.3 Klein fine-tune was reported. The nearest data, FLUX.2 Klein 9B, fine-tunes at about 1e-6 to 2e-6 (1e-5 reported to fail), but FLUX.3 is a different model and that rate is not carried over here."
+    confidence: GUESS
+    sources: []
 base:
   network_type:
     value: lora
@@ -313,9 +319,9 @@ sources:
     kind: community
     where: "AI Toolkit Discord #flux3-image"
     date: "2026-10"
-    people: 2
+    people: 3
     url: null
-    note: "Adafactor plus sigmoid started to show a face after automagic v3 failed; another user had found the pair good on FLUX.2. One run, not a finished character."
+    note: "Adafactor plus sigmoid started to show a face after automagic v3 failed; another user had found the pair good on FLUX.2. One run, not a finished character. A third user's concept LoRA locked in at 1,000 steps with automagic v3 near 1e-4."
   f3_eval_2026_10:
     kind: community
     where: "banodoco Discord #flux3-image-model"
@@ -351,3 +357,10 @@ sources:
     people: 2
     url: null
     note: "FLUX.2 was trained at much lower shifts than it uses at inference (4.63 against 6.93 at 256 px), and training at the inference shifts fails completely; the figure was relayed in 2026-01 and the statement made in 2026-07; the model version (dev or Klein) is not stated."
+  f3_captions_2026_10:
+    kind: community
+    where: "AI Toolkit Discord #flux3-image"
+    date: "2026-10"
+    people: 2
+    url: null
+    note: "JSON captions with bounding boxes converged at about 50% of a style run against about 70% without; plain-text captions without boxes work fine for another user."
