@@ -286,7 +286,7 @@ With speculative decoding on, **Draft model** picks which draft to use:
 | --- | --- |
 | **Automatic** | What was found with the model: its built-in MTP layers, or else a draft file in the same folder. The label shows which. |
 | **Built-in MTP layers** | The model's own layers (listed only when it has them). |
-| *A file name* | Any draft file anywhere in your models folder, with its folder in brackets. This lets several quantizations of one model share a single head, for example a Q6_K using the `mtp-*.gguf` that sits next to the Q5_K_M. |
+| *A file name* | Any draft file anywhere in your models folder, with its folder in brackets; since 0.88.2 also one in a folder without a model. This lets several quantizations of one model share a single head, for example a Q6_K using the `mtp-*.gguf` that sits next to the Q5_K_M. |
 
 The draft must come from the **same base model**. A mismatched one fails to load or only slows things down. The choice is saved with the model's settings and the memory estimate follows it. To switch drafting off completely, use the switch above.
 
