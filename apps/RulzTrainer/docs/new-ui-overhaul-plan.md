@@ -628,10 +628,12 @@ Part b (reduced motion, focus order, screen-reader names) done in 4.144.0. What 
   as busy. The charts never animated.
 - **What the checker found, and the fix.** A page with no heading on a phone (Runs and Compare hid their `h1`: it
   is clipped now, not removed). A table or summary that scrolls by itself and could not be reached by keyboard
-  (`ScrollBox`: a Tab stop only while it holds more than fits, so a desktop gets no extra stop). The words of an
+  (`ScrollBox`: a Tab stop only while it holds more than fits, so a desktop gets no extra stop, and named after its
+  table, so two on a page are told apart). The words of an
   empty search inside the list box (they are beside it now, and the field says the list is closed). List items
   under a list that had the role of a radio group (the group is around the list). A `dl` that held paragraphs (the
-  small line under a number is a second `dd`). Headings that skipped a level on Guided (`h2` now). An `aside` with
+  small line under a number is a second `dd`). Headings that skipped a level on Guided and in a
+  dataset's Check (a card is `h2`, a group in it `h3`). An `aside` with
   the role of a dialog (a `section`). Two empty column heads (named for a screen reader). A picture's button whose
   name left out the score or the word printed on it.
 - **Left, with the reason.** The running card on the rail: the checker wants the visible words to be one unbroken

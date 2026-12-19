@@ -153,7 +153,7 @@ export function ExperimentSection({ ids }: { ids: string[] }) {
 
       {r && (
         <>
-          <ScrollBox className="ex-scroll">
+          <ScrollBox className="ex-scroll" label="Arms, table">
             <table className="cv-table ex-table" aria-label="Arms">
               <thead>
                 <tr>
@@ -188,7 +188,7 @@ export function ExperimentSection({ ids }: { ids: string[] }) {
             </div>
           )}
           {table && (
-            <ScrollBox className="ex-scroll">
+            <ScrollBox className="ex-scroll" label="Runs and means, table">
               <table className="cv-table ex-table" aria-label="Runs and means">
                 <thead><tr>{experimentTable(r).head.map((h, i) => <th key={h} scope="col" className={i < 2 ? 'cv-left' : undefined}>{h}</th>)}</tr></thead>
                 <tbody>{experimentTable(r).rows.map((row, i) => <tr key={i}>{row.map((c, j) => <td key={j} className={j < 2 ? 'cv-left' : 'rz-tnum'}>{c}</td>)}</tr>)}</tbody>

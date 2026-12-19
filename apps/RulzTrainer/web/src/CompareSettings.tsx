@@ -35,7 +35,7 @@ export function SettingsSection({ runs }: { runs: PanelRun[] }) {
           {a.unavailable.length > 0 && (
             <ul className="cp-misses">{a.unavailable.map((u) => <li key={u.id}>{u.label}: {u.reason}</li>)}</ul>
           )}
-          <ScrollBox className="ex-scroll">
+          <ScrollBox className="ex-scroll" label="Settings that differ, table">
             <table className="cv-table ex-table ex-settings" aria-label="Settings that differ between the runs">
               <thead>
                 <tr>

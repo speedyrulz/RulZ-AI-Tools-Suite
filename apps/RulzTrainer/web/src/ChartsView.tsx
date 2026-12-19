@@ -80,7 +80,7 @@ export function DataTable(props: { label: string; columns: Column[]; rows: Table
   const sorted = useMemo(() => sortRows(props.rows, sort?.key ?? null, sort?.desc ?? false), [props.rows, sort])
   const p = props.pageSize === false ? { rows: sorted, pages: 1, page: 0 } : pageOf(sorted, page)
   return (
-    <ScrollBox className="cv-tablewrap">
+    <ScrollBox className="cv-tablewrap" label={`${props.label}, table`}>
       <table className="cv-table" aria-label={props.label}>
         <thead>
           <tr>

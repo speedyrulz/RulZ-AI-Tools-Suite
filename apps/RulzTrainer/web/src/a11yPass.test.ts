@@ -73,8 +73,10 @@ describe('names and roles', () => {
     expect(read('Overview.tsx').match(/<dd className="rp-plain/g)?.length).toBeGreaterThan(4)
     expect(read('runPage.css')).toContain('.rp-plain, .rp-num dd.rp-plain {')
   })
-  it('a card on Guided is headed one level under the page', () => {
+  it('a card on Guided is headed one level under the page, and a group in it one under the card', () => {
     for (const f of ['GuidedView.tsx', 'TrainRunAs.tsx']) expect([f, /<h3 className="gv-card__h"/.test(read(f))]).toEqual([f, false])
+    expect(read('GuidedView.tsx')).toContain('<h3 className="gv-group__h">')
+    expect(read('DatasetPanels.tsx')).not.toMatch(/<h3 className="ds-h3"/)
   })
   it('what is printed on a picture is in its name, and no column head is empty', () => {
     expect(read('Overview.tsx')).toContain("`, likeness ${s.toFixed(1)}`")
@@ -82,7 +84,10 @@ describe('names and roles', () => {
     expect(read('TestPage.tsx')).toContain('<th className="cv-left"><span className="rz-sr">Result</span></th>')
     for (const f of readdirSync(SRC).filter((x) => x.endsWith('.tsx') && !x.includes('.test.'))) expect([f, /<th(\s[^>]*)?\/>|<th[^>]*><\/th>/.test(read(f))]).toEqual([f, false])
   })
-  it('a box that scrolls by itself is drawn by ScrollBox', () => {
+  it('a box that scrolls by itself is drawn by ScrollBox, and named after what it holds', () => {
+    const boxes = readdirSync(SRC).filter((x) => x.endsWith('.tsx') && !x.includes('.test.')).flatMap((f) => read(f).match(/<ScrollBox [^>]*>/g) ?? [])
+    expect(boxes.length).toBeGreaterThan(8)
+    expect(boxes.filter((b) => !/ label=/.test(b))).toEqual([]) // two boxes on a page with one name cannot be told apart
     for (const f of readdirSync(SRC).filter((x) => x.endsWith('.tsx') && !x.includes('.test.'))) {
       expect([f, /<div className="(ex-scroll|cv-tablewrap)"/.test(read(f))]).toEqual([f, false])
     }
