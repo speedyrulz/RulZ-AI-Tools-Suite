@@ -139,7 +139,7 @@ In the new look:
   its right; in a narrow window they show only their icons, with tooltips.
 - **Keep left** and **Keep right** are under the images. They light up when you press their key.
 - **Settings** opens a panel with the loser choice (each explained), the Losers folder, *Include subfolders*,
-  *Shuffle*, *Keep zoom between matches*, the theme, a **page size** (90%, 100% or 115%), **New tournament** and
+  *Shuffle*, *Keep zoom between matches*, the theme, a **page size** slider (75% to 110%, 90% until you choose another), **New tournament** and
   **Back to the old UI**. **Help** lists the keys and how the bracket works. Esc closes either panel.
 - Questions (resume, missing images, deleting permanently) open in the app's own dialogs instead of Windows
   message boxes, with clearer buttons such as **Resume** and **Start over**.

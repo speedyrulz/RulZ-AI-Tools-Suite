@@ -39,9 +39,21 @@ namespace RulZ.ImageTournament
         NField _folder;
         NButton _browse;
         NCheck _subfolders, _shuffle, _keepZoom;
-        NSegmented _themeSwitch, _pageSwitch;
+        NSegmented _themeSwitch;
+        NSlider _pageSlider;
+        NText _pageHint;
 
-        static readonly float[] PageSizes = { 0.9f, 1f, 1.15f };
+        // The page size, as the RulZ Design Guide asks: 75% to 110% in 5% steps, 90% until the user chooses another.
+        // Kept in settings.ini as pageSize (a percentage) only when it isn't 90.
+        internal const int PageMin = 75, PageMax = 110, PageStep = 5, PageDefault = 90;
+
+        internal static int CleanPageSize(int percent)
+        {
+            int p = (int)Math.Round(percent / (double)PageStep) * PageStep;
+            return Math.Max(PageMin, Math.Min(PageMax, p));
+        }
+
+        int PagePercent { get { return (int)Math.Round(NM.Page * 100); } }
 
         public NewLayout(MainForm form) : base(form) { }
 
@@ -79,8 +91,7 @@ namespace RulZ.ImageTournament
         public override void Build()
         {
             NM.Dpi = Form.DeviceDpi / 96f;
-            int page = Form.AppSettings.GetInt("pageSize", 100);
-            NM.Page = page == 90 ? 0.9f : page == 115 ? 1.15f : 1f;
+            NM.Page = CleanPageSize(Form.AppSettings.GetInt("pageSize", PageDefault)) / 100f;
             _tips.ShowAlways = true;
 
             BuildRail();
@@ -329,9 +340,10 @@ namespace RulZ.ImageTournament
             _themeSwitch = s.Add(new NSegmented("Dark|moon", "Light|sun"), 6);
             _themeSwitch.SelectedChanged += delegate { if (!_syncing) Form.SetLightMode(_themeSwitch.SelectedIndex == 1); };
             s.Add(new NText { Text = "Page size", Font = NM.Text(16), Tone = NTone.Text }, 16);
-            _pageSwitch = s.Add(new NSegmented("90%", "100%", "115%"), 6);
-            _pageSwitch.SelectedChanged += delegate { if (!_syncing) SetPageSize(_pageSwitch.SelectedIndex); };
-            s.Add(new NText { Text = "Makes the text and controls of this window smaller or larger.", Font = NM.Text(14) }, 6);
+            _pageSlider = s.Add(new NSlider { AccessibleName = "Page size" }, 2);
+            _pageSlider.SetRange(PageMin, PageMax, PageStep);
+            _pageSlider.Committed += delegate { if (!_syncing) SetPageSize(_pageSlider.Value); };
+            _pageHint = s.Add(new NText { Text = "Makes the text and controls of this window smaller or larger, from 75% to 110%. It is 90% until you choose another size.", Font = NM.Text(14) }, 2);
 
             Section(s, "Tournament", null, 28);
             var newTournament = s.Add(new NButton { Text = "New tournament", Icon = "rotate-ccw", Kind = NKind.Danger, Size96 = 48, Font = NM.Semi(16) }, 8);
@@ -435,18 +447,25 @@ namespace RulZ.ImageTournament
             if (_pickBar != null) _pickBar.PerformLayout();
         }
 
-        void SetPageSize(int index)
+        void SetPageSize(int percent)
         {
-            int percent = (int)Math.Round(PageSizes[index] * 100);
-            Form.AppSettings.Set("pageSize", percent);
+            percent = CleanPageSize(percent);
+            if (percent == PagePercent) return;
+            if (percent == PageDefault) Form.AppSettings.Remove("pageSize");
+            else Form.AppSettings.Set("pageSize", percent);
             Form.SaveSettings();
             bool settingsOpen = _openPanel == _settingsPanel;
-            // Every size changes: build the layout again at the new size, then bring the panel back.
+            bool sliderFocused = _pageSlider.Focused;
+            // Every size changes: build the layout again at the new size, then bring the panel back with the
+            // slider in view (and focused again, if it was).
             Form.BeginInvoke(new Action(() =>
             {
                 Form.RebuildLayout();
                 var layout = Form.CurrentLayout as NewLayout;
-                if (settingsOpen && layout != null) layout.TogglePanel(layout._settingsPanel, layout._settingsButton);
+                if (!settingsOpen || layout == null) return;
+                layout.TogglePanel(layout._settingsPanel, layout._settingsButton);
+                layout._settingsPanel.Body.ScrollControlIntoView(layout._pageHint);
+                if (sliderFocused) layout._pageSlider.Focus();
             }));
         }
 
@@ -494,7 +513,7 @@ namespace RulZ.ImageTournament
                 _keepZoom.Checked = Form.KeepZoom;
                 _viewSwitch.SelectedIndex = Form.Mode == ViewMode.Split ? 1 : 0;
                 _themeSwitch.SelectedIndex = Theme.IsLight ? 1 : 0;
-                _pageSwitch.SelectedIndex = Array.IndexOf(PageSizes, NM.Page) < 0 ? 1 : Array.IndexOf(PageSizes, NM.Page);
+                _pageSlider.Value = PagePercent;
             }
             finally { _syncing = false; }
             ShowLoserLine();

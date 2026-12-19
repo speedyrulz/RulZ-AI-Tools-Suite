@@ -49,7 +49,7 @@ Since 1.6.0, **Try the new UI** switches to the new RulZ look. The keys above wo
 | **Side bar** (left) | The RulZ mark, a ring with the share of matches decided, and at its foot **Help**, the theme (sun or moon) and **Settings** |
 | **Header** | The round and match, how many images and matches are left, and what happens to the image you don't keep. At its right: **Add images**, **Add folder**, **Side by side / Split**, **Fit** and **Undo**. In a narrow window they show only their icons; hover for the name. |
 | **Under the images** | **Keep left** and **Keep right**. They light up when you press their key. When the tournament is decided: **Show in Explorer**, **Send to Image Preparer** and **New tournament**. |
-| **Settings** panel | What happens to the loser (each choice explained), the Losers folder, *Include subfolders*, *Shuffle*, *Keep zoom between matches*, the theme, **Page size** (90, 100 or 115%), **New tournament** and **Back to the old UI** |
+| **Settings** panel | What happens to the loser (each choice explained), the Losers folder, *Include subfolders*, *Shuffle*, *Keep zoom between matches*, the theme, **Page size** (a slider from 75% to 110%, 90% until you choose another size), **New tournament** and **Back to the old UI** |
 | **Help** panel | The keys, and how the bracket works |
 
 Esc closes a panel. Questions such as *Resume your previous tournament?* open in the app's own window, with buttons that say what they do (**Resume**, **Start over**).

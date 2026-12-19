@@ -283,6 +283,8 @@ namespace RulZ.ImageTournament
         {
             _values[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
         }
+
+        public void Remove(string key) { _values.Remove(key); }
     }
 
     // Counts failed saves of one file in a row. A single failure is usually a backup or sync tool holding the
