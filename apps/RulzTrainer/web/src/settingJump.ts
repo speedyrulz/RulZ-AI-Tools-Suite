@@ -124,15 +124,17 @@ function focusWhenThere(controls: string[], restarting = false): void {
  * left hidden: the section opens and a note says where it is and why it is not shown. Returns false when the setting has
  * no place on the page (the caller shows its help text instead).
  */
-export async function performJump(layout: Layout | null, schema: Schema | null, held: Draft | null | undefined, key: string): Promise<boolean> {
+export async function performJump(layout: Layout | null, schema: Schema | null, held: Draft | null | undefined, key: string, opts: { keepView?: boolean } = {}): Promise<boolean> {
   // the draft may have changed since this screen last read it (another tab, the Train page): ask again before deciding
   // whether the setting is shown
   await draftStore.load()
   const draft = draftStore.getSnapshot().draft ?? held
   const plan = planJump(layout, schema, draft, key)
   if (!plan) return false
-  const before = readView()
-  writeView('all')
+  // `keepView`: the Train page itself shows All settings for this visit and the remembered view stays as it was (a
+  // link from Guided's ticket to a setting Guided does not draw: the next visit opens Guided again)
+  const before = opts.keepView ? 'all' : readView()
+  if (!opts.keepView) writeView('all')
   if (before !== 'all') {
     epoch++
     epochListeners.forEach((l) => l())

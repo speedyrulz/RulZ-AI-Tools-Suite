@@ -1241,6 +1241,26 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
 - `issues`, sorted error, warning, info: what blocks, then `blocking`'s warnings, then what `review_issues` and
   `start_warnings` say (one text is listed once, with the level of the first of these that names it). `blocks` lists what the issue stops (`start`, `queue`), `[]` for none. An error of the review that
   blocks nothing is still shown as an error: the classic Train tab starts such a run, so this page does too.
+- **How the page words an issue (since 4.145.0, `web/src/blockers.ts`).** The server's texts are not changed. The
+  page keeps a table of the ones it knows (`RULES`): a pattern, where the fix is (a part of the run, a setting's
+  key, or another page), and for three of them the page's own line (`say`): no dataset picked ("No dataset picked
+  yet. Add or tick one under Dataset."), a run going on this PC (one ending while Add to queue is on, another while
+  it is off), no reference pictures. `shownIssues(issues, queue.can)` folds the issues of one rule with a line into
+  one row at the first's place, with the gravest level and the union of `blocks`; the texts as they came are kept
+  (`said`) and drawn folded under "What the check said". `start.why` and `queue.why` go through the same table
+  (`shownWhy`), so the foot, the phone's bar and the Add to queue tooltip say the same line. An issue no rule
+  matches is printed as it came, with no link. The link (`fixLink`): "Go to <part>" for a part or a setting, or the
+  other page's name. In Guided a part with a card goes to the card; a setting the card does not draw opens All
+  settings at the setting for this visit (`performJump(..., {keepView: true})`: the remembered view is not
+  written). On a phone the sheet closes before the page moves. `blockers.test.tsx` reads `webui.py` and
+  `rulztrainer/config.py` and fails when a piece of text a rule matches is gone from them.
+- **As drawn on Train since 4.145.0.** A toast never covers the ticket: on a wide page the toasts sit left of the
+  ticket's column (Guided is centred on a window wider than its 1480 px page, and the rule counts that margin in), on a phone above the summary bar, and at the top while the sheet is open (`guided.css`, by
+  `body:has(...)`). The estimates' basis is folded under "How this is worked out". A row of "Your changes" for the
+  datasets reads the folder's name (or "N folders"), `changeText`. A setting is named by the setting whose key is
+  its first control when there is one beside it in the same group (the picker reads "Datasets"); a setting with
+  several controls of which one shows, and that one not its own, takes that control's label (and for
+  `model_preset` its own hint). The fix link and the folded words are 44 px to press on a phone.
 - `changes`: the owner's keys whose value differs from the app's value, in the settings list's order, without keys
   that are hidden or greyed out now. The page shows four and "and N more", each with a reset (`PATCH reset`).
 - `start.can` / `queue.can`: false while something blocks; `why` is the first text.
@@ -1682,7 +1702,7 @@ same code. The classic page is unchanged apart from Try the new UI, which now op
            "extras": {"isolation": {"shown": true, "on": false, "off": false}},
            "gpus": [{"index": 0, "name": "RTX 5090", "total": 32607.0}],
            "scan": {"images": 62, "captioned": 62, "median_mp": 1.0, "outliers": 0, "missing": 0}},
- "offers": [{"key": "steps", "value": 4000, "text": "4000", "reason": "Small dataset: more steps.",
+ "offers": [{"key": "steps", "value": 4000, "text": "4000", "now": "3000", "reason": "Small dataset: more steps.",
              "applied": false, "auto": true, "visible": true}]}
 ```
 
@@ -1690,6 +1710,9 @@ same code. The classic page is unchanged apart from Try the new UI, which now op
   `face_only`, `body_focus`, `body_only`), kept for the other goals but unused.
 - `model_auto` is null until the set-up; `scan` is null without a scan; `gpus` is `[]` until the rows were read.
 - `offers`: every recommendation the Guide has now, in its order: `text` the value as the classic Wizard shows it,
+  `now` (since 4.145.0) what the control holds now in the same wording ("0.25 MP" beside "0.25 MP, 0.5 MP, 1 MP";
+  "none" for no value, "" when it cannot be worded, and the page then words the bare value: up to four numbers or
+  words joined with commas, else a count),
   `applied` whether the draft already holds it, `auto` whether Use makes the key follow again, `visible` whether the
   control is shown now.
 - The draft file keeps the Guide's record (`guide`: goal, focus, set-up, focus stash, the Extras answer, the Kinds'

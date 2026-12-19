@@ -79,8 +79,8 @@ export function offerLabel(key: string, layout: Layout, schema: Schema | null, d
 /** An offer's key is the owner's value: Use would put the recommendation over it. */
 export const isYours = (key: string, draft: Draft, changed: Set<string>): boolean => draft.fields[key]?.yours === true || changed.has(key)
 
-/** What the draft holds for an offer's key, as a short text. */
-export const nowText = (o: Offer, draft: Draft): string => valueText(draft.values[o.key])
+/** What the draft holds for an offer's key, as a short text: the server's wording (`now`, as it words the recommendation), else the bare value. */
+export const nowText = (o: Offer, draft: Draft): string => (typeof o.now === 'string' && o.now !== '' ? o.now : valueText(draft.values[o.key]))
 
 // ---------------------------------------------------------------- the extras
 

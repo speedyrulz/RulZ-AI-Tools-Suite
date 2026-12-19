@@ -338,7 +338,7 @@ def test_opening_never_sets_up(webui):
     assert fresh["values"] == again["values"] and fresh["undo"] is None
     status, body = d.patch({"id": d.id, "rev": d.rev, "set": {"model_preset": "Ideogram-4"}})
     assert status == 200 and body["guide"]["model_auto"] is None  # (no family values without the set-up)
-    assert body["offers"] and all(set(o) == {"key", "value", "text", "reason", "applied", "auto", "visible"}
+    assert body["offers"] and all(set(o) == {"key", "value", "text", "now", "reason", "applied", "auto", "visible"}
                                   for o in body["offers"])
 
 

@@ -18,6 +18,8 @@ import { NoteBar } from './TrainConfigMenu'
 import { GuidedView } from './GuidedView'
 import { GuidedPath, goToStep, type StartState } from './GuidedPath'
 import { SECTION_LOOK } from './trainParts'
+import { shownIssues } from './blockers'
+import { performJump } from './settingJump'
 import { openSearch } from './Search'
 import { scaleOf } from './zoom'
 import { effectiveView, hasGuide, readView, writeView, type TrainView } from './guideModel'
@@ -64,7 +66,8 @@ export function pickSection(id: SectionModel['id'] | null): void {
 function useAnnounce(snap: DraftSnap, sum: SummaryState): string {
   const [say, setSay] = useState('')
   const wasBusy = useRef(false)
-  const issues = sum.summary && !sum.wait ? sum.summary.issues.length : null
+  // (counted as the ticket lists them: the wordings of one cause are one issue)
+  const issues = sum.summary && !sum.wait ? shownIssues(sum.summary.issues).length : null
   const lastIssues = useRef<number | null>(null)
   useEffect(() => {
     if (snap.busy) {
@@ -301,8 +304,16 @@ export function TrainPage() {
   const pick = (id: SectionModel['id']) => pickSection(id)
   const guided = view === 'guided' && !!schema?.guide
   // a row of the ticket goes to its part: the step's card in Guided, the section in All settings (and for a part Guided has no step for)
-  const onPart = (id: SectionModel['id']) => {
-    if (guided && document.querySelector(`.gv-card[data-step="${id}"]`)) return goToStep(id)
+  // (`key`: a setting to show there. Guided draws only a part's first settings: one its card does not hold opens in All settings.)
+  const onPart = (id: SectionModel['id'], key?: string) => {
+    const card = guided ? document.querySelector(`.gv-card[data-step="${id}"]`) : null
+    const drawn = !key || (card != null && Array.from(card.querySelectorAll('.tf[data-key]')).some((e) => e.getAttribute('data-key') === key))
+    if (card && drawn) return goToStep(id)
+    if (key) {
+      // All settings for now, at the setting; the remembered view is not changed (Guided opens again next time)
+      setChosen('all')
+      return void performJump(layout, schema, draft, key, { keepView: true })
+    }
     if (view !== 'all') pickView('all')
     pickSection(id)
   }

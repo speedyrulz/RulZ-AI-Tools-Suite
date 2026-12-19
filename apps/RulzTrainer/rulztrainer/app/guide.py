@@ -495,8 +495,8 @@ STYLE_CAME_EVIDENCE = {
 }
 STYLE_CAME_FAMILIES = ("moss_image", "anima", "qwen_image21", "flux3_klein", "krea2", "zimage", "sdxl",
                        "minimax_h3_image", "minimax_h3")
-STYLE_CAME_CAVEAT = ("; Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (what this Wizard picked "
-                     "for a style before), and CAME has not run on a real model in RulZ AI Trainer yet")
+STYLE_CAME_CAVEAT = ("; Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style "
+                     "before), and CAME has not run on a real model in RulZ AI Trainer yet")
 
 
 def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict], data: dict | None,
@@ -735,7 +735,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         n_out = (data or {}).get("outliers") or 0
         r["look_warmup"] = (bool(n_out), f"{n_out} pictures are under the look filter's fence: they stay in the "
                                          "dataset but start at a lower loss weight" if n_out else
-                            "no outliers in the saved look scans (scan on the Dataset tab, Look consistency filter)")
+                            "no outliers in the saved look scans (the dataset's Look consistency filter)")
         subject = cfg.trigger_word or any(sp.trigger for sp in cfg.dataset_specs())
         if mgit:
             r["isolation"] = (False, "Isolation's trigger-free pass is held against the model by its noise levels, and "
@@ -749,7 +749,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["isolation"] = (bool(subject), "keeps the subject's face off other people (Fizgig: strangers reading as "
                                              "the subject 48 of 50 -> 0 of 50); about 1.5-2x the training time, and "
                                              "watch for memorised photos" if subject else
-                              "needs a trigger word to isolate (Start page)")
+                              "needs a trigger word to isolate")
     # training
     n = (data or {}).get("images") or 0
     if n:
@@ -772,7 +772,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                              + (f", plus about {int(items * crops)} close-up crops" if crops else "")
                              + ("; the likeness probes can stop it earlier" if character else ""))
     else:
-        r["steps"] = (2000, "a good start; check your photos (Photos page) for a number that fits it")
+        r["steps"] = (2000, "a good start; check your photos for a number that fits it")
     if klein and n:
         steps = int(min(4000, max(1000, round(per_epoch * 200, -2))))
         r["steps"] = (steps, "BFL's FLUX 3 Klein recipe: 4000 steps for 20 images, about 200 epochs; here "
@@ -790,7 +790,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                           "compare several checkpoints (not compared in RulZ AI Trainer)")
         else:
             r["steps"] = (4000, "community reports: about 200 steps per picture, 3000 to 8000 in all; check your photos "
-                                "(Photos page) for a number that fits. Tattoos and fine marks needed 5500-7000")
+                                "for a number that fits. Tattoos and fine marks needed 5500-7000")
     if cfg.finetune:
         r["learning_rate"] = (1e-5, "a full fine-tune needs about a tenth of a LoRA's rate (Fizgig's measured 1e-5)")
         r["optimizer"] = ("adafactor", "Fizgig's measured optimizer for a fine-tune: a much smaller state than AdamW")
@@ -842,7 +842,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         elif cfg.network_type == "lora":
             rank = 32 if goal in ("style", "character") else 16
             r["lora_rank"] = (rank, "styles carry a lot of varied detail" if goal == "style" else
-                              "the wizard's default for a person: room for a face's detail" if goal == "character"
+                              "the usual pick for a person: room for a face's detail" if goal == "character"
                               else "plenty for a concept; higher ranks mostly add file size")
             if qwen:
                 rank = 16 if goal == "style" else 8
@@ -1620,7 +1620,7 @@ EXPERIMENTS = [
                "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): keel led "
                "adamw8bit and muon by 12 to 15 combined points with the best FaceNet, but the highest copy score of "
                "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon and came have never run in a real "
-               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Wizard's Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). keel3 and keel3_fb have never run on a real model.",
+               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). keel3 and keel3_fb have never run on a real model.",
      "cost": "automagic4 took 1.6 s a step against automagic3's 2.2 s. The learning-rate schedule, LoRA+ and the "
              "per-image learning rate do not apply to the automagic family. Keel's consensus gate wants gradient "
              "accumulation of 2 or more. muon keeps one full-precision number per weight (less than adamw, a "
@@ -1734,7 +1734,7 @@ EXPERIMENTS = [
      "control": "switch", "evidence": "untested",
      "short": "Starts small and moves to a higher resolution when likeness stalls.",
      "what": "Trains at the lowest of the run's resolutions first and moves up when the likeness score stops "
-             "improving (pick two or more resolutions under Advanced on the Photos page).",
+             "improving (pick two or more resolutions for the dataset).",
      "tested": "Not settled: one run on one small Krea 2 set stalled at 0.25 MP until step 1600, so most of it was a "
                "plain run. Nothing clearly moved after 0.5 MP began, and steps took twice as long.",
      "cost": "Needs the likeness probes; it replaces the early stop. Not in a race."},
@@ -1774,7 +1774,7 @@ EXPERIMENTS = [
      "what": "N photos, spread evenly through the set by file name, never train. Once an epoch the model is run on "
              "them at three fixed noise levels, and how much of their face, hair, skin, clothes and background error "
              "is gone is compared with the same reading on the training pictures. Learning that shows on unseen "
-             "photos is the subject; the gap is memorising. The Train tab can also keep a checkpoint at the best "
+             "photos is the subject; the gap is memorising. A run can also keep a checkpoint at the best "
              "held-out score, stop on it, and let region steering act on the gap.",
      "tested": "Measured on four Qwen-Image 2.1 fine-tune runs with 3 photos held out. The held-out reading peaked at "
                "step 944 of 2000 and then fell while the training pictures kept improving, in step with FaceNet on the "
@@ -1789,8 +1789,8 @@ EXPERIMENTS = [
      "evidence": "worse",
      "when": lambda wz: not wz.w["region_weights"].value or bool((wz.w["region_class_weights"].value or "").strip()),
      "short": "One fixed loss weight each for the face, hair, skin, clothes and background. Not together with "
-              "Region-weighted loss: this extra only shows while that is off (the recipe has it on; switch it off on "
-              "the Train tab).",
+              "Region-weighted loss: this extra only shows while that is off (the recipe has it on; switch it off "
+              "first).",
      "what": "Weights the training loss by what each part of a picture shows, for the whole run: the picture is "
              "split into face, hair, skin, clothes and background, and each takes the weight given here (1 when "
              "left out, 0 to mask it out), rescaled to mean 1 per picture. The plain alternative to region steering.",
