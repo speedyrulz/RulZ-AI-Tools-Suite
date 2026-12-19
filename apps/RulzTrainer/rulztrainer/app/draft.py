@@ -2064,7 +2064,7 @@ class Draft:
         key the recipe does not hold is the app's value. Whose each value is: the recipe's values the owner's, the
         run-bound keys as they were. The Guide's record stays (goal, focus, set-up, Kinds), its family values' record
         decided again for the new form (restore_model_auto)."""
-        settings = upgrade_controls(settings)  # (a recipe saved before 4.146.0: its one every_unit, per interval)
+        settings = upgrade_controls(settings)  # (a recipe saved before 4.147.0: its one every_unit, per interval)
 
         def inner():
             current = json_safe(self.form.snapshot(self._values))

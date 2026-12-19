@@ -77,6 +77,11 @@ export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
     byDir.set(d, [...(byDir.get(d) ?? []), f])
   }
 
+  // A draft can sit in a folder of its own, or next to one that fits the model better: it is still a choice.
+  const drafts = files
+    .filter((f) => classifyFile(basename(f.path), f.info) === 'draft')
+    .map((f): SidecarFile => ({ path: f.path, sizeBytes: f.sizeBytes, kind: draftKind(basename(f.path)) }))
+
   const models: ModelEntry[] = []
   for (const [dir, dirFiles] of byDir) {
     const kinds = dirFiles
@@ -127,6 +132,7 @@ export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
         // Built-in MTP layers were trained with the model, so they win over a separate head.
         draft: f.info?.mtpLayers ? { path: f.path, sizeBytes: 0, kind: 'mtp', builtIn: true } : draftFile,
         draftSidecar: draftFile,
+        ...(drafts.length ? { libraryDrafts: drafts } : {}),
         info: f.info,
         error: f.error,
         modifiedAt: Math.max(...shardFiles.map((s) => s.mtimeMs))
@@ -181,7 +187,7 @@ async function walk(dir: string, depth: number, out: { path: string; size: numbe
 }
 
 /** Bump when GgufInfo gains fields or its derivation changes, so cached metadata is re-read. */
-const CACHE_VERSION = 7
+const CACHE_VERSION = 8
 
 interface CacheEntry {
   v?: number

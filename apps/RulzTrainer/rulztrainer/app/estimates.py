@@ -67,7 +67,7 @@ def failed(e: BaseException) -> dict:
 def value(c: dict, key: str):
     """c[key], or the setting's default when the dict lacks the key (a record of an older version) or holds None."""
     got = c.get(key)
-    if got is None and key.endswith("_every_unit"):  # (a record before 4.146.0: one every_unit for the four)
+    if got is None and key.endswith("_every_unit"):  # (a record before 4.147.0: one every_unit for the four)
         got = c.get("every_unit")
     return DEFAULTS.get(key) if got is None else got
 

@@ -57,4 +57,16 @@ For a Style, Guided picks `came` at a fixed 5e-5 on MOSS-Image, Anima, Qwen-Imag
 
 Fizgig compared `came` with Muon and Automagic v3 on an 8-picture papercut set, not with `adamw8bit`. `came` has not run on a real model in RulZ AI Trainer yet.
 
+### What the community found for styles and objects (since 4.146.0)
+
+Some style and object values follow runs that people trained and showed results for in the training community's Discord channels (banodoco, AI Toolkit and OneTrainer). None of them is measured in RulZ AI Trainer, and each reason says where it comes from.
+
+- **A style's steps stay where people kept their style checkpoints:** Krea 2 1000-1500, MOSS-Image 1000-2000, FIBO 2 400-800, Ideogram 4 1000-3000, Z-Image Turbo 1000-2500, Z-Image Base 2000-6000, LTX 4000-10000. Other models keep the usual 1000-4000.
+- **Ideogram 4** starts a style and an object at 5e-5.
+- A **Z-Image Base** style and an **LTX-2.3** style train at rank 64.
+- On **MOSS-Image**, train on Base, not SFT. On **MiniMax H3**, a style trained on pictures alone loses its motion.
+- For an **object**, the reason under Steps says what the community found on that model. Often it found that objects were hard: nobody posted a trained object recipe for any model.
+
+Pick the best checkpoint from the samples either way.
+
 See also [Quick start](topic:quick-start) and [Identity training](topic:identity-training).

@@ -97,6 +97,8 @@ Below the settings, an estimate shows what the load is expected to need: the **w
 - **Likely out of memory**
 - **VRAM unknown** — `nvidia-smi` isn't available
 
+In hybrid models such as Qwen4, Qwen3.5 and Qwen3-Next, only some layers (often one in four) keep a KV cache that grows with the context. Since 0.88.3 the estimate counts only those. Corrections from [benchmarks](LLM-Suite-Model-Library#benchmarking-load-settings) made before 0.88.3 are not used for these models; a benchmark of exactly the same settings still is.
+
 Under the totals, each GPU the model would use gets its own line: its share of the model, the estimated VRAM it needs against the VRAM it has free, and a bar that turns red when that GPU would overflow. **Fits in VRAM** only appears when *every* GPU fits on its own, so a split that overloads a smaller card is flagged even if the cards have enough room in total.
 
 With [MoE expert offload](#moe-expert-offload) on, the experts kept in system RAM are left out of the GPU total and shown under **Weights**.
@@ -183,7 +185,9 @@ Choose **Automatic GPU cache** under **MoE expert offload**. llama.cpp works out
 - Which experts the cache held is kept in a small file per model, in the `expert-cache` folder of the app's data folder. It holds no weights, only which experts were in the cache and how often and how recently each was used. The app asks the model's server to write it before it unloads the model and before the app closes; a model that crashes or is ended from Task Manager keeps the file of the time before. The server only uses a file that was written for the same model file.
 - The same file serves every load of a model, whatever its settings. With a smaller cache than last time, the experts that were used most and most recently are loaded.
 - The [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) never reads or writes the file, so every run starts with an empty cache.
-- This was tried with a small test model on a CPU only, not yet on a GPU.
+- Measured on an RTX 4000 Ada (20 GB, PCIe 4.0) with Qwen3-30B-A3B at Q8_0, which does not fit on it (the cache got 14.9 GB): reading the remembered experts added 0.6 seconds to a load of 45 to 60 seconds, the first reply started about 0.1 seconds sooner, and its first 16 tokens came up to 10% faster. After that the speed was the same, and the replies were identical with and without the file.
+- Over a fast PCIe link the cache fills within the first tokens of a reply, so the gain is small there; it should be larger on a slower link.
+- With a cache much smaller than the experts, a reply of another kind than the last ones can start a little slower, because the remembered experts are kept over the new ones at first (measured: 8% slower over 128 tokens with a 6 GB cache). Turn the switch off if your prompts change kind often and the cache is small.
 - It is not used on rentals.
 
 </details>
@@ -286,7 +290,7 @@ With speculative decoding on, **Draft model** picks which draft to use:
 | --- | --- |
 | **Automatic** | What was found with the model: its built-in MTP layers, or else a draft file in the same folder. The label shows which. |
 | **Built-in MTP layers** | The model's own layers (listed only when it has them). |
-| *A file name* | Any draft file anywhere in your models folder, with its folder in brackets. This lets several quantizations of one model share a single head, for example a Q6_K using the `mtp-*.gguf` that sits next to the Q5_K_M. |
+| *A file name* | Any draft file anywhere in your models folder, with its folder in brackets; since 0.88.2 also one in a folder without a model. This lets several quantizations of one model share a single head, for example a Q6_K using the `mtp-*.gguf` that sits next to the Q5_K_M. |
 
 The draft must come from the **same base model**. A mismatched one fails to load or only slows things down. The choice is saved with the model's settings and the memory estimate follows it. To switch drafting off completely, use the switch above.
 

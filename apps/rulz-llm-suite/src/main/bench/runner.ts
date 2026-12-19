@@ -6,6 +6,7 @@ import {
   BENCH_KIND_NAMES,
   BENCH_KIND_SAMPLING,
   BENCH_TEXT_KINDS,
+  ESTIMATE_VERSION,
   benchBuildLabels,
   benchRequestProblem,
   buildNameFor,
@@ -390,7 +391,7 @@ export class BenchmarkRunner {
     const est = this.deps.estimate(model, cfg)
     const raw = this.deps.rawEstimate ? this.deps.rawEstimate(model, cfg) : est
     if (raw)
-      result.estimate = { gpuBytes: raw.gpuBytes, totalBytes: raw.totalBytes, verdict: raw.verdict, cpuExpertBytes: raw.cpuExpertBytes, perGpu: raw.perGpu.map((g) => ({ index: g.index, bytes: g.bytes })), kvBytes: raw.kvBytes, contextLength: raw.contextLength }
+      result.estimate = { version: ESTIMATE_VERSION, gpuBytes: raw.gpuBytes, totalBytes: raw.totalBytes, verdict: raw.verdict, cpuExpertBytes: raw.cpuExpertBytes, perGpu: raw.perGpu.map((g) => ({ index: g.index, bytes: g.bytes })), kvBytes: raw.kvBytes, contextLength: raw.contextLength }
     if (run.skipLikelyOom && est?.verdict === 'tight') {
       result.status = 'skipped'
       result.error = SKIP_ESTIMATE_ERROR

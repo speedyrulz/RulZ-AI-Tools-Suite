@@ -4172,7 +4172,7 @@ they and the Train page's head took all but a quarter of a phone's screen. No ro
 - **Runs.** The list's root (`.rn.rn--list`) is what scrolls on a phone, so the filters go with the runs; in a wider
   window `.rn-scroll` scrolls under the filters as before. Compare and the Tests page keep their heads.
 
-## 4.146.0: a Steps / Epochs choice for each interval, vast.ai runs on Remove
+## 4.147.0: a Steps / Epochs choice for each interval, vast.ai runs on Remove
 
 ### The settings
 
@@ -4188,10 +4188,10 @@ they and the Train page's head took all but a quarter of a phone's screen. No ro
   `draft.upgrade_origins`: whoever owned `every_unit` owns each unit) and for a recipe's settings
   (`apply_recipe_checked`). A run record or config of an older version is read the same way by the estimates
   (`estimates.value`) and the OOM recovery (`oom_recovery.state_interval`).
-- An instance's Trainer older than 4.146.0 drops the new names of a sent config. So the Fleet sends each unit that
+- An instance's Trainer older than 4.147.0 drops the new names of a sent config. So the Fleet sends each unit that
   differs from what such a Trainer would count as `--set <key>=<value>` too (`rulz_fleet.unit_overrides`, in
   `Fleet.start_args`): a new Trainer takes it either way, an older one refuses it ("A setting is invalid"), and
-  `check_entries` words that refusal as "too old to read (before 4.146.0): update it first".
+  `check_entries` words that refusal as "too old to read (before 4.147.0): update it first".
 
 ### The new UI
 

@@ -3899,7 +3899,7 @@
      "isolation": "<gone>",
      "learning_rate": [5e-05, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain"],
      "look_warmup": "<gone>",
-     "lora_rank": [32, "styles carry a lot of varied detail"],
+     "lora_rank": [32, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70)"],
      "optimizer": ["came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model (his papercut test, 8 pictures: on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20); Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style before), and CAME has not run on a real model in RulZ AI Trainer yet"],
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
@@ -3907,13 +3907,15 @@
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
      "region_weights": "<gone>",
-     "steps": [4000, "about 100 epochs: 40 images"],
-     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler)"],
+     "sample_every": [250, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [250, "about 8 checkpoints over 2000 steps to choose from afterwards"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"],
+     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler); on MOSS-Image a high-noise bias was the key to a style for three community trainers (one style set with very uneven compositions morphed with it: try logit_normal then)"],
      "timestep_shift": "<gone>"
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors"], ["info", "Style and object runs have no likeness score: pick the best checkpoint by eye from the samples, Test LoRAs, or Blind compare on Previous Runs."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Datasets", "alice, bob, carol: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "4000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Datasets", "alice, bob, carol: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "2000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 250 steps; samples every 250 steps (3 prompts)"]]
     },
     "rows": {
      "crop_augment": "<gone>",
@@ -3922,13 +3924,14 @@
      "isolation": "<gone>",
      "learning_rate": "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "look_warmup": "<gone>",
-     "lora_rank": "Styles carry a lot of varied detail.",
+     "lora_rank": "Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
      "probe_every": "<gone>",
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
-     "steps": "About 100 epochs: 40 images."
+     "save_every": "About 8 checkpoints over 2000 steps to choose from afterwards.",
+     "steps": "Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "goal style",
     "values": {
@@ -3951,7 +3954,10 @@
      "probe_seeds": 1,
      "probe_steps": 8,
      "region_weights": false,
+     "sample_every": 250,
      "sample_prompts": "a lighthouse on a rocky coast at sunset, the trained style\nportrait of an old fisherman with a pipe, the trained style\na busy market street full of people, the trained style",
+     "save_every": 250,
+     "steps": 2000,
      "timestep_sampling": "logsnr"
     },
     "wizard": {
@@ -4005,6 +4011,8 @@
      "probe_face_prompt": ["close-up portrait photo of the character, neutral background, soft light", "a plain headshot scores the face reliably"],
      "probe_steps": [12, "fast probes with the turbo LoRA"],
      "region_weights": [true, "the best measured single setting for face likeness"],
+     "sample_every": [500, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [500, "about 8 checkpoints over 4000 steps to choose from afterwards"],
      "steps": [4000, "about 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier"],
      "timestep_sampling": ["reference", "MOSS-Image's own high-noise training curve (sigma = 1 - sigmoid(Z), Z ~ N(-1.09, 0.95), median sigma about 0.75). Community: the best posted MOSS character result came from a high-noise bias; not compared with logit_normal in RulZ AI Trainer"],
      "timestep_shift": [1.0, "leave it at 1: the reference curve is already MOSS's own, and this setting would be applied on top of it"]
@@ -4026,6 +4034,7 @@
      "probe_every": "Frequent quick checks give the best-checkpoint and early-stop decisions enough points.",
      "probe_face_prompt": "A plain headshot scores the face reliably.",
      "probe_steps": "Fast probes with the turbo LoRA.",
+     "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards.",
      "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier."
     },
     "step": "goal character",
@@ -4049,7 +4058,10 @@
      "probe_seeds": 2,
      "probe_steps": 12,
      "region_weights": true,
+     "sample_every": 500,
      "sample_prompts": "photo of the character smiling in a sunny park, natural light\nclose-up portrait of the character, studio lighting, plain grey background\nfull body photo of the character walking down a city street at night, neon lights",
+     "save_every": 500,
+     "steps": 4000,
      "timestep_sampling": "reference"
     },
     "wizard": {
@@ -4422,7 +4434,7 @@
      "isolation": "<gone>",
      "learning_rate": [5e-05, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain"],
      "look_warmup": "<gone>",
-     "lora_rank": [32, "styles carry a lot of varied detail"],
+     "lora_rank": [32, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70)"],
      "optimizer": ["came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model (his papercut test, 8 pictures: on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20); Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style before), and CAME has not run on a real model in RulZ AI Trainer yet"],
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
@@ -4430,8 +4442,8 @@
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
      "region_weights": "<gone>",
-     "steps": [4000, "about 100 epochs: 40 images"],
-     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler)"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"],
+     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler); on MOSS-Image a high-noise bias was the key to a style for three community trainers (one style set with very uneven compositions morphed with it: try logit_normal then)"],
      "timestep_shift": "<gone>"
     },
     "review": {
@@ -4446,13 +4458,13 @@
      "isolation": "<gone>",
      "learning_rate": "Recommended: 5e-05. Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "look_warmup": "<gone>",
-     "lora_rank": "Recommended: 32. Styles carry a lot of varied detail.",
+     "lora_rank": "Recommended: 32. Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
      "probe_every": "<gone>",
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
-     "steps": "About 100 epochs: 40 images."
+     "steps": "Recommended: 2000. Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "goal style",
     "wizard": {
@@ -4482,11 +4494,13 @@
     "notices": [["info", "Set up for a style LoRA with the recommended settings"]],
     "recs": {
      "block_swap": [0, "the model fits 24 GB as it is (counting 0.1 GB more for the rank-32 LoRA, its gradients and came state and weight average than a default rank-16 LoRA's); swapping only slows the steps"],
-     "keep_checkpoints": [0, "8 small files at most: keep them all to compare"]
+     "keep_checkpoints": [0, "8 small files at most: keep them all to compare"],
+     "sample_every": [250, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [250, "about 8 checkpoints over 2000 steps to choose from afterwards"]
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors"], ["info", "Style and object runs have no likeness score: pick the best checkpoint by eye from the samples, Test LoRAs, or Blind compare on Previous Runs."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "4000 steps, batch 1, lr 5e-05, came, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "Optimizer"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "2000 steps, batch 1, lr 5e-05, came, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "Optimizer"], ["Saving", "every 250 steps; samples every 250 steps (3 prompts)"]]
     },
     "rows": {
      "block_swap": "The model fits 24 GB as it is (counting 0.1 GB more for the rank-32 LoRA, its gradients and came state and weight average than a default rank-16 LoRA's); swapping only slows the steps.",
@@ -4494,9 +4508,10 @@
      "keep_checkpoints": "8 small files at most: keep them all to compare.",
      "learning_rate": "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "lora_alpha": "Alpha equal to rank keeps the adapter's scale at 1.",
-     "lora_rank": "Styles carry a lot of varied detail.",
+     "lora_rank": "Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "sample_every": "A sample set at every checkpoint shows which one to keep.",
-     "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards."
+     "save_every": "About 8 checkpoints over 2000 steps to choose from afterwards.",
+     "steps": "Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "set-up",
     "values": {
@@ -4506,10 +4521,9 @@
      "lora_alpha": 32.0,
      "lora_rank": 32,
      "optimizer": "came",
-     "sample_every": 500,
      "sample_prompts": "a lighthouse on a rocky coast at sunset, the trained style\nportrait of an old fisherman with a pipe, the trained style\na busy market street full of people, the trained style",
      "sample_skip_layer": -1,
-     "save_every": 500,
+     "steps": 2000,
      "timestep_sampling": "logsnr",
      "weight_decay": 0.0001
     },
@@ -6145,7 +6159,7 @@
      "isolation": "<gone>",
      "learning_rate": [5e-05, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain"],
      "look_warmup": "<gone>",
-     "lora_rank": [32, "styles carry a lot of varied detail"],
+     "lora_rank": [32, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70)"],
      "optimizer": ["came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model (his papercut test, 8 pictures: on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20); Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style before), and CAME has not run on a real model in RulZ AI Trainer yet"],
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
@@ -6153,8 +6167,8 @@
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
      "region_weights": "<gone>",
-     "steps": [4000, "about 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops"],
-     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler)"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 23 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"],
+     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler); on MOSS-Image a high-noise bias was the key to a style for three community trainers (one style set with very uneven compositions morphed with it: try logit_normal then)"],
      "timestep_shift": "<gone>"
     },
     "review": {
@@ -6169,13 +6183,13 @@
      "isolation": "<gone>",
      "learning_rate": "Recommended: 5e-05. Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "look_warmup": "<gone>",
-     "lora_rank": "Recommended: 32. Styles carry a lot of varied detail.",
+     "lora_rank": "Recommended: 32. Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
      "probe_every": "<gone>",
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
-     "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops."
+     "steps": "Recommended: 2000. Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 23 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "goal style",
     "wizard": {
@@ -6206,11 +6220,13 @@
     "recs": {
      "block_swap": [0, "the model fits 24 GB as it is (counting 0.1 GB more for the rank-32 LoRA, its gradients and came state and weight average than a default rank-16 LoRA's); swapping only slows the steps"],
      "keep_checkpoints": [0, "8 small files at most: keep them all to compare"],
-     "steps": [4000, "about 100 epochs: 40 images"]
+     "sample_every": [250, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [250, "about 8 checkpoints over 2000 steps to choose from afterwards"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"]
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors"], ["info", "Style and object runs have no likeness score: pick the best checkpoint by eye from the samples, Test LoRAs, or Blind compare on Previous Runs."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "4000 steps, batch 1, lr 5e-05, came, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "Optimizer"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "2000 steps, batch 1, lr 5e-05, came, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "Optimizer"], ["Saving", "every 250 steps; samples every 250 steps (3 prompts)"]]
     },
     "rows": {
      "block_swap": "The model fits 24 GB as it is (counting 0.1 GB more for the rank-32 LoRA, its gradients and came state and weight average than a default rank-16 LoRA's); swapping only slows the steps.",
@@ -6218,10 +6234,10 @@
      "keep_checkpoints": "8 small files at most: keep them all to compare.",
      "learning_rate": "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "lora_alpha": "Alpha equal to rank keeps the adapter's scale at 1.",
-     "lora_rank": "Styles carry a lot of varied detail.",
+     "lora_rank": "Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "sample_every": "A sample set at every checkpoint shows which one to keep.",
-     "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards.",
-     "steps": "About 100 epochs: 40 images."
+     "save_every": "About 8 checkpoints over 2000 steps to choose from afterwards.",
+     "steps": "Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "set-up",
     "values": {
@@ -6244,10 +6260,9 @@
      "probe_face_prompt": "",
      "probe_seeds": 1,
      "region_weights": false,
-     "sample_every": 500,
      "sample_prompts": "a lighthouse on a rocky coast at sunset, the trained style\nportrait of an old fisherman with a pipe, the trained style\na busy market street full of people, the trained style",
      "sample_skip_layer": -1,
-     "save_every": 500,
+     "steps": 2000,
      "timestep_sampling": "logsnr",
      "weight_decay": 0.0001
     },
@@ -6819,7 +6834,7 @@
      "isolation": "<gone>",
      "learning_rate": [5e-05, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain"],
      "look_warmup": "<gone>",
-     "lora_rank": [32, "styles carry a lot of varied detail"],
+     "lora_rank": [32, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70)"],
      "optimizer": ["came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model (his papercut test, 8 pictures: on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20); Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style before), and CAME has not run on a real model in RulZ AI Trainer yet"],
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
@@ -6827,13 +6842,15 @@
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
      "region_weights": "<gone>",
-     "steps": [4000, "about 100 epochs: 40 images"],
-     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler)"],
+     "sample_every": [250, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [250, "about 8 checkpoints over 2000 steps to choose from afterwards"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"],
+     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler); on MOSS-Image a high-noise bias was the key to a style for three community trainers (one style set with very uneven compositions morphed with it: try logit_normal then)"],
      "timestep_shift": "<gone>"
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors"], ["info", "Style and object runs have no likeness score: pick the best checkpoint by eye from the samples, Test LoRAs, or Blind compare on Previous Runs."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Datasets", "alice, bob: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "4000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Datasets", "alice, bob: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "2000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 250 steps; samples every 250 steps (3 prompts)"]]
     },
     "rows": {
      "crop_augment": "<gone>",
@@ -6842,13 +6859,14 @@
      "isolation": "<gone>",
      "learning_rate": "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "look_warmup": "<gone>",
-     "lora_rank": "Styles carry a lot of varied detail.",
+     "lora_rank": "Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
      "probe_every": "<gone>",
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
-     "steps": "About 100 epochs: 40 images."
+     "save_every": "About 8 checkpoints over 2000 steps to choose from afterwards.",
+     "steps": "Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "goal style",
     "values": {
@@ -6871,7 +6889,10 @@
      "probe_seeds": 1,
      "probe_steps": 8,
      "region_weights": false,
+     "sample_every": 250,
      "sample_prompts": "a lighthouse on a rocky coast at sunset, the trained style\nportrait of an old fisherman with a pipe, the trained style\na busy market street full of people, the trained style",
+     "save_every": 250,
+     "steps": 2000,
      "timestep_sampling": "logsnr"
     },
     "wizard": {
@@ -6965,6 +6986,8 @@
      "probe_face_prompt": ["close-up portrait photo of the character, neutral background, soft light", "a plain headshot scores the face reliably"],
      "probe_steps": [12, "fast probes with the turbo LoRA"],
      "region_weights": [true, "the best measured single setting for face likeness"],
+     "sample_every": [500, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [500, "about 8 checkpoints over 4000 steps to choose from afterwards"],
      "steps": [4000, "about 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier"],
      "timestep_sampling": ["reference", "MOSS-Image's own high-noise training curve (sigma = 1 - sigmoid(Z), Z ~ N(-1.09, 0.95), median sigma about 0.75). Community: the best posted MOSS character result came from a high-noise bias; not compared with logit_normal in RulZ AI Trainer"],
      "timestep_shift": [1.0, "leave it at 1: the reference curve is already MOSS's own, and this setting would be applied on top of it"]
@@ -6986,6 +7009,7 @@
      "probe_every": "Frequent quick checks give the best-checkpoint and early-stop decisions enough points.",
      "probe_face_prompt": "A plain headshot scores the face reliably.",
      "probe_steps": "Fast probes with the turbo LoRA.",
+     "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards.",
      "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier."
     },
     "step": "goal character",
@@ -7009,7 +7033,10 @@
      "probe_seeds": 2,
      "probe_steps": 12,
      "region_weights": true,
+     "sample_every": 500,
      "sample_prompts": "photo of the character smiling in a sunny park, natural light\nclose-up portrait of the character, studio lighting, plain grey background\nfull body photo of the character walking down a city street at night, neon lights",
+     "save_every": 500,
+     "steps": 4000,
      "timestep_sampling": "reference"
     },
     "wizard": {
@@ -7368,7 +7395,7 @@
      "isolation": "<gone>",
      "learning_rate": [5e-05, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain"],
      "look_warmup": "<gone>",
-     "lora_rank": [32, "styles carry a lot of varied detail"],
+     "lora_rank": [32, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70)"],
      "optimizer": ["came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model (his papercut test, 8 pictures: on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20); Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style before), and CAME has not run on a real model in RulZ AI Trainer yet"],
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
@@ -7376,13 +7403,15 @@
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
      "region_weights": "<gone>",
-     "steps": [4000, "about 100 epochs: 40 images"],
-     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler)"],
+     "sample_every": [250, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [250, "about 8 checkpoints over 2000 steps to choose from afterwards"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"],
+     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler); on MOSS-Image a high-noise bias was the key to a style for three community trainers (one style set with very uneven compositions morphed with it: try logit_normal then)"],
      "timestep_shift": "<gone>"
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors"], ["info", "Style and object runs have no likeness score: pick the best checkpoint by eye from the samples, Test LoRAs, or Blind compare on Previous Runs."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Datasets", "alice, bob: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "4000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Datasets", "alice, bob: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "2000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 250 steps; samples every 250 steps (3 prompts)"]]
     },
     "rows": {
      "crop_augment": "<gone>",
@@ -7391,13 +7420,14 @@
      "isolation": "<gone>",
      "learning_rate": "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "look_warmup": "<gone>",
-     "lora_rank": "Styles carry a lot of varied detail.",
+     "lora_rank": "Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
      "probe_every": "<gone>",
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
-     "steps": "About 100 epochs: 40 images."
+     "save_every": "About 8 checkpoints over 2000 steps to choose from afterwards.",
+     "steps": "Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "goal style",
     "values": {
@@ -7420,7 +7450,10 @@
      "probe_seeds": 1,
      "probe_steps": 8,
      "region_weights": false,
+     "sample_every": 250,
      "sample_prompts": "a lighthouse on a rocky coast at sunset, the trained style\nportrait of an old fisherman with a pipe, the trained style\na busy market street full of people, the trained style",
+     "save_every": 250,
+     "steps": 2000,
      "timestep_sampling": "logsnr"
     },
     "wizard": {
@@ -7474,6 +7507,8 @@
      "probe_face_prompt": ["close-up portrait photo of the character, neutral background, soft light", "a plain headshot scores the face reliably"],
      "probe_steps": [12, "fast probes with the turbo LoRA"],
      "region_weights": [true, "the best measured single setting for face likeness"],
+     "sample_every": [500, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [500, "about 8 checkpoints over 4000 steps to choose from afterwards"],
      "steps": [4000, "about 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier"],
      "timestep_sampling": ["reference", "MOSS-Image's own high-noise training curve (sigma = 1 - sigmoid(Z), Z ~ N(-1.09, 0.95), median sigma about 0.75). Community: the best posted MOSS character result came from a high-noise bias; not compared with logit_normal in RulZ AI Trainer"],
      "timestep_shift": [1.0, "leave it at 1: the reference curve is already MOSS's own, and this setting would be applied on top of it"]
@@ -7495,6 +7530,7 @@
      "probe_every": "Frequent quick checks give the best-checkpoint and early-stop decisions enough points.",
      "probe_face_prompt": "A plain headshot scores the face reliably.",
      "probe_steps": "Fast probes with the turbo LoRA.",
+     "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards.",
      "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier."
     },
     "step": "goal character",
@@ -7518,7 +7554,10 @@
      "probe_seeds": 2,
      "probe_steps": 12,
      "region_weights": true,
+     "sample_every": 500,
      "sample_prompts": "photo of the character smiling in a sunny park, natural light\nclose-up portrait of the character, studio lighting, plain grey background\nfull body photo of the character walking down a city street at night, neon lights",
+     "save_every": 500,
+     "steps": 4000,
      "timestep_sampling": "reference"
     },
     "wizard": {
@@ -9488,7 +9527,7 @@
      "isolation": "<gone>",
      "learning_rate": [5e-05, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain"],
      "look_warmup": "<gone>",
-     "lora_rank": [32, "styles carry a lot of varied detail"],
+     "lora_rank": [32, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70)"],
      "optimizer": ["came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model (his papercut test, 8 pictures: on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20); Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style before), and CAME has not run on a real model in RulZ AI Trainer yet"],
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
@@ -9496,13 +9535,15 @@
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
      "region_weights": "<gone>",
-     "steps": [4000, "about 100 epochs: 40 images"],
-     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler)"],
+     "sample_every": [250, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [250, "about 8 checkpoints over 2000 steps to choose from afterwards"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"],
+     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler); on MOSS-Image a high-noise bias was the key to a style for three community trainers (one style set with very uneven compositions morphed with it: try logit_normal then)"],
      "timestep_shift": "<gone>"
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors"], ["info", "Style and object runs have no likeness score: pick the best checkpoint by eye from the samples, Test LoRAs, or Blind compare on Previous Runs."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "zxq woman"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "4000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (1 prompts)"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "zxq woman"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "2000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 250 steps; samples every 250 steps (1 prompts)"]]
     },
     "rows": {
      "crop_augment": "<gone>",
@@ -9511,13 +9552,14 @@
      "isolation": "<gone>",
      "learning_rate": "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "look_warmup": "<gone>",
-     "lora_rank": "Styles carry a lot of varied detail.",
+     "lora_rank": "Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
      "probe_every": "<gone>",
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
-     "steps": "About 100 epochs: 40 images."
+     "save_every": "About 8 checkpoints over 2000 steps to choose from afterwards.",
+     "steps": "Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "goal style",
     "values": {
@@ -9540,6 +9582,9 @@
      "probe_seeds": 1,
      "probe_steps": 8,
      "region_weights": false,
+     "sample_every": 250,
+     "save_every": 250,
+     "steps": 2000,
      "timestep_sampling": "logsnr"
     },
     "wizard": {
@@ -9814,7 +9859,7 @@
      "isolation": "<gone>",
      "learning_rate": [5e-05, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain"],
      "look_warmup": "<gone>",
-     "lora_rank": [32, "styles carry a lot of varied detail"],
+     "lora_rank": [32, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70)"],
      "optimizer": ["came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model (his papercut test, 8 pictures: on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20); Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style before), and CAME has not run on a real model in RulZ AI Trainer yet"],
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
@@ -9822,13 +9867,15 @@
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
      "region_weights": "<gone>",
-     "steps": [4000, "about 100 epochs: 40 images"],
-     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler)"],
+     "sample_every": [250, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [250, "about 8 checkpoints over 2000 steps to choose from afterwards"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"],
+     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler); on MOSS-Image a high-noise bias was the key to a style for three community trainers (one style set with very uneven compositions morphed with it: try logit_normal then)"],
      "timestep_shift": "<gone>"
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors"], ["info", "Style and object runs have no likeness score: pick the best checkpoint by eye from the samples, Test LoRAs, or Blind compare on Previous Runs."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "zxq woman"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "4000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "zxq woman"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "2000 steps, batch 1, lr 5e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 250 steps; samples every 250 steps (3 prompts)"]]
     },
     "rows": {
      "crop_augment": "<gone>",
@@ -9837,13 +9884,14 @@
      "isolation": "<gone>",
      "learning_rate": "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "look_warmup": "<gone>",
-     "lora_rank": "Styles carry a lot of varied detail.",
+     "lora_rank": "Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "probe_body_prompt": "<gone>",
      "probe_cfg": "<gone>",
      "probe_every": "<gone>",
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
-     "steps": "About 100 epochs: 40 images."
+     "save_every": "About 8 checkpoints over 2000 steps to choose from afterwards.",
+     "steps": "Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "goal style",
     "values": {
@@ -9866,7 +9914,10 @@
      "probe_seeds": 1,
      "probe_steps": 8,
      "region_weights": false,
+     "sample_every": 250,
      "sample_prompts": "a lighthouse on a rocky coast at sunset, zxq woman style\nportrait of an old fisherman with a pipe, zxq woman style\na busy market street full of people, zxq woman style",
+     "save_every": 250,
+     "steps": 2000,
      "timestep_sampling": "logsnr"
     },
     "wizard": {
@@ -17148,8 +17199,8 @@
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
      "region_weights": "<gone>",
-     "steps": [4000, "about 62 epochs (capped at 4000 steps): 40 images, plus about 24 close-up crops"],
-     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler)"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 31 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"],
+     "timestep_sampling": ["logsnr", "spends most steps at very high noise, where an art style is learned (the style-friendly sampler); on MOSS-Image a high-noise bias was the key to a style for three community trainers (one style set with very uneven compositions morphed with it: try logit_normal then)"],
      "timestep_shift": "<gone>"
     },
     "review": {
@@ -17169,7 +17220,7 @@
      "probe_every": "<gone>",
      "probe_face_prompt": "<gone>",
      "probe_steps": "<gone>",
-     "steps": "Recommended: 4000. About 62 epochs (capped at 4000 steps): 40 images, plus about 24 close-up crops."
+     "steps": "Recommended: 2000. Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 31 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples."
     },
     "step": "goal style",
     "wizard": {
@@ -17202,14 +17253,14 @@
      "keep_checkpoints": [0, "8 small files at most: keep them all to compare"],
      "lokr_factor": "<gone>",
      "lora_alpha": [32.0, "alpha equal to rank keeps the adapter's scale at 1"],
-     "lora_rank": [32, "styles carry a lot of varied detail"],
-     "sample_every": [500, "a sample set at every checkpoint shows which one to keep"],
-     "save_every": [500, "about 8 checkpoints over 4000 steps to choose from afterwards"],
-     "steps": [4000, "about 100 epochs: 40 images"]
+     "lora_rank": [32, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70)"],
+     "sample_every": [250, "a sample set at every checkpoint shows which one to keep"],
+     "save_every": [250, "about 8 checkpoints over 2000 steps to choose from afterwards"],
+     "steps": [2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples"]
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors"], ["info", "Style and object runs have no likeness score: pick the best checkpoint by eye from the samples, Test LoRAs, or Blind compare on Previous Runs."]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "zxq woman"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "4000 steps, batch 1, lr 5e-05, came, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "Optimizer"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "zxq woman"], ["Resolution", "0.25 MP, 0.5 MP, 1 MP"], ["Training", "2000 steps, batch 1, lr 5e-05, came, LoRA rank 32 / alpha 32"], ["Model", "MOSS-Image-Base (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)"], ["Options", "logsnr timesteps, weight average 0.98"], ["Experimental", "Optimizer"], ["Saving", "every 250 steps; samples every 250 steps (3 prompts)"]]
     },
     "rows": {
      "block_swap": "The model fits 24 GB as it is (counting 0.1 GB more for the rank-32 LoRA, its gradients and came state and weight average than a default rank-16 LoRA's); swapping only slows the steps.",
@@ -17220,13 +17271,13 @@
      "keep_checkpoints": "8 small files at most: keep them all to compare.",
      "learning_rate": "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run larger than AdamW's at the same rate (4 to 30 times on his LoRA-shaped test), so AdamW's 1e-4 can overtrain.",
      "lora_alpha": "Alpha equal to rank keeps the adapter's scale at 1.",
-     "lora_rank": "Styles carry a lot of varied detail.",
+     "lora_rank": "Community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr won above about 70).",
      "resolutions": "512 + 768 + 1024 px buckets together beat 1024 alone for MOSS-Image users, and 512 alone is poor for skin (community reports; not compared in RulZ AI Trainer).",
      "sample_cfg": "A turbo LoRA samples without guidance.",
      "sample_every": "A sample set at every checkpoint shows which one to keep.",
      "sample_steps": "What 8-steps-dmd-lora.safetensors, the model's turbo LoRA, is made for.",
-     "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards.",
-     "steps": "About 100 epochs: 40 images.",
+     "save_every": "About 8 checkpoints over 2000 steps to choose from afterwards.",
+     "steps": "Community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set was almost burnt by 1500, while a subtle photo look was still under-baked at 3000; here about 50 epochs (capped at 2000 steps) (40 images). Not measured in RulZ AI Trainer: compare the checkpoints' samples.",
      "text_encoder_quant": "Keeps the format of your file.",
      "transformer_quant": "Keeps the format of your file (a ComfyUI int8 or nvfp4 file stays quantized)."
     },
@@ -17277,13 +17328,13 @@
      "resolutions": [0.25, 0.5, 1.0],
      "reward_steps": 0,
      "sample_cfg": 1.0,
-     "sample_every": 500,
+     "sample_every": 250,
      "sample_prompts": "a lighthouse on a rocky coast at sunset, zxq woman style\nportrait of an old fisherman with a pipe, zxq woman style\na busy market street full of people, zxq woman style",
      "sample_skip_layer": -1,
      "sample_steps": 12,
-     "save_every": 500,
+     "save_every": 250,
      "selftrain": false,
-     "steps": 4000,
+     "steps": 2000,
      "text_encoder_quant": "auto",
      "timestep_buckets": 0,
      "timestep_sampling": "logsnr",
