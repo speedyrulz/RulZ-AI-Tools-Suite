@@ -2,7 +2,7 @@
 // functions, the remembered list on disk, then HardwareMonitor and InstanceManager with a fake nvidia-smi and fake servers.
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -258,8 +258,25 @@ describe('GpuOrderStore', () => {
     // Its folder is a file, so the order reads as missing and the write fails.
     const store = newStore(join(blocked, 'gpu-order.json'))
     await store.number(rows(A, B))
-    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('Could not save the GPU order:', expect.anything()))
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('Could not save the GPU order; it is tried again:', expect.anything()))
     expect((await store.number(rows(B, A)))!.visibleDevices).toBe(ids(A, B))
+  })
+})
+
+describe('GpuOrderStore after a failed save', () => {
+  it('saves at a later reading', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const dir = join(tempDir(), 'data')
+    // A file where the folder should be: the write fails.
+    writeFileSync(dir, '')
+    const path = join(dir, 'gpu-order.json')
+    const store = new GpuOrderStore({ path, benchRuns: async () => [run([A, B])], env: {} })
+    await store.number(rows(B, A))
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalled())
+    rmSync(dir)
+    mkdirSync(dir)
+    await store.number(rows(B, A))
+    await saved(path, [A, B])
   })
 })
 
@@ -300,6 +317,26 @@ describe('HardwareMonitor with the GPU order', () => {
     expect(await hw.readFresh()).toBe(false)
     expect(hw.snapshot().gpus).toEqual([])
     expect(engineEnv().CUDA_VISIBLE_DEVICES).toBe(ids(A, B))
+  })
+
+  it('one reading without a uuid changes nothing: the previous numbers and environment stay', async () => {
+    answers(csv(B, A))
+    const hw = new HardwareMonitor(() => undefined, undefined, remembered(A, B))
+    await hw.refresh()
+    answers(csv({ ...B, uuid: '' }, A))
+    expect(await hw.readFresh()).toBe(false)
+    expect(numbered(hw.snapshot().gpus)).toEqual([[0, A.name], [1, B.name]])
+    expect(engineEnv().CUDA_VISIBLE_DEVICES).toBe(ids(A, B))
+  })
+
+  it("a first reading without a uuid keeps nvidia-smi's numbers for the whole run", async () => {
+    answers(csv({ ...B, uuid: '' }, A))
+    const hw = new HardwareMonitor(() => undefined, undefined, remembered(A, B))
+    await hw.firstReading()
+    answers(csv(B, A))
+    expect(await hw.readFresh()).toBe(true)
+    expect(numbered(hw.snapshot().gpus)).toEqual([[0, B.name], [1, A.name]])
+    expect(engineEnv()).not.toHaveProperty('CUDA_VISIBLE_DEVICES')
   })
 
   it('without an order it numbers as nvidia-smi does and leaves the environment alone', async () => {

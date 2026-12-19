@@ -156,9 +156,12 @@ export class HardwareMonitor {
     const read = this.orderOff ? null : ordered
     // The saved order could not be read: not a first reading yet (it is tried again).
     if (rows && this.smiAvailable && (read || !this.order)) this.numbered = true
+    // A reading that cannot be numbered after one that was: like a failed run.
+    const odd = !!this.order && !this.orderOff && this.numbered && !read
+    if (odd) this.lastReadOk = false
     const total = totalmem()
     // A failed run keeps the previous GPUs, which are numbered already, and the order llama.cpp gets with them.
-    const gpus = read?.gpus ?? (rows ? asListed(rows) : this.latest.gpus)
+    const gpus = read?.gpus ?? (rows && !(odd && this.smiAvailable) ? asListed(rows) : this.latest.gpus)
     // In one step: the numbers shown and the ones llama.cpp uses always come from the same reading.
     this.latest = { gpus, ramUsedBytes: total - freemem(), ramTotalBytes: total, at: Date.now() }
     if (read) setCudaOrder(read.visibleDevices)
