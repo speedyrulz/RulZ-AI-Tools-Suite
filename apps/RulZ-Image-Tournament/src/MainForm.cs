@@ -495,13 +495,17 @@ namespace RulZ.ImageTournament
                 StartPosition = FormStartPosition.Manual;
                 Bounds = bounds;
             }
-            if (_settings.GetBool("maximized", false)) WindowState = FormWindowState.Maximized;
+            if (BackgroundMode.IsOn()) WindowState = FormWindowState.Minimized; // on the taskbar, nothing in front of the user's work
+            else if (_settings.GetBool("maximized", false)) WindowState = FormWindowState.Maximized;
         }
+
+        // RULZ_BACKGROUND: the window is shown without taking focus.
+        protected override bool ShowWithoutActivation { get { return BackgroundMode.IsOn(); } }
 
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            _view.Focus();
+            if (!BackgroundMode.IsOn()) _view.Focus();
             await OfferResume();
             if (_startupPaths.Length > 0 && !IsDisposed && !_closing) AddPaths(_startupPaths);
         }
@@ -549,7 +553,9 @@ namespace RulZ.ImageTournament
             _settings.Set("y", b.Y);
             _settings.Set("w", b.Width);
             _settings.Set("h", b.Height);
-            _settings.Set("maximized", WindowState == FormWindowState.Maximized);
+            // RULZ_BACKGROUND opens the window minimized: that isn't the user's choice, so keep the saved one.
+            if (!(BackgroundMode.IsOn() && WindowState == FormWindowState.Minimized))
+                _settings.Set("maximized", WindowState == FormWindowState.Maximized);
             StoreOptions();
             bool settingsSaved = _settings.Save();
             _closing = true;
@@ -659,8 +665,11 @@ namespace RulZ.ImageTournament
         public bool AddFromAnotherLaunch(string[] paths)
         {
             if (IsDisposed || _closing || _closeWhenDone) return false;
-            if (WindowState == FormWindowState.Minimized) NativeMethods.Restore(Handle); // back to maximized if it was
-            Activate();
+            if (!BackgroundMode.IsOn()) // RULZ_BACKGROUND: take the paths but stay where the window is
+            {
+                if (WindowState == FormWindowState.Minimized) NativeMethods.Restore(Handle); // back to maximized if it was
+                Activate();
+            }
             if (paths.Length > 0) AddPaths(paths);
             return true;
         }

@@ -23,6 +23,7 @@ import type { SendQuestion } from '@shared/sendTo'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
+import { isBackgroundMode } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
 import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
 import { createKeyStores } from './keys'
@@ -123,6 +124,11 @@ function createWindow(theme: ThemeName, start: StartBounds): BrowserWindow {
     }
   })
   win.once('ready-to-show', () => {
+    // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+    if (isBackgroundMode()) {
+      win.minimize()
+      return
+    }
     if (start.maximized) win.maximize()
     win.show()
     // The user types to search right after start.
@@ -998,6 +1004,8 @@ async function main(): Promise<void> {
       openWindow,
       hasWindow: () => !!mainWindow && !mainWindow.isDestroyed(),
       showWindow: () => {
+        // RULZ_BACKGROUND: a second launch or jump list click must not bring the window to the front.
+        if (isBackgroundMode()) return
         const win = mainWindow
         if (!win || win.isDestroyed() || !windowShown) return
         // Brought back: a close-on-launch still waiting must not hide or quit it now.

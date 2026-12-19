@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, protocol, safeStorage, screen, shell, Tray } from 'electron'
 import type { InputStore, Scheduler, Library } from './contracts'
+import { isBackgroundMode } from './backgroundMode'
 import { createInputStore, inputRefFromMediaUrl } from './inputs'
 import { createLibrary } from './library'
 import { isVideoPath, videoResponse } from './media'
@@ -185,7 +186,8 @@ function createWindow(theme: 'dark' | 'light'): void {
   mainWindow = win
   if (b.maximized) win.maximize()
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
   const saveBounds = (): void => {
     if (win.isDestroyed() || win.isMinimized()) return
     const n = win.getNormalBounds()
@@ -635,6 +637,8 @@ async function main(): Promise<void> {
 }
 
 app.on('second-instance', () => {
+  // RULZ_BACKGROUND: a second launch must not bring the window to the front.
+  if (isBackgroundMode()) return
   // the window may be hidden in the tray: show() brings it back
   showMainWindow()
 })

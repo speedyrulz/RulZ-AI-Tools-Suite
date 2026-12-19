@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell, Tray, type WebContents } from 'electron'
 import { batchAdapters } from '@shared/batch'
+import { isBackgroundMode } from './backgroundMode'
 import { isLocalInstance, isLocalModel, type CloudIpcInvoke } from '@shared/cloud'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { resolveDraft } from '@shared/draft'
@@ -167,7 +168,8 @@ function createWindow(theme: Theme): BrowserWindow {
     }
   })
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
@@ -1776,7 +1778,10 @@ async function main(): Promise<void> {
   void engine.getInfo().then((info) => { calibrationBuild = info.version })
   if (settings.get().apiServer.autoStart) apiServer.start().catch(() => undefined)
 
-  app.on('second-instance', showMainWindow)
+  // RULZ_BACKGROUND: a second launch must not bring the window to the front.
+  app.on('second-instance', () => {
+    if (!isBackgroundMode()) showMainWindow()
+  })
   app.on('window-all-closed', () => app.quit())
   app.on('before-quit', (e) => {
     quitting = true

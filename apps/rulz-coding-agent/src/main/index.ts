@@ -6,6 +6,7 @@ import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
 import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
 import { ToolServers } from './mcp/toolServers'
+import { isBackgroundMode } from './backgroundMode'
 import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
 import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
@@ -74,7 +75,8 @@ function createWindow(theme: Theme): BrowserWindow {
     }
   })
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
@@ -872,7 +874,8 @@ async function main(): Promise<void> {
   void phone.start()
 
   app.on('second-instance', () => {
-    if (!mainWindow) return
+    // RULZ_BACKGROUND: a second launch must not bring the window to the front.
+    if (!mainWindow || isBackgroundMode()) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
   })

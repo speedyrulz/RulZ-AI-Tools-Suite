@@ -3539,13 +3539,19 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
+def background_mode() -> bool:
+    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
+    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
+    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def main():
     app = QApplication(sys.argv)
     theme.apply(app)
     # first run: "Choose your look" (Dark/Light); afterwards the saved choice
     theme.apply_mode(app, ensure_theme_chosen(app))
     w = MainWindow()
-    w.show()
+    w.showMinimized() if background_mode() else w.show()
     if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
         w.open_file(sys.argv[1])
     sys.exit(app.exec())

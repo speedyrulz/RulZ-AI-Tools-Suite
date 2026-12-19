@@ -12,6 +12,19 @@ using System.Windows;
 
 namespace RulZImageGrid
 {
+    // RULZ_BACKGROUND: set by a coding agent that launches the app to test it, so the window opens minimized on the
+    // taskbar without taking focus. Off unless it is 1, true, yes or on.
+    public static class BackgroundMode
+    {
+        public static bool IsOn() { return Parse(Environment.GetEnvironmentVariable("RULZ_BACKGROUND")); }
+
+        public static bool Parse(string value)
+        {
+            string v = (value ?? "").Trim().ToLowerInvariant();
+            return v == "1" || v == "true" || v == "yes" || v == "on";
+        }
+    }
+
     public static class Program
     {
         [STAThread]
@@ -40,6 +53,11 @@ namespace RulZImageGrid
             if (args.Length > 0) win.Loaded += (s, e) => win.AddFiles(args);
             app.MainWindow = win;
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            if (BackgroundMode.IsOn())
+            {
+                win.ShowActivated = false;
+                win.WindowState = WindowState.Minimized;
+            }
             app.Run(win);
         }
     }

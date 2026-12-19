@@ -94,6 +94,12 @@ def _already_running(port: int) -> bool:
         return False
 
 
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so it opens no browser."""
+    env = os.environ if environ is None else environ
+    return str(env.get('RULZ_BACKGROUND', '')).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def strict_port_message(port: int, environ=None) -> str | None:
     """Set RULZ_STRICT_PORT=1 (the tray launcher does) and a busy port is an error, not a move to the next free one:
     the tray icon watches one port. The message to print, or None when the app may move on."""
@@ -221,6 +227,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--no-browser', action='store_true', help='Do not open a browser window on start')
     parser.add_argument('--version', action='version', version=f'{APP_NAME} {__version__}')
     args = parser.parse_args(argv)
+    args.no_browser = args.no_browser or background_mode()  # RULZ_BACKGROUND acts as --no-browser
 
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s')
     for noisy in ('httpx', 'httpx2', 'httpcore', 'httpcore2'):

@@ -236,7 +236,7 @@ def main() -> int:
         win = _open_window()
         if win is None:
             return 1
-        win.show()
+        win.showMinimized() if config.background_mode() else win.show()
         return app.exec()
     finally:
         lock.unlock()

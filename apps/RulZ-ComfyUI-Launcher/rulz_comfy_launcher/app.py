@@ -11,7 +11,7 @@ from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
-from . import APP_NAME, __version__, control, pipename
+from . import APP_NAME, __version__, background_mode, control, pipename
 from .ipc import ControlServer
 from .model import ConfigStore
 from .winjob import JobObject
@@ -193,13 +193,16 @@ def main(argv: list[str] | None = None) -> int:
 
     # The local socket: "show your window" from a second launcher, and commands from rcl.
     server = ControlServer(server_name, lambda request: control.handle(window, request, control.SOURCE_RCL), app)
-    server.show_requested.connect(window.show_and_raise)
+    # A second launcher asks this one to show itself; in background mode (tests by an agent) it does not.
+    server.show_requested.connect(lambda: None if background_mode() else window.show_and_raise())
     if not server.listen():
         _log_error(config_path.parent, f"The local socket could not be opened ({server.error_string()}); "
                                        "rcl cannot reach this launcher.")
 
     if args.minimized:
         _start_minimized(window)
+    elif background_mode():
+        window.showMinimized()   # on the taskbar, nothing in front of the user's work
     else:
         window.show()
         QTimer.singleShot(0, window.raise_)

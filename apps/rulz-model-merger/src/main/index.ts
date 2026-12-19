@@ -11,6 +11,7 @@ import type { MergeJob } from '@shared/merge'
 import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
+import { isBackgroundMode } from './backgroundMode'
 import { normalizeServerUrl } from './comfy/parse'
 import { DiffService } from './diffmap/service'
 import { DiffStore } from './diffmap/store'
@@ -385,7 +386,8 @@ function createWindow(): void {
   })
   mainWindow = win
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null
   })
@@ -613,7 +615,8 @@ async function main(): Promise<void> {
   void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
 
   app.on('second-instance', () => {
-    if (!mainWindow) return
+    // RULZ_BACKGROUND: a second launch must not bring the window to the front.
+    if (!mainWindow || isBackgroundMode()) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
     mainWindow.focus()

@@ -42,6 +42,8 @@ static class TournamentTests
     static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--exe") return CheckExe(args[1]);
+        foreach (var on in new[] { "1", "true", "TRUE", " yes ", "On" }) Check(BackgroundMode.Parse(on), "RULZ_BACKGROUND '" + on + "' is on");
+        foreach (var off in new[] { null, "", "0", "false", "no", "off", "2", "maybe" }) Check(!BackgroundMode.Parse(off), "RULZ_BACKGROUND '" + off + "' is off");
         var t = new Tournament();
         t.Start(Images(10));
         Check(PlayLeft(t) == "1:1v2 1:3v4 1:5v6 1:7v8 1:9v10 2:1v3 2:5v7 3:9v1 4:5v9", "10 images bracket order");

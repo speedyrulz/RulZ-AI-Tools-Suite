@@ -23,6 +23,12 @@ APP_DIR = (Path(os.environ["RULZ_CAPTIONER_DIR"]) if os.environ.get("RULZ_CAPTIO
 SETTINGS_FILE = APP_DIR / "settings.json"
 PROMPTS_FILE = APP_DIR / "prompts.json"
 
+
+def background_mode() -> bool:
+    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
+    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
+    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
+
 DEFAULT_SETTINGS = {
     # backend: "managed" (app launches llama-server) or "external" (OpenAI-compatible URLs)
     "backend": "managed",

@@ -74,3 +74,9 @@ def _no_real_port_probe_or_gpu_reading(monkeypatch):
         return
     monkeypatch.setattr(main_window, "probe_port", lambda port, timeout=0.3: False)
     monkeypatch.setattr(main_window, "read_gpus_once", lambda timeout_seconds=5.0: None)
+
+
+@pytest.fixture(autouse=True)
+def _not_background(monkeypatch):
+    """Claude's shell sets RULZ_BACKGROUND=1; the app's window tests expect the normal show/raise."""
+    monkeypatch.delenv("RULZ_BACKGROUND", raising=False)

@@ -19,6 +19,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
+
+# RULZ_BACKGROUND (1, true, yes or on): a coding agent is testing the app, so it opens no browser tab, as with -NoBrowser.
+function Test-BackgroundMode { return @("1", "true", "yes", "on") -contains "$env:RULZ_BACKGROUND".Trim().ToLowerInvariant() }
+if (Test-BackgroundMode) { $NoBrowser = [switch]$true }
 $logDir = Join-Path $root "logs"
 New-Item -ItemType Directory -Force $logDir | Out-Null
 
