@@ -2,6 +2,18 @@ import { AlertTriangle, CheckCircle2, FolderSearch, Minimize2 } from 'lucide-rea
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isLocalModel } from '@shared/cloud'
 import {
+  DEFAULT_MEASURE_CHUNKS,
+  formatKld,
+  formatKldWithUncertainty,
+  LARGEST_COMMON_VOCAB,
+  MEASURE_CHUNK_CHOICES,
+  MEASURE_CTX,
+  measureBaseBytes,
+  sameFilePath,
+  SMALL_COMMON_VOCAB,
+  withUncertainty
+} from '@shared/quality'
+import {
   checkQuantizeJob,
   cleanBaseName,
   estimateQuantBytes,
@@ -23,7 +35,13 @@ import { formatBytes } from '../../lib/format'
 import { useModels } from '../../stores/models'
 import { Button, Dialog, Field, IconButton, Input, NumberInput, ProgressBar, Select } from '../ui'
 
-const STEP_LABEL = { convert: 'Converting the Hugging Face folder', imatrix: 'Making the importance matrix', quantize: 'Quantizing' } as const
+const STEP_LABEL = {
+  convert: 'Converting the Hugging Face folder',
+  imatrix: 'Making the importance matrix',
+  quantize: 'Quantizing',
+  measureBase: 'Measuring quality: running the source',
+  measure: 'Measuring quality of'
+} as const
 
 /** Makes smaller GGUF files from a model of the library or a Hugging Face folder (0.79.0). */
 export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; modelId: string | null; onClose: () => void }) {
@@ -41,6 +59,10 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
   const [calibration, setCalibration] = useState('')
   const [gpuLayers, setGpuLayers] = useState<number | null>(null)
   const [chunks, setChunks] = useState<number | null>(null)
+  const [measureOn, setMeasureOn] = useState(false)
+  const [measureText, setMeasureText] = useState('')
+  const [measureChunks, setMeasureChunks] = useState<number>(DEFAULT_MEASURE_CHUNKS)
+  const [measureGpuLayers, setMeasureGpuLayers] = useState<number | null>(null)
   const [outputType, setOutputType] = useState<TensorType>('')
   const [embeddingType, setEmbeddingType] = useState<TensorType>('')
   const [outFolder, setOutFolder] = useState('')
@@ -57,9 +79,10 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
     let alive = true
     invoke('quantize:status').then(
       (s) => alive && setStatus(s),
-      (e) => alive && setStatus({ quantize: null, imatrix: null, converter: null, python: null, error: errorMessage(e) })
+      (e) => alive && setStatus({ quantize: null, imatrix: null, perplexity: null, converter: null, python: null, error: errorMessage(e) })
     )
-    invoke('quantize:active').then((p) => alive && p && setProgress(p), () => undefined)
+    // The last job, also a finished one: its files and quality numbers are shown again when the dialog is reopened.
+    invoke('quantize:last').then((p) => alive && p && setProgress(p), () => undefined)
     if (modelId) {
       setKind('gguf')
       setSourceId(modelId)
@@ -82,6 +105,8 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
   const running = progress?.state === 'running'
   const imatrix: ImatrixChoice =
     imKind === 'file' ? { kind: 'file', path: imFile.trim() } : imKind === 'make' ? { kind: 'make', calibration: calibration.trim(), gpuLayers, chunks } : { kind: 'none' }
+  // Only with llama-perplexity there: without it the option is greyed out and the job is the same as before.
+  const measuring = measureOn && !!status?.perplexity
   const job: QuantizeJob = {
     source: kind === 'gguf' ? { kind: 'gguf', modelId: sourceId } : { kind: 'hf', folder: hfFolder.trim(), convertType, keepConverted },
     types,
@@ -90,7 +115,8 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
     embeddingType,
     outFolder: outFolder.trim(),
     baseName: baseName.trim(),
-    threads
+    threads,
+    measure: measuring ? { text: measureText.trim(), chunks: measureChunks, gpuLayers: measureGpuLayers } : null
   }
   const problem = checkQuantizeJob(job)
   const toolsMissing = !status?.quantize || (kind === 'hf' && (!status.converter || !status.python)) || (imKind === 'make' && !status.imatrix)
@@ -115,6 +141,9 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
     if (f) set(f)
   }
   const sourceBytes = kind === 'gguf' ? (source?.sizeBytes ?? 0) : 0
+  // The temporary file of the quality measurement: exact when the source states its vocabulary size.
+  const vocab = kind === 'gguf' ? source?.info?.vocabSize : undefined
+  const measured = progress?.measure
 
   return (
     <Dialog
@@ -135,7 +164,7 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
             </Button>
           )}
           <Button variant="primary" disabled={running || !!problem || toolsMissing} title={problem ?? undefined} onClick={() => void start()}>
-            <Minimize2 size={16} /> {running ? 'Quantizing…' : `Make ${types.length} file${types.length === 1 ? '' : 's'}`}
+            <Minimize2 size={16} /> {running ? (progress?.step === 'measureBase' || progress?.step === 'measure' ? 'Measuring…' : 'Quantizing…') : `Make ${types.length} file${types.length === 1 ? '' : 's'}`}
           </Button>
         </>
       }
@@ -258,6 +287,54 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
           </>
         )}
 
+        <Field label="Measure quality" hint="Compares each new file with the source on a text, after the files are written.">
+          <Select value={measuring ? 'yes' : 'no'} disabled={running || !status?.perplexity} onChange={(e) => setMeasureOn(e.target.value === 'yes')}>
+            <option value="no">No</option>
+            <option value="yes">Yes, with llama-perplexity (runs the source and each new file)</option>
+          </Select>
+        </Field>
+        {status && !status.perplexity && <p className="text-xs text-muted">llama-perplexity was not found next to llama-server (build the llama-perplexity target too), so quality cannot be measured.</p>}
+        {measuring && (
+          <>
+            <Field label="Text to measure on" hint="Ordinary prose, not the calibration text; the wikitext-2 test file (wiki.test.raw) is the usual choice.">
+              <div className="flex gap-1.5">
+                <Input value={measureText} disabled={running} placeholder="wiki.test.raw" onChange={(e) => setMeasureText(e.target.value)} />
+                <IconButton label="Browse" disabled={running} onClick={() => void pickFile('Choose the text to measure quality on', setMeasureText, [{ name: 'Text', extensions: ['txt', 'md', 'raw'] }])}>
+                  <FolderSearch size={15} />
+                </IconButton>
+              </div>
+            </Field>
+            {imKind === 'make' && sameFilePath(measureText, calibration) && (
+              <p className="text-xs text-warn">This is the calibration text of the importance matrix: measuring on the text the files were tuned with flatters the result. Choose another text.</p>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="How much text" hint="More is slower and more exact; a shorter text uses what it has.">
+                <Select value={String(measureChunks)} disabled={running} onChange={(e) => setMeasureChunks(Number(e.target.value))}>
+                  {MEASURE_CHUNK_CHOICES.map((c) => (
+                    <option key={c} value={c}>
+                      {c} chunks of {MEASURE_CTX} tokens (about {(Math.round((c * MEASURE_CTX * 0.75) / 1000) * 1000).toLocaleString('en-US')} words)
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="GPU layers" hint="Empty = llama-perplexity's default; 0 = CPU only (slow). Uses your GPUs otherwise.">
+                <NumberInput value={measureGpuLayers} min={0} max={999} placeholder="Default" disabled={running} onChange={setMeasureGpuLayers} />
+              </Field>
+            </div>
+            <p className="text-xs text-muted">
+              {vocab
+                ? `Writes a temporary file of about ${formatBytes(measureBaseBytes(vocab, measureChunks))} next to the new files and deletes it at the end; that much free space is needed on top of the files.`
+                : `Writes a temporary file next to the new files and deletes it at the end. Its size follows the model's vocabulary, which is not known here: from about ${formatBytes(measureBaseBytes(SMALL_COMMON_VOCAB, measureChunks))} (${SMALL_COMMON_VOCAB.toLocaleString('en-US')} tokens) to ${formatBytes(measureBaseBytes(LARGEST_COMMON_VOCAB, measureChunks))} (${LARGEST_COMMON_VOCAB.toLocaleString('en-US')} tokens). Free space for the largest is needed on top of the files.`}{' '}
+              The model runs once for the source and once for each new file, so it needs the memory and time of loading each of them.
+            </p>
+            {kind === 'gguf' && source && isLowBitSource(source.info?.quantization) && (
+              <p className="text-xs text-warn">
+                The numbers will compare each new file with {source.name} ({source.info?.quantization}), not with the original full-precision model.
+              </p>
+            )}
+          </>
+        )}
+
         <details className="text-[13px]">
           <summary className="cursor-pointer text-muted">More options</summary>
           <div className="mt-3 grid grid-cols-2 gap-3">
@@ -310,7 +387,11 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
                 {progress.state === 'running'
                   ? `${STEP_LABEL[progress.step]}${progress.type ? ` ${progress.type}` : ''} (step ${progress.index + 1} of ${progress.total})`
                   : progress.state === 'done'
-                    ? 'Done'
+                    ? measured?.state === 'failed'
+                      ? 'Files done; the quality measurement failed'
+                      : measured?.state === 'cancelled'
+                        ? 'Files done; the quality measurement was stopped'
+                        : 'Done'
                     : progress.state === 'cancelled'
                       ? 'Stopped'
                       : 'Failed'}
@@ -319,6 +400,8 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
             </div>
             <ProgressBar value={progress.state === 'done' ? 1 : (progress.index + (progress.fraction ?? 0)) / Math.max(1, progress.total)} tone={progress.state === 'failed' ? 'danger' : 'accent'} />
             {progress.error && <p className="text-xs text-danger">{progress.error}</p>}
+            {measured?.state === 'failed' && <p className="text-xs text-danger">Quality was not measured{measured.results.length ? ' for every file' : ''}: {measured.error} The files themselves are complete.</p>}
+            {measured?.state === 'cancelled' && <p className="text-xs text-muted">The quality measurement was stopped{measured.results.length ? ' before every file was measured' : ''}. The files themselves are complete.</p>}
             {progress.outputs.length > 0 && (
               <div className="space-y-0.5 text-xs text-ok">
                 {progress.outputs.map((p) => (
@@ -326,6 +409,40 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
                     <CheckCircle2 size={13} className="shrink-0" /> {p.split(/[\\/]/).pop()}
                   </div>
                 ))}
+              </div>
+            )}
+            {measured && measured.results.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <table className="w-full border-separate border-spacing-0 text-xs">
+                  <thead className="text-left text-faint">
+                    <tr>
+                      <th className="border-b border-border py-1.5 font-medium">File</th>
+                      <th className="border-b border-border py-1.5 pl-2 text-right font-medium">Size</th>
+                      <th className="border-b border-border py-1.5 pl-2 text-right font-medium">KLD</th>
+                      <th className="border-b border-border py-1.5 pl-2 text-right font-medium">Same top token</th>
+                      <th className="border-b border-border py-1.5 pl-2 text-right font-medium">Perplexity ratio</th>
+                      <th className="border-b border-border py-1.5 pl-2 text-right font-medium">99.9% KLD</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {measured.results.map((r) => (
+                      <tr key={r.path}>
+                        <td className="border-b border-border py-1.5 break-all">{r.path.split(/[\\/]/).pop()}</td>
+                        <td className="border-b border-border py-1.5 pl-2 text-right whitespace-nowrap text-muted tabular-nums">{formatBytes(r.sizeBytes)}</td>
+                        <td className="border-b border-border py-1.5 pl-2 text-right whitespace-nowrap tabular-nums">{formatKldWithUncertainty(r.numbers)}</td>
+                        <td className="border-b border-border py-1.5 pl-2 text-right whitespace-nowrap tabular-nums">{withUncertainty(r.numbers.sameTopPercent, r.numbers.sameTopUncertainty, 1)}%</td>
+                        <td className="border-b border-border py-1.5 pl-2 text-right whitespace-nowrap tabular-nums">{withUncertainty(r.numbers.pplRatio, r.numbers.pplRatioUncertainty, 3)}</td>
+                        <td className="border-b border-border py-1.5 pl-2 text-right whitespace-nowrap tabular-nums">{r.numbers.kld999 === undefined ? '—' : formatKld(r.numbers.kld999)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="text-xs text-muted">
+                  Lower KLD means the file&apos;s predictions are closer to the source&apos;s (0 = identical); 99.9% KLD is the same for its worst tokens. Same top token is how often the file picks the same
+                  most likely next token as the source. Perplexity ratio is the file&apos;s perplexity divided by the source&apos;s (1 = the same). Measured against {measured.results[0].referenceName}
+                  {isLowBitSource(measured.results[0].referenceQuantization) ? ` (itself ${measured.results[0].referenceQuantization}, not the original model)` : ''}
+                  {measured.results[0].numbers.chunks ? ` on ${measured.results[0].numbers.chunks} chunks of ${measured.results[0].textName}` : ''}.
+                </p>
               </div>
             )}
           </div>
