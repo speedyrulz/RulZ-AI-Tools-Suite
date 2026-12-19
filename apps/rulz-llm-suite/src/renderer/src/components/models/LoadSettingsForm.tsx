@@ -9,7 +9,7 @@ import { parseTensorSplit, rebalanceSplit, toPercents } from '@shared/split'
 import type { AppMode } from '@shared/modes'
 import { KV_CACHE_TYPES, REASONING_EFFORTS, type DraftKind, type KvCacheType, type LoadConfig, type MemoryEstimate, type ModelEntry, type ModelSampling, type ReasoningEffort, type SidecarFile } from '@shared/types'
 import { invoke } from '../../lib/api'
-import { moeCacheAdvice, moeCacheState, ngramSuffixState, NO_SUCH_OPTION } from '../../lib/engineOptions'
+import { moeCacheAdvice, moeCacheKeepState, moeCacheState, ngramSuffixState, NO_SUCH_OPTION } from '../../lib/engineOptions'
 import { useEngineOptions } from '../../lib/useEngineOptions'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
 import { useApp } from '../../stores/app'
@@ -55,6 +55,7 @@ export function LoadSettingsForm({
   const engine = useApp((s) => s.engine)
   const support = useEngineOptions()
   const cache = moeCacheState(config, support)
+  const cacheKeep = moeCacheKeepState(support)
   const ngram = ngramSuffixState(config, support)
   const hardware = useModels((s) => s.hardware)
   const library = useModels((s) => s.models)
@@ -203,6 +204,29 @@ export function LoadSettingsForm({
               </p>
               {cache.extraArg && <p className="text-warn">The extra argument {cache.extraArg} wins, so the automatic GPU cache is not used.</p>}
               {moeCacheAdvice(config) && <p>{moeCacheAdvice(config)}</p>}
+            </div>
+          )}
+          {cacheOn && !cache.missing && (
+            <div className="space-y-1 pt-1">
+              <label className="flex items-center gap-2 text-xs">
+                <Switch
+                  aria-label="Remember the cached experts"
+                  checked={config.moeCacheKeep}
+                  disabled={cacheKeep.missing && !config.moeCacheKeep}
+                  onCheckedChange={(v) => set('moeCacheKeep', v)}
+                />
+                Remember the cached experts
+              </label>
+              <p className="text-[11px] text-faint">
+                The cache starts with the experts it held when the model was last unloaded, so the first replies do not have to fill it again.
+                Loading takes longer, because those experts are read first.
+              </p>
+              {cacheKeep.missing && (
+                <p className={cn('text-[11px]', config.moeCacheKeep ? 'text-warn' : 'text-faint')}>
+                  {NO_SUCH_OPTION}
+                  {config.moeCacheKeep && ' The cache starts empty.'}
+                </p>
+              )}
             </div>
           )}
         </Field>

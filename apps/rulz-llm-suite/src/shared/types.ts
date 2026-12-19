@@ -29,6 +29,11 @@ export interface LoadConfig {
    * most. While it is on, cpuMoe is not used for the launch. Only llama.cpp builds of the fork have it.
    */
   moeCache: boolean
+  /**
+   * With the automatic GPU cache: start it with the experts it held when the model was last unloaded (--moe-cache-file),
+   * so the first replies do not have to fill it again. Only newer builds of the fork have it (0.88.0).
+   */
+  moeCacheKeep: boolean
   /** Custom tensor placement rules (--override-tensor), one "pattern=buffer" per line, e.g. "exps=CPU". */
   overrideTensors: string
   /** 'fill' = put as many layers as fit on GPU `mainGpu` (up to fillLimitGb), then the rest on the other GPUs, then in RAM. */
@@ -927,6 +932,7 @@ export interface MoeCacheResult {
 /** Whether the llama.cpp build in use has an option, for the load form. 'unknown' = it could not be asked. */
 export interface EngineOptionSupport {
   moeCache: 'yes' | 'no' | 'unknown'
+  moeCacheFile: 'yes' | 'no' | 'unknown'
   ngramSuffix: 'yes' | 'no' | 'unknown'
 }
 

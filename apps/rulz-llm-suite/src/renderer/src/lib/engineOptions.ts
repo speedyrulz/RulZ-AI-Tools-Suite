@@ -20,6 +20,11 @@ export function moeCacheState(cfg: Pick<LoadConfig, 'extraArgs'>, support: Engin
   return { missing: support?.moeCache === 'no', extraArg: moeCacheExtraArg(cfg.extraArgs) }
 }
 
+/** "Remember the cached experts": missing on a build of the fork from before it had --moe-cache-file. */
+export function moeCacheKeepState(support: EngineOptionSupport | null): Pick<OptionState, 'missing'> {
+  return { missing: support?.moeCache === 'yes' && support.moeCacheFile === 'no' }
+}
+
 export function ngramSuffixState(cfg: Pick<LoadConfig, 'extraArgs'>, support: EngineOptionSupport | null): OptionState {
   return { missing: support?.ngramSuffix === 'no', extraArg: specTypeExtraArg(cfg.extraArgs) }
 }
