@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const SRC = __dirname
-const read = (f: string) => readFileSync(join(SRC, f), 'utf8')
+// a Windows checkout has CRLF line ends: the rules below are written with LF
+const read = (f: string) => readFileSync(join(SRC, f), 'utf8').replace(/\r\n/g, '\n')
 const sheets = readdirSync(SRC).filter((f) => f.endsWith('.css'))
 const styles = read('styles.css')
 
