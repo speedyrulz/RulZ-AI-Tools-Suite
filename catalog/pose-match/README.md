@@ -138,6 +138,31 @@ pose model.*
   newest) and deleted when the app closes. The app never contacts ComfyUI and never changes a
   reference file.
 
+## The new look (preview)
+
+Version 0.2.0 adds the new RulZ look as a preview. Click **Try the new UI** in the top bar to
+switch; the window changes at once and keeps everything: the input, the library, the results,
+the sliders, an analysis that is running, and the loaded model. The choice is remembered.
+
+- The app's controls move to a rail on the left: **Help**, the theme and **Settings** at its foot,
+  and a ring with the progress while a library is being analysed.
+- The header shows what the results hold, the engine and **Unload**.
+- The sliders, the mirror switch and the two numbers sit in a bar over the results; the numbers
+  have **-** and **+** buttons. **Remove library** is in the library's **...** menu.
+- The compare view has a header with the file, the score, **Show flipped**, and **Copy image**,
+  **Open folder** and **Save copy** buttons (the same actions as the right-click menu).
+- **Settings** and **Help** open as panels on the right; Esc closes them. In Settings the
+  engine, card and idle time still wait for **Apply**; **Light mode**, the **page size** (75% to
+  110% in 5% steps, 90% by default) and **Back to the old UI** apply at once.
+- Notes (for example "Copied the image") come up at the bottom right.
+
+![The new look](docs/images/new-look.png)
+*The new look at the default page size, taken with the built-in test engine and drawn stick
+figures, not real photos and not a real pose model.*
+
+The old look stays until the new one becomes the default (version 1.0.0); then the button
+switches back to the old look for a while.
+
 ## Settings
 
 Open Settings from the gear button in the top bar:
