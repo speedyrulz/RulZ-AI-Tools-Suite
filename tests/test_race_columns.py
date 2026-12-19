@@ -430,7 +430,8 @@ def snapshot(root: Path) -> dict:
 
 # the routes that take run ids in their JSON body (a route list cannot tell): each with the body that reaches its
 # resolve, and what it must answer for a configuration
-BODY_ID_ROUTES = {("POST", "/api/v1/runs/remove"): "409", ("POST", "/api/v1/runs/queue-again"): "refused",
+BODY_ID_ROUTES = {("POST", "/api/v1/runs/remove"): "409", ("POST", "/api/v1/runs/remove-plan"): "409",
+                  ("POST", "/api/v1/runs/queue-again"): "refused",
                   ("POST", "/api/v1/runs/queue-again/plan"): "refused"}
 # POST routes under /runs/ that take no run id at all (4.105.0): the Fleet commit takes a plan id from the plan route
 # above, Import old runs takes nothing
