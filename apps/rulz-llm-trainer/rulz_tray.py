@@ -64,6 +64,7 @@ CREATE_NO_WINDOW = 0x08000000
 MB_YESNO, MB_ICONWARNING, MB_ICONERROR, MB_TOPMOST, MB_SETFOREGROUND = 0x4, 0x30, 0x10, 0x40000, 0x10000
 IDYES = 6
 TASKKILL_NOT_FOUND = 128  # taskkill's exit code for "no such process": the server is gone already
+WM_CANCELMODE = 0x1F  # closes a menu its window has open
 TAIL_LINES = 15
 
 
@@ -434,6 +435,16 @@ def message_box(text: str, title: str, flags: int) -> int:
         return 0
 
 
+def close_icon_menu(icon) -> None:
+    """Close the icon's right-click menu if it is open. Never raises."""
+    hwnd = getattr(icon, "_menu_hwnd", None)
+    if hwnd:
+        try:
+            ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), WM_CANCELMODE, 0, 0)
+        except Exception:  # noqa: BLE001  (not Windows)
+            pass
+
+
 def take_mutex(name: str):
     """Create the named mutex. Returns (handle, already_there); the handle must stay referenced while we run."""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -520,6 +531,7 @@ class Tray:
         # an error): a request that comes while one is under way is dropped, never queued behind it.
         self.quit_guard = threading.Lock()
         self.icon_stop_wanted = False  # stop_icon() was called: an icon not running yet stops as soon as it is up
+        self.icon_stop = threading.Event()  # set with it: make_icon_stop (started by run) starts its work then
 
     # -- logging (pythonw has no stdout/stderr: everything goes to the log file)
     def log(self, text: str) -> None:
@@ -686,8 +698,32 @@ class Tray:
         """End the icon's loop. pystray ignores stop() on an icon that is not running yet, so on_icon_ready stops it
         then."""
         self.icon_stop_wanted = True
+        self.icon_stop.set()
         if self.icon is not None:
             self.icon.stop()
+
+    def make_icon_stop(self, every: float = 0.5, give_up: float = 10.0, leave=os._exit) -> None:
+        """A thread of its own, from run(): after stop_icon(), see to it that the icon's loop really ends. Windows drops
+        pystray's one stop message when the icon's right-click menu is open at that moment, and the tray then stayed for
+        good with its server gone (the launcher said "still running", and every Quit was ignored). So the menu
+        is closed and the message sent again every `every` seconds, and after `give_up` seconds the icon is taken away and the process ends. The
+        server has ended already whenever stop_icon() is called."""
+        self.icon_stop.wait()
+        deadline = time.monotonic() + give_up
+        while not self.ended.wait(every):
+            if time.monotonic() >= deadline:
+                self.log(f"the icon did not close within {give_up:g} s: ending the tray")
+                try:
+                    self.icon.visible = False
+                except Exception:  # noqa: BLE001
+                    pass
+                leave(0)
+                return
+            close_icon_menu(self.icon)  # (while it is open it takes every stop message)
+            try:
+                self.icon._stop()  # (pystray's stop() sends the message only the first time)
+            except Exception:  # noqa: BLE001  (its window is gone: the loop is ending)
+                pass
 
     def on_icon_ready(self, icon) -> None:
         """pystray's setup callback (its own thread, once the icon's loop runs): show the icon, then start watching the
@@ -824,8 +860,11 @@ class Tray:
                 while not self.quitting.wait(self.a.selftest_quit_ask):
                     self.quit(ask=True)
             threading.Thread(target=again, name="rulz-tray-selftest", daemon=True).start()
-        self.icon.run(setup=self.on_icon_ready)  # (the quit event is watched from on_icon_ready on)
-        self.ended.set()
+        threading.Thread(target=self.make_icon_stop, name="rulz-tray-stop", daemon=True).start()
+        try:
+            self.icon.run(setup=self.on_icon_ready)  # (the quit event is watched from on_icon_ready on)
+        finally:
+            self.ended.set()  # (also when it raised: make_icon_stop must not end the process under main()'s error box)
         if not self.stop_failed:
             self.stop_server()  # (a no-op unless the icon ended some other way)
         return 0
