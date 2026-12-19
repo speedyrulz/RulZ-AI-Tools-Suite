@@ -6,6 +6,7 @@ name: App branches
 # app/workflow-to-bucket and app/quantization-optimizer. `git subtree
 # split` rebuilds the branch from main on every change, and because the apps were imported with their history, the branch continues the
 # app's original repository commit for commit, so installs cloned from the old repository update by fast-forward.
+# (quantization-optimizer is the exception: it was imported as one squashed commit, so its branch starts there.)
 #
 # Each release of these apps is tagged on main's merge commit, which the branch does not contain. So every release also
 # gets a source tag on the branch commit that holds the same files: <id>-v4.110.0 -> <id>-src-v4.110.0 (the tag prefix
@@ -90,7 +91,11 @@ jobs:
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           for triple in $APPS; do
             IFS=: read -r dir id prefix <<< "$triple"
-            sha=$(git subtree split --prefix="apps/$dir" refs/remotes/origin/main)
+            # quantization-optimizer was imported as one squashed commit; the squash names a commit of the private
+            # repository it came from, which this one does not have, so its split does not follow subtree joins.
+            joins=""
+            if [ "$id" = quantization-optimizer ]; then joins=--ignore-joins; fi
+            sha=$(git subtree split $joins --prefix="apps/$dir" refs/remotes/origin/main)
             echo "app/$id -> $sha"
             git push origin "$sha:refs/heads/app/$id"
           done
