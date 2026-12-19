@@ -30,12 +30,16 @@ $refs = @(
     "$fw\System.dll", "$fw\System.Core.dll", "$fw\System.Xaml.dll",
     "$wpf\WindowsBase.dll", "$wpf\PresentationCore.dll", "$wpf\PresentationFramework.dll"
 ) | ForEach-Object { "-r:$_" }
-$sources = Get-ChildItem (Join-Path $root 'src') -Filter *.cs | ForEach-Object { $_.FullName }
+# src\OldUi and src\NewUi hold the two looks while the new one is a preview.
+$sources = Get-ChildItem (Join-Path $root 'src') -Filter *.cs -Recurse | ForEach-Object { $_.FullName }
 $exe = Join-Path $out 'RulZ Image Grid.exe'
 
 $assets = Join-Path $root 'assets'
 $resources = @(
     "-resource:$(Join-Path $root 'src\Theme.xaml'),RulZ.ImageGrid.Theme.xaml",
+    "-resource:$(Join-Path $root 'src\NewUi\NewTheme.xaml'),RulZ.ImageGrid.NewTheme.xaml",
+    "-resource:$assets\mark.png,RulZ.ImageGrid.mark.png",
+    "-resource:$assets\mark-light.png,RulZ.ImageGrid.mark-light.png",
     "-resource:$assets\logo.png,RulZ.ImageGrid.logo.png",
     "-resource:$assets\logo-light.png,RulZ.ImageGrid.logo-light.png",
     "-resource:$assets\app.ico,RulZ.ImageGrid.app.ico"

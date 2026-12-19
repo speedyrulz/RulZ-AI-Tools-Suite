@@ -2,11 +2,28 @@
 
 ## What's saved
 
-The app saves only your **Dark or Light** choice, in `%APPDATA%\RulZ Image Grid\settings.ini`. The grid itself
+The app saves only your **Dark or Light** choice, which look you use (old or new) and the new look's page size, in
+`%APPDATA%\RulZ Image Grid\settings.ini`. The grid itself
 (pictures, labels, columns and other options) isn't saved: each time you open the app you start a new grid.
 
 To keep the settings file somewhere else (for example on a USB stick), set the `RULZ_IMAGEGRID_DATA` environment
 variable to a folder before starting the app; it then uses `RULZ_IMAGEGRID_DATA\RulZ Image Grid`.
+
+## The new look (preview)
+
+Since 1.5.0, **Try the new UI** at the right end of the status bar switches to the new RulZ look, at once. Your
+pictures, their order, the labels, every layout option, the selection and the zoom stay as they are, and the app
+remembers which look you used last. In the new look:
+
+- The buttons are in the header: **Add images**, **Sort A–Z**, **Remove**, **Clear all** and **Export image**. In a
+  narrow window they show only their icons; hold the mouse over one to see its name.
+- The layout options are in the **Layout** panel on the right, each with a line saying what it does.
+- Zoom, **Fit** and **100%** are in the bar under the grid.
+- The buttons at the foot of the side bar open **Help** (the mouse actions and keys), switch between dark and light,
+  and open **Settings**: *Light mode*, **Page size** (75% to 110%, 90% until you choose another) and
+  **Back to the old UI**. Esc closes either panel.
+
+The keys below work the same in both looks.
 
 ## Keyboard shortcuts
 
