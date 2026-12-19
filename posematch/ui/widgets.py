@@ -5,6 +5,9 @@ only has to repaint them. Sizes, radii and type come from the guide's tokens. Fo
 guide's ring for Qt: a 2 px ``accent`` border inside the widget (white on a red fill), shown for
 keyboard focus only (buttons take focus from Tab, not from a click); large areas use a 1 px
 ``border-strong``. Disabled controls draw at 45% opacity (40% for icon buttons and switches).
+
+Sizes follow the look in use (``theme.pick``): a ``restyle`` hook sets them again after a look or
+page-size switch. The focus ring stays 2 px at every page size.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QSizePolicy,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -29,12 +33,21 @@ VARIANTS = ("primary", "secondary", "outline", "ghost", "danger")
 SIZES = ("sm", "md", "lg")
 TONES = ("neutral", "accent", "ok", "warn", "danger")
 
-# Per size: height, radius, label size px, weight, side padding, gap, icon px.
-_BUTTON_SIZES = {
-    "sm": (theme.CONTROL_SM, theme.RADIUS_MD, 13, 500, 12, 6, 14),
-    "md": (theme.CONTROL_MD, theme.RADIUS_LG, 14, 500, 16, 8, 16),
-    "lg": (theme.CONTROL_LG, theme.RADIUS_LG, 15, 600, 24, 8, 16),
-}
+def _button_size(size: str) -> tuple:
+    """Height, radius, label size px (at 100%), weight, side padding, gap, icon px for a button
+    size in the look in use: 32 / 36 / 44 px in the old look, 40 / 48 / 58 px in the new."""
+    t = theme
+    if not t.NEW_LOOK:
+        return {
+            "sm": (t.CONTROL_SM, t.RADIUS_MD, 13, 500, 12, 6, 14),
+            "md": (t.CONTROL_MD, t.RADIUS_LG, 14, 500, 16, 8, 16),
+            "lg": (t.CONTROL_LG, t.RADIUS_LG, 15, 600, 24, 8, 16),
+        }[size]
+    return {
+        "sm": (t.CONTROL_SM, t.RADIUS_MD, 15, 600, t.px(14), t.px(8), t.px(16)),
+        "md": (t.CONTROL_MD, t.RADIUS_LG, 16, 600, t.px(18), t.px(8), t.px(20)),
+        "lg": (t.CONTROL_LG, t.RADIUS_LG, 17, 600, t.px(26), t.px(10), t.px(20)),
+    }[size]
 
 # A badge always carries a word and an icon: these are the icons when the caller gives none.
 _BADGE_ICONS = {
@@ -68,6 +81,15 @@ def _rounded(p: QPainter, rect: QRectF, radius: float, fill: QColor | None, bord
 
 def _draw_icon(p: QPainter, name: str, token: str, size: int, x: float, y: float) -> None:
     p.drawPixmap(QPoint(round(x), round(y)), theme.icon_pixmap(name, token, size))
+
+
+def _mix(top: QColor, under: QColor, amount: float) -> QColor:
+    """``top`` at ``amount`` opacity over ``under``, as one solid colour."""
+    return QColor(
+        round(top.red() * amount + under.red() * (1 - amount)),
+        round(top.green() * amount + under.green() * (1 - amount)),
+        round(top.blue() * amount + under.blue() * (1 - amount)),
+    )
 
 
 class _Pressable(QAbstractButton):
@@ -161,11 +183,17 @@ class Button(_Pressable):
         self.update()
 
     def _apply_size(self) -> None:
-        height, _radius, size_px, weight, _pad, _gap, _icon = _BUTTON_SIZES[self._size]
+        height, _radius, size_px, weight, _pad, _gap, _icon = _button_size(self._size)
         self.setFont(theme.font("button", weight=weight, size_px=size_px))
         self.setFixedHeight(height)
         self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.updateGeometry()
+
+    def restyle(self) -> None:
+        self._apply_size()
+        if self.graphicsEffect() is not None:  # a new glow, so it follows the theme
+            self.setGraphicsEffect(None)
+        self._enabled_changed()
 
     def _enabled_changed(self) -> None:
         # The glow sits under a primary button and goes when it is disabled.
@@ -176,7 +204,7 @@ class Button(_Pressable):
             self.setGraphicsEffect(None)
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        height, _r, _s, _w, pad, gap, icon_px = _BUTTON_SIZES[self._size]
+        height, _r, _s, _w, pad, gap, icon_px = _button_size(self._size)
         width = 2 * pad + QFontMetrics(self.font()).horizontalAdvance(self.text())
         if self._icon:
             width += icon_px + (gap if self.text() else 0)
@@ -190,6 +218,10 @@ class Button(_Pressable):
         t = theme.colour
         v = self._variant
         if v == "primary":
+            if hot and theme.NEW_LOOK and theme.is_dark():
+                # The guide: in dark the primary gets darker on hover (86% accent over the page),
+                # because white on accent-hover is only 3.8:1 there.
+                return _mix(t("accent"), t("bg"), 0.86), None, "accent-fg", "accent-fg"
             return (t("accent-hover") if hot else t("accent")), None, "accent-fg", "accent-fg"
         if v == "danger":
             return (t("danger-hover") if hot else t("danger-bg")), t("danger-border"), "danger-text", "danger-text"
@@ -200,12 +232,16 @@ class Button(_Pressable):
         return (t("hover") if hot else t("panel-2")), (t("border-strong") if hot else t("border")), "text", "text"
 
     def paintEvent(self, event) -> None:  # noqa: N802
-        _h, radius, _s, _w, pad, gap, icon_px = _BUTTON_SIZES[self._size]
+        _h, radius, _s, _w, pad, gap, icon_px = _button_size(self._size)
         p = _painter(self)
-        if not self.isEnabled():
-            p.setOpacity(theme.DISABLED_OPACITY)
         rect = QRectF(self.rect())
         fill, border, label_token, icon_token = self._colours()
+        if not self.isEnabled():
+            if theme.NEW_LOOK and self._variant == "primary":
+                # The guide: a disabled primary uses its own colours, not a fade.
+                fill, label_token, icon_token = theme.colour("accent-disabled-bg"), "accent-disabled-fg", "accent-disabled-fg"
+            else:
+                p.setOpacity(theme.DISABLED_OPACITY)
         _rounded(p, rect, radius, fill, border, 1.0)
         ring_token = "accent-fg" if self._variant == "primary" else "accent"
         self._ring(p, rect, radius, ring_token)
@@ -226,17 +262,28 @@ class Button(_Pressable):
 
 # -- IconButton -----------------------------------------------------------------------------
 class IconButton(_Pressable):
-    """A square button with one 16 px icon. ``label`` is its tooltip and accessible name."""
+    """A square button with one icon (16 px, 20 px in the new look; 24 px in the rail).
+    ``label`` is its tooltip and accessible name."""
 
-    def __init__(self, icon: str, label: str, size: str = "md", parent: QWidget | None = None) -> None:
+    def __init__(self, icon: str, label: str, size: str = "md", parent: QWidget | None = None, framed: bool = False) -> None:
         super().__init__(parent)
-        if size not in ("sm", "md"):
+        if size not in ("sm", "md", "rail"):
             raise ValueError(f"unknown icon button size {size!r}")
         self._icon = icon
         self._size = size
-        side = theme.CONTROL_SM if size == "sm" else theme.CONTROL_MD
-        self.setFixedSize(side, side)
+        self._framed = framed  # drawn like a secondary button (the stepper's - and +)
+        self.restyle()
         self.setLabel(label)
+
+    def _icon_px(self) -> int:
+        return theme.px(24) if self._size == "rail" and theme.NEW_LOOK else theme.ICON_MD
+
+    def restyle(self) -> None:
+        if self._size == "rail":
+            side = theme.pick(theme.CONTROL_MD, 44)
+        else:
+            side = theme.CONTROL_SM if self._size == "sm" else theme.CONTROL_MD
+        self.setFixedSize(side, side)
 
     def setLabel(self, label: str) -> None:  # noqa: N802
         self.setToolTip(label)
@@ -261,12 +308,14 @@ class IconButton(_Pressable):
             p.setOpacity(theme.DISABLED_OPACITY_ICON)
         rect = QRectF(self.rect())
         hot = self._hot()
-        _rounded(p, rect, theme.RADIUS_LG, theme.colour("hover") if hot else None, None)
+        if self._framed:
+            _rounded(p, rect, theme.RADIUS_LG, theme.colour("hover" if hot else "panel-2"),
+                     theme.colour("border-strong" if hot else "border"), 1.0)
+        else:
+            _rounded(p, rect, theme.RADIUS_LG, theme.colour("hover") if hot else None, None)
         self._ring(p, rect, theme.RADIUS_LG)
-        _draw_icon(
-            p, self._icon, "text" if hot else "muted", theme.ICON_MD,
-            (rect.width() - theme.ICON_MD) / 2, (rect.height() - theme.ICON_MD) / 2,
-        )
+        size = self._icon_px()
+        _draw_icon(p, self._icon, "text" if hot else "muted", size, (rect.width() - size) / 2, (rect.height() - size) / 2)
         p.end()
 
 
@@ -281,14 +330,18 @@ class Badge(QWidget):
         self._text = text
         self._tone = tone
         self._icon = icon or _BADGE_ICONS[tone]
-        self.setFont(theme.font("badge"))
-        self.setFixedHeight(24)
+        self.restyle()
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._busy = False
         self._angle = 0.0
         self._spin_timer = QTimer(self)
         self._spin_timer.setInterval(40)
         self._spin_timer.timeout.connect(self._spin)
+
+    def restyle(self) -> None:
+        self.setFont(theme.font("badge"))
+        self.setFixedHeight(theme.pick(24, 30))
+        self.updateGeometry()
 
     def busy(self) -> bool:
         return self._busy
@@ -341,7 +394,7 @@ class Badge(QWidget):
     def sizeHint(self) -> QSize:  # noqa: N802
         pad = int(theme.SPACE["space-2.5"])
         text_w = QFontMetrics(self.font()).horizontalAdvance(self._text)
-        return QSize(2 * pad + theme.ICON_SM + int(theme.SPACE["space-1"]) + text_w, 24)
+        return QSize(2 * pad + theme.ICON_SM + int(theme.SPACE["space-1"]) + text_w, self.height())
 
     minimumSizeHint = sizeHint  # noqa: N815
 
@@ -390,9 +443,13 @@ class Chip(_Pressable):
         self._count = count
         self._highlight = highlight
         self.setText(text)
+        self.restyle()
+        self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+
+    def restyle(self) -> None:
         self.setFont(theme.font("ui", weight=500))
         self.setFixedHeight(theme.CONTROL_SM)
-        self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.updateGeometry()
 
     def count(self) -> int | None:
         return self._count
@@ -415,7 +472,7 @@ class Chip(_Pressable):
     def _count_width(self) -> int:
         if self._count is None:
             return 0
-        return max(20, QFontMetrics(self._count_font()).horizontalAdvance(str(self._count)) + 12)
+        return max(theme.pick(20, 26), QFontMetrics(self._count_font()).horizontalAdvance(str(self._count)) + 12)
 
     def sizeHint(self) -> QSize:  # noqa: N802
         left = int(theme.SPACE["space-3.5"])
@@ -453,8 +510,9 @@ class Chip(_Pressable):
         if self._count is not None:
             cw = self._count_width()
             cx = left + text_w + theme.SPACE["space-2"]
-            crect = QRectF(cx, (rect.height() - 20) / 2, cw, 20)
-            _rounded(p, crect, 10, count_fill, None)
+            ch = theme.pick(20, 26)
+            crect = QRectF(cx, (rect.height() - ch) / 2, cw, ch)
+            _rounded(p, crect, ch / 2, count_fill, None)
             p.setFont(self._count_font())
             p.setPen(t(count_text))
             p.drawText(crect, int(Qt.AlignmentFlag.AlignCenter), str(self._count))
@@ -463,7 +521,8 @@ class Chip(_Pressable):
 
 # -- Switch ---------------------------------------------------------------------------------
 class Switch(_Pressable):
-    """A 36 x 20 px on/off switch. ``label`` is its accessible name; put a visible label beside it."""
+    """A 36 x 20 px on/off switch (44 x 24 px in the new look). ``label`` is its accessible name;
+    put a visible label beside it."""
 
     WIDTH, HEIGHT, KNOB, INSET = 36, 20, 16, 2
 
@@ -471,13 +530,23 @@ class Switch(_Pressable):
         super().__init__(parent)
         self.setCheckable(True)
         self.setChecked(checked)
-        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self.restyle()
         self.setAccessibleName(label)
         if label:
             self.setToolTip(label)
 
+    def _dims(self) -> tuple[int, int, int, int]:
+        if not theme.NEW_LOOK:
+            return self.WIDTH, self.HEIGHT, self.KNOB, self.INSET
+        return theme.px(44), theme.px(24), theme.px(20), theme.px(2)
+
+    def restyle(self) -> None:
+        width, height, _knob, _inset = self._dims()
+        self.setFixedSize(width, height)
+
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(self.WIDTH, self.HEIGHT)
+        width, height, _knob, _inset = self._dims()
+        return QSize(width, height)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = _painter(self)
@@ -487,16 +556,18 @@ class Switch(_Pressable):
         on = self.isChecked()
         _rounded(p, rect, rect.height() / 2, theme.colour("accent" if on else "border-strong"), None)
         self._ring(p, rect, rect.height() / 2, "accent-fg" if on else "accent")
-        x = self.WIDTH - self.INSET - self.KNOB if on else self.INSET
+        width, height, knob, inset = self._dims()
+        x = width - inset - knob if on else inset
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(theme.colour("accent-fg"))
-        p.drawEllipse(QRectF(x, self.INSET, self.KNOB, self.KNOB))
+        p.drawEllipse(QRectF(x, (height - knob) / 2, knob, knob))
         p.end()
 
 
 # -- Checkbox -------------------------------------------------------------------------------
 class Checkbox(_Pressable):
-    """An 18 px checkbox (radius 4) with a label and an optional hint line under it."""
+    """An 18 px checkbox (radius 4; 22 px, radius 6 in the new look) with a label and an optional
+    hint line under it."""
 
     BOX = 18
 
@@ -506,43 +577,56 @@ class Checkbox(_Pressable):
         self.setChecked(checked)
         self.setText(text)
         self._hint = hint
-        self.setFont(theme.font("body"))
         self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.restyle()
+
+    def restyle(self) -> None:
+        self.setFont(theme.font("body"))
         self.setFixedHeight(self.sizeHint().height())
+
+    def _box(self) -> int:
+        return theme.pick(self.BOX, 22)
+
+    def _line(self) -> int:
+        return theme.pick(20, 24)
 
     def hint(self) -> str:
         return self._hint
 
     def sizeHint(self) -> QSize:  # noqa: N802
         gap = int(theme.SPACE["space-3"])
-        width = self.BOX + gap + QFontMetrics(self.font()).horizontalAdvance(self.text())
-        height = 20
+        box = self._box()
+        width = box + gap + QFontMetrics(self.font()).horizontalAdvance(self.text())
+        height = self._line()
         if self._hint:
             hint_font = theme.font("caption")
-            width = max(width, self.BOX + gap + QFontMetrics(hint_font).horizontalAdvance(self._hint))
-            height += 16
-        return QSize(width, max(height, self.BOX))
+            width = max(width, box + gap + QFontMetrics(hint_font).horizontalAdvance(self._hint))
+            height += theme.pick(16, 20)
+        return QSize(width, max(height, box))
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = _painter(self)
         if not self.isEnabled():
             p.setOpacity(0.50)
         t = theme.colour
-        box = QRectF(0, 1, self.BOX, self.BOX)
+        size, line = self._box(), self._line()
+        box = QRectF(0, (line - size) / 2 if theme.NEW_LOOK else 1, size, size)
         if self.isChecked():
             _rounded(p, box, theme.RADIUS_SM, t("accent"), None)
-            p.drawPixmap(QPoint(3, 4), theme.icon_pixmap("check", "accent-fg", 12, stroke=3.0))
+            tick = theme.pick(12, 16)
+            p.drawPixmap(QPoint(round(box.left() + (size - tick) / 2), round(box.top() + (size - tick) / 2)),
+                         theme.icon_pixmap("check", "accent-fg", tick, stroke=3.0))
         else:
             _rounded(p, box, theme.RADIUS_SM, t("panel-2"), t("muted") if self._hot() else t("border-strong"), 1.0)
         self._ring(p, box.adjusted(-0, -0, 0, 0), theme.RADIUS_SM, "accent-fg" if self.isChecked() else "accent")
-        x = self.BOX + theme.SPACE["space-3"]
+        x = size + theme.SPACE["space-3"]
         p.setFont(self.font())
         p.setPen(t("text"))
-        p.drawText(QRectF(x, 0, self.width() - x, 20), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), self.text())
+        p.drawText(QRectF(x, 0, self.width() - x, line), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), self.text())
         if self._hint:
             p.setFont(theme.font("caption"))
             p.setPen(t("faint"))
-            p.drawText(QRectF(x, 20, self.width() - x, 16), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), self._hint)
+            p.drawText(QRectF(x, line, self.width() - x, theme.pick(16, 20)), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), self._hint)
         p.end()
 
 
@@ -567,10 +651,14 @@ class ProgressBar(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
-        self.setFixedHeight(self.TALL if with_percent else self.THIN)
+        self.restyle()
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setFont(theme.font("caption", weight=500))
         self.setValue(value)
+
+    def restyle(self) -> None:
+        # The guide's Qt exception: a bar that carries its percentage is 16 to 18 px tall.
+        self.setFixedHeight(theme.pick(self.TALL, 18) if self._with_percent else theme.pick(self.THIN, 8))
+        self.setFont(theme.font("caption", weight=500 if not theme.NEW_LOOK else 600))
 
     def value(self) -> float | None:
         return self._value
@@ -670,8 +758,17 @@ class Label(QLabel):
     def __init__(self, text: str = "", style: str = "ui", token: str = "text", parent: QWidget | None = None, **font_options) -> None:
         super().__init__(text, parent)
         self._token = token
+        self._style, self._font_options = style, dict(font_options)
         self.setFont(theme.font(style, **font_options))
         self.retheme()
+
+    def setStyleName(self, style: str, **font_options) -> None:  # noqa: N802
+        """Another type style (kept across a look switch)."""
+        self._style, self._font_options = style, dict(font_options)
+        self.restyle()
+
+    def restyle(self) -> None:
+        self.setFont(theme.font(self._style, **self._font_options))
 
     def token(self) -> str:
         return self._token
@@ -687,10 +784,19 @@ class Label(QLabel):
 class IconLabel(QLabel):
     """A Lucide icon as a label, in a colour token; it follows the theme."""
 
-    def __init__(self, name: str, token: str = "muted", size: int = theme.ICON_MD, parent: QWidget | None = None) -> None:
+    def __init__(self, name: str, token: str = "muted", size: int = 16, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._name, self._token, self._size = name, token, size
-        self.setFixedSize(size, size)
+        self._name, self._token, self._base = name, token, size  # size: in the old look's pixels
+        self._size = theme.icon_size(size)
+        self.setFixedSize(self._size, self._size)
+        self.retheme()
+
+    def restyle(self) -> None:
+        self._size = theme.icon_size(self._base)
+        self.setFixedSize(self._size, self._size)
+
+    def setToken(self, token: str) -> None:  # noqa: N802
+        self._token = token
         self.retheme()
 
     def iconName(self) -> str:  # noqa: N802
@@ -705,12 +811,17 @@ class IconLabel(QLabel):
 
 
 class BrandMark(QLabel):
-    """The R mark at 24 px, the right file for the active theme."""
+    """The R mark at 24 px (in a top bar; 34 px at the top of the rail), the right file for the
+    active theme. ``height`` is in guide pixels at 100%."""
 
     def __init__(self, height: int = 24, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._height = height
+        self._base = height
+        self._height = theme.px(height)
         self.retheme()
+
+    def restyle(self) -> None:
+        self._height = theme.px(self._base)
 
     def retheme(self) -> None:
         pixmap = theme.mark_pixmap(self._height)
@@ -734,6 +845,9 @@ class SectionHeader(QWidget):
         row.addWidget(self.title_label)
         row.addStretch(1)
         self._row = row
+        self.setFixedHeight(theme.CONTROL_SM)
+
+    def restyle(self) -> None:
         self.setFixedHeight(theme.CONTROL_SM)
 
     def title(self) -> str:
@@ -764,7 +878,7 @@ class DropZone(QFrame):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(int(theme.SPACE["space-1.5"]))
         self.icon_label = IconLabel(icon, "muted", 24)
-        self.title_label = Label(title, "ui", "text")
+        self.title_label = Label(title, "ui", "text", weight=500 if theme.NEW_LOOK else None)
         self.hint_label = Label(hint, "caption", "faint")
         for widget in (self.icon_label, self.title_label, self.hint_label):
             col.addWidget(widget, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -819,3 +933,35 @@ class DropZone(QFrame):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(rect, radius, radius)
         p.end()
+
+
+# -- Stepper --------------------------------------------------------------------------------
+class Stepper(QWidget):
+    """A number box with a - and a + button beside it: the guide's stepper in the new look. In the
+    old look only the box shows, as it always did. ``spin`` stays the box the code reads."""
+
+    def __init__(self, spin: QSpinBox, name: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.spin = spin
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(int(theme.SPACE["space-1.5"]))
+        self.minus_button = IconButton("minus", f"{name}: one less", framed=True)
+        self.plus_button = IconButton("plus", f"{name}: one more", framed=True)
+        for button, step in ((self.minus_button, spin.stepDown), (self.plus_button, spin.stepUp)):
+            button.setAutoRepeat(True)
+            button.clicked.connect(step)
+        row.addWidget(self.minus_button)
+        row.addWidget(spin)
+        row.addWidget(self.plus_button)
+        spin.valueChanged.connect(self._sync)
+        self.restyle()
+
+    def restyle(self) -> None:
+        for button in (self.minus_button, self.plus_button):
+            button.setVisible(theme.NEW_LOOK)
+        self._sync()
+
+    def _sync(self, *_args) -> None:
+        self.minus_button.setEnabled(self.spin.isEnabled() and self.spin.value() > self.spin.minimum())
+        self.plus_button.setEnabled(self.spin.isEnabled() and self.spin.value() < self.spin.maximum())
