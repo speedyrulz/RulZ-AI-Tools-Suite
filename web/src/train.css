@@ -56,13 +56,13 @@
 .tf__hintrow--top { margin: 0 0 var(--space-2); }
 .tf__hintrow > .tf__hint { margin: 0; flex: 1 1 auto; min-width: 0; }
 .tf__more { flex: none; height: 18px; padding: 0 var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--link); font: var(--text-caption); cursor: pointer; }
-.tf__more:hover { background: var(--hover); }
+.tf__more:hover { background: var(--hover); color: var(--accent-text); }
 .tf__note, .tf__mark { font: var(--text-caption); display: flex; align-items: flex-start; gap: var(--space-1\.5); margin: 4px 0 0; overflow-wrap: anywhere; }
 .tf__note { color: var(--muted); }
 .tf__note .rz-icon, .tf__mark .rz-icon { width: 14px; height: 14px; margin-top: 1px; }
 .tf__mark { color: var(--warn-text); }
 .tf__mark .rz-icon { color: var(--warn); }
-.tf--off .tf__label, .tf--off .tf__ctl, .tf--off .tf__inline { opacity: .55; }
+.tf--off .tf__label, .tf--off .tf__ctl, .tf--off .tf__inline { opacity: .6; }
 /* settings that cannot be picked now: the reason is printed (muted note) under the control; its setting's name is the way there */
 .tf__whys { display: flex; flex-direction: column; min-width: 0; }
 .tf__why > span { min-width: 0; }

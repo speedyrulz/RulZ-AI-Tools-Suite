@@ -1,6 +1,6 @@
 // What the run page says about how far a run is: one model for the band of the Overview and for the progress line of the
 // other views, so the two never disagree (docs/new-ui-contract.md, "The run page").
-import { etaText, groupInt, percentOf } from './format'
+import { etaText, groupInt, percentOf, wholePercent } from './format'
 import { ownCountText } from './statusModel'
 import type { DotKind } from './pill'
 import type { Run } from './types'
@@ -48,7 +48,7 @@ export function bandModel(p: BandInput): BandModel {
   const counting = live && !live.setup ? ownCountText(live.stage, step, total) : null
   const setup = !!live && !!live.setup
   const frac = live && live.frac != null ? live.frac : null
-  const pct = counting ? null : setup ? (live?.setup_frac != null ? Math.round(live.setup_frac * 100) : null) : frac != null ? Math.round(frac * 100) : percentOf(step, total)
+  const pct = counting ? null : setup ? (live?.setup_frac != null ? Math.round(live.setup_frac * 100) : null) : frac != null ? wholePercent(frac) : percentOf(step, total)
   const eta = etaText(live?.eta_seconds ?? p.eta)
   // at the last step a run still saves: there is no time left to give, and "unknown" would read as a fault
   const atEnd = !counting && !setup && total != null && total > 0 && (step ?? 0) >= total

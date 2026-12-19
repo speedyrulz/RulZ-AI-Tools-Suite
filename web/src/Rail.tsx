@@ -2,6 +2,7 @@
 // machine's meters, then search, help, theme and settings), 72 px wide with icons only from 700 to 1239 px, and the
 // slim top bar of before on a phone (below 700 px). One set of elements; styles.css lays it out for each width.
 import { RefObject } from 'react'
+import { wholePercent } from './format'
 import { AppLink, Brand, SettingsMenu, Tabs } from './components'
 import { ChipModel, DotKind, PillModel, chipLabel, pillLabel } from './pill'
 import { placeHref, Place } from './router'
@@ -24,13 +25,13 @@ export function Ring({ bar, kind, label }: { bar: number | 'busy'; kind: DotKind
       className={`rz-ring rz-ring--${kind}${busy ? ' rz-ring--busy' : ''}`}
       role="progressbar"
       aria-label={label}
-      aria-valuenow={busy ? undefined : Math.round(frac * 100)}
+      aria-valuenow={busy ? undefined : wholePercent(frac)}
     >
       <svg viewBox="0 0 60 60" aria-hidden>
         <circle className="rz-ring__track" cx="30" cy="30" r={RING_R} />
         <circle className="rz-ring__fill" cx="30" cy="30" r={RING_R} strokeDasharray={`${(frac * RING_C).toFixed(2)} ${RING_C.toFixed(2)}`} transform="rotate(-90 30 30)" />
       </svg>
-      {!busy && <b className="rz-ring__pct rz-tnum" aria-hidden>{Math.round(frac * 100)}%</b>}
+      {!busy && <b className="rz-ring__pct rz-tnum" aria-hidden>{wholePercent(frac)}%</b>}
     </span>
   )
 }
