@@ -1,22 +1,32 @@
 // Load-settings benchmark runner: loads a model once per combination of settings, measures speed and VRAM
-// with one fixed prompt, and records the numbers. Everything it touches is injected so tests can stub it.
+// with the same prompts each time (one per kind of text the model writes), and records the numbers. Everything it
+// touches is injected so tests can stub it.
 import { randomUUID } from 'node:crypto'
 import {
+  BENCH_KIND_NAMES,
+  BENCH_KIND_SAMPLING,
+  BENCH_TEXT_KINDS,
   benchBuildLabels,
   benchRequestProblem,
   buildNameFor,
   comboConfig,
   expandCombos,
+  headlineOf,
+  kindResult,
   median,
+  NO_KINDS_ERROR,
   SKIP_ESTIMATE_ERROR,
   type BenchCombo,
   type BenchGpuPeak,
+  type BenchKindResult,
   type BenchmarkRequest,
   type BenchmarkRun,
-  type BenchResult
+  type BenchResult,
+  type BenchTextKind
 } from '@shared/benchmark'
 import type { EngineBuildChoice, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
 import type { ModelGateLike } from '../modelGate'
+import { benchPadding, chatMessages, frameFromTemplate, kindFrame, plainChatFrame, type BenchFrame } from './text'
 
 /** Wait after an unload before reading the baseline, so the previous model's memory is released. */
 const SETTLE_MS = 1500
@@ -24,9 +34,6 @@ const SAMPLE_INTERVAL_MS = 500
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000
 const TOKENIZE_TIMEOUT_MS = 60 * 1000
 const WARMUP_TOKENS = 8
-const FILLER =
-  'The quick brown fox jumps over the lazy dog while a gentle river carries autumn leaves past the old stone bridge, ' +
-  'and the villagers talk about weather, harvests, music and the long road to the distant harbour town. '
 
 export interface BenchInstances {
   load(modelId: string, config: LoadConfig | null, host?: undefined, refuse?: undefined, opts?: { noDiskCache?: boolean }): Promise<LoadedInstance>
@@ -79,8 +86,14 @@ interface Measurement {
   ttftMs: number
   promptTps: number
   genTps: number
-  drafted: number
-  accepted: number
+  /** Drafted tokens accepted / drafted in this request; null when it drafted nothing. */
+  acceptance: number | null
+}
+
+/** A kind's text around the padding, as token ids of the loaded model's tokenizer. */
+interface TokenFrame {
+  before: number[]
+  after: number[]
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -174,7 +187,12 @@ export class BenchmarkRunner {
   private stopping = false
   private ctrl: AbortController | null = null
   private loopDone: Promise<void> = Promise.resolve()
-  private tokens: number[] | null = null
+  /**
+   * The parts of the prompts, tokenized once per run: every combination loads the same model, so they are the same for
+   * all of them, and every combination is measured with exactly the same prompts.
+   */
+  private padding: number[] | null = null
+  private frames = new Map<BenchTextKind, TokenFrame>()
   /** Version of each llama.cpp build the run knows (by buildKey; '' = the app's engine); null = the build did not say. */
   private versions = new Map<string, string | null>()
   /** The reason the latest save failed, if any; reported on the run when it ends. */
@@ -196,7 +214,8 @@ export class BenchmarkRunner {
 
   async start(req: BenchmarkRequest): Promise<BenchmarkRun> {
     if (this.current) throw new Error('A benchmark is already running.')
-    const problem = benchRequestProblem(req)
+    // A run saved before the kinds existed has none; a new run must say what to write.
+    const problem = benchRequestProblem(req) ?? (req.prompt.kinds ? null : NO_KINDS_ERROR)
     if (problem) throw new Error(problem)
     const model = this.deps.getModel(req.modelId)
     if (!model) throw new Error('Model not found.')
@@ -234,7 +253,8 @@ export class BenchmarkRunner {
     if (typeof got === 'string') throw new Error(got)
     this.current = run
     this.stopping = false
-    this.tokens = null
+    this.padding = null
+    this.frames = new Map()
     this.ctrl = new AbortController()
     this.saveError = null
     // Made before the first await, so a stop() during the awaits below waits for the whole run.
@@ -425,21 +445,37 @@ export class BenchmarkRunner {
         )
 
       const base = this.deps.instances.baseUrl(instance)
-      const tokens = await this.promptTokens(base, promptTokens)
-      this.checkStop()
-      await this.request(base, tokens, WARMUP_TOKENS)
+      const kinds = BENCH_TEXT_KINDS.filter((k) => run.prompt.kinds?.includes(k))
+      // Every prompt is built before anything is timed, so a prompt that cannot be built costs no measuring time.
+      const prompts = new Map<BenchTextKind, number[]>()
+      for (const kind of kinds) {
+        prompts.set(kind, await this.promptFor(run, base, kind, promptTokens))
+        this.checkStop()
+      }
+      // One untimed request first: the first request after a load is slower than the ones that follow.
+      await this.request(base, prompts.get(kinds[0])!, WARMUP_TOKENS, kinds[0])
       await meter.tick()
       const timed: Measurement[] = []
-      for (let i = 0; i < repeats; i++) {
-        this.checkStop()
-        timed.push(await this.request(base, tokens, genTokens))
-        await meter.tick()
+      const byKind: Partial<Record<BenchTextKind, BenchKindResult>> = {}
+      for (const kind of kinds) {
+        const ofKind: Measurement[] = []
+        for (let i = 0; i < repeats; i++) {
+          this.checkStop()
+          ofKind.push(await this.request(base, prompts.get(kind)!, genTokens, kind))
+          await meter.tick()
+        }
+        const summary = kindResult(ofKind.map((m) => m.genTps), ofKind.map((m) => m.acceptance))
+        if (summary) byKind[kind] = summary
+        timed.push(...ofKind)
       }
+      // Time to first token and prompt speed come from every timed request of the combination, whatever it wrote (never
+      // from the warm-up): all the prompts have the same length, and neither figure depends on the text that follows.
       result.ttftMs = median(timed.map((m) => m.ttftMs))
       result.promptTps = median(timed.map((m) => m.promptTps))
-      result.genTps = median(timed.map((m) => m.genTps))
-      const drafted = timed.reduce((s, m) => s + m.drafted, 0)
-      result.draftAcceptance = drafted > 0 ? timed.reduce((s, m) => s + m.accepted, 0) / drafted : null
+      result.kinds = byKind
+      const headline = headlineOf(byKind)
+      result.genTps = headline.genTps
+      result.draftAcceptance = headline.draftAcceptance
       result.status = 'ok'
     } finally {
       release()
@@ -455,53 +491,115 @@ export class BenchmarkRunner {
     }
   }
 
-  /** The fixed prompt as exactly `count` token ids of the loaded model's own tokenizer. */
-  private async promptTokens(base: string, count: number): Promise<number[]> {
-    if (this.tokens && this.tokens.length >= count) return this.tokens.slice(0, count)
-    const f = this.deps.fetch ?? fetch
+  /**
+   * One kind's prompt as exactly `count` token ids of the loaded model's own tokenizer: the kind's opening, as much
+   * padding as brings the prompt to `count`, and the kind's tail. Only the padding is cut, so the tail, which sets up
+   * what the model writes, is always whole.
+   */
+  private async promptFor(run: BenchmarkRun, base: string, kind: BenchTextKind, count: number): Promise<number[]> {
+    const frame = await this.frameFor(run, base, kind)
+    const own = frame.before.length + frame.after.length
+    if (own > count)
+      throw new Error(
+        `The prompt length of ${count} tokens is too short for the ${BENCH_KIND_NAMES[kind].toLowerCase()} text, which is ${own} tokens without any padding. Pick a longer prompt.`
+      )
+    const padding = await this.paddingTokens(base, count)
+    return [...frame.before, ...padding.slice(0, count - own), ...frame.after]
+  }
+
+  /** The text around the padding for one kind, tokenized (once per run). */
+  private async frameFor(run: BenchmarkRun, base: string, kind: BenchTextKind): Promise<TokenFrame> {
+    const known = this.frames.get(kind)
+    if (known) return known
+    let text: BenchFrame
+    if (kind === 'conversation') {
+      const templated = await this.templatedChat(base)
+      text = templated ?? plainChatFrame()
+      run.chatLayout = templated ? 'template' : 'plain'
+    } else text = kindFrame(kind)
+    const frame: TokenFrame = {
+      // The opening is the start of the prompt, so it gets what llama-server puts before a text prompt (the model's
+      // begin-of-text token, where it has one): a prompt sent as token ids gets nothing added.
+      before: await this.tokenize(base, text.before, true),
+      after: await this.tokenize(base, text.after)
+    }
+    this.frames.set(kind, frame)
+    return frame
+  }
+
+  /**
+   * The conversation in the model's own chat format (llama-server's /apply-template), cut where the padding goes. Null
+   * when the server or the template cannot do it; the caller then lays the conversation out as plain text.
+   */
+  private async templatedChat(base: string): Promise<BenchFrame | null> {
+    try {
+      const body = await this.post(base, '/apply-template', { messages: chatMessages() }, 'Applying the chat template')
+      return typeof body.prompt === 'string' ? frameFromTemplate(body.prompt) : null
+    } catch (err) {
+      if (err instanceof StopSignal) throw err
+      return null
+    }
+  }
+
+  /** At least `count` token ids of the padding (once per run; every kind takes its share from the start of it). */
+  private async paddingTokens(base: string, count: number): Promise<number[]> {
+    if (this.padding && this.padding.length >= count) return this.padding
     let chars = count * 6
     for (let attempt = 0; attempt < 3; attempt++) {
-      const text = FILLER.repeat(Math.ceil(chars / FILLER.length)).slice(0, chars)
-      // One timeout covers the request and reading its body; stopping the run aborts it too.
-      const ctrl = new AbortController()
-      const onStop = (): void => ctrl.abort()
-      this.ctrl?.signal.addEventListener('abort', onStop)
-      let timedOut = false
-      const timeoutMs = this.deps.tokenizeTimeoutMs ?? TOKENIZE_TIMEOUT_MS
-      const timer = setTimeout(() => {
-        timedOut = true
-        ctrl.abort()
-      }, timeoutMs)
-      let body: { tokens?: unknown }
-      try {
-        const res = await f(`${base}/tokenize`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content: text }),
-          signal: ctrl.signal
-        })
-        if (!res.ok) throw new Error(`Tokenizing the prompt failed (HTTP ${res.status}).`)
-        body = (await res.json()) as { tokens?: unknown }
-      } catch (err) {
-        if (this.stopping) throw new StopSignal()
-        if (timedOut) throw new Error(`Tokenizing the prompt took longer than ${Math.round(timeoutMs / 1000)} seconds and was cancelled.`)
-        throw err
-      } finally {
-        clearTimeout(timer)
-        this.ctrl?.signal.removeEventListener('abort', onStop)
-      }
-      const tokens = Array.isArray(body.tokens) ? body.tokens.filter((t): t is number => typeof t === 'number') : []
+      const tokens = await this.tokenize(base, benchPadding(chars))
       if (tokens.length >= count) {
-        this.tokens = tokens.slice(0, count)
-        return this.tokens
+        this.padding = tokens
+        return tokens
       }
       chars *= 2
     }
     throw new Error('Could not build a prompt of the wanted length.')
   }
 
-  /** One streamed completion; throws on an HTTP error, an error chunk, a timeout or a missing timings block. */
-  private async request(base: string, tokens: number[], nPredict: number): Promise<Measurement> {
+  /** `text` as token ids. `first` = it starts the prompt (see frameFor). Special tokens written out in the text count as such. */
+  private async tokenize(base: string, text: string, first = false): Promise<number[]> {
+    const body = await this.post(base, '/tokenize', { content: text, ...(first ? { add_special: true } : {}) }, 'Tokenizing the prompt')
+    return Array.isArray(body.tokens) ? body.tokens.filter((t): t is number => typeof t === 'number') : []
+  }
+
+  /** A JSON request to the loaded server that is not a measurement; `what` names it in an error. */
+  private async post(base: string, path: string, payload: unknown, what: string): Promise<Record<string, unknown>> {
+    const f = this.deps.fetch ?? fetch
+    // One timeout covers the request and reading its body; stopping the run aborts it too.
+    const ctrl = new AbortController()
+    const onStop = (): void => ctrl.abort()
+    this.ctrl?.signal.addEventListener('abort', onStop)
+    let timedOut = false
+    const timeoutMs = this.deps.tokenizeTimeoutMs ?? TOKENIZE_TIMEOUT_MS
+    const timer = setTimeout(() => {
+      timedOut = true
+      ctrl.abort()
+    }, timeoutMs)
+    try {
+      const res = await f(`${base}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal
+      })
+      if (!res.ok) throw new Error(`${what} failed (HTTP ${res.status}).`)
+      const body: unknown = await res.json()
+      return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {}
+    } catch (err) {
+      if (this.stopping) throw new StopSignal()
+      if (timedOut) throw new Error(`${what} took longer than ${Math.round(timeoutMs / 1000)} seconds and was cancelled.`)
+      throw err
+    } finally {
+      clearTimeout(timer)
+      this.ctrl?.signal.removeEventListener('abort', onStop)
+    }
+  }
+
+  /**
+   * One streamed completion, sampled as its kind of text is (BENCH_KIND_SAMPLING); throws on an HTTP error, an error
+   * chunk, a timeout or a missing timings block.
+   */
+  private async request(base: string, tokens: number[], nPredict: number, kind: BenchTextKind): Promise<Measurement> {
     const f = this.deps.fetch ?? fetch
     const ctrl = new AbortController()
     const onStop = (): void => ctrl.abort()
@@ -522,7 +620,7 @@ export class BenchmarkRunner {
           n_predict: nPredict,
           cache_prompt: false,
           stream: true,
-          temperature: 0,
+          ...BENCH_KIND_SAMPLING[kind],
           ignore_eos: true
         }),
         signal: ctrl.signal
@@ -563,12 +661,13 @@ export class BenchmarkRunner {
       const t = timings as { prompt_per_second?: number; predicted_per_second?: number; draft_n?: number; draft_n_accepted?: number } | null
       if (!t || typeof t.predicted_per_second !== 'number') throw new Error('The server did not report timings for the request.')
       if (ttft === null) throw new Error('The model generated no text.')
+      // llama-server leaves both draft counts out of the timings when the request drafted nothing.
+      const drafted = t.draft_n ?? 0
       return {
         ttftMs: ttft,
         promptTps: t.prompt_per_second ?? 0,
         genTps: t.predicted_per_second,
-        drafted: t.draft_n ?? 0,
-        accepted: t.draft_n_accepted ?? 0
+        acceptance: drafted > 0 ? (t.draft_n_accepted ?? 0) / drafted : null
       }
     } catch (err) {
       if (this.stopping) throw new StopSignal()

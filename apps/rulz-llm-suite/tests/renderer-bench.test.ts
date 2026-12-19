@@ -1,7 +1,10 @@
+import { createElement, type ComponentType, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { BENCH_AXIS_KEYS, comboConfig, type BenchResult, type BenchmarkRun } from '../src/shared/benchmark'
+import { BENCH_AXIS_KEYS, comboConfig, headlineOf, type BenchKindResult, type BenchResult, type BenchmarkRun } from '../src/shared/benchmark'
 import type { EngineBuildChoice, LoadConfig, ModelEntry } from '../src/shared/types'
 import {
+  aboutAsFastNote,
   calibrationNote,
   availableAxes,
   axisChoices,
@@ -11,6 +14,7 @@ import {
   benchHasDraft,
   buildBenchRequest,
   defaultBenchForm,
+  draftDetail,
   etaMs,
   fmtGbFromBytes,
   fmtMiB,
@@ -18,15 +22,27 @@ import {
   fmtRatioPct,
   fmtSignedPct,
   fmtTps,
+  fmtTpsRange,
   insertRunIfAbsent,
+  isOldPromptRun,
+  kindDetail,
   mergeRun,
+  noisyNote,
+  OLD_PROMPT_NOTE,
   parseLimitList,
   parseNumberList,
+  runKinds,
   runProgress,
+  runSizeNote,
   runsForModel,
+  toggleKind,
   upsertRun,
   vramDiffPct
 } from '../src/renderer/src/lib/bench'
+
+// The stores behind the benchmark page read window and localStorage when they load.
+;(globalThis as unknown as { window: unknown }).window = { rulz: { invoke: async () => undefined, on: () => () => undefined }, addEventListener: () => undefined, matchMedia: () => ({ matches: true, addEventListener: () => undefined }) }
+;(globalThis as unknown as { localStorage: unknown }).localStorage = { getItem: () => null, setItem: () => undefined, removeItem: () => undefined }
 
 const base = {
   contextLength: null,
@@ -85,7 +101,8 @@ describe('buildBenchRequest', () => {
     const b = buildBenchRequest(defaultBenchForm(), ctx())
     expect(b.request.axes).toEqual([])
     expect(b.problem).toBeNull()
-    expect(b.request.prompt).toEqual({ promptTokens: 2048, genTokens: 128, repeats: 2 })
+    // Every kind of text is ticked to start with.
+    expect(b.request.prompt).toEqual({ promptTokens: 2048, genTokens: 128, repeats: 2, kinds: ['conversation', 'structured', 'prose'] })
     expect(b.request.skipLikelyOom).toBe(true)
   })
   it('builds the varied axes and trims the label', () => {
@@ -451,6 +468,204 @@ describe('the newer load settings in the setup form', () => {
         { gpus: { mode: 'fill', gpu: 1, limitGb: 12 }, cpuMoe: 'cache', ngramSuffix: true, engineDir: 'C:/engines/b13500' }
       )
       expect([cfg.splitMode, cfg.mainGpu, cfg.fillLimitGb, cfg.moeCache, cfg.cpuMoe, cfg.ngramSuffix, cfg.engineDir]).toEqual(['fill', 1, 12, true, 'off', true, 'C:/engines/b13500'])
+    })
+  })
+})
+
+describe('kinds of text', () => {
+  const kind = (median: number, min = median, max = median, draft: [number, number, number] | null = null): BenchKindResult => ({
+    genTps: { median, min, max },
+    draftAcceptance: draft && { median: draft[0], min: draft[1], max: draft[2] }
+  })
+  const row = (kinds: NonNullable<BenchResult['kinds']>, extra: Partial<BenchResult> = {}): BenchResult => ({ combo: {}, status: 'ok', kinds, ...headlineOf(kinds), ...extra })
+
+  describe('in the setup form', () => {
+    it('sends the ticked kinds in the fixed order, whatever order they were ticked in', () => {
+      const form = defaultBenchForm()
+      expect(form.kinds).toEqual(['conversation', 'structured', 'prose'])
+      form.kinds = ['prose', 'conversation']
+      const b = buildBenchRequest(form, ctx())
+      expect(b.request.prompt.kinds).toEqual(['conversation', 'prose'])
+      expect(b.problem).toBeNull()
+    })
+    it('keeps the last ticked kind ticked', () => {
+      expect(toggleKind(['conversation', 'structured', 'prose'], 'structured', false)).toEqual(['conversation', 'prose'])
+      expect(toggleKind(['conversation', 'prose'], 'conversation', false)).toEqual(['prose'])
+      expect(toggleKind(['prose'], 'prose', false)).toEqual(['prose'])
+      expect(toggleKind(['prose'], 'conversation', true)).toEqual(['conversation', 'prose'])
+      expect(toggleKind(['prose'], 'prose', true)).toEqual(['prose'])
+    })
+    it('cannot start without a kind, if a form ever had none', () => {
+      const form = defaultBenchForm()
+      form.kinds = []
+      expect(buildBenchRequest(form, ctx()).problem).toBe('Pick at least one kind of text to write.')
+    })
+    it('says how many timed requests a combination takes: the repeats for every kind', () => {
+      expect(runSizeNote(6, 2, 3)).toBe('6 combinations, each 6 timed requests (2 for each of the 3 kinds of text) after a warm-up')
+      expect(runSizeNote(1, 1, 2)).toBe('1 combination, each 2 timed requests (1 for each of the 2 kinds of text) after a warm-up')
+      expect(runSizeNote(4, 3, 1)).toBe('4 combinations, each 3 timed requests after a warm-up')
+      expect(runSizeNote(1, 1, 1)).toBe('1 combination, each 1 timed request after a warm-up')
+    })
+    it('still stops at 48 combinations with every kind ticked', () => {
+      const form = defaultBenchForm()
+      form.axes.gpuLayers.vary = true
+      form.axes.gpuLayers.custom = '10, 20, 30, 40' // auto, all and four numbers
+      form.axes.cacheType.vary = true
+      form.axes.cacheType.picks = ['f16', 'q8_0']
+      form.axes.ngramSuffix.vary = true
+      form.axes.batchSize.vary = true
+      form.axes.batchSize.custom = '512'
+      // 6 x 2 x 2 x 2 = 48 is the most allowed, kinds or not.
+      expect(buildBenchRequest(form, ctx()).problem).toBeNull()
+      form.axes.batchSize.custom = '512, 2048'
+      expect(buildBenchRequest(form, ctx()).problem).toBe('72 combinations; at most 48. Remove some values.')
+    })
+  })
+
+  describe('in the results', () => {
+    it('knows a run from before the kinds by its prompt', () => {
+      const old = run('a', 'm', 0, ['ok'])
+      expect(runKinds(old)).toEqual([])
+      expect(isOldPromptRun(old)).toBe(true)
+      const fresh = { ...old, prompt: { ...old.prompt, kinds: ['prose', 'conversation'] as BenchmarkRun['prompt']['kinds'] } }
+      expect(runKinds(fresh)).toEqual(['conversation', 'prose'])
+      expect(isOldPromptRun(fresh)).toBe(false)
+      expect(OLD_PROMPT_NOTE).toMatch(/one sentence repeated/)
+    })
+    it('describes one kind: its range over the repeats, whether it is noisy, and its draft hit', () => {
+      expect(fmtTpsRange({ min: 40.04, max: 43 })).toBe('40.0 to 43.0')
+      expect(kindDetail('conversation', kind(41.5, 40.9, 42))).toBe('Conversation: 41.5 t/s, 40.9 to 42.0 over the repeats.')
+      expect(kindDetail('structured', kind(90, 80, 95, [0.9, 0.88, 0.93]))).toBe(
+        'Structured: 90.0 t/s, 80.0 to 95.0 over the repeats · noisy: the repeats differ by 17% of the middle value · draft hit 90% (88% to 93%).'
+      )
+      expect(kindDetail('prose', kind(30, 30, 30, [0.4, 0.4, 0.4]))).toBe('Prose: 30.0 t/s, 30.0 to 30.0 over the repeats · draft hit 40%.')
+    })
+    it('lists the draft hit of each kind that drafted', () => {
+      expect(draftDetail(row({ conversation: kind(40, 40, 40, [0.52, 0.5, 0.6]), structured: kind(90, 90, 90, [0.94, 0.9, 0.95]), prose: kind(30) }))).toBe('Conversation 52% · Structured 94%')
+      expect(draftDetail(row({ prose: kind(30) }))).toBe('')
+      expect(draftDetail({})).toBe('')
+    })
+    it('explains the noisy mark by naming the kinds that were, and has nothing to say otherwise', () => {
+      const note = noisyNote(row({ conversation: kind(40, 39.5, 41), structured: kind(90, 80, 95), prose: kind(30, 26, 31) }))
+      expect(note).toMatch(/^The repeats differ by more than 10% of their middle value \(structured 80\.0 to 95\.0 t\/s, prose 26\.0 to 31\.0 t\/s\)/)
+      expect(noisyNote(row({ conversation: kind(40, 39.5, 41) }))).toBe('')
+      expect(noisyNote({})).toBe('')
+    })
+    it('explains "about as fast" with the range of the fastest row', () => {
+      expect(aboutAsFastNote(row({ conversation: kind(40, 38, 41), structured: kind(100, 96, 102) }))).toBe(
+        "Within the range of the fastest row's own repeats (67.0 to 71.5 t/s), so the two cannot be told apart."
+      )
+      expect(aboutAsFastNote({})).toBe('')
+    })
+  })
+
+  describe('on the page', () => {
+    // Loaded by a computed path: the node tsconfig has no JSX setting, so it cannot type-check a .tsx import.
+    const paths = { results: '../src/renderer/src/components/models/BenchResults.tsx', view: '../src/renderer/src/components/models/BenchmarkView.tsx', setup: '../src/renderer/src/components/models/BenchSetup.tsx', ui: '../src/renderer/src/components/ui.tsx' }
+    const load = async <T,>(path: string): Promise<T> => (await import(/* @vite-ignore */ path)) as T
+    const page = async (node: ReactNode): Promise<string> => {
+      const { TooltipProvider } = await load<{ TooltipProvider: ComponentType<{ children: ReactNode }> }>(paths.ui)
+      return renderToStaticMarkup(createElement(TooltipProvider, null, node))
+    }
+    const table = async (r: BenchmarkRun): Promise<string> => {
+      const { BenchTable } = await load<{ BenchTable: ComponentType<{ run: BenchmarkRun }> }>(paths.results)
+      return page(createElement(BenchTable, { run: r }))
+    }
+    /** The text of each cell of each body row. */
+    const rows = (html: string): string[][] =>
+      [...html.split('<tbody>')[1].matchAll(/<tr[^>]*>(.*?)<\/tr>/g)].map((m) => [...m[1].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((c) => c[1].replace(/<svg.*?<\/svg>/g, '').replace(/<[^>]+>/g, '|').replace(/\|+/g, '|').replace(/^\||\|$/g, '')))
+    const headers = (html: string): string[] => [...html.split('<tbody>')[0].matchAll(/<th[^>]*>(.*?)<\/th>/g)].map((m) => m[1].replace(/<[^>]+>/g, ''))
+    const done = (r: BenchmarkRun, results: BenchResult[], prompt: BenchmarkRun['prompt'] = r.prompt): BenchmarkRun => ({ ...r, status: 'done', axes: [{ key: 'draft', values: ['off', 2, 3] }], prompt, results })
+
+    it('shows a run saved before the kinds as it was measured, and says which prompt it used', async () => {
+      const old = done(run('old', 'm', 5, []), [
+        { combo: { draft: 'off' }, status: 'ok', loadMs: 900, ttftMs: 120, promptTps: 800, genTps: 40.04, draftAcceptance: null },
+        { combo: { draft: 2 }, status: 'ok', loadMs: 950, ttftMs: 125, promptTps: 790, genTps: 95.5, draftAcceptance: 0.97 },
+        { combo: { draft: 3 }, status: 'failed', error: 'Load failed: out of memory' }
+      ])
+      const html = await table(old)
+      expect(html).toContain(OLD_PROMPT_NOTE.replace(/'/g, '&#x27;'))
+      expect(headers(html)).toEqual(['Draft tokens', 'Status', 'Load', 'First token', 'Prompt t/s', 'Gen t/s', 'Draft hit', 'VRAM', 'Estimate', 'Diff', ''])
+      const body = rows(html)
+      expect(body[0]).toEqual(['off', 'Done', '900 ms', '120 ms', '800.0', '40.0', '—', '—', '—', '—', ''])
+      // The fastest row is still marked; an old run has no spread, so nothing is called noisy or about as fast.
+      expect(body[1]).toEqual(['2', 'Done|Fastest', '950 ms', '125 ms', '790.0', '95.5', '97%', '—', '—', '—', ''])
+      expect(body[2].slice(0, 2)).toEqual(['3', 'Failed'])
+      expect(body[3]).toEqual(['Load failed: out of memory'])
+      expect(html).not.toMatch(/Noisy|About as fast|Conversation|Structured|Prose/)
+    })
+
+    it('shows the speed of each kind, and marks the fastest, the rows about as fast and the noisy ones', async () => {
+      const kinds: BenchmarkRun['prompt'] = { promptTokens: 2048, genTokens: 128, repeats: 3, kinds: ['conversation', 'structured', 'prose'] }
+      const fresh = done(
+        run('new', 'm', 5, []),
+        [
+          row({ conversation: kind(40, 39.5, 40.5), structured: kind(60, 59, 61), prose: kind(38, 37.5, 38.2) }, { combo: { draft: 'off' } }),
+          // Fastest, with a structured kind whose repeats disagree: 46 + 119 + 42 = 207, headline 69, spread 62 to 70.
+          row({ conversation: kind(46, 44, 47, [0.55, 0.5, 0.6]), structured: kind(119, 100, 120, [0.95, 0.9, 0.96]), prose: kind(42, 42, 43, [0.45, 0.4, 0.5]) }, { combo: { draft: 2 } }),
+          // Headline 66: inside the fastest row's spread.
+          row({ conversation: kind(44, 43.5, 44.5, [0.5, 0.5, 0.5]), structured: kind(114, 113, 115, [0.9, 0.9, 0.9]), prose: kind(40, 39.5, 40.5, [0.4, 0.4, 0.4]) }, { combo: { draft: 3 } })
+        ],
+        kinds
+      )
+      const html = await table(fresh)
+      expect(html).not.toContain('one sentence repeated')
+      expect(headers(html)).toEqual(['Draft tokens', 'Status', 'Load', 'First token', 'Prompt t/s', 'Gen t/s', 'Conversation', 'Structured', 'Prose', 'Draft hit', 'VRAM', 'Estimate', 'Diff', ''])
+      const body = rows(html)
+      expect(body[0].slice(0, 2)).toEqual(['off', 'Done'])
+      expect(body[0].slice(5, 10)).toEqual(['46.0', '40.0', '60.0', '38.0', '—'])
+      expect(body[1].slice(0, 2)).toEqual(['2', 'Done|Fastest|Noisy'])
+      expect(body[1].slice(5, 10)).toEqual(['69.0', '46.0', '119.0', '42.0', '65%'])
+      expect(body[2].slice(0, 2)).toEqual(['3', 'Done|About as fast'])
+      expect(body[2].slice(5, 10)).toEqual(['66.0', '44.0', '114.0', '40.0', '60%'])
+      // Only the kinds that ran get a column.
+      const two = await table(done(run('two', 'm', 5, []), [row({ structured: kind(60), prose: kind(38) })], { ...kinds, kinds: ['structured', 'prose'] }))
+      expect(headers(two).slice(5, 9)).toEqual(['Gen t/s', 'Structured', 'Prose', 'Draft hit'])
+      expect(rows(two)[0].slice(5, 9)).toEqual(['49.0', '60.0', '38.0', '—'])
+    })
+
+    it('shows a combination that is still waiting or failed without figures for the kinds', async () => {
+      const kinds: BenchmarkRun['prompt'] = { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: ['conversation', 'prose'] }
+      const html = await table({ ...done(run('live', 'm', 5, []), [{ combo: { draft: 'off' }, status: 'running' }, { combo: { draft: 2 }, status: 'pending' }], kinds), status: 'running' })
+      expect(rows(html)[0]).toEqual(['off', 'Running', '—', '—', '—', '—', '—', '—', '—', '—', '—', '—', ''])
+      expect(rows(html)[1][1]).toBe('Waiting')
+    })
+
+    it('says when the conversation was laid out without the chat template', async () => {
+      const kinds: BenchmarkRun['prompt'] = { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: ['conversation'] }
+      const plain = await table({ ...done(run('p', 'm', 5, []), [row({ conversation: kind(40) })], kinds), chatLayout: 'plain' })
+      expect(plain).toContain('chat template could not be applied')
+      const templated = await table({ ...done(run('t', 'm', 5, []), [row({ conversation: kind(40) })], kinds), chatLayout: 'template' })
+      expect(templated).not.toContain('chat template could not be applied')
+    })
+
+    it('labels an old run in the list of past runs, and not a new one', async () => {
+      const { PastRun } = await load<{ PastRun: ComponentType<{ run: BenchmarkRun; onDelete: (r: BenchmarkRun) => void }> }>(paths.view)
+      const line = async (r: BenchmarkRun): Promise<string> => (await page(createElement(PastRun, { run: r, onDelete: () => undefined }))).replace(/<svg.*?<\/svg>/g, '').replace(/<[^>]+>/g, '|')
+      const old = await line({ ...done(run('old', 'm', 5, []), [{ combo: { draft: 'off' }, status: 'ok', genTps: 40 }]), label: 'last month', engineVersion: 'b9000' })
+      expect(old).toContain('last month')
+      expect(old).toMatch(/1\/1 combinations · llama\.cpp b9000 · old repeated-sentence prompt\|/)
+      expect(old).toContain('|40.0| t/s best')
+      const fresh = await line({ ...done(run('new', 'm', 9, []), [row({ prose: kind(38) })], { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: ['prose'] }), label: 'today', engineVersion: 'b9000' })
+      expect(fresh).toMatch(/1\/1 combinations · llama\.cpp b9000\|/)
+      expect(fresh).not.toContain('old repeated-sentence prompt')
+      expect(fresh).toContain('|38.0| t/s best')
+    })
+
+    it('offers the three kinds, all ticked, and says how each is sampled and what a run costs', async () => {
+      const { BenchSetup } = await load<{ BenchSetup: ComponentType<{ model: ModelEntry }> }>(paths.setup)
+      const model = { id: 'm', name: 'model', folder: '', path: 'm', files: [], sizeBytes: 1, modifiedAt: 1, info: { architecture: 'llama', hasChatTemplate: true } } as ModelEntry
+      const html = await page(createElement(BenchSetup, { model }))
+      const form = html.split('Text to write')[1].split('Label')[0]
+      expect([...form.matchAll(/<input type="checkbox"[^>]*>/g)].map((m) => /checked=""/.test(m[0]) && !/disabled/.test(m[0]))).toEqual([true, true, true])
+      const text = form.replace(/<[^>]+>/g, '')
+      expect(text).toContain('Conversation (a chat answer to a practical question)Structured (more records of a JSON list)Prose (the next part of a short story)')
+      expect(text).toContain('Conversation and prose are written at temperature 0.6 with a fixed seed, structured text at temperature 0.')
+      expect(text).toContain('Three kinds take about three times as long as one.')
+      // Beside Start: the timed requests of a combination, for the kinds ticked.
+      expect(html).toContain('each 6 timed requests (2 for each of the 3 kinds of text) after a warm-up')
+      // Nothing on the form speaks of one repeated passage any more.
+      expect(html).not.toMatch(/one fixed prompt|repeats one passage/i)
     })
   })
 })

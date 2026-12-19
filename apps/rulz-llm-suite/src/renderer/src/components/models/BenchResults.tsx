@@ -2,17 +2,39 @@ import { LoaderCircle, Save, Square } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
+  aboutAsFast,
   axisValueLabel,
   bestResult,
   BENCH_AXIS_NAMES,
+  BENCH_KIND_HINTS,
+  BENCH_KIND_NAMES,
+  BENCH_KIND_SAMPLING,
   comboConfig,
   comboLabel,
+  isNoisy,
   SKIP_ESTIMATE_ERROR,
   type BenchmarkRun,
   type BenchResult,
-  type BenchResultStatus
+  type BenchResultStatus,
+  type BenchTextKind
 } from '@shared/benchmark'
-import { etaMs, fmtGbFromBytes, fmtMiB, fmtMs, fmtRatioPct, fmtSignedPct, fmtTps, resultVramDiff, runProgress } from '../../lib/bench'
+import {
+  aboutAsFastNote,
+  draftDetail,
+  etaMs,
+  fmtGbFromBytes,
+  fmtMiB,
+  fmtMs,
+  fmtRatioPct,
+  fmtSignedPct,
+  fmtTps,
+  kindDetail,
+  noisyNote,
+  OLD_PROMPT_NOTE,
+  resultVramDiff,
+  runKinds,
+  runProgress
+} from '../../lib/bench'
 import { errorMessage, invoke } from '../../lib/api'
 import { cn } from '../../lib/format'
 import { useModels } from '../../stores/models'
@@ -62,14 +84,24 @@ export function BenchProgress({ run, onStop }: { run: BenchmarkRun; onStop: () =
 const th = 'px-2 py-1.5 text-right font-medium'
 const td = 'px-2 py-1 text-right whitespace-nowrap text-muted tabular-nums'
 
-/** One row per combination of a run, with speed and VRAM. The fastest finished one is highlighted. */
+/** How a kind was sampled, for its column's tooltip. */
+function samplingNote(kind: BenchTextKind): string {
+  const s = BENCH_KIND_SAMPLING[kind]
+  return s.seed === undefined ? `temperature ${s.temperature}` : `temperature ${s.temperature}, fixed seed`
+}
+
+/**
+ * One row per combination of a run, with speed and VRAM. The fastest finished one is highlighted; a run with kinds of
+ * text also shows the speed of each kind, and marks rows that are noisy or about as fast as the fastest.
+ */
 export function BenchTable({ run }: { run: BenchmarkRun }) {
   const best = useMemo(() => bestResult(run.results), [run.results])
   const instances = useModels((s) => s.instances)
   const [saveTarget, setSaveTarget] = useState<BenchResult | null>(null)
   const loaded = instances.some((i) => i.modelId === run.modelId)
   const cols = run.axes.map((a) => a.key)
-  const colCount = (cols.length || 1) + 10
+  const kinds = runKinds(run)
+  const colCount = (cols.length || 1) + 10 + kinds.length
 
   const save = async (): Promise<void> => {
     const r = saveTarget
@@ -89,8 +121,14 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
 
   return (
     <>
+      {kinds.length === 0 && <div className="text-[11px] text-faint">{OLD_PROMPT_NOTE}</div>}
+      {run.chatLayout === 'plain' && (
+        <div className="text-[11px] text-faint">
+          This model’s chat template could not be applied, so the conversation was laid out as plain “User:” and “Assistant:” lines.
+        </div>
+      )}
       <div className="overflow-x-auto rounded-lg border border-border">
-        <table className="w-full min-w-[960px] text-[12px]">
+        <table className={cn('w-full text-[12px]', kinds.length ? 'min-w-[1180px]' : 'min-w-[960px]')}>
           <thead className="bg-panel-2 text-[11px] text-faint">
             <tr>
               {cols.length === 0 ? (
@@ -115,12 +153,21 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
                 </Tooltip>
               </th>
               <th className={th}>
-                <Tooltip content="Generation speed, tokens per second.">
+                <Tooltip content={kinds.length > 1 ? 'Generation speed, tokens per second: the mean of the kinds of text.' : 'Generation speed, tokens per second.'}>
                   <span>Gen t/s</span>
                 </Tooltip>
               </th>
+              {kinds.map((k) => (
+                <th key={k} className={th}>
+                  <Tooltip
+                    content={`Generation speed writing ${BENCH_KIND_HINTS[k]} (${samplingNote(k)}): the middle value of the repeats. Hover a value for its range and draft hit.`}
+                  >
+                    <span>{BENCH_KIND_NAMES[k]}</span>
+                  </Tooltip>
+                </th>
+              ))}
               <th className={th}>
-                <Tooltip content="Drafted tokens the model accepted.">
+                <Tooltip content={kinds.length > 1 ? 'Drafted tokens the model accepted: the mean of the kinds of text. Hover a value for each kind.' : 'Drafted tokens the model accepted.'}>
                   <span>Draft hit</span>
                 </Tooltip>
               </th>
@@ -147,6 +194,9 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
               const st = STATUS[r.status]
               const isBest = best === r
               const diff = resultVramDiff(r)
+              const noisy = r.status === 'ok' ? noisyNote(r) : ''
+              const close = aboutAsFast(r, best) && best ? aboutAsFastNote(best) : ''
+              const drafts = draftDetail(r)
               return (
                 <Fragment key={n}>
                   <tr className={cn('border-t border-border/60', isBest ? 'bg-ok/10' : 'hover:bg-hover/40')}>
@@ -167,13 +217,49 @@ export function BenchTable({ run }: { run: BenchmarkRun }) {
                           </span>
                         </Tooltip>
                         {isBest && <Badge tone="ok">Fastest</Badge>}
+                        {close && (
+                          <Tooltip content={close}>
+                            <span>
+                              <Badge>About as fast</Badge>
+                            </span>
+                          </Tooltip>
+                        )}
+                        {noisy && (
+                          <Tooltip content={noisy}>
+                            <span>
+                              <Badge tone="warn">Noisy</Badge>
+                            </span>
+                          </Tooltip>
+                        )}
                       </span>
                     </td>
                     <td className={td}>{fmtMs(r.loadMs)}</td>
                     <td className={td}>{fmtMs(r.ttftMs)}</td>
                     <td className={td}>{fmtTps(r.promptTps)}</td>
                     <td className={cn(td, isBest && 'font-medium text-text')}>{fmtTps(r.genTps)}</td>
-                    <td className={td}>{fmtRatioPct(r.draftAcceptance)}</td>
+                    {kinds.map((k) => {
+                      const one = r.kinds?.[k]
+                      return (
+                        <td key={k} className={cn(td, one && isNoisy(one.genTps) && 'text-warn')}>
+                          {one ? (
+                            <Tooltip content={kindDetail(k, one)}>
+                              <span>{fmtTps(one.genTps.median)}</span>
+                            </Tooltip>
+                          ) : (
+                            fmtTps(undefined)
+                          )}
+                        </td>
+                      )
+                    })}
+                    <td className={td}>
+                      {drafts ? (
+                        <Tooltip content={drafts}>
+                          <span>{fmtRatioPct(r.draftAcceptance)}</span>
+                        </Tooltip>
+                      ) : (
+                        fmtRatioPct(r.draftAcceptance)
+                      )}
+                    </td>
                     <td className={td}>{fmtMiB(r.peakVramMiB)}</td>
                     <td className={td}>{fmtGbFromBytes(r.estimate?.gpuBytes)}</td>
                     <td className={cn(td, diff !== null && Math.abs(diff) > 25 && 'text-warn')}>{fmtSignedPct(diff)}</td>

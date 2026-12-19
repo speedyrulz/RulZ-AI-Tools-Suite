@@ -42,6 +42,7 @@ import { estimateMemory, freeForFit, planFill, type FreeMemory, type MoeCacheSup
 import type { FillPlan } from './models/fillSplit'
 import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
 import { AdapterConverter } from './models/convert'
+import { QualityStore } from './models/qualityStore'
 import { QuantizeService } from './models/quantize'
 import { ServerEmbedder } from './rag/embedder'
 import { RagService } from './rag/service'
@@ -410,7 +411,9 @@ async function main(): Promise<void> {
     fetch: (...a) => fetch(...a),
     hfToken: () => remote.hfToken()
   })
-  // Quantize your own models (0.79.0): llama-quantize and llama-imatrix from the engine's folder.
+  // Quantize your own models (0.79.0): llama-quantize and llama-imatrix from the engine's folder. The optional
+  // quality measurement (llama-perplexity) keeps its numbers per file in quality-measurements.json.
+  const qualityStore = new QualityStore(join(userData, 'quality-measurements.json'))
   const quantizer = new QuantizeService({
     checkoutLock,
     resolveExe: () => engine.resolveExe(),
@@ -419,7 +422,8 @@ async function main(): Promise<void> {
     modelsDir: () => settings.get().modelsDir,
     onProgress: (p) => broadcast('quantize:progress', p),
     onLog: (line) => broadcast('quantize:log', line),
-    onWritten: () => void library.scan().catch(() => undefined)
+    onWritten: () => void library.scan().catch(() => undefined),
+    saveQuality: (m) => qualityStore.save(m)
   })
 
   // Discover: Hugging Face search, fit verdicts and downloads into the models folder (feature-plan-2026-12.md, feature 1).
@@ -898,6 +902,8 @@ async function main(): Promise<void> {
   handle('quantize:start', (job) => quantizer.start(job))
   handle('quantize:stop', () => quantizer.stop())
   handle('quantize:active', () => quantizer.active())
+  handle('quantize:last', () => quantizer.last())
+  handle('quantize:quality', (path) => qualityStore.get(path))
   handle('models:getDefaults', (modelId) => settings.getModelDefaults(modelId))
   handle('models:setDefaults', (modelId, config) => settings.setModelDefaults(modelId, config))
   handle('models:modeDefaults', () => settings.allModeDefaults())
