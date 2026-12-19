@@ -673,6 +673,9 @@ Part c (the first-time pass over Train Guided) done in 4.145.0. What was decided
   greyed button.
 - **Toasts moved, not the ticket.** On a wide page they sit left of the ticket's column, on a phone above the
   summary bar, and at the top while the sheet is open, so none covers Start or the line that says why it is off.
+  Guided is centred once the window is wider than the page, so the rule counts that margin in: a first version
+  that did not put a toast 165 px over the ticket at 1920 wide. Measured after at 1240, 1280, 1456, 1920 and 2560
+  wide and at the 50, 90 and 100% page sizes: 8 to 57 px clear of the ticket, in Guided and in All settings.
 - **Words.** A recommendation's "Now" is worded by the server as the recommendation is (`now` on an offer: "0.25
   MP", not "1 item"); short lists read as their values. *Your changes* names a dataset's folder. The picker is named
   by its own setting ("Datasets", not "Dataset folder"), and a setting whose only visible control is not its own
