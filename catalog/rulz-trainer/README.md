@@ -168,6 +168,8 @@ the page hidden under it; it stays inside now, as in every dialog.
 Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
 on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
 resolutions and resolution step-up" below.
+Since 4.148.0 a **FLUX.2 Klein** full fine-tune is recommended 2e-6 (was 1e-5), after the same logs: a Klein
+fine-tune learned at 1e-6 and failed at 1e-5.
 Since 4.147.0 the **character** set-up was checked against the same community logs (runs people trained and
 showed results for). Most defaults held up, the measured ones included; three changed: **Ideogram 4.6** trains a
 character at rank 128 with plain AdamW at 1e-5 and 1024 px for 4000-7000 steps (was rank 16, AdamW8bit 1e-4, 512 +
@@ -4873,7 +4875,13 @@ the work; extraction is one SVD per layer. Unmeasured here.
 which get 5e-5 with Adafactor (also after Fizgig; the Train tab's check does not warn about those two). For
 MiniMax-H3-Image, Fizgig's pod test (a 53-photo person set at 0.25 MP) found 3e-5 kept the pictures clean but barely
 moved the face in 6 epochs, and 5e-5 had the face by epoch 4: 5e-5 is its Fine-tune preset. Not tested in RulZ AI
-Trainer. A LoRA on that model is not changed.
+Trainer. A LoRA on that model is not changed. Since 4.148.0 **FLUX.2 Klein** (9B and 4B) fine-tunes at 2e-6: in the
+training community's logs a Klein full fine-tune learned at 1e-6 (slowly: about 25k steps for 250 pictures) and failed
+at 1e-5 (OneTrainer's maintainer); 2e-6 lies between, and the Train tab's check does not warn about it either. Not
+tested in RulZ AI Trainer. The same logs hold almost no other full fine-tunes with settings and a result, so every
+other model keeps the values above. (They also confirm two things this fine-tune already does: plain bf16 weights lose
+small updates, which the fp32 windows and bf16 deltas avoid, and a large fine-tune loses detail in a low-rank
+extraction: raise `finetune_extract_ranks` for a fine-tune of many concepts.)
 
 **How it fits one card.** The model stays as it was loaded (its int8 / nvfp4 trunk, or bf16). The target layers (the
 same `lora_targets` / `lora_blocks` / `train_text_embedder` as a LoRA's) are grouped into *components*, one Linear
