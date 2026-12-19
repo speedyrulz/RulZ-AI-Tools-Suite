@@ -293,8 +293,7 @@ class VastPreCheckTests(unittest.TestCase):
                     "vast": {"max_total_usd": 10, "max_hours": 4}, "output": {"model_dir": str(self.root / "models")}}
         self.offer = MagicMock(side_effect=AssertionError("_offer must not be reached"))
         self.held = set()
-        for p in (patch.object(vast, "load_secrets", return_value=SECRETS), patch.object(vast, "_offer", self.offer),
-                  patch.object(vast, "launcher_only", side_effect=lambda: set(self.held))):
+        for p in (patch.object(vast, "_keys", side_effect=lambda: (SECRETS, set(self.held))), patch.object(vast, "_offer", self.offer)):
             p.start()
             self.addCleanup(p.stop)
 

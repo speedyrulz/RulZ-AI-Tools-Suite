@@ -173,7 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_node_packs)
 
     s = sub.add_parser("check-sources", help="check that hf:/civitai: sources exist and can be fetched (no download)")
-    s.add_argument("--tokens", action="store_true", help="send HF_TOKEN / CIVITAI_TOKEN with the checks (as a rental with send_tokens would)")
+    s.add_argument("--tokens", action="store_true", help="send this PC's HF_TOKEN / CIVITAI_TOKEN with the checks (a rental gets only those from .env or the environment)")
     s.add_argument("sources", nargs="+", metavar="SOURCE")
     s.set_defaults(fn=cmd_check_sources)
 

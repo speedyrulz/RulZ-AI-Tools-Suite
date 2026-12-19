@@ -17,6 +17,9 @@ from mqo.remote import reaper, vast
 BOOTSTRAP = Path(vast.__file__).with_name("bootstrap.sh")
 
 
+REAL_KEYS = vast._keys  # the setUp patches vast._keys; this one reads mqo.config.secret_sources
+
+
 def offer(id, price, **extra):
     base = {"id": id, "gpu_name": "RTX 5090", "gpu_ram": 32607, "cpu_ram": 64150, "num_gpus": 1,
             "inet_down": 1684.0, "inet_down_cost": .0026, "inet_up_cost": .0026,
@@ -80,8 +83,7 @@ class VastBase(unittest.TestCase):
         self.clock = Clock()
         self.destroyed = []
         self.held = set()  # keys that only the launcher's Settings hold (never this PC's real files)
-        for p in (patch.object(vast, "load_secrets", return_value={"VAST_API_KEY": "secret", "HF_TOKEN": "", "CIVITAI_TOKEN": ""}),
-                  patch.object(vast, "launcher_only", side_effect=lambda: set(self.held)),
+        for p in (patch.object(vast, "_keys", side_effect=lambda: ({"VAST_API_KEY": "secret", "HF_TOKEN": "", "CIVITAI_TOKEN": ""}, set(self.held))),
                   patch.object(vast.time, "monotonic", side_effect=self.clock.monotonic),
                   patch.object(vast.time, "sleep", side_effect=self.clock.sleep)):
             p.start()
@@ -826,7 +828,7 @@ class SendTokensTests(CompareBase):
     def payload(self, job):
         job["vast"]["max_hours"] = 0.01
         api = Api(self.log, statuses=[{"actual_status": "loading"}])
-        with patch.object(vast, "load_secrets", return_value={"VAST_API_KEY": "secret", "HF_TOKEN": "hf_x", "CIVITAI_TOKEN": "cv_x"}):
+        with patch.object(vast, "_keys", side_effect=lambda: ({"VAST_API_KEY": "secret", "HF_TOKEN": "hf_x", "CIVITAI_TOKEN": "cv_x"}, set(self.held))):
             self.run_job(api)
         return api.payload["env"]
 
@@ -848,10 +850,20 @@ class SendTokensTests(CompareBase):
         self.assertEqual((env["HF_TOKEN"], env["CIVITAI_TOKEN"]), ("", "cv_x"))
         self.assertNotIn("hf_x", json.dumps(env))
 
+    def test_one_read_of_the_keys_decides_what_the_rental_gets(self):
+        self.job["vast"]["max_hours"] = 0.01
+        api = Api(self.log, statuses=[{"actual_status": "loading"}])
+        found = {"VAST_API_KEY": ("secret", "launcher"), "HF_TOKEN": ("hf_x", "launcher"), "CIVITAI_TOKEN": ("cv_x", ".env")}
+        with patch.object(vast, "_keys", REAL_KEYS), patch.object(vast, "secret_sources", return_value=found) as read:
+            self.run_job(api)
+        read.assert_called_once_with()
+        self.assertEqual((api.payload["env"]["HF_TOKEN"], api.payload["env"]["CIVITAI_TOKEN"]), ("", "cv_x"))
+        self.assertNotIn("hf_x", json.dumps(api.payload))
+
     def test_upload_with_only_the_launchers_token_is_refused_before_renting(self):
         self.held = {"HF_TOKEN"}
         self.job["build"] = {"targets": [{"kind": "all", "format": "nvfp4"}], "upload": "hf-bucket:o/b/p"}
-        with patch.object(vast, "load_secrets", return_value={"VAST_API_KEY": "secret", "HF_TOKEN": "hf_x", "CIVITAI_TOKEN": ""}), \
+        with patch.object(vast, "_keys", side_effect=lambda: ({"VAST_API_KEY": "secret", "HF_TOKEN": "hf_x", "CIVITAI_TOKEN": ""}, set(self.held))), \
                 patch.object(vast, "_api") as api, self.assertRaisesRegex(ValueError, "saved in the launcher is not sent"):
             vast.run_vast(self.root / "job.json", self.job, self.root / "out")
         api.assert_not_called()
@@ -1031,7 +1043,7 @@ class NonCompareUnchangedTests(VastBase):
     def test_tokens_and_env_unchanged(self):
         self.job["vast"]["max_hours"] = 0.01
         api = Api(self.log, statuses=[{"actual_status": "loading"}])
-        with patch.object(vast, "load_secrets", return_value={"VAST_API_KEY": "secret", "HF_TOKEN": "hf_x", "CIVITAI_TOKEN": "cv_x"}):
+        with patch.object(vast, "_keys", side_effect=lambda: ({"VAST_API_KEY": "secret", "HF_TOKEN": "hf_x", "CIVITAI_TOKEN": "cv_x"}, set(self.held))):
             self.run_job(api)
         self.assertEqual((api.payload["env"]["HF_TOKEN"], api.payload["env"]["CIVITAI_TOKEN"]), ("hf_x", "cv_x"))
 

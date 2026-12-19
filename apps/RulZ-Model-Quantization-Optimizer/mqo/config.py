@@ -3,7 +3,7 @@ launcher saves (Settings > Keys).
 
 A key that is set at one place wins, even when it is set to nothing: ``HF_TOKEN=`` in .env (or the environment)
 keeps a token saved in the launcher out of mqo. A Hugging Face or Civitai token that only the launcher holds is used
-on this PC but never copied to a vast.ai rental (``launcher_only``), as in the suite's other apps that rent: to send
+on this PC but never copied to a vast.ai rental (``secret_sources`` says where each key is from), as in the suite's other apps that rent: to send
 one, put it in .env. The launcher's files are the standard ones the other tools read:
 
 - vast.ai: ``$XDG_CONFIG_HOME/vastai/vast_api_key``, ``~/.config/vastai/vast_api_key``, the old ``~/.vast_api_key``
@@ -13,6 +13,7 @@ one, put it in .env. The launcher's files are the standard ones the other tools 
 """
 import json
 import os
+import re
 from pathlib import Path
 
 KEYS = ("VAST_API_KEY", "HF_TOKEN", "CIVITAI_TOKEN")
@@ -25,23 +26,29 @@ def _home() -> Path:
 
 
 def _read(path: Path) -> str:
+    """A file's text, stripped; '' when it is missing, unreadable or not UTF-8 (UnicodeDecodeError is a ValueError)."""
     try:
         return Path(path).read_text(encoding="utf-8-sig").strip()
     except (OSError, ValueError):
         return ""
 
 
+_VAR = re.compile(r"%([^%]+)%|\$\{([^}]+)\}|\$([A-Za-z0-9_-]+)")
+
+
 def _expand(p: str) -> str:
-    p = os.path.expandvars(p)
+    """As the launcher (src/main/keys.ts): ``~`` first, then %VAR%, ${VAR} and $VAR; unknown variables stay."""
     if p == "~":
-        return str(_home())
-    return str(_home() / p[2:]) if p.startswith(("~/", "~\\")) else p
+        p = str(_home())
+    elif p.startswith(("~/", "~\\")):
+        p = str(_home() / p[2:])
+    return _VAR.sub(lambda m: os.environ.get(next(g for g in m.groups() if g is not None), m.group(0)), p)
 
 
 def _dotenv() -> dict:
     values = {}
     if ENV_FILE.is_file():
-        for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        for line in _read(ENV_FILE).splitlines():
             line = line.strip()
             if line.startswith("export "):
                 line = line[7:].lstrip()
@@ -86,18 +93,13 @@ def secret_sources() -> dict:
     for key in KEYS:
         name = next((n for n in _ALIASES.get(key, (key,)) if n in os.environ), None)
         if name:
-            out[key] = (os.environ[name], "environment")
+            out[key] = (os.environ[name].strip(), "environment")  # blank counts as set, to nothing
         elif key in dotenv:
             out[key] = (dotenv[key], ".env")
         else:
             value = _saved(key)
             out[key] = (value, "launcher" if value else None)
     return out
-
-
-def launcher_only() -> set:
-    """The keys whose value comes from the launcher's saved files (not from the environment or .env)."""
-    return {key for key, (value, src) in secret_sources().items() if src == "launcher"}
 
 
 def load_secrets():
