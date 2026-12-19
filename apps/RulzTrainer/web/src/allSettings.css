@@ -15,7 +15,7 @@
 /* the big "Find a setting" box in the page's head: it opens the search (Ctrl+K) */
 .tp-find { flex: 1 1 280px; max-width: 520px; display: flex; align-items: center; gap: var(--space-3); height: var(--control-lg); padding: 0 var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-xl); background: var(--panel); color: var(--muted); font: var(--text-body); text-align: left; cursor: pointer; min-width: 0; }
 .tp-find:hover { background: var(--panel-2); color: var(--text); }
-.tp-find:focus-visible, .tp-sec:focus-visible, .tc__btn:focus-visible, .tf-step__b:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tp-find:focus-visible, .tp-sec:focus-visible, .tc__btn:focus-visible, .tf-step__b:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .tp-find > .rz-icon { flex: none; width: var(--icon-lg); height: var(--icon-lg); }
 .tp-find__t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-find .rz-kbd { position: static; transform: none; flex: none; }
@@ -38,7 +38,7 @@
 .tp-title__i .rz-icon { width: 28px; height: 28px; }
 .tp-title__box { flex: 1 1 260px; min-width: 0; }
 .tp-title { margin: 0; font: var(--text-comfortable-section-title); color: var(--text); overflow-wrap: anywhere; }
-.tp-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-md); }
+.tp-title:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; border-radius: var(--radius-md); }
 .tp-title__sub { margin: 2px 0 0; font: var(--text-body); color: var(--muted); }
 .tp-openall { flex: none; }
 
@@ -95,7 +95,7 @@
 .tbk__h { margin: 0; flex: 1 1 auto; min-width: 0; }
 .tbk__btn { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: var(--control-lg); padding: var(--space-2) var(--space-4); border: 0; border-radius: var(--radius-xl); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .tbk__btn:hover { background: var(--hover); }
-.tbk__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tbk__btn:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .tbk__chev { flex: none; color: var(--muted); }
 .tbk[data-open="true"] .tbk__chev { transform: rotate(90deg); }
 .tbk__t { font: var(--text-comfortable-label); flex: none; overflow-wrap: anywhere; }
@@ -123,7 +123,7 @@
 .tf-curves .tf-radio__opt:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .tf-curves .tf-radio__opt[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
 .tf-curves .tf-radio__opt[aria-checked="true"] .tf-curve { color: var(--accent); }
-.tf-curves .tf-radio__opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tf-curves .tf-radio__opt:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
 .tf-curve { flex: none; max-width: 100%; }
 /* warm-up steps with the ramp beside the box */
 .tf-warm { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }

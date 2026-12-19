@@ -22,6 +22,8 @@
         if (isFinite(n)) z = Math.max(50, Math.min(100, Math.round(n / 5) * 5))
       } catch (e) {}
       if (z < 100) document.documentElement.style.zoom = String(z / 100)
+      // the focus ring keeps its two screen pixels at a smaller page size (zoom.ts: ringWidth)
+      if (z < 100) document.documentElement.style.setProperty('--rz-ring', (205 / z).toFixed(3) + 'px')
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </head>

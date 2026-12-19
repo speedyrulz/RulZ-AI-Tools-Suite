@@ -59,7 +59,7 @@ export function RunAsCard() {
     <section className="gv-card ra" aria-label={LABEL} data-runas={serverMode}>
       <div className="gv-card__top">
         <span className="rz-tint gv-card__i"><I.Layers className="rz-icon" aria-hidden /></span>
-        <div className="gv-card__tt"><h3 className="gv-card__h">{LABEL}</h3></div>
+        <div className="gv-card__tt"><h2 className="gv-card__h">{LABEL}</h2></div>
       </div>
       <div className="gv-seg ra__seg" role="group" aria-label={LABEL}>
         {([['one', 'One run'], ['seeds', 'Several seeds']] as const).map(([m, label]) => (

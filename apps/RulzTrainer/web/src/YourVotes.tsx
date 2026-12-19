@@ -5,7 +5,7 @@ import { ApiError, getJson, sendJson } from './api'
 import { agreementRows, forgetText, rowRunId, VotesAnswer } from './blindModel'
 import { DASH_SVG, slotLook } from './compareModel'
 import * as I from './icons'
-import { Dialog } from './ui'
+import { Dialog, ScrollBox } from './ui'
 
 export interface VoteRun {
   id: string
@@ -93,7 +93,7 @@ export function YourVotes({ runs, version, onChanged, open, onOpen }: { runs: Vo
                 {a.total === 0 ? ' Press Blind compare above to start.' : ''}
               </p>
               {a.rows.length > 0 && (
-                <div className="cv-tablewrap">
+                <ScrollBox className="cv-tablewrap">
                   <table className="cv-table cp-vtable" aria-label="Votes per run and step">
                     <thead><tr><th className="cv-left">Compared</th><th>Wins</th><th>Losses</th><th>Ties</th><th>Both bad</th><th>Win share</th></tr></thead>
                     <tbody>
@@ -109,12 +109,12 @@ export function YourVotes({ runs, version, onChanged, open, onOpen }: { runs: Vo
                       })}
                     </tbody>
                   </table>
-                </div>
+                </ScrollBox>
               )}
               {a.combined_sentence && <p className="cp-vsentence">{a.combined_sentence}</p>}
               {!a.combined_sentence && agree.length === 0 && a.total > 0 && <p className="cp-hint">Once you have voted, this says how often each automatic score picked the same winner as you.</p>}
               {agree.length > 0 && (
-                <div className="cv-tablewrap">
+                <ScrollBox className="cv-tablewrap">
                   <table className="cv-table cp-vtable" aria-label="How often each automatic score agreed with you">
                     <thead><tr><th className="cv-left">Automatic score</th><th>Votes compared</th><th>Agreed with you</th><th>Share</th></tr></thead>
                     <tbody>
@@ -123,7 +123,7 @@ export function YourVotes({ runs, version, onChanged, open, onOpen }: { runs: Vo
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </ScrollBox>
               )}
               <p className="cp-hint">Only blind votes count, and only your latest vote on each comparison. A tie counts for both sides, and Both bad counts as a loss for both.</p>
             </>

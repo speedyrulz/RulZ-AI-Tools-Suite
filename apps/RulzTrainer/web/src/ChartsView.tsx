@@ -11,7 +11,7 @@ import * as I from './icons'
 import { ClarityPanel, NotComparable, Softer } from './ClarityParts'
 import { raceClarityCell } from './clarityModel'
 import { runPath } from './api'
-import { XSwitch } from './ui'
+import { ScrollBox, XSwitch } from './ui'
 import { basisText, useXMode, XMode } from './xaxis'
 import type { StatusAnswer } from './runTypes'
 import { FoldCard, foldSlug } from './FoldCard'
@@ -80,7 +80,7 @@ export function DataTable(props: { label: string; columns: Column[]; rows: Table
   const sorted = useMemo(() => sortRows(props.rows, sort?.key ?? null, sort?.desc ?? false), [props.rows, sort])
   const p = props.pageSize === false ? { rows: sorted, pages: 1, page: 0 } : pageOf(sorted, page)
   return (
-    <div className="cv-tablewrap">
+    <ScrollBox className="cv-tablewrap">
       <table className="cv-table" aria-label={props.label}>
         <thead>
           <tr>
@@ -116,7 +116,7 @@ export function DataTable(props: { label: string; columns: Column[]; rows: Table
           <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next page" disabled={p.page >= p.pages - 1} onClick={() => setPage(p.page + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
         </div>
       )}
-    </div>
+    </ScrollBox>
   )
 }
 

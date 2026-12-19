@@ -11,6 +11,7 @@ import {
 } from './extrasModel'
 import * as I from './icons'
 import { useJson } from './useExtras'
+import { ScrollBox } from './ui'
 
 interface SaveNote { tone: 'ok' | 'error'; text: string }
 
@@ -152,7 +153,7 @@ export function ExperimentSection({ ids }: { ids: string[] }) {
 
       {r && (
         <>
-          <div className="ex-scroll">
+          <ScrollBox className="ex-scroll">
             <table className="cv-table ex-table" aria-label="Arms">
               <thead>
                 <tr>
@@ -175,7 +176,7 @@ export function ExperimentSection({ ids }: { ids: string[] }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollBox>
 
           <div className="ex-chartbar">
             <span className="cp-hint">Dots are runs, the diamond is the mean, the line is the 95% interval.</span>
@@ -187,12 +188,12 @@ export function ExperimentSection({ ids }: { ids: string[] }) {
             </div>
           )}
           {table && (
-            <div className="ex-scroll">
+            <ScrollBox className="ex-scroll">
               <table className="cv-table ex-table" aria-label="Runs and means">
                 <thead><tr>{experimentTable(r).head.map((h, i) => <th key={h} scope="col" className={i < 2 ? 'cv-left' : undefined}>{h}</th>)}</tr></thead>
                 <tbody>{experimentTable(r).rows.map((row, i) => <tr key={i}>{row.map((c, j) => <td key={j} className={j < 2 ? 'cv-left' : 'rz-tnum'}>{c}</td>)}</tr>)}</tbody>
               </table>
-            </div>
+            </ScrollBox>
           )}
 
           {r.verdicts.length > 0 && (

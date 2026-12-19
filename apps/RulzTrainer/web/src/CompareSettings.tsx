@@ -5,6 +5,7 @@ import * as I from './icons'
 import { SettingsAnswer, differingRows, hiddenNote, settingsSummary, settingsUrl } from './extrasModel'
 import { useJson } from './useExtras'
 import { Swatch, PanelRun } from './TestLoras'
+import { ScrollBox } from './ui'
 
 export function SettingsSection({ runs }: { runs: PanelRun[] }) {
   const [open, setOpen] = useState(true)
@@ -34,7 +35,7 @@ export function SettingsSection({ runs }: { runs: PanelRun[] }) {
           {a.unavailable.length > 0 && (
             <ul className="cp-misses">{a.unavailable.map((u) => <li key={u.id}>{u.label}: {u.reason}</li>)}</ul>
           )}
-          <div className="ex-scroll">
+          <ScrollBox className="ex-scroll">
             <table className="cv-table ex-table ex-settings" aria-label="Settings that differ between the runs">
               <thead>
                 <tr>
@@ -68,7 +69,7 @@ export function SettingsSection({ runs }: { runs: PanelRun[] }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollBox>
         </>
       )}
     </section>
