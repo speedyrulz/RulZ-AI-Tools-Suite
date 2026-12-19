@@ -58,6 +58,9 @@ class Hooks:
     request_race_drop: Callable[[Any, str], None] | None = None
     request_race_pick: Callable[[Any, str], None] | None = None
     busy_job_names: Callable[[], set] | None = None
+    # webui.dispose_run_folder(folder) -> bool: delete a job folder, to the Recycle Bin where there is one (True), else
+    # for good (False); OSError when it did not work (runremove.py; the tests and the demo pass a delete of their own)
+    dispose_folder: Callable[[Any], bool] | None = None
     queue: Callable[[], Any] | None = None  # webui.QUEUE (train_queue.TrainQueue)
     # ---- parity release: classic(name) -> webui's module-level name (function, lock, constant), looked up at each
     # call so a test that replaces it is seen; None when webui has no such name. Route modules call it with fixed

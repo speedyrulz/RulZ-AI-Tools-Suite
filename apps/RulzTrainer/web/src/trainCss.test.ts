@@ -33,6 +33,15 @@ describe('train.css, guided.css and allSettings.css', () => {
     expect(loose).toEqual([])
   })
 
+  it('styles the summary\'s own buttons by child selectors: the dialogs that open inside it keep the dialog look', () => {
+    // the Config button's dialogs and the Send dialog are inside .sp in the page's tree; a rule for "every button in the
+    // three-button row" once stretched a dialog's Cancel and Save to the row's size and pushed Cancel off the dialog
+    const reach = selectors(css).filter((s) => /\.sp(-[\w-]+)?\s+\.rz-(btn|iconbtn|input|select)\b/.test(s))
+    expect(reach).toEqual([])
+    expect(selectors(css)).toContain('.sp .sp-pair > .rz-btn')
+    expect(selectors(css)).toContain('.sp .sp-pair > .sp-cfg > .rz-btn')
+  })
+
   it('reads its rules (the check above is not vacuous)', () => {
     const all = selectors(css)
     expect(all.length).toBeGreaterThan(100)

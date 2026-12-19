@@ -7,7 +7,10 @@ import { sizeText } from './FilesView'
 import { KeyHolder } from './remoteModel'
 import { againCalls, commitFailure, distinctUploads, LOCAL_ONLY_TEXT, type AgainPlan, type AgainTargets } from './runsParityModel'
 import type { QueueAgainAnswer } from './trainTypes'
-import { removeBatches, removedText, skippedText, type RemoveAnswer, type RemoveItem } from './runsModel'
+import {
+  deletedText, disposalText, mergePlans, planLines, REMOVE_FILES_BATCH, REMOVE_MAX, removeBatches, removedText, skippedText,
+  type RemoveFilesAnswer, type RemoveItem, type RemovePlan
+} from './runsModel'
 
 const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
 
@@ -43,45 +46,97 @@ export function RenameDialog({ id, current, onClose, onDone }: { id: string; cur
   )
 }
 
-/** Remove runs from the list (records and job folders with no record alike); the job folders and files stay. A run
- *  that is running is not sent: it stays, and the dialog says so. */
+/** Remove runs from the list (records and job folders with no record alike). The job folders and files stay unless
+ *  "Also delete the files" is ticked: then the server's plan is shown first (how many folders, how large, where they go,
+ *  which stay and why) and only the folders of that plan are deleted. A run that is running is not sent: it stays. */
 export function RemoveDialog({ items, hasVast, onClose, onDone }: { items: RemoveItem[]; hasVast: boolean; onClose: () => void; onDone: () => void }) {
   const [busy, setBusy] = useState(false)
+  const [files, setFiles] = useState(false)
+  const [plan, setPlan] = useState<RemovePlan | null>(null)
+  const [planError, setPlanError] = useState('')
+  const [progress, setProgress] = useState('')
+  const asked = useRef(false)
   const going = items.filter((it) => !it.running)
   const staying = items.length - going.length
+  const ids = going.map((it) => it.id)
+  // the plan is asked for once, when the box is first ticked: counting the files of many runs takes a moment
+  const tick = () => {
+    const on = !files
+    setFiles(on)
+    if (!on || asked.current) return
+    asked.current = true
+    Promise.all(removeBatches(ids).map((part) => sendJson<RemovePlan>('POST', '/api/v1/runs/remove-plan', { ids: part })))
+      .then((plans) => setPlan(mergePlans(plans)), (e: unknown) => { asked.current = false; setPlanError(errText(e)) })
+  }
+  const finish = (removed: number, skipped: { id: string; why: string }[], failed: { id: string; why: string }[], deleted: { folders: number; bytes: number; recycled: number }) => {
+    toast([removedText(removed), deletedText(deleted, sizeText)].filter(Boolean).join(' '))
+    const left = [...skipped, ...failed]
+    if (left.length) toast(skippedText(left, items), 'error')
+    onDone()
+    onClose()
+  }
   const go = async () => {
     setBusy(true)
     let removed = 0
     const skipped: { id: string; why: string }[] = []
+    const failed: { id: string; why: string }[] = []
+    const deleted = { folders: 0, bytes: 0, recycled: 0 }
+    const withFiles = files && plan !== null
+    const tokens: Record<string, string> = {}
+    if (withFiles) for (const r of plan.runs) tokens[r.id] = r.token
     try {
-      for (const ids of removeBatches(going.map((it) => it.id))) {
-        const a = await sendJson<RemoveAnswer>('POST', '/api/v1/runs/remove', { ids })
+      const parts = removeBatches(ids, withFiles ? REMOVE_FILES_BATCH : REMOVE_MAX)
+      for (const part of parts) {
+        if (withFiles && parts.length > 1) setProgress(`${removed + failed.length + skipped.length} of ${ids.length}`)
+        const body = withFiles ? { ids: part, files: true, plan: Object.fromEntries(part.map((id) => [id, tokens[id] ?? ''])) } : { ids: part }
+        const a = await sendJson<RemoveFilesAnswer>('POST', '/api/v1/runs/remove', body)
         removed += a.removed
         skipped.push(...(a.skipped ?? []))
+        failed.push(...(a.failed ?? []))
+        if (a.deleted) { deleted.folders += a.deleted.folders; deleted.bytes += a.deleted.bytes; deleted.recycled += a.deleted.recycled }
       }
     } catch (e) {
-      toast(removed ? `${removedText(removed)} The rest was not: ${errText(e)}` : errText(e), 'error')
-      if (removed) { onDone(); onClose() } else setBusy(false)
+      if (!removed) { toast(errText(e), 'error'); setBusy(false); setProgress(''); return }
+      toast(`${[removedText(removed), deletedText(deleted, sizeText)].filter(Boolean).join(' ')} The rest was not: ${errText(e)}`, 'error')
+      onDone()
+      onClose()
       return
     }
-    toast(removedText(removed))
-    if (skipped.length) toast(skippedText(skipped, items), 'error')
-    onDone()
-    onClose()
+    finish(removed, skipped, failed, deleted)
   }
+  const lines = files && plan ? planLines(plan, sizeText) : null
+  const deleting = !!(files && plan && plan.folders > 0)
+  const waiting = files && !plan && !planError
   return (
     <Dialog
       title={`Remove ${going.length} ${going.length === 1 ? 'run' : 'runs'} from the list?`}
-      desc="The job folders and their files are not touched."
+      desc={deleting ? 'Their job folders and files are deleted too.' : 'The job folders and their files are not touched.'}
       onClose={onClose}
       foot={<>
-        <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Cancel</button>
-        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy || !going.length} onClick={go}>{busy ? 'Removing' : 'Remove'}</button>
+        <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy || waiting || !going.length} onClick={go}>
+          {busy ? `Removing${progress ? ` ${progress}` : ''}` : deleting ? `Remove and delete ${plan!.folders} ${plan!.folders === 1 ? 'folder' : 'folders'}` : 'Remove'}
+        </button>
       </>}
     >
-      <p className="cv-hint">A removed run stays out of the list, also after a restart. It shows again when a new run is trained in its folder, and Import old runs brings back every run whose folder is still there.</p>
+      <p className="cv-hint">A removed run stays out of the list, also after a restart.{deleting ? '' : ' It shows again when a new run is trained in its folder, and Import old runs brings back every run whose folder is still there.'}</p>
       {staying > 0 && <p className="cv-hint">{staying === 1 ? '1 ticked run is running now and stays in the list.' : `${staying} ticked runs are running now and stay in the list.`}</p>}
       {hasVast && <p className="cv-hint">Runs from vast.ai are removed from this list only: the vast.ai record of them (shown on GPUs) and the files you downloaded stay.</p>}
+      {going.length > 0 && (
+        <div className="fq-confirm rd-files">
+          <CheckBox checked={files} onChange={busy ? () => undefined : tick} label="Also delete the files of these runs" />
+          <span onClick={busy ? undefined : tick}>Also delete the files of these runs (their job folders, with the trained LoRA files in them).</span>
+        </div>
+      )}
+      {waiting && <p className="cv-hint" role="status">Counting the files of these runs.</p>}
+      {files && planError && <p className="cv-hint rd-files__warn" role="alert">The files could not be looked at: {planError} Remove takes the runs off the list only.</p>}
+      {lines && (
+        <div className="rd-files__plan" role="status">
+          <p className={deleting ? 'rd-files__warn' : 'cv-hint'}>{lines.deletes}</p>
+          {deleting && <p className="cv-hint">{disposalText(plan!.disposal)} A LoRA you copied somewhere else (ComfyUI, an upload) is not touched.</p>}
+          {lines.kept.map((k) => <p key={k} className="cv-hint">{k}</p>)}
+        </div>
+      )}
     </Dialog>
   )
 }
