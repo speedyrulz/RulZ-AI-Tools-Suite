@@ -408,6 +408,19 @@
       "wiki": { "pages": ["Workflow-to-Bucket*.md"] }
     },
     {
+      "id": "quantization-optimizer",
+      "name": "RulZ Model Quantization Optimizer",
+      "paths": ["apps/RulZ-Model-Quantization-Optimizer/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/RulZ-Model-Quantization-Optimizer/mqo/__init__.py", "regex": "^__version__\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": [] },
+      "wiki": { "pages": ["Model-Quantization-Optimizer*.md"] }
+    },
+    {
       "id": "comfyui-android-remote",
       "name": "RulZ ComfyUI Android Remote",
       "paths": ["apps/rulz-comfyui-android-remote/**"],

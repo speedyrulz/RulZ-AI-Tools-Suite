@@ -344,6 +344,15 @@
 </details>
 
 <details>
+<summary>RulZ Model Quantization Optimizer</summary>
+
+- [[Overview|Model-Quantization-Optimizer]]
+
+[README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Model-Quantization-Optimizer/README.md#readme)
+
+</details>
+
+<details>
 <summary>RulZ Simple Video Clip Extractor</summary>
 
 - [[Overview|Clip-Extractor]]

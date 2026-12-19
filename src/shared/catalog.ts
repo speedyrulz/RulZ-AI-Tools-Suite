@@ -10,7 +10,7 @@ export const SUITE_REPO = 'speedyrulz/RulZ-AI-Tools-Suite'
 export const CATEGORIES: { name: string; blurb: string }[] = [
   { name: 'Training', blurb: 'Train LoRAs for image, video, music and language models' },
   { name: 'Datasets', blurb: 'Caption and clean up training images' },
-  { name: 'Models', blurb: 'Find, check and share your model files' },
+  { name: 'Models', blurb: 'Find, check, share and shrink your model files' },
   { name: 'Images', blurb: 'Collect, sort, compare and lay out pictures' },
   { name: 'Video', blurb: 'Cut and repair clips' },
   { name: 'LLM', blurb: 'Run local language models and build apps with them' },
@@ -307,7 +307,8 @@ export const CATALOG: CatalogApp[] = [
     ],
     worksWith: [
       { id: 'rulz-trainer', why: 'Trains the LoRAs that this app lists and links to their runs.' },
-      { id: 'llm-suite', why: 'Stores its models in a folder this app lists.' }
+      { id: 'llm-suite', why: 'Stores its models in a folder this app lists.' },
+      { id: 'quantization-optimizer', why: 'Builds the nvfp4 and int8 mixed models that this app lists.' }
     ],
     highlights: ['Every model folder in one table', 'Duplicates and damaged copies', 'Civitai and HF names', 'LoRA to training run', 'Safe rename, move and delete'],
     keywords: ['models', 'checkpoints', 'safetensors', 'gguf', 'duplicates', 'civitai']
@@ -777,6 +778,46 @@ export const CATALOG: CatalogApp[] = [
     keywords: ['hf', 'hugging face', 'hub', 'upload', 'repos', 'buckets']
   },
   {
+    id: 'quantization-optimizer',
+    name: 'RulZ Model Quantization Optimizer',
+    tagline: 'Measures which layers of a model can go to nvfp4 and builds the mix',
+    description:
+      'Finds, layer by layer, which parts of a ComfyUI image or video model can go to nvfp4 (smallest and fastest on ' +
+      'RTX 50 cards) and which should stay at int8 or bf16, then builds one mixed .safetensors file that ComfyUI loads ' +
+      'as it is, and checks it against the original with SSIM and LPIPS on your own workflow. Start a measurement, ' +
+      'a dry run with the cost estimate, a verify or a build on this PC or on a rented vast.ai GPU, and follow each ' +
+      'job live: its step, progress, time, cost and log. A vast.ai job destroys its instance when it ends or is ' +
+      'stopped, and the vast.ai page shows every instance on your account.',
+    category: 'Models',
+    repo: SUITE_REPO,
+    path: 'apps/RulZ-Model-Quantization-Optimizer',
+    tagPrefix: 'quantization-optimizer-v',
+    branch: 'app/quantization-optimizer',
+    install: { kind: 'source', setup: [] },
+    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    requirements: [
+      { id: 'python', note: 'Jobs run with the Python of your ComfyUI folder (C:\\ai\\ComfyUI\\venv by default)' },
+      { id: 'nvidia', optional: true, note: 'Local jobs need an NVIDIA card; nvfp4 speed is measured on RTX 50 cards only' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
+    folderName: 'RulZ Model Quantization Optimizer',
+    gpuHeavy: true,
+    longJob: true,
+    notes: [
+      'Needs a Windows ComfyUI install with its own venv (C:\\ai\\ComfyUI by default; another one can be set in Settings). The app installs nothing into it.',
+      'Launch opens the app in its own window. It keeps running in the background while a job runs; Quit (the power button) stops it, and jobs keep running without it.',
+      'It uses the vast.ai, Hugging Face and Civitai keys saved in Settings > Keys; a .env file in the install folder wins over them. The saved Hugging Face and Civitai tokens stay on this PC: a vast.ai run gets only tokens put in .env.',
+      'Local jobs that use the graphics card wait in a queue, one at a time. A large model also needs a lot of RAM: close other memory-heavy programs first.',
+      'Its job list, logs and settings are kept in %LOCALAPPDATA%\\RulZ Model Quantization Optimizer, separate from the program.'
+    ],
+    worksWith: [
+      { id: 'model-merger', why: 'Also quantizes to int8, nvfp4 or a measured mix, with the same engine.' },
+      { id: 'model-library', why: 'Lists the mixed models this app builds next to your other model files.' }
+    ],
+    highlights: ['Per-layer nvfp4 / int8 mix', 'Checked on your own workflow', 'Local or vast.ai jobs', 'Live step, cost and log'],
+    keywords: ['quantize', 'quantization', 'nvfp4', 'int8', 'fp4', 'mixed precision', 'vast', 'mqo']
+  },
+  {
     id: 'comfyui-launcher',
     name: 'RulZ ComfyUI Launcher',
     tagline: 'Starts and manages ComfyUI servers that run inside WSL',
@@ -845,7 +886,8 @@ export const CATALOG: CatalogApp[] = [
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
     worksWith: [
-      { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' }
+      { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' },
+      { id: 'quantization-optimizer', why: 'Runs the same measurement as a tracked job, here or on a rented vast.ai GPU.' }
     ],
     highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL'],
     keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']
