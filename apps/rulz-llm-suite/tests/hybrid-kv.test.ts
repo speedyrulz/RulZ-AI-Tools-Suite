@@ -35,6 +35,7 @@ describe('which layers have a KV cache', () => {
   })
   it('uses the interval without a list, and keeps the built-in MTP layer as a full one', () => {
     expect(info('qwen35moe', { block_count: 41, nextn_predict_layers: 1 }).recurrentLayers).toEqual([...every4th(40), false])
+    expect(info('clover_moe', { full_attention_interval: 4 }).recurrentLayers).toEqual(every4th(40))
     expect(info('zonos3', { full_attention_interval: 2 }).recurrentLayers?.slice(0, 4)).toEqual([true, false, true, false])
     expect(info('qwen35').indexerCacheLength).toBeUndefined()
   })

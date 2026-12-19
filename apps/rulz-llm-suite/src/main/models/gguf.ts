@@ -423,8 +423,8 @@ function loopInfo(a: (k: string) => unknown): GgufInfo['loop'] {
 
 /** Architectures whose linear-attention layers llama.cpp knows without metadata: every n-th layer has full attention (src/models/*.cpp). */
 const FULL_ATTENTION_INTERVAL: Record<string, number> = { qwen3next: 4, qwen35: 4, qwen35moe: 4, qwen4exp: 4, 'minimax-01': 8 }
-/** The other architectures that use these keys (clover-moe, zonos3) always have them. */
-const HYBRID_KEYS = new Set([...Object.keys(FULL_ATTENTION_INTERVAL), 'clover-moe', 'zonos3'])
+/** The other architectures that use these keys (clover_moe, zonos3) always have them. */
+const HYBRID_KEYS = new Set([...Object.keys(FULL_ATTENTION_INTERVAL), 'clover_moe', 'zonos3'])
 
 /** Which layers have linear attention and so no KV cache; undefined when none has. */
 function recurrentLayers(arch: string, a: (k: string) => unknown, blockCount: number | undefined): boolean[] | undefined {
