@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { adapterChoices } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { displayName, labelOf } from '@shared/modelLabels'
+import { qualityLine, type QualityMeasurement } from '@shared/quality'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import { AdapterConvertDialog } from '../components/models/AdapterConvertDialog'
 import { BenchmarkView } from '../components/models/BenchmarkView'
@@ -13,7 +14,7 @@ import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
 import { ColorDot, FilterSelect, LabelEditor, TagBadges } from '../components/models/ModelLabels'
 import { ModeDefaultsEditor, type ModeScope } from '../components/models/ModeDefaultsEditor'
 import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, type MenuItem } from '../components/ui'
-import { errorMessage, invoke } from '../lib/api'
+import { errorMessage, invoke, on } from '../lib/api'
 import { badgesFor, priceLine, priceShort } from '../lib/cloud'
 import { cn, formatBytes, formatTokens, relativeTime } from '../lib/format'
 import { activeFilterCount, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../lib/modelFilters'
@@ -502,6 +503,30 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
     )
   }, [model.id])
 
+  // Quality numbers measured after quantizing (kept by path, size and modified time, so a replaced file shows none).
+  const [quality, setQuality] = useState<QualityMeasurement | null>(null)
+  const notAFile = !!model.cloud || !!model.remote
+  useEffect(() => {
+    setQuality(null)
+    if (notAFile) return
+    let alive = true
+    const load = (): void => void invoke('quantize:quality', model.path).then((q) => alive && setQuality(q), () => undefined)
+    load()
+    // A measurement that ends while this panel is open: asked again each time a file's numbers arrive.
+    let seen = 0
+    const off = on('quantize:progress', (p) => {
+      const n = p.measure?.results.length ?? 0
+      if (n !== seen) {
+        seen = n
+        if (n) load()
+      }
+    })
+    return () => {
+      alive = false
+      off()
+    }
+  }, [model.path, model.sizeBytes, model.modifiedAt, notAFile])
+
   const i = model.info
   const cloud = model.cloud
   const rows: [string, string | undefined][] = cloud
@@ -519,6 +544,7 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
     ['Name in file', i?.name],
     ['Parameters', i?.sizeLabel],
     ['Quantization', i?.quantization],
+    ['Measured quality', quality ? qualityLine(quality) : undefined],
     ['Trained context', i?.contextLength?.toLocaleString()],
     ['Layers', i?.blockCount?.toString()],
     ['Embedding size', i?.embeddingLength?.toString()],

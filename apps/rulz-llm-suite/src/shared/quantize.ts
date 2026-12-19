@@ -2,6 +2,8 @@
 // from a Hugging Face model folder (safetensors, converted first with llama.cpp's convert_hf_to_gguf.py), with
 // llama.cpp's llama-quantize, optionally guided by an importance matrix (a file, or one made with llama-imatrix from a
 // calibration text). Shared by main (which runs the tools) and the renderer (the dialog).
+// On request the new files are then measured against the source with llama-perplexity (see quality.ts).
+import { checkMeasureChoice, type MeasureChoice, type QualityMeasurement } from './quality'
 
 export interface QuantType {
   /** llama-quantize's name for it. */
@@ -70,15 +72,30 @@ export interface QuantizeJob {
   baseName: string
   /** CPU threads (null = llama-quantize's default). */
   threads: number | null
+  /** Measure each new file against the source afterwards with llama-perplexity (runs the model); absent or null = no. */
+  measure?: MeasureChoice | null
 }
 
-export type QuantizeStep = 'convert' | 'imatrix' | 'quantize'
+/** measureBase: the source is run over the text once; measure: one new file is compared with it. */
+export type QuantizeStep = 'convert' | 'imatrix' | 'quantize' | 'measureBase' | 'measure'
+
+/**
+ * The quality measurement of a job that asked for one. It never changes the job's own state: the files are written
+ * before it starts, so a job whose measurement failed or was stopped is still done.
+ */
+export interface QuantizeMeasureReport {
+  state: 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
+  /** The numbers of each file measured so far. */
+  results: QualityMeasurement[]
+  /** Why nothing, or not every file, was measured. */
+  error?: string
+}
 
 export interface QuantizeProgress {
   jobId: string
   state: 'running' | 'done' | 'failed' | 'cancelled'
   step: QuantizeStep
-  /** The type being written (quantize step). */
+  /** The type being written (quantize step) or measured (measure step). */
   type?: string
   /** Steps done and planned. */
   index: number
@@ -88,12 +105,16 @@ export interface QuantizeProgress {
   /** Files written so far (full paths). */
   outputs: string[]
   error?: string
+  /** Only when the job asked for a quality measurement. */
+  measure?: QuantizeMeasureReport
 }
 
 export interface QuantizeToolsStatus {
   /** llama-quantize next to the engine's llama-server, if there. */
   quantize: string | null
   imatrix: string | null
+  /** llama-perplexity, for the optional quality measurement; Quantize itself works without it. */
+  perplexity: string | null
   /** convert_hf_to_gguf.py in the llama.cpp folder the engine was built from. */
   converter: string | null
   python: string | null
@@ -106,6 +127,10 @@ export interface QuantizeIpcInvoke {
   'quantize:start': (job: QuantizeJob) => { ok: true; jobId: string } | { ok: false; error: string }
   'quantize:stop': () => void
   'quantize:active': () => QuantizeProgress | null
+  /** The last job of this app session, running or ended, so the dialog shows its result when it is opened again. */
+  'quantize:last': () => QuantizeProgress | null
+  /** The saved quality numbers of a model file, when the file is still the one that was measured. */
+  'quantize:quality': (path: string) => QualityMeasurement | null
 }
 
 export interface QuantizeIpcEvents {
@@ -187,6 +212,7 @@ export function checkQuantizeJob(job: QuantizeJob): string | null {
   if (job.source.kind === 'gguf' && !job.source.modelId) return 'Choose a model.'
   if (job.baseName && !cleanBaseName(job.baseName)) return 'The file name is not usable.'
   if (job.threads !== null && (!Number.isInteger(job.threads) || job.threads < 1 || job.threads > 512)) return 'Threads must be a whole number from 1 to 512.'
+  if (job.measure) return checkMeasureChoice(job.measure)
   return null
 }
 

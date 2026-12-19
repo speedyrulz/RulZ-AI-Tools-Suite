@@ -1,6 +1,6 @@
 import { Play, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { BENCH_AXIS_NAMES, BENCH_PROMPT_TOKENS, comboCount, type BenchAxisKey } from '@shared/benchmark'
+import { BENCH_AXIS_NAMES, BENCH_KIND_HINTS, BENCH_KIND_NAMES, BENCH_PROMPT_TOKENS, BENCH_TEXT_KINDS, comboCount, type BenchAxisKey } from '@shared/benchmark'
 import { benchBuildLabels } from '@shared/benchmark'
 import type { EngineBuildChoice, LoadConfig, ModelEntry } from '@shared/types'
 import {
@@ -12,6 +12,8 @@ import {
   benchHasDraft,
   buildBenchRequest,
   defaultBenchForm,
+  runSizeNote,
+  toggleKind,
   type AxisContext,
   type AxisForm,
   type BenchForm
@@ -30,9 +32,9 @@ const HINTS: Record<BenchAxisKey, string> = {
   gpus: 'Which GPUs hold the model. Fill puts whole layers on one card up to its limit, then the rest on the other cards.',
   cpuMoe: 'Keeps expert weights in system RAM; frees VRAM, usually slower. The automatic GPU cache keeps the most used experts in free VRAM.',
   cacheType: 'Precision of the KV cache. Smaller types save VRAM.',
-  draft: 'Speculative decoding with the model’s draft.',
+  draft: 'Speculative decoding with the model’s draft. It gains most on predictable text, so compare the kinds of text in the results.',
   ngramSuffix:
-    'Copies passages that repeat earlier text. The benchmark prompt repeats one passage, so the model may repeat it back and this can look faster here than on real chats.',
+    'Copies passages that repeat earlier text. It helps on the structured text, which repeats itself; conversation and prose show what it does to ordinary writing.',
   contextLength: 'Context size to load with.',
   batchSize: 'Tokens processed per batch.',
   ubatchSize: 'Tokens processed per micro-batch.',
@@ -154,7 +156,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
       <div>
         <div className="font-[family-name:var(--font-display)] text-[13px] font-semibold">New benchmark</div>
         <div className="mt-0.5 text-xs text-muted">
-          Runs one fixed prompt with every combination of the settings you vary, and shows speed and VRAM for each, so you can pick settings
+          Runs the same prompts with every combination of the settings you vary, and shows speed and VRAM for each, so you can pick settings
           by measurement.
         </div>
       </div>
@@ -198,6 +200,28 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
             <Switch checked={form.skipLikelyOom} onCheckedChange={(v) => set('skipLikelyOom', v)} /> Skip combinations the estimate says won’t fit
           </label>
         </div>
+        <div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px]">
+            <span>Text to write</span>
+            {BENCH_TEXT_KINDS.map((k) => (
+              <label key={k} className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={form.kinds.includes(k)}
+                  // The last ticked kind stays ticked: a run has to write something.
+                  disabled={form.kinds.length === 1 && form.kinds[0] === k}
+                  onChange={(e) => set('kinds', toggleKind(form.kinds, k, e.target.checked))}
+                />
+                {BENCH_KIND_NAMES[k]} <span className="text-faint">({BENCH_KIND_HINTS[k]})</span>
+              </label>
+            ))}
+          </div>
+          <div className="mt-1 text-[11px] text-faint">
+            Each kind is timed on its own. Its prompt is filled to the prompt length with made-up notes in which no passage repeats, and ends
+            with the start of what to write. Conversation and prose are written at temperature 0.6 with a fixed seed, structured text at
+            temperature 0. Three kinds take about three times as long as one.
+          </div>
+        </div>
         <Field label="Label" hint="Optional, shown in the list of runs">
           <Input className="h-7.5 max-w-80 text-xs" value={form.label} maxLength={80} placeholder="e.g. 5090 layers and cache" onChange={(e) => set('label', e.target.value)} />
         </Field>
@@ -213,7 +237,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
 
       <div className="flex items-center gap-3">
         <div className={cn('min-w-0 flex-1 text-[11.5px] tabular-nums', built?.problem ? 'text-danger' : 'text-faint')}>
-          {built?.problem ?? `${count} combination${count === 1 ? '' : 's'}, each ${form.repeats} timed run${form.repeats === 1 ? '' : 's'} after a warm-up`}
+          {built?.problem ?? runSizeNote(count, form.repeats, form.kinds.length)}
         </div>
         <Button
           variant="primary"

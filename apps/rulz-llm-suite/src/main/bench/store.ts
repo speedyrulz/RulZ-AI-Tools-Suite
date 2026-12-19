@@ -1,5 +1,14 @@
 // Saved benchmark runs, one JSON file in the app's data folder.
-import { benchRequestProblem, MAX_BENCH_RUNS, type BenchGpuPeak, type BenchmarkRun, type BenchResult } from '@shared/benchmark'
+import {
+  BENCH_TEXT_KINDS,
+  benchRequestProblem,
+  MAX_BENCH_RUNS,
+  type BenchGpuPeak,
+  type BenchKindResult,
+  type BenchmarkRun,
+  type BenchResult,
+  type BenchSpread
+} from '@shared/benchmark'
 import type { MemoryEstimate } from '@shared/types'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 
@@ -9,6 +18,24 @@ const VERDICTS = ['fits', 'partial', 'tight', 'unknown']
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+
+function cleanSpread(raw: unknown): BenchSpread | null {
+  if (!isObj(raw)) return null
+  const [median, min, max] = [num(raw.median), num(raw.min), num(raw.max)]
+  return median === undefined || min === undefined || max === undefined ? null : { median, min, max }
+}
+
+/** The figures of each kind of text; undefined for a result without any (a run saved before the kinds existed). */
+function cleanKinds(raw: unknown): BenchResult['kinds'] {
+  if (!isObj(raw)) return undefined
+  const kinds: NonNullable<BenchResult['kinds']> = {}
+  for (const k of BENCH_TEXT_KINDS) {
+    const one = raw[k]
+    const genTps = isObj(one) ? cleanSpread(one.genTps) : null
+    if (isObj(one) && genTps) kinds[k] = { genTps, draftAcceptance: cleanSpread(one.draftAcceptance) } satisfies BenchKindResult
+  }
+  return Object.keys(kinds).length ? kinds : undefined
+}
 
 function cleanResult(raw: unknown): BenchResult | null {
   if (!isObj(raw) || !isObj(raw.combo) || typeof raw.status !== 'string' || !RESULT_STATUSES.includes(raw.status)) return null
@@ -21,6 +48,8 @@ function cleanResult(raw: unknown): BenchResult | null {
   if (raw.contextLength === null || num(raw.contextLength) !== undefined) r.contextLength = raw.contextLength as number | null
   if (raw.draftAcceptance === null || num(raw.draftAcceptance) !== undefined) r.draftAcceptance = raw.draftAcceptance as number | null
   if (raw.peakVramMiB === null || num(raw.peakVramMiB) !== undefined) r.peakVramMiB = raw.peakVramMiB as number | null
+  const kinds = cleanKinds(raw.kinds)
+  if (kinds) r.kinds = kinds
   // null = the build did not say its version; absent = the run's version applies (runs from before builds could be varied).
   if (raw.engineVersion === null) r.engineVersion = null
   else if (typeof raw.engineVersion === 'string') r.engineVersion = raw.engineVersion.slice(0, 200)
@@ -81,6 +110,7 @@ export function cleanBenchRun(raw: unknown): BenchmarkRun | null {
   if (finishedAt !== undefined) run.finishedAt = finishedAt
   if (typeof raw.error === 'string') run.error = raw.error.slice(0, 2000)
   if (typeof raw.engineVersion === 'string') run.engineVersion = raw.engineVersion.slice(0, 200)
+  if (raw.chatLayout === 'template' || raw.chatLayout === 'plain') run.chatLayout = raw.chatLayout
   if (isObj(raw.buildLabels)) {
     const labels = Object.entries(raw.buildLabels).flatMap(([dir, label]): [string, string][] => (typeof label === 'string' && dir.length <= 1000 ? [[dir, label.slice(0, 200)]] : []))
     if (labels.length) run.buildLabels = Object.fromEntries(labels.slice(0, 50))
