@@ -1,0 +1,190 @@
+using System;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shapes;
+
+namespace RulZImageGrid
+{
+    /// <summary>
+    /// The old look (1.4.0): the toolbar, the settings panel at the left and the status bar, moved here unchanged from
+    /// MainWindow, plus the Try the new UI button. Deleted with the rest of src/OldUi once the new look has replaced it.
+    /// </summary>
+    sealed class OldLayout : UiLayout
+    {
+        readonly Image logoImage = new Image { Height = 22, Margin = new Thickness(2, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+        readonly Image hintLogo = new Image { Height = 40, Opacity = 0.9, Margin = new Thickness(0, 0, 0, 18), HorizontalAlignment = HorizontalAlignment.Center };
+        readonly TextBlock infoText = Ui.Dim(new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 20 });
+        CheckBox lightCheck;
+        FrameworkElement emptyHint;
+
+        public OldLayout(MainWindow w) : base(w) { }
+
+        public override FrameworkElement EmptyHint => emptyHint;
+
+        public override FrameworkElement Build()
+        {
+            var root = new DockPanel();
+
+            // ── toolbar ──
+            var toolbar = new DockPanel { Margin = new Thickness(12, 8, 12, 8), LastChildFill = false };
+            var left = new StackPanel { Orientation = Orientation.Horizontal };
+            logoImage.Source = Theme.LoadLogo(Theme.Current);
+            RenderOptions.SetBitmapScalingMode(logoImage, BitmapScalingMode.HighQuality);
+            left.Children.Add(logoImage);
+            left.Children.Add(Ui.Dim(new TextBlock
+            {
+                Text = "I M A G E   G R I D",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+            }));
+            left.Children.Add(Ui.Divider());
+            left.Children.Add(Ui.Button("Add Images…", (s, e) => W.BrowseForImages(), true));
+            left.Children.Add(Ui.Button("Remove", (s, e) => W.RemoveSelected()));
+            left.Children.Add(Ui.Button("Sort A–Z", (s, e) => W.SortByName()));
+            left.Children.Add(Ui.Button("Clear All", (s, e) => W.ClearAll()));
+            left.Children.Add(Ui.Divider());
+            left.Children.Add(Ui.Button("Export Image…", (s, e) => W.ShowExport(), true));
+            toolbar.Children.Add(left);
+
+            var right = new StackPanel { Orientation = Orientation.Horizontal };
+            right.Children.Add(new TextBlock { Text = "Zoom", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 8, 0) });
+            right.Children.Add(W.zoomSlider);
+            right.Children.Add(new Border { Width = 8 });
+            right.Children.Add(W.zoomText);
+            right.Children.Add(Ui.Button("Fit", (s, e) => W.FitNow()));
+            right.Children.Add(Ui.Button("100%", (s, e) => W.ZoomActualSize()));
+            right.Children.Add(Ui.Divider());
+            lightCheck = MainWindow.Check("Light mode", Theme.IsLight, W.SetLightMode);
+            lightCheck.ToolTip = "Switch between the dark and light look";
+            right.Children.Add(lightCheck);
+            DockPanel.SetDock(right, Dock.Right);
+            toolbar.Children.Add(right);
+            var toolbarBar = Ui.Res(new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = toolbar }, Border.BackgroundProperty, "Panel");
+            toolbarBar.SetResourceReference(Border.BorderBrushProperty, "Border");
+            DockPanel.SetDock(toolbarBar, Dock.Top);
+            root.Children.Add(toolbarBar);
+
+            // ── status bar ──
+            W.statusText.Margin = new Thickness(12, 5, 12, 5);
+            W.statusText.FontSize = 14;
+            // The new look is a preview until it becomes the default (2.0.0). Its button sits at the right end of the
+            // status bar: the toolbar has no room left at the window's default width.
+            var tryNew = Ui.Button("Try the new UI", (s, e) => W.SwitchLook(true));
+            tryNew.Tag = "small";
+            tryNew.MinHeight = 26;
+            tryNew.Padding = new Thickness(12, 0, 12, 0);
+            tryNew.Margin = new Thickness(0, 3, 8, 3);
+            tryNew.ToolTip = "Open the new look of RulZ Image Grid (a preview). You can come back to this one from its settings.";
+            var statusRow = new DockPanel();
+            DockPanel.SetDock(tryNew, Dock.Right);
+            statusRow.Children.Add(tryNew);
+            statusRow.Children.Add(W.statusText);
+            var status = Ui.Res(new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = statusRow }, Border.BackgroundProperty, "Panel");
+            status.SetResourceReference(Border.BorderBrushProperty, "Border");
+            DockPanel.SetDock(status, Dock.Bottom);
+            root.Children.Add(status);
+
+            // ── settings panel ──
+            var side = new Border
+            {
+                Width = 296,
+                BorderThickness = new Thickness(0, 0, 1, 0),
+                Child = new ScrollViewer
+                {
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    Content = BuildSettingsPanel(),
+                },
+            };
+            side.SetResourceReference(Border.BackgroundProperty, "Panel");
+            side.SetResourceReference(Border.BorderBrushProperty, "Border");
+            DockPanel.SetDock(side, Dock.Left);
+            root.Children.Add(side);
+
+            // A dashed drop zone with the logo, shown until images are added.
+            var dash = new Rectangle { StrokeThickness = 2, StrokeDashArray = new DoubleCollection { 4, 3 }, RadiusX = 12, RadiusY = 12 };
+            dash.SetResourceReference(Shape.StrokeProperty, "Border");
+            var hintStack = new StackPanel { Margin = new Thickness(64, 40, 64, 40), HorizontalAlignment = HorizontalAlignment.Center };
+            RenderOptions.SetBitmapScalingMode(hintLogo, BitmapScalingMode.HighQuality);
+            hintLogo.Source = logoImage.Source;
+            hintStack.Children.Add(hintLogo);
+            hintStack.Children.Add(new TextBlock { Text = "Drop images here", FontSize = 22, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
+            hintStack.Children.Add(Ui.Dim(new TextBlock { Text = "or click  Add Images…", FontSize = 15, Margin = new Thickness(0, 4, 0, 0), HorizontalAlignment = HorizontalAlignment.Center }));
+            var hintGrid = new Grid
+            {
+                IsHitTestVisible = false,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            hintGrid.Children.Add(dash);
+            hintGrid.Children.Add(hintStack);
+            emptyHint = hintGrid;
+            var center = new Grid();
+            center.Children.Add(W.scroller);
+            center.Children.Add(emptyHint);
+            root.Children.Add(center);
+            return root;
+        }
+
+        UIElement BuildSettingsPanel()
+        {
+            var p = new StackPanel { Margin = new Thickness(16, 0, 16, 16) };
+
+            p.Children.Add(Ui.Section("Grid"));
+            p.Children.Add(Ui.Row("Columns", W.columnsBox));
+            p.Children.Add(Ui.Row("Padding (px)", W.paddingBox));
+            p.Children.Add(Ui.Row("Background", W.bgCombo));
+            p.Children.Add(Ui.Row("Text color", W.textColorCombo));
+            p.Children.Add(W.upscaleCheck);
+
+            p.Children.Add(Ui.Section("File names"));
+            p.Children.Add(W.captionsCheck);
+            p.Children.Add(Ui.Row("File name size (px)", W.captionFontBox));
+
+            p.Children.Add(Ui.Section("Row & column labels"));
+            p.Children.Add(W.colLabelsCheck);
+            p.Children.Add(W.rowLabelsCheck);
+            p.Children.Add(Ui.Row("Label size (px)", W.labelFontBox));
+
+            p.Children.Add(new TextBlock { Text = "Column labels (one per line, left → right)", Margin = new Thickness(0, 8, 0, 3) });
+            p.Children.Add(W.colLabelsBox);
+            p.Children.Add(new TextBlock { Text = "Row labels (one per line, top → bottom)", Margin = new Thickness(0, 8, 0, 3) });
+            p.Children.Add(W.rowLabelsBox);
+            p.Children.Add(Ui.Dim(new TextBlock
+            {
+                Text = "Tip: double-click a label on the grid to edit it. Labels left empty take no space in the saved image.",
+                FontSize = 12,
+                Margin = new Thickness(0, 4, 0, 0),
+                TextWrapping = TextWrapping.Wrap,
+            }));
+
+            var auto = Ui.Button("Auto-size text & padding", (s, e) => W.AutoSizeNow());
+            auto.Margin = new Thickness(0, 14, 0, 0);
+            p.Children.Add(auto);
+
+            p.Children.Add(Ui.Section("Output"));
+            p.Children.Add(infoText);
+            return p;
+        }
+
+        public override void ShowInfo(GridInfo info)
+        {
+            if (info == null)
+            {
+                infoText.Text = "No images yet.";
+                return;
+            }
+            infoText.Text =
+                $"{info.Count} image{(info.Count == 1 ? "" : "s")} · {info.Cols} × {info.Rows} grid\n" +
+                $"Tile: {info.CellW:0} × {info.CellH:0} px\n" +
+                $"Full-size output: {Math.Round(info.SavedW):N0} × {Math.Round(info.SavedH):N0} px";
+        }
+
+        public override void OnThemeChanged()
+        {
+            logoImage.Source = hintLogo.Source = Theme.LoadLogo(Theme.Current);
+            if (lightCheck != null && lightCheck.IsChecked != Theme.IsLight) lightCheck.IsChecked = Theme.IsLight;
+        }
+    }
+}

@@ -29,9 +29,20 @@ namespace RulZImageGrid
 
         public static TextBlock Dim(TextBlock tb) => Res(tb, TextBlock.ForegroundProperty, "Dim");
 
-        /// <summary>A section heading with the slanted red bar used across the RulZ apps.</summary>
+        /// <summary>
+        /// A section heading: in the old look the slanted red bar and small capitals used across the RulZ apps; in the
+        /// new look a setting group's name (comfortable-label, 18px semibold, sentence case).
+        /// </summary>
         public static FrameworkElement Section(string text)
         {
+            if (Theme.NewLook)
+                return Res(new TextBlock
+                {
+                    Text = text,
+                    FontSize = 18,
+                    FontWeight = FontWeights.SemiBold,
+                    Margin = new Thickness(0, 22, 0, 10),
+                }, TextBlock.ForegroundProperty, "Text");
             var p = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 18, 0, 8) };
             p.Children.Add(Res(new Border
             {
@@ -72,14 +83,17 @@ namespace RulZImageGrid
             return g;
         }
 
+        /// <summary>The smallest text: 12px in the old look, 14px in the new one (nothing is smaller there).</summary>
+        public static double SmallText => Theme.NewLook ? 14 : 12;
+
         public static Button Button(string text, RoutedEventHandler click, bool primary = false)
         {
             var b = new Button
             {
                 Content = text,
-                Padding = new Thickness(12, 5, 12, 5),
-                Margin = new Thickness(0, 0, 6, 0),
-                MinWidth = 70,
+                Padding = Theme.NewLook ? new Thickness(18, 0, 18, 0) : new Thickness(12, 5, 12, 5),
+                Margin = new Thickness(0, 0, Theme.NewLook ? 8 : 6, 0),
+                MinWidth = Theme.NewLook ? 88 : 70,
             };
             if (primary) b.SetResourceReference(FrameworkElement.StyleProperty, "PrimaryButton");
             b.Click += click;
@@ -102,15 +116,17 @@ namespace RulZImageGrid
             this.value = Clamp(value);
             ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            bool newLook = Theme.NewLook;
+            if (newLook) ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             box = new TextBox
             {
                 Text = this.value.ToString(),
-                Width = 62,
-                Height = 32,
-                Padding = new Thickness(3, 1, 3, 1),
+                Width = newLook ? 76 : 62,
+                Height = newLook ? 48 : 32,
+                Padding = newLook ? new Thickness(8, 0, 8, 0) : new Thickness(3, 1, 3, 1),
                 VerticalContentAlignment = VerticalAlignment.Center,
-                HorizontalContentAlignment = HorizontalAlignment.Right,
+                HorizontalContentAlignment = newLook ? HorizontalAlignment.Center : HorizontalAlignment.Right,
             };
             box.TextChanged += (s, e) =>
             {
@@ -133,6 +149,20 @@ namespace RulZImageGrid
                 Value += e.Delta > 0 ? step : -step;
                 e.Handled = true;
             };
+            if (newLook)
+            {
+                // The new look's stepper: − value +, each button 40 × 48 and named for screen readers.
+                var minus = StepButton("minus", "Decrease", () => Value -= step);
+                var plus = StepButton("plus", "Increase", () => Value += step);
+                minus.Margin = new Thickness(0, 0, 4, 0);
+                plus.Margin = new Thickness(4, 0, 0, 0);
+                Children.Add(minus);
+                SetColumn(box, 1);
+                Children.Add(box);
+                SetColumn(plus, 2);
+                Children.Add(plus);
+                return;
+            }
             Children.Add(box);
 
             var spin = new StackPanel { Margin = new Thickness(2, 0, 0, 0) };
@@ -157,6 +187,26 @@ namespace RulZImageGrid
             b.Click += (s, e) => act();
             return b;
         }
+
+        static RepeatButton StepButton(string icon, string name, Action act)
+        {
+            var b = new RepeatButton
+            {
+                Content = Icons.Make(icon, 18),
+                Width = 40,
+                Height = 48,
+                Focusable = false,
+                Interval = 60,
+                ToolTip = name,
+            };
+            b.SetResourceReference(FrameworkElement.StyleProperty, "StepButton");
+            System.Windows.Automation.AutomationProperties.SetName(b, name);
+            b.Click += (s, e) => act();
+            return b;
+        }
+
+        /// <summary>The number box itself, so a layout can name it for screen readers.</summary>
+        public TextBox Box => box;
 
         int Clamp(int v) => Math.Max(min, Math.Min(max, v));
 
@@ -195,15 +245,18 @@ namespace RulZImageGrid
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             ShowInTaskbar = false;
 
-            var panel = new StackPanel { Margin = new Thickness(16), Width = 320 };
-            panel.Children.Add(new TextBlock { Text = prompt, Margin = new Thickness(0, 0, 0, 6) });
-            box = new TextBox { Text = initial ?? "", Padding = new Thickness(4, 3, 4, 3) };
+            bool newLook = Theme.NewLook;
+            var panel = new StackPanel { Margin = new Thickness(newLook ? 24 : 16), Width = newLook ? 400 : 320 };
+            if (newLook)
+                panel.Children.Add(new TextBlock { Text = title, FontSize = 22, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
+            panel.Children.Add(new TextBlock { Text = prompt, Margin = new Thickness(0, 0, 0, newLook ? 8 : 6) });
+            box = new TextBox { Text = initial ?? "", Padding = newLook ? new Thickness(12, 10, 12, 10) : new Thickness(4, 3, 4, 3) };
             panel.Children.Add(box);
             var buttons = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 14, 0, 0),
+                Margin = new Thickness(0, newLook ? 24 : 14, 0, 0),
             };
             var ok = Ui.Button("OK", (s, e) => DialogResult = true, true);
             ok.IsDefault = true;
