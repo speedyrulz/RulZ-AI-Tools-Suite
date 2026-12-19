@@ -19,6 +19,10 @@ from typing import Any
 
 SETTINGS_NAME = "settings.json"
 THEMES = ("dark", "light")
+LOOKS = ("old", "new")  # the compact look of 0.1, and the new look (a preview until 1.0.0)
+PAGE_SIZE_DEFAULT = 90
+# Written only when they differ from these, so an untouched choice stays out of the file.
+_OMIT_WHEN = {"ui": "old", "page_size": PAGE_SIZE_DEFAULT}
 
 
 @dataclass
@@ -34,6 +38,8 @@ class Settings:
     min_score: int = 0
     top_n: int = 200
     save_to_dir: str | None = None
+    ui: str = "old"  # which look opens: "old" or "new" (Try the new UI / Back to the old UI)
+    page_size: int = PAGE_SIZE_DEFAULT  # the new look's page size, in percent (75 to 110, 5% steps)
     # Fields of a newer app, kept as they were read. Not a setting.
     extra: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
@@ -76,6 +82,13 @@ def _bool(value: Any) -> bool:
     return value
 
 
+def _page_size(value: Any) -> int:
+    value = _int_in(75, 110)(value)
+    if value % 5:
+        raise ValueError("must be a step of 5")
+    return value
+
+
 def _text_or_none(value: Any) -> str | None:
     if value is None:
         return None
@@ -97,6 +110,8 @@ _CHECKS = {
     "min_score": _int_in(0, 100),
     "top_n": _int_in(1, 100000),
     "save_to_dir": _text_or_none,
+    "ui": _one_of(LOOKS),
+    "page_size": _page_size,
 }
 
 _KNOWN = tuple(f.name for f in fields(Settings) if f.name != "extra")
@@ -177,7 +192,11 @@ def _set_aside(path: Path) -> str:
 def to_mapping(settings: Settings) -> dict[str, Any]:
     data = dict(settings.extra)
     for name in _KNOWN:
-        data[name] = getattr(settings, name)
+        value = getattr(settings, name)
+        if name in _OMIT_WHEN and value == _OMIT_WHEN[name]:
+            data.pop(name, None)
+            continue
+        data[name] = value
     return data
 
 
