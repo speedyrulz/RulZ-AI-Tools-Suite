@@ -93,6 +93,8 @@ PROBE_METRICS = ("face", "body", "combined", "face_ema", "body_ema", "combined_e
                  "body_clarity")
 MACHINE_METRICS = ("disk_free_gb", "gpu_temp", "gpu_util", "gpu_mem_mb")
 METRICS = RUN_METRICS + PROBE_METRICS + MACHINE_METRICS
+# the error of a run closed because its instance left the fleet while the run was on record as running (settle_orphans)
+ORPHAN_NOTE = "its instance is no longer in the fleet: the run was not watched to its end"
 # the events a wait ends on unless told otherwise: the ones somebody has to look at
 WAIT_KINDS = ("watch", "run_done", "run_failed", "run_ended", "run_lost", "dispatch_failed", "instance_down",
               "instance_gone", "download_failed", "queue_empty", "update_failed", "send_failed", "send_alert")
@@ -976,6 +978,8 @@ class Fleet:
     def forget_run(self, key: str) -> None:
         """Drop a run from the history. Its downloaded files stay."""
         rec = self.find_run(key)
+        if rec.get("state") == "running" and self.settle_orphans(rec["key"]):
+            rec = self.find_run(rec["key"])  # (its instance left the fleet: nothing looks at it any more)
         if rec.get("state") == "running":
             raise Refused("That run is still going.")
         self.run_path(rec["key"]).unlink(missing_ok=True)
@@ -1008,6 +1012,8 @@ class Fleet:
         there is no Recycle Bin the folder is deleted outright ("binned" False); on a network share Windows deletes
         for good even into the bin. An instance folder left empty is removed too."""
         rec = self.find_run(key)
+        if rec.get("state") == "running" and self.settle_orphans(rec["key"]):
+            rec = self.find_run(rec["key"])
         if rec.get("state") == "running":
             raise Refused(f"{rec.get('job')}: that run is still going.")
         if self.downloading(rec["key"]):
@@ -1091,6 +1097,37 @@ class Fleet:
             st["ignored"] = sorted(set(st["ignored"]) | {iid})
         with self.guard:
             self.remotes.pop(iid, None)
+        self.settle_orphans()  # (a run still going there is no longer looked at: it must not stay "running")
+
+    def settle_orphans(self, only: str | None = None) -> list[str]:
+        """Close the runs still on record as running that no look reaches any more: their instance is not in the
+        fleet (it was taken out with remove_instance, or the fleet's state was started afresh), or it is marked gone
+        (discover closes a gone instance's runs itself, with an event; this is for a record that says running all the
+        same). Such a run would say "running" for good and could never be forgotten or removed. It becomes "lost"
+        with the reason as its error, without an event: nothing new happened to the run. Should its instance join the
+        fleet again, or come back, the next look takes the run up as it is then (observe). An instance that is in the
+        fleet and off, out of reach or rebooting is not this case. Nothing is closed while the state file cannot be
+        read. `only`: that record alone. Returns the keys closed."""
+        closed: list[str] = []
+        with self.lock:
+            st = self._read()
+            if self.state_problem or self.state_from_bak:
+                return closed
+            found = [self.load_run(only)] if only else self.runs(state="running")
+            for rec in found:
+                if not isinstance(rec, dict) or rec.get("state") != "running":
+                    continue
+                inst = st["instances"].get(str(rec.get("instance")))
+                if inst is not None and not inst.get("gone"):
+                    continue
+                for field in ("auto_continued_at", "auto_continue_note", "auto_continue_tries", "seen_ended_at"):
+                    rec.pop(field, None)
+                why = ORPHAN_NOTE if inst is None else f"the instance is {inst.get('status') or 'gone'}"
+                rec.update(state="lost", ended=self.now(), lost_at=self.now(), lost_intended=None, final_pull=False,
+                           error=rec.get("error") or why)
+                self.save_run(rec)
+                closed.append(rec["key"])
+        return closed
 
     def set_instance(self, iid, **fields) -> dict:
         with self.edit() as st:
@@ -1291,6 +1328,8 @@ class Fleet:
                 current_id = (snap.get("job") or {}).get("run_id")
                 if current_id != rec.get("run_id"):
                     continue
+                if rec.get("error") == ORPHAN_NOTE:  # (its instance is back in the fleet and the run still goes)
+                    rec.pop("error")
             rec["state"] = state
             if state == "running":
                 running_key = key
@@ -2986,6 +3025,7 @@ class Fleet:
         """One look at every instance. act=False only reads and records (runs, events, watches); with act the queue
         moves on and due files are downloaded."""
         self.check_state()  # a damaged state file is "nothing known", never "nothing queued": no look, no ssh
+        self.settle_orphans()  # (a run on record as running whose instance left the fleet: no look reaches it)
         st = self.read()
         settings = st["settings"]
         if act and settings.get("auto_discover") and self.now() - st.get("discovered", 0) >= settings["discover_every"]:
@@ -3130,7 +3170,7 @@ class Fleet:
             line = {"id": int(iid), "label": inst.get("label"), "gpu": inst.get("gpu"), "dph": inst.get("dph"),
                     "state": state, "status": inst.get("status"), "error": inst.get("error"),
                     "accept": inst.get("accept", True), "reserved": inst.get("reserved"),
-                    "webui_running": snap.get("webui_running"),
+                    "added": inst.get("added"), "webui_running": snap.get("webui_running"),
                     "disk_free_gb": snap.get("disk_free_gb"), "disk_total_gb": snap.get("disk_total_gb"),
                     "gpus": snap.get("gpus"), "datasets": snap.get("datasets"),
                     "age": round(now - snap["polled"]) if snap.get("polled") else None,

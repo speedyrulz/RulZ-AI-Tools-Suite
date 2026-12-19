@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { EChartsCoreOption, EChartsType } from 'echarts/core'
 import { ChartColors, useChartColors } from './chartColors'
+import { fixChartPointer } from './chartPointer'
 
 type Echarts = typeof import('./charts').echarts
 
@@ -38,7 +39,10 @@ export function Chart(props: { label: string; make: (c: ChartColors) => EChartsC
     inst.current = chart
     const ro = new ResizeObserver(() => chart.resize())
     ro.observe(el)
+    // under a page size the mouse is reported in screen pixels: the chart gets it in its own
+    const unfix = fixChartPointer(el)
     return () => {
+      unfix()
       ro.disconnect()
       chart.dispose()
       inst.current = null

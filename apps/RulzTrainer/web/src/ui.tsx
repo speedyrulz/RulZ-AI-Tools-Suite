@@ -41,6 +41,15 @@ export interface MenuItem {
   download?: boolean
 }
 
+/**
+ * The rows a menu draws. An entry marked `sep` with no label is a dividing line; one with a label is a dividing line
+ * and then that item. (Until 4.142.0 such an item was drawn as the line alone, so an instance card's menu never showed
+ * "Favorite this machine" or "Remove from the Fleet".)
+ */
+export function menuRows(items: MenuItem[]): MenuItem[] {
+  return items.flatMap((it) => (it.sep && it.label ? [{ sep: true, label: '' }, { ...it, sep: false }] : [it]))
+}
+
 /** A button that opens a menu (ARIA menu pattern: arrows, Home/End, Escape returns focus to the button). */
 export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean; /** Called when the menu is opened. */ onOpen?: () => void; /** The button is off (it opens nothing). */ disabled?: boolean; /** The focus goes back to the button after an item was chosen. */ refocus?: boolean }) {
   const [open, setOpen] = useState(false)
@@ -99,7 +108,7 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
       )}
       {open && (
         <div className={`rz-menu rz-popmenu${props.align === 'left' ? ' rz-popmenu--left' : ''}${props.up ? ' rz-popmenu--up' : ''}`} role="menu" aria-label={props.label} ref={menu}>
-          {props.items.map((it, n) => {
+          {menuRows(props.items).map((it, n) => {
             if (it.sep) return <div key={n} className="rz-menu__sep" role="separator" />
             const ItIcon = it.icon ? (I[it.icon] as typeof I.More) : null
             const cls = `rz-menu__item${it.danger ? ' rz-menu__item--danger' : ''}`

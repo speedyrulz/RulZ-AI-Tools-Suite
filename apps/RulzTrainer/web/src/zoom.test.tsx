@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 // The page size (4.138.0): Settings > Display draws the whole page at 50 to 100%, kept per browser (zoom.ts), and
-// index.html sets the same size before the first paint.
+// index.html sets the same size before the first paint. 90% until a size is chosen (4.142.0; it was 100%).
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DisplayCard } from './SettingsPage'
-import { applyZoom, cleanZoom, readZoom, scaleOf, writeZoom, ZOOM_KEY, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from './zoom'
+import { applyZoom, cleanZoom, readZoom, scaleOf, writeZoom, ZOOM_DEFAULT, ZOOM_KEY, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from './zoom'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -18,31 +18,40 @@ const fakeStore = (start: Record<string, string> = {}) => {
 const rootZoom = () => (document.documentElement.style as CSSStyleDeclaration & { zoom?: string }).zoom ?? ''
 
 describe('the stored page size', () => {
-  it('is 50 to 100 in steps of five; anything else reads as 100', () => {
-    expect([ZOOM_MIN, ZOOM_MAX, ZOOM_STEP]).toEqual([50, 100, 5])
+  it('is 50 to 100 in steps of five; anything that is no number reads as the default, 90', () => {
+    expect([ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, ZOOM_DEFAULT]).toEqual([50, 100, 5, 90])
+    expect(cleanZoom(100)).toBe(100)
+    expect(cleanZoom('100')).toBe(100)
     expect(cleanZoom(70)).toBe(70)
     expect(cleanZoom('85')).toBe(85)
     expect(cleanZoom(72)).toBe(70)
     expect(cleanZoom(73)).toBe(75)
     expect(cleanZoom(10)).toBe(50)
     expect(cleanZoom(250)).toBe(100)
-    for (const bad of [null, undefined, '', '  ', 'small', NaN, Infinity, {}, true]) expect(cleanZoom(bad)).toBe(100)
+    for (const bad of [null, undefined, '', '  ', 'small', NaN, Infinity, {}, true]) expect(cleanZoom(bad)).toBe(90)
   })
 
-  it('is read from and written to rulz.zoom, and 100 takes the key away', () => {
+  it('is 90 while nothing is stored', () => {
+    expect(readZoom(fakeStore())).toBe(90)
+  })
+
+  it('is read from and written to rulz.zoom; the default takes the key away and 100 is kept like any other size', () => {
     const s = fakeStore({ [ZOOM_KEY]: '65' })
     expect(readZoom(s)).toBe(65)
     writeZoom(80, s)
     expect(s.m.get(ZOOM_KEY)).toBe('80')
     writeZoom(100, s)
-    expect(s.m.has(ZOOM_KEY)).toBe(false)
+    expect(s.m.get(ZOOM_KEY)).toBe('100')
     expect(readZoom(s)).toBe(100)
-    expect(readZoom(fakeStore({ [ZOOM_KEY]: 'huge' }))).toBe(100)
+    writeZoom(90, s)
+    expect(s.m.has(ZOOM_KEY)).toBe(false)
+    expect(readZoom(s)).toBe(90)
+    expect(readZoom(fakeStore({ [ZOOM_KEY]: 'huge' }))).toBe(90)
   })
 
-  it('reads as 100 and writes nothing when the storage is blocked', () => {
+  it('reads as the default and writes nothing when the storage is blocked', () => {
     const blocked = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } }
-    expect(readZoom(blocked)).toBe(100)
+    expect(readZoom(blocked)).toBe(90)
     expect(() => writeZoom(70, blocked)).not.toThrow()
   })
 })
@@ -65,13 +74,33 @@ describe('drawing the page at a size', () => {
     expect(scaleOf(document.createElement('div'))).toBe(1)
   })
 
-  it('is set by index.html before the first paint, from the same key and range', () => {
+  it('is set by index.html before the first paint, from the same key, range and default', () => {
     const html = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
     expect(html).toContain(`localStorage.getItem('${ZOOM_KEY}')`)
-    expect(html).toContain(`z >= ${ZOOM_MIN} && z < ${ZOOM_MAX}`)
-    expect(html).toContain('document.documentElement.style.zoom = String(z / 100)')
+    expect(html).toContain(`var z = ${ZOOM_DEFAULT}`)
+    expect(html).toContain(`Math.max(${ZOOM_MIN}, Math.min(${ZOOM_MAX}, Math.round(n / ${ZOOM_STEP}) * ${ZOOM_STEP}))`)
+    expect(html).toContain(`if (z < ${ZOOM_MAX}) document.documentElement.style.zoom = String(z / 100)`)
     // before the app's own script, so the page is never drawn at full size first
     expect(html.indexOf(ZOOM_KEY)).toBeLessThan(html.indexOf('src="/src/main.tsx"'))
+  })
+
+  it('index.html draws the same size as zoom.ts for whatever is stored', () => {
+    const html = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
+    const code = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'))
+    const drawn = (stored: string | null, blocked = false) => {
+      const style: { zoom?: string } = {}
+      const doc = { documentElement: { style, setAttribute: () => undefined } }
+      const ls = { getItem: (k: string) => { if (blocked) throw new Error('blocked'); return k === ZOOM_KEY ? stored : null } }
+      new Function('document', 'localStorage', code)(doc, ls)
+      return style.zoom ?? ''
+    }
+    const want = (p: number) => (p === ZOOM_MAX ? '' : String(p / 100))
+    for (const stored of [null, '', '  ', 'huge', '100', '95', '90', '70', '72', '50', '10', '250']) {
+      expect([stored, drawn(stored)]).toEqual([stored, want(cleanZoom(stored))])
+    }
+    expect(drawn(null)).toBe('0.9')
+    expect(drawn('100')).toBe('')
+    expect(drawn(null, true)).toBe('0.9')
   })
 })
 
@@ -96,7 +125,7 @@ describe('Settings > Display', () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider(), v)
     slider().dispatchEvent(new Event('input', { bubbles: true }))
   })
-  const back = () => [...host.querySelectorAll('button')].find((b) => b.textContent === 'Back to 100%') as HTMLButtonElement
+  const back = () => [...host.querySelectorAll('button')].find((b) => b.textContent === 'Back to 90%') as HTMLButtonElement
 
   it('starts at the stored size', () => {
     localStorage.setItem(ZOOM_KEY, '60')
@@ -104,6 +133,23 @@ describe('Settings > Display', () => {
     expect(slider().value).toBe('60')
     expect([slider().min, slider().max, slider().step]).toEqual(['50', '100', '5'])
     expect(host.textContent).toContain('60%')
+    expect(back().disabled).toBe(false)
+  })
+
+  it('starts at 90% when nothing is stored, and says so', () => {
+    act(() => root.render(createElement(DisplayCard)))
+    expect(slider().value).toBe('90')
+    expect(host.textContent).toContain('90%')
+    expect(host.textContent).toContain('It is 90% until you choose another size.')
+    expect(back().disabled).toBe(true)
+  })
+
+  it('keeps 100% when it is chosen', () => {
+    act(() => root.render(createElement(DisplayCard)))
+    drag('100')
+    act(() => { slider().dispatchEvent(new Event('pointerup', { bubbles: true })) })
+    expect(rootZoom()).toBe('')
+    expect(localStorage.getItem(ZOOM_KEY)).toBe('100')
     expect(back().disabled).toBe(false)
   })
 
@@ -131,14 +177,14 @@ describe('Settings > Display', () => {
     expect(localStorage.getItem(ZOOM_KEY)).toBe('55')
   })
 
-  it('goes back to 100% with one button', () => {
+  it('goes back to the default, 90%, with one button', () => {
     localStorage.setItem(ZOOM_KEY, '50')
     applyZoom(50)
     act(() => root.render(createElement(DisplayCard)))
     act(() => back().click())
-    expect(rootZoom()).toBe('')
+    expect(rootZoom()).toBe('0.9')
     expect(localStorage.getItem(ZOOM_KEY)).toBeNull()
-    expect(slider().value).toBe('100')
+    expect(slider().value).toBe('90')
     expect(back().disabled).toBe(true)
   })
 })

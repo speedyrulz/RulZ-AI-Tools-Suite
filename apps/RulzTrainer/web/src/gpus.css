@@ -83,6 +83,8 @@
 .gp-run__bar > .rz-progress__fill, .gp-send__bar > .rz-progress__fill { display: block; }
 .gp-tags { display: flex; flex-wrap: wrap; gap: var(--space-1\.5); }
 .gp-tags:empty { display: none; }
+/* a card the Fleet still remembers of an instance that left the account: why it is listed, and the way to take it off */
+.gp-left { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .gp-card p { margin: 0; }
 
 /* rent */

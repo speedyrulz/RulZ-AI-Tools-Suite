@@ -12,10 +12,16 @@
       try {
         var t = localStorage.getItem('rulz.theme')
         document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark')
-        // the page size (src/zoom.ts, Settings > Display): 50 to 100 percent, kept for this browser
-        var z = Number(localStorage.getItem('rulz.zoom'))
-        if (z >= 50 && z < 100) document.documentElement.style.zoom = String(z / 100)
       } catch (e) {}
+      // The page size (src/zoom.ts, Settings > Display): 50 to 100 percent in steps of 5, kept for this browser; 90
+      // until one is chosen, also when the storage cannot be read.
+      var z = 90
+      try {
+        var s = localStorage.getItem('rulz.zoom')
+        var n = s === null || s.trim() === '' ? NaN : Number(s)
+        if (isFinite(n)) z = Math.max(50, Math.min(100, Math.round(n / 5) * 5))
+      } catch (e) {}
+      if (z < 100) document.documentElement.style.zoom = String(z / 100)
     </script>
     <script type="module" crossorigin src="/app/assets/index.js"></script>
     <link rel="modulepreload" crossorigin href="/app/assets/vendor.js">

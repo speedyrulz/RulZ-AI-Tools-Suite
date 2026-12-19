@@ -1093,6 +1093,24 @@ class Relay:
 
     # -- what the list and the topics show
 
+    def _settled(self, fl, records: list[dict]) -> list[dict]:
+        """`records` once the Fleet closed the runs on record as running whose instance is not in the Fleet any more,
+        or is marked gone (Fleet.settle_orphans: nothing looks at such a run, so it would stay "Running" with no way
+        to forget it).
+        The Fleet decides from its own state file; this only asks when a record looks like one, so a list read
+        normally writes nothing."""
+        if not hasattr(fl, "settle_orphans"):
+            return records
+        try:
+            known = {str(i) for i, inst in (self.fleet_state()[0].get("instances") or {}).items()
+                     if isinstance(inst, dict) and not inst.get("gone")}
+            if any(r.get("state") == "running" and str(r.get("instance")) not in known for r in records) \
+                    and fl.settle_orphans():
+                return [r for r in fl.runs() if isinstance(r, dict)]
+        except Exception:  # noqa: BLE001  (a state file that cannot be read: the records as they are)
+            pass
+        return records
+
     def overview(self) -> dict:
         """The Fleet's runs and instances for the Runs list and the `fleet` topic: {"records": [run records, newest
         first], "instances": {iid: {...}}, "looked"}; the run records are read again only when their files changed."""
@@ -1113,6 +1131,7 @@ class Relay:
                 records = [r for r in fl.runs() if isinstance(r, dict)] if hasattr(fl, "runs") else []
             except Exception:  # noqa: BLE001
                 records = []
+            records = self._settled(fl, records)
             with self._lock:
                 self._view = (sig, mono, records)
         st, snaps = self.fleet_state()

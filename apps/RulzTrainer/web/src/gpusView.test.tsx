@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { InstanceCard, sendFor } from './GpusInstances'
 import { OfferRow } from './GpusRent'
-import { DestroyDialog } from './GpusDialogs'
+import { DestroyDialog, RemoveFleetDialog } from './GpusDialogs'
 import { LOCAL_REASON, sendLine } from './gpusModel'
 import type { FleetTopic, Offer, VastInstance } from './gpusModel'
 import type { Send, SendStep } from './sendModel'
@@ -21,6 +21,47 @@ const offer = (over: Partial<Offer> = {}): Offer => ({
   id: 5, machine_id: 50, host_id: 1, gpu_name: 'RTX 4090', num_gpus: 1, gpu_ram_gb: 24, gpu_total_ram_gb: 24, dph_total: 0.4, storage_dph: 0.01, min_bid: null, dlperf: 1, tflops: 1, reliability: 0.99,
   inet_up: 1, inet_down: 800, cpu_cores: 16, cpu_ram_gb: 64, disk_bw: 1, geolocation: 'US', country: 'US', verified: true, datacenter: false, static_ip: false, type: 'ask', rentable: true,
   favorite: true, disk_gb: 200, can_rent: true, why_not: '', fit: { level: 'unknown', text: 'Not estimated for a race.' }, recommended: false, within_margin: true, ...over
+})
+
+describe('a card of an instance that left the account', () => {
+  const gone = () => inst({ on_account: false, left_account: true, up: false, status: 'not on the account', mark: '', fleet: { ...inst().fleet!, state: 'gone', run: null, newer: null }, actions: { ...inst().actions, stop: false, destroy: false } })
+
+  it('says why it is listed and has a button to take it off the list', () => {
+    const html = renderToStaticMarkup(createElement(InstanceCard, { inst: gone(), topic: null, local: true, render: null, onPick: () => undefined }))
+    expect(html).toContain('Not on the account')
+    expect(html).toContain('It is not on your vast.ai account any more')
+    expect(html).toContain('data-testid="inst-left-4242"')
+    expect(html).toMatch(/<button[^>]*>.*?Remove from this list<\/button>/)
+  })
+
+  it('an instance on the account has no such line or button', () => {
+    const html = renderToStaticMarkup(createElement(InstanceCard, { inst: inst(), topic: null, local: true, render: null, onPick: () => undefined }))
+    expect(html).not.toContain('inst-left-')
+    expect(html).not.toContain('Remove from this list')
+  })
+
+  it('a card missing from an account list that cannot be believed has no such line, and the usual question', () => {
+    const unsure = { ...gone(), left_account: false }
+    const html = renderToStaticMarkup(createElement(InstanceCard, { inst: unsure, topic: null, local: true, render: null, onPick: () => undefined }))
+    expect(html).toContain('Not on the account')
+    expect(html).not.toContain('inst-left-')
+    expect(html).not.toContain('any more')
+    const ask = renderToStaticMarkup(createElement(RemoveFleetDialog, { inst: unsure, onClose: () => undefined, onDone: () => undefined }))
+    expect(ask).toContain('from the Fleet?')
+    expect(ask).not.toContain('nothing changes there')
+    expect(ask).toContain('A run still going on it goes on there, but is listed as stopped here')
+  })
+
+  it('the question says nothing changes on vast.ai and what happens to its runs', () => {
+    const ask = (i: VastInstance) => renderToStaticMarkup(createElement(RemoveFleetDialog, { inst: i, onClose: () => undefined, onDone: () => undefined }))
+    const old = ask(gone())
+    expect(old).toContain('from this list?')
+    expect(old).toContain('It is not on your vast.ai account any more, so nothing changes there')
+    expect(old).toContain('Its runs stay on the Runs page')
+    const live = ask(inst())
+    expect(live).toContain('from the Fleet?')
+    expect(live).toContain('A run still going on it goes on there, but is listed as stopped here')
+  })
 })
 
 describe('instance card', () => {
