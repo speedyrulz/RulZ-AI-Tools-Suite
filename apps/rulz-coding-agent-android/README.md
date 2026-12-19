@@ -138,11 +138,11 @@ time; works with any RulZ Coding Agent version.
   Model settings.
 - **Model settings** (Settings > AI model): the same as on the computer. **How it writes** covers temperature, top P,
   top K, repeat penalty, longest answer and thinking (with a warning that a budget of 0 skips thinking), saved per model. **How it loads** covers context length, GPU
-  layers, flash attention, KV cache, GPU split sliders, the draft model (automatic, built-in MTP layers or any draft
+  layers, flash attention, KV cache, GPU split (with **Fill GPU n first** and sliders), the draft model (automatic, built-in MTP layers or any draft
   file in RulZ's models folder) and draft (MTP) tuning, with RulZ's memory estimate as you change them; saving
   restarts a loaded model. Expert offload (MoE) is only on the computer; the phone sends only the settings you
   change, so a value set on the computer is kept. This needs RulZ Coding Agent 0.8.0 on the computer; the GPU split, draft tuning and
-  estimate need RulZ LLM Suite 0.3.7, and the draft model choice needs RulZ Coding Agent 0.9.2 and RulZ LLM Suite 0.3.9.
+  estimate need RulZ LLM Suite 0.3.7, **Fill GPU n first** needs 0.83.0, and the draft model choice needs RulZ Coding Agent 0.9.2 and RulZ LLM Suite 0.3.9.
 - **Reverse engineering** (⋮ menu, and a card on a new project's first screen): start the tasks RulZ LLM Suite's
   Reverse Engineering page offers, run on the computer in the open project: analyse a program or folder with the
   Suite's question templates, clone pieces of it or all of it as new code, or start one of the training kit's

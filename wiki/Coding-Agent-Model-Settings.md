@@ -74,6 +74,7 @@ Shown when you have two or more graphics cards.
 
 - **All, automatically** lets llama.cpp spread the model over every GPU.
 - **One GPU only** puts it all on the GPU you pick.
+- **Fill GPU0 first**, **Fill GPU1 first** and so on (since 0.32.0, Android 0.24.0; needs RulZ LLM Suite 0.83.0 or later) puts as many whole layers as fit on that GPU, the rest on the other GPUs, and what is still left in system RAM. **Most VRAM to use on GPU0 (GB)** sets a limit from 0.5 to 1024 GB; empty means **Auto**, which uses the GPU's free memory minus a 5% margin. Below it you see where the layers would go, for example "28 layers on GPU0, 9 on GPU1, 4 in system RAM".
 - **Custom split** shows a slider per GPU. The sliders always add up to 100%, and moving one rescales the others. Next to each slider, RulZ's estimate shows how much that GPU will hold against its free memory, in red if it won't fit. A new custom split starts in proportion to each card's memory.
 
 ### Draft model (MTP)
@@ -118,7 +119,7 @@ Changes wait until you press **Save** (or **Save and restart model** when the mo
 
 The line next to the button shows whether the model is loaded and with how much context. "Using RulZ LLM Suite defaults" means this model has no saved settings of its own yet.
 
-**Requirement:** load settings need **RulZ LLM Suite 0.3.5 or later**, the GPU split, draft tuning and memory estimate need **0.3.7 or later**, and expert offload needs **0.14.0 or later**. With 0.3.5 or 0.3.6 those controls are hidden, and only the settings you change are sent. With an older version, this section says to update it. You can still change these settings on RulZ LLM Suite's My Models page. (Technical details: [load-config endpoint](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Local-API-Server#load-settings-from-other-apps).)
+**Requirement:** load settings need **RulZ LLM Suite 0.3.5 or later**, the GPU split, draft tuning and memory estimate need **0.3.7 or later**, expert offload needs **0.14.0 or later**, and **Fill GPU n first** needs **0.83.0 or later**. With 0.3.5 or 0.3.6 those controls are hidden, and only the settings you change are sent. With an older version, this section says to update it. You can still change these settings on RulZ LLM Suite's My Models page. (Technical details: [load-config endpoint](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Local-API-Server#load-settings-from-other-apps).)
 
 </details>
 
