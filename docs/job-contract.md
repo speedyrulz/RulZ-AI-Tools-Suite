@@ -195,7 +195,7 @@ picture it was made from, or `null`.
   long job that was let go can still be stopped.
 - **The runner waits** for an end: 60 seconds, or 10 minutes when `job.json` has an open job. Then it ends that process
   tree, starts the command once more with `STOP` still there, and tells the user if that does not end with 3.
-- **What a Stop may leave behind.** Exit 3 means nothing runs any more. After a Stop a rental is deleted when every file it
+- **What a Stop may leave behind.** Exit 3 after a Stop means that nothing runs any more. A rental is deleted when every file it
   made is on this PC, else stopped: both are a 3, and the `rental` line says which. A rental or a training run that may still
   be running is never a 3, but `rental-left` or `failed`, with a sentence that says what it is.
 - `--watch-stdin`: a daemon thread notices that stdin closed. On Windows it polls the pipe and never waits in a read, as

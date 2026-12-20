@@ -70,8 +70,13 @@ app: later modules move into it, and the launcher's own pages follow when they a
 | **Review** | A grid of pictures to untick, with **Continue** |
 | **Result** | The winner, its scores, the test grid, **Open in RulZ AI Trainer** |
 
-The guide has no drawing yet for a step path that shows a *running* job, nor for a picture grid to review. Both are
-drawn first, shown to the owner, and then added to the guide.
+The guide has no part yet for five things these screens need: a step path that shows a *running* job, the list of a run's
+steps, the grid of pictures to review, the captions to review, and the grid of test pictures. They were drawn for stage 0
+from the guide's own values. Once the owner approves them they are added to the guide, and the drawings are saved as
+pictures in `docs/workflow-screens/` for stage 3.
+
+Every step that is set to vast.ai shows its own box "What may be rented", because captioning and training rent different
+machines. The highest cost in the summary and in the approval is the sum of all of them.
 
 ## What the pilot leaves out
 
