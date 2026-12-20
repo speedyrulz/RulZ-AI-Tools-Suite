@@ -158,12 +158,14 @@ namespace RulZ.ImageTournament
                     byte[] length = BitConverter.GetBytes(flagged ? data.Length | BackgroundBit : data.Length);
                     // The pipe has no buffer: a write waits until the running copy reads it, which a frozen copy
                     // never does. Without a time limit this launch hung, invisibly, for good.
+                    var writing = Stopwatch.StartNew(); // both writes share one time limit, as the single write did
                     if (!pipe.WriteAsync(length, 0, 4).Wait(AnswerTimeoutMs)) return Answer.TimedOut;
                     // In a write of its own: a copy that hangs up after the length (one from before the background
                     // bit, refusing a flagged length) makes this write fail, before any path was read.
                     try
                     {
-                        if (!pipe.WriteAsync(data, 0, data.Length).Wait(AnswerTimeoutMs)) return Answer.TimedOut;
+                        int left = (int)Math.Max(0, AnswerTimeoutMs - writing.ElapsedMilliseconds);
+                        if (!pipe.WriteAsync(data, 0, data.Length).Wait(left)) return Answer.TimedOut;
                     }
                     catch (AggregateException e)
                     {
