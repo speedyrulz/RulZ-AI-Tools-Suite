@@ -5,13 +5,14 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.45.1**. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
-put them back on this PC or another one.
+**Latest version: 1.49.0**. [RulZ Workflow to Bucket Helper](Workflow-to-Bucket) now runs on Windows, without WSL.
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.49.0**: [RulZ Workflow to Bucket Helper](Workflow-to-Bucket) 0.2.0 runs on Windows instead of inside WSL.
+  It needs Python 3.10 or newer; **Find** on its page still reaches a ComfyUI inside WSL.
 - **1.45.1** brings four app guides in the launcher up to date (LLM Suite, LLM Trainer, Coding Agent, ComfyUI
   Launcher) and corrects the Music Trainer and Model Library pages.
 - **1.45.0** adds **Settings backup** to the Maintenance page. One file holds the settings of your installed apps, never a

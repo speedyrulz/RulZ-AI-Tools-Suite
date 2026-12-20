@@ -90,6 +90,22 @@ def test_pack_files_skips_secrets_and_outside_symlinks(tmp_path):
     assert skipped >= 6   # .env, .env.local, id.key, cert.pem, .gitignore, link.txt (+ .github dir)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="junctions are a Windows thing")
+def test_pack_files_skips_junctions_and_never_loops(tmp_path):
+    import _winapi
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    (pack / "a.py").write_text("x")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.txt").write_text("private")
+    _winapi.CreateJunction(str(outside), str(pack / "out"))   # a folder elsewhere on the disk
+    _winapi.CreateJunction(str(pack), str(pack / "loop"))     # the pack itself: os.walk would go round forever
+    files, skipped = pack_files(str(pack))
+    assert sorted(r for _, r in files) == ["a.py"]
+    assert skipped == 2
+
+
 def test_plan_reports_skipped_pack_files(comfy):
     (comfy / "custom_nodes" / "LonelyPack" / ".env").write_text("k=v")
     an = analyze(ui_workflow(), "w", str(comfy), offline=True,

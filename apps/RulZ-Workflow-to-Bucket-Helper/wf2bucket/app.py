@@ -1,4 +1,4 @@
-"""FastAPI app: one static page plus a small JSON API. Run with run.sh (127.0.0.1:7865)."""
+"""FastAPI app: one static page plus a small JSON API. Started by start-windows.bat (or run.sh) on 127.0.0.1:7865."""
 from __future__ import annotations
 
 import copy
@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from . import __version__, bucket
-from .config import comfy_dir
+from .config import comfy_dir, detect_folders
 from .models import sha256_file
 from .plan import analyze, build_plan, default_selection
 
@@ -82,7 +82,13 @@ def icon():
 
 @app.get("/api/config")
 def config():
-    return {"comfy_dir": comfy_dir()}
+    return {"comfy_dir": comfy_dir(), "version": __version__}
+
+
+@app.get("/api/comfy-folders")
+def comfy_folders():
+    """The ComfyUI folders found on this computer (the Find button). Can take seconds: it may start a WSL distro."""
+    return {"folders": detect_folders()}
 
 
 @app.get("/api/whoami")

@@ -157,10 +157,14 @@ describe('venvNames', () => {
     expect(venvNames(findApp('rulz-trainer')!)).toEqual(['.venv', 'venv'])
   })
 
-  it('gives none for apps that are not source installs, and for the one whose environment is in WSL', () => {
+  it('gives none for apps that are not source installs', () => {
     expect(venvNames(findApp('image-organizer')!)).toEqual([])
     expect(venvNames(findApp('llm-suite')!)).toEqual([])
-    expect(venvNames(findApp('workflow-to-bucket')!)).toEqual([])
+  })
+
+  it('looks for the .venv that setup.bat makes for Workflow to Bucket, which runs on Windows now', () => {
+    expect(venvNames(findApp('workflow-to-bucket')!)[0]).toBe('.venv')
+    expect(WSL_APPS.has('workflow-to-bucket')).toBe(false)
   })
 
   it('does not mistake the venv module for a folder', () => {

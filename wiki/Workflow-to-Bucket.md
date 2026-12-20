@@ -9,29 +9,45 @@ builds a public bucket `<you>/<name>` with:
 - `ComfyUI/custom_nodes/install_custom_nodes.sh`: clones every custom node pack and installs its requirements
 - `README.md`: the exact command to download the bucket into `/workspace/` and run the install script
 
-It runs inside WSL, next to your ComfyUI, and you use it in your browser on Windows.
+It runs on Windows and you use it in your browser. A ComfyUI inside WSL works too.
 
 ## Recent versions
 
+- **0.2.0** (launcher 1.49.0): runs on Windows instead of inside WSL. Setup makes a Python environment in the app
+  folder, the ComfyUI folder is `C:\ai\ComfyUI` by default, and **Find** lists the ComfyUI folders on this PC,
+  including the RulZ ComfyUI Launcher's folders inside WSL. When a coding agent starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself.
 - **0.1.0**: first release in the suite (launcher 1.38.0). It is in the launcher's **ComfyUI** category,
   installed from source.
 
 ## Install and start
 
+It needs Python 3.10 or newer.
+
 1. In the launcher, open **RulZ Workflow to Bucket Helper** and press **Install**. Setup creates a Python environment
-   inside your default WSL distro (`~/.venvs/comfy-wf2bucket`) and installs what it needs.
-2. Press **Launch**. A console window starts the app in WSL and your browser opens <http://localhost:7865> once it
+   in the app folder (`.venv`) and installs what it needs.
+2. Press **Launch**. A console window starts the app and your browser opens <http://localhost:7865> once it
    answers. Close the console window to stop it.
 
-To use a WSL distro other than the default one, set `WF2BUCKET_DISTRO` (for example `Ubuntu-24.04`) first.
 `WF2BUCKET_PORT` changes the port.
+
+### Coming from 0.1.0 (the WSL version)
+
+- Log in to Hugging Face once on Windows (see Settings): the login made inside WSL is not seen from Windows.
+- Your ComfyUI inside WSL still works: press **Find**, or type `\\wsl.localhost\<distro>\home\<you>\ComfyUI`.
+  Reading and uploading through WSL is slower than from a Windows drive.
+- The old Python environment inside WSL is no longer used: remove it in WSL with `rm -rf ~/.venvs/comfy-wf2bucket`.
 
 ## Settings
 
-- **ComfyUI folder**: `~/ComfyUI` in WSL by default (`COMFYUI_DIR`, or the field on the page). It is only read,
-  never changed.
-- **Hugging Face login**: the token from `hf auth login` (run inside WSL) is used by default. A token pasted into the
-  page stays in the browser and is never written to disk or logged by the app.
+- **ComfyUI folder**: `C:\ai\ComfyUI` by default, else `ComfyUI` in your home folder (`COMFYUI_DIR`, or the field
+  on the page). **Find** lists the ComfyUI folders on this PC, including the RulZ ComfyUI Launcher's folders inside
+  WSL (this can start WSL). A `ComfyUI_windows_portable` folder is read from its `ComfyUI` subfolder. The folder is
+  only read, never changed.
+- **Hugging Face login**: the token from `hf auth login` on Windows is used by default: run
+  `.venv\Scripts\hf.exe auth login` in the app folder once, or set `HF_TOKEN`. A token pasted into the page stays
+  in the browser and is never written to disk or logged by the app.
+- **Custom node versions** are read with Git from each pack's folder, so install Git for Windows for the pin.
 
 ## How it works
 

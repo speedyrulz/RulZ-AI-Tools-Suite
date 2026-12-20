@@ -185,6 +185,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.49.0 | RulZ Workflow to Bucket Helper 0.2.0 runs on Windows instead of inside WSL: setup makes its Python environment in the app folder and needs Python 3.10 or newer, and the Maintenance check looks at that environment instead of asking WSL. See [Workflow to Bucket](Workflow-to-Bucket). |
 | 1.48.1 | Testing without interrupting you, for Send to as well: a send from an app a coding agent is testing is passed on as such, and the app that gets it starts minimized, without taking the focus. Image Preparer and Training Captioner then add what arrived without coming in front of your work. The launcher still asks before every send. A launcher started that way and saved as maximized is maximized again when you first bring it back. |
 | 1.48.0 | Testing without interrupting you: when a coding agent such as Claude starts the launcher or any of the apps to test them, it sets `RULZ_BACKGROUND=1`. Windows then open minimized on the taskbar without taking the keyboard focus, apps that open in the browser open no tab, and a second copy started that way no longer brings your open window to the front. Started the usual way, nothing changes. |
 | 1.47.0 | [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) 0.3.0: the **Job builder**, **Mix** and **Verify** pages, which open and save job, report, recipe and verify files on your PC. The app's description says so. |

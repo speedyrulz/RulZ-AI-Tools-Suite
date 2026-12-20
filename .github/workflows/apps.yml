@@ -198,22 +198,27 @@ jobs:
           python -m pip install --quiet -r requirements.txt pytest
           python -m pytest -q -p no:cacheprovider tests
 
-  # RulZ Workflow to Bucket Helper runs inside WSL, so its tests run on Linux. They use fakes and fixtures: no
-  # network, Hugging Face token or ComfyUI. Nothing needs this job, so a release does not wait for it, but a pull
-  # request shows it as a check.
-  workflow-to-bucket-linux:
+  # RulZ Workflow to Bucket Helper runs on Windows (start-windows.bat), and on Linux with run.sh, so its tests run on
+  # both. They use fakes and fixtures: no network, Hugging Face token or ComfyUI. Nothing needs this job, so a release
+  # does not wait for it, but a pull request shows it as a check.
+  workflow-to-bucket-tests:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.apps), 'workflow-to-bucket')
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
+        shell: bash
         working-directory: apps/RulZ-Workflow-to-Bucket-Helper
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run the Workflow to Bucket Helper tests on Linux
+      - name: Run the Workflow to Bucket Helper tests
         run: |
           python -m pip install --quiet -r requirements.txt -r requirements-dev.txt
           python -m pytest -q -p no:cacheprovider
