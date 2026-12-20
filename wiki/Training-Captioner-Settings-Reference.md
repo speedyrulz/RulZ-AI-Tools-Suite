@@ -81,6 +81,7 @@ These live in the left panel and toolbar rather than the dialog:
 | Log | **View ▸ Log** | llama-server output and any captioning errors |
 | Thumbnail size | Toolbar slider | Remembered |
 | Show / Search | Toolbar | Filters; not remembered |
+| Look (2.4.0) | Toolbar ▸ **Try the new UI**; in the new look **Settings ▸ Look** | The new look is a preview. **Page size** 75 to 110 % (90 % at first). See [The new look](Training-Captioner-Using-the-Grid#the-new-look-240-preview) |
 
 ## Menus
 

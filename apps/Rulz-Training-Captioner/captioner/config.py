@@ -71,6 +71,9 @@ DEFAULT_SETTINGS = {
     "last_dir": "",
     "last_prompt": "Natural language",
     "theme": "",  # "dark" or "light"; blank until the first-run "Choose your look" prompt is answered
+    "ui": "old",  # "old" or "new": the new look is a preview (2.4.0); "old" is not written to the file
+    "page_size": 90,  # the new look's page size in percent (75 to 110 in steps of 5); 90 is not written
+    "prompt_folded": False,  # the new look's prompt panel is folded to a strip; False is not written
     "vast_api_key": "",  # Caption on vast.ai; blank = VAST_API_KEY or the vastai CLI's key file
     "hf_token": "",      # optional, sent only into a vast.ai instance's environment (the models need none)
 }
@@ -214,11 +217,36 @@ def load_settings():
             _set_aside(SETTINGS_FILE, copy=True)
     elif saved is not MISSING and saved is not BAD:
         _set_aside(SETTINGS_FILE)  # valid JSON, but not settings (a list, null…)
+    if s["ui"] not in UI_LOOKS:
+        s["ui"] = "old"
+    s["page_size"] = clean_page_size(s["page_size"])
     return s
 
 
+UI_LOOKS = ("old", "new")
+PAGE_MIN, PAGE_MAX, PAGE_STEP, PAGE_DEFAULT = 75, 110, 5, 90
+
+
+def clean_page_size(value):
+    """A page size the new look can use: a whole 5% step from 75 to 110 (90 for anything else)."""
+    if isinstance(value, bool):
+        return PAGE_DEFAULT
+    try:
+        number = int(round(float(value) / PAGE_STEP)) * PAGE_STEP
+    except (TypeError, ValueError, OverflowError):
+        return PAGE_DEFAULT
+    return min(PAGE_MAX, max(PAGE_MIN, number))
+
+
 def save_settings(s):
-    return _save(SETTINGS_FILE, s)
+    data = dict(s)
+    if data.get("ui") == "old":  # the defaults of the look switch are not written
+        data.pop("ui")
+    if data.get("page_size") == PAGE_DEFAULT:
+        data.pop("page_size")
+    if data.get("prompt_folded") is False:
+        data.pop("prompt_folded")
+    return _save(SETTINGS_FILE, data)
 
 
 def _prompt(x):
