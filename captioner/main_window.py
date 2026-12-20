@@ -118,10 +118,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.grid)
 
         self._build_actions()
-        self._build_toolbar()
-        self._build_prompt_dock()
-        self._build_log_dock()
-        self._build_status()
+        self._build_controls()
+        self.frame = None
+        self._install_frame(theme.NEW)
 
         self.engine.started.connect(lambda p: self.model.set_status(p, BUSY))
         self.engine.requeued.connect(lambda p: self.model.set_status(p, QUEUED))
@@ -191,49 +190,25 @@ class MainWindow(QMainWindow):
         self.a_remove_banned = self._act("Remove banned words…", self.remove_banned_words)
         self.a_checked = self._act("Mark Selected as Checked", self.mark_checked)
         self.a_send = self._act("Send folder to RulZ AI Trainer…", self.send_folder_to_trainer)
-
-        m = self.menuBar()
-        f = m.addMenu("&File")
-        for a in (self.a_add, self.a_folder, self.a_folder_r, None, self.a_export, self.a_send, None, self.a_remove,
-                  self.a_clear, None, self._act("Exit", self.close)):
-            f.addSeparator() if a is None else f.addAction(a)
-        f.setToolTipsVisible(True)  # the entry says why it is off
-        f.aboutToShow.connect(self._update_send_action)
+        self.a_exit = self._act("Exit", self.close)
+        self.a_preview = QAction("Preview", self)  # no shortcut: Space belongs to the grid
+        self.a_preview.triggered.connect(lambda: self._open_preview())
+        self.a_light = QAction("Light mode", self, checkable=True)
+        self.a_light.setChecked(theme.current() == theme.LIGHT)
+        self.a_light.toggled.connect(self.set_light_mode)
         self._update_send_action()
-        ed = m.addMenu("&Edit")
-        for a in (self.a_undo, self.a_redo, None, self.a_replace, self.a_add_text, self.a_remove_banned, None, self.a_checked):
-            ed.addSeparator() if a is None else ed.addAction(a)
-        ed.aboutToShow.connect(self._update_undo)  # the count in "Undo captioning (12)" grows during a job
-        c = m.addMenu("&Captions")
-        for a in (self.a_cap_all, self.a_cap_sel, self.a_recap, self.a_stop, None, self.a_compare, self.a_folders):
-            c.addSeparator() if a is None else c.addAction(a)
-        sv = m.addMenu("&Server")
-        for a in (self.a_start_srv, self.a_stop_srv, self.a_settings, None, self.a_vast, self.a_vast_runs, self.a_vast_fav, self.a_vast_ignore):
-            sv.addSeparator() if a is None else sv.addAction(a)
 
-    def _build_toolbar(self):
-        tb = QToolBar("Main")
-        tb.setMovable(False)
-        self.addToolBar(tb)
-        self.brand = brand = QLabel()
-        brand.setPixmap(theme.logo(26))
-        brand.setContentsMargins(4, 0, 14, 0)
-        brand.setToolTip("Rulz Training Captioner")
-        tb.addWidget(brand)
-        for a in (self.a_add, self.a_folder, self.a_remove):
-            tb.addAction(a)
-        tb.addSeparator()
-        for a in (self.a_cap_all, self.a_cap_sel, self.a_stop):
-            tb.addAction(a)
-        tb.widgetForAction(self.a_cap_all).setObjectName("primary")
-        tb.addSeparator()
-        tb.addAction(self.a_settings)
-        tb.addSeparator()
-        tb.addWidget(QLabel(" Show: "))
+    def all_actions(self):
+        """Every command of the window (the new look adds them to the window itself, so their shortcuts work with
+        no menu bar)."""
+        return [a for a in vars(self).values() if isinstance(a, QAction)]
+
+    def _build_controls(self):
+        """The controls both looks show, made once: a look switch moves them into the other frame, so what they hold
+        (the prompt being edited, the search, the log) stays."""
         self.filter_box = QComboBox()
         self.filter_box.addItems([label for _, label in FILTERS])
         self.filter_box.currentIndexChanged.connect(self._filter_changed)
-        tb.addWidget(self.filter_box)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search captions / names")
         self.search.setClearButtonEnabled(True)
@@ -243,37 +218,54 @@ class MainWindow(QMainWindow):
         self.search_timer = QTimer(self, singleShot=True, interval=SEARCH_DELAY_MS)
         self.search_timer.timeout.connect(self._apply_search)
         self.search.textChanged.connect(lambda _: self.search_timer.start())
-        tb.addWidget(self.search)
-        tb.addWidget(QLabel("  Thumbnails: "))
-        sl = QSlider(Qt.Horizontal)
+        self.thumb_slider = sl = QSlider(Qt.Horizontal)
         sl.setRange(96, 256)
         sl.setValue(self.s["thumb_size"])
         sl.setFixedWidth(130)
+        sl.setAccessibleName("Thumbnail size")
         sl.valueChanged.connect(self._thumb_size)
-        tb.addWidget(sl)
+        self._build_prompt_panel()
+        self.log_view = QPlainTextEdit()
+        self.log_view.setObjectName("log")
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(3000)
+        # the tags and words in the captions: count, filter the grid, rename, delete (hidden until asked for)
+        self.terms_panel = TermsPanel(lambda: [(r, it["caption"]) for r, it in enumerate(self.model.items)],
+                                      self._apply_changes, self)
+        self.terms_panel.filter_requested.connect(self._term_filter)
+        self._terms_timer = QTimer(self, singleShot=True, interval=400)  # recount after captions settle
+        self._terms_timer.timeout.connect(self.terms_panel.refresh)
+        self.progress = QProgressBar()
+        self.progress.setFixedWidth(260)
+        self.progress.setVisible(False)
+        self.stats = QLabel()
 
-    def _build_prompt_dock(self):
-        dock = QDockWidget("Captioning Prompt", self)
-        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
-        w = QWidget()
+    def _build_prompt_panel(self):
+        """The prompt, the output fields and the prompt buttons (a dock in the old look, a card in the new)."""
+        w = self.prompt_widget = QWidget()
         v = QVBoxLayout(w)
         self.prompt_combo = QComboBox()
         self.prompt_combo.currentIndexChanged.connect(self._prompt_selected)
-        v.addWidget(self._section("SAVED PROMPTS"))
+        self._sections = []  # (label, the old look's text, the new look's)
+        v.addWidget(self._section("SAVED PROMPTS", "Saved prompts"))
         v.addWidget(self.prompt_combo)
-        v.addWidget(self._section("SYSTEM PROMPT"))
+        v.addWidget(self._section("SYSTEM PROMPT", "System prompt"))
         self.sys_edit = QPlainTextEdit()
+        self.sys_edit.setAccessibleName("System prompt")
         v.addWidget(self.sys_edit, 3)
-        v.addWidget(self._section("USER MESSAGE (SENT WITH EACH IMAGE)"))
+        v.addWidget(self._section("USER MESSAGE (SENT WITH EACH IMAGE)", "User message (sent with each image)"))
         self.user_edit = QPlainTextEdit()
+        self.user_edit.setAccessibleName("User message")
         v.addWidget(self.user_edit, 1)
         hint = QLabel(placeholders.HINT)
         hint.setObjectName("hint")
+        hint.setWordWrap(True)
         hint.setToolTip("Each image gets its own text: {folder} is the name of its folder, {filename} its file name "
                         "without the extension (underscores become spaces), {trigger} the Trigger word below. "
                         "They work in both prompts, the prefix and the suffix. Any other {text} stays as written.")
         v.addWidget(hint)
-        row = QHBoxLayout()
+        row = self.prompt_buttons = QHBoxLayout()
+        self.prompt_button = {}
         for text, slot in (("Save", self.save_prompt), ("Save As…", self.save_prompt_as), ("Delete", self.delete_prompt),
                            ("Preview", self.preview_prompt)):
             b = QPushButton(text)
@@ -281,9 +273,20 @@ class MainWindow(QMainWindow):
             if text == "Save":
                 b.setObjectName("primary")
             row.addWidget(b)
+            self.prompt_button[text] = b
+        # the new look keeps Save as and Delete in a menu behind this button
+        self.prompt_more = QPushButton("…")
+        self.prompt_more.setToolTip("More prompt actions")
+        self.prompt_more.setAccessibleName("More prompt actions")
+        more = QMenu(self.prompt_more)
+        more.addAction("Save as…", self.save_prompt_as)
+        more.addAction("Delete", self.delete_prompt)
+        self.prompt_more.setMenu(more)
+        self.prompt_more.setVisible(False)
+        row.addWidget(self.prompt_more)
         v.addLayout(row)
-        v.addWidget(self._section("OUTPUT"))
-        form = QFormLayout()
+        v.addWidget(self._section("OUTPUT", "Output"))
+        form = self.prompt_form = QFormLayout()
         self.trigger = QLineEdit(self.s["trigger"])
         self.trigger.setPlaceholderText("e.g. ohwx")
         self.trigger.setToolTip("Fills {trigger} in the prompts, the prefix and suffix, and the required words.")
@@ -297,56 +300,83 @@ class MainWindow(QMainWindow):
         self.skip = QCheckBox("Skip images that already have a caption")
         self.skip.setChecked(self.s["skip_existing"])
         v.addWidget(self.skip)
-        dock.setWidget(w)
-        dock.setMinimumWidth(320)
-        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         self._reload_prompt_combo(self.s["last_prompt"])
 
-    @staticmethod
-    def _section(text):
+    def _section(self, text, new_text=None):
         lbl = QLabel(text)
         lbl.setObjectName("section")
+        self._sections.append((lbl, text, new_text or text))
         return lbl
 
-    def _build_log_dock(self):
-        self.log_dock = QDockWidget("Log", self)
-        self.log_view = QPlainTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(3000)
-        self.log_dock.setWidget(self.log_view)
-        self.addDockWidget(Qt.BottomDockWidgetArea, self.log_dock)
-        self.log_dock.hide()
-        # the tags and words in the captions: count, filter the grid, rename, delete (hidden until asked for)
-        self.terms_panel = TermsPanel(lambda: [(r, it["caption"]) for r, it in enumerate(self.model.items)],
-                                      self._apply_changes, self)
-        self.terms_panel.filter_requested.connect(self._term_filter)
-        self.terms_dock = QDockWidget("Tags and words", self)
-        self.terms_dock.setObjectName("terms_dock")
-        self.terms_dock.setWidget(self.terms_panel)
-        self.addDockWidget(Qt.RightDockWidgetArea, self.terms_dock)
-        self.terms_dock.hide()
-        self._terms_timer = QTimer(self, singleShot=True, interval=400)  # recount after captions settle
-        self._terms_timer.timeout.connect(self.terms_panel.refresh)
-        view = self.menuBar().addMenu("&View")
-        self.a_preview = QAction("Preview", self)  # no shortcut: Space belongs to the grid
-        self.a_preview.triggered.connect(lambda: self._open_preview())
-        view.addAction(self.a_preview)
-        view.addAction(self.terms_dock.toggleViewAction())
-        view.addSeparator()
-        view.addAction(self.log_dock.toggleViewAction())
-        view.addSeparator()
-        self.a_light = QAction("Light mode", self, checkable=True)
-        self.a_light.setChecked(theme.current() == theme.LIGHT)
-        self.a_light.toggled.connect(self.set_light_mode)
-        view.addAction(self.a_light)
+    def prompt_look(self, new):
+        """The prompt panel's words and buttons in one look or the other."""
+        for lbl, old_text, new_text in self._sections:
+            lbl.setText(new_text if new else old_text)
+        self.prompt_button["Save"].setObjectName("" if new else "primary")  # the new look's one primary is Caption all
+        self.prompt_button["Save As…"].setVisible(not new)
+        self.prompt_button["Delete"].setVisible(not new)
+        self.prompt_more.setVisible(new)
+        self.prompt_more.setObjectName("more" if new else "")
+        self.prompt_more.setText("" if new else "…")
+        if new:
+            from .ui.new import style
+            side = style.size("icon-md")
+            self.prompt_more.setIcon(style.icon("ellipsis", theme.colors()["MUTED"], side))
+        else:
+            from PySide6.QtGui import QIcon
+            self.prompt_more.setIcon(QIcon())
+        self.search.setMaximumWidth(16777215 if new else 220)
+        self.thumb_slider.setFixedWidth(160 if new else 130)
+        for c in (self.prompt_button["Save"], self.prompt_more, self.skip, self.prompt_widget):  # names changed
+            c.style().unpolish(c)
+            c.style().polish(c)
 
-    def _build_status(self):
-        self.progress = QProgressBar()
-        self.progress.setFixedWidth(260)
-        self.progress.setVisible(False)
-        self.stats = QLabel()
-        self.statusBar().addWidget(self.stats, 1)
-        self.statusBar().addPermanentWidget(self.progress)
+    # ------------------------------------------------------------------ the two looks
+    def _install_frame(self, new):
+        """Arrange the window in the old look (menu bar, toolbar, docks) or the new one (rail, page header, side
+        panels). The grid and the controls are moved, not made again."""
+        from .ui.new.frame import NewFrame
+        from .ui.old_frame import OldFrame
+        if self.frame is not None:
+            self.frame.teardown()
+        self.frame = NewFrame(self) if new else OldFrame(self)
+        self.frame.build()
+        self.prompt_look(new)
+        self.grid.card.set_look(new)
+        self._update_stats()
+
+    def switch_look(self, new, save=True):
+        """Switch between the old and the new look, live: the list, the selection, the filter, the prompt, a caption
+        being typed, a run and the servers all stay. ``save`` remembers the choice."""
+        self._commit_open_editors()
+        if save:
+            self.s["ui"] = "new" if new else "old"
+            config.save_settings(self.current_settings())
+        if new == theme.NEW and self.frame is not None and self.frame.new == new:
+            return
+        theme.set_look(new, self.s["page_size"])
+        theme.apply(QApplication.instance(), theme.current())
+        self._install_frame(new)
+        if self._preview is not None:
+            self._preview.set_look(new)
+
+    def set_page_size(self, percent):
+        """The new look's page size (75% to 110% in 5% steps), applied at once; saved only when it is not 90%."""
+        percent = config.clean_page_size(percent)
+        if percent == self.s["page_size"] and (not theme.NEW or self.frame.page == percent):
+            return
+        self.s["page_size"] = percent
+        config.save_settings(self.current_settings())
+        if theme.NEW:
+            theme.set_look(True, percent)
+            theme.apply(QApplication.instance(), theme.current())
+            self._install_frame(True)  # every size of the frame is set when it is built
+            if self._preview is not None:
+                self._preview.set_look(True)
+
+    def _show_log(self):
+        """A run or a server start has something to say in the log."""
+        self.frame.show_log()
 
     # ------------------------------------------------------------------ prompts
     def _reload_prompt_combo(self, select=None):
@@ -477,7 +507,7 @@ class MainWindow(QMainWindow):
             msg += f"; {len(bad)} caption file(s) couldn't be read (see log)"
             for e in bad:
                 self._log(f"Couldn't read {caption_path(e['path'])}, so it is left alone: {e['unreadable']}")
-            self.log_dock.show()
+            self._show_log()
         if err:
             self._log(f"Adding images failed: {err}")
             QMessageBox.warning(self, "Add images", f"Adding images failed:\n\n{err}")
@@ -788,6 +818,7 @@ class MainWindow(QMainWindow):
         w = PreviewWindow(self.model, self.proxy, idx.row(), on_error=self._save_failed, parent=self,
                           settings=self.current_settings)
         w.setAttribute(Qt.WA_DeleteOnClose)
+        w.set_look(theme.NEW)
         self._preview = w
         w.show()
 
@@ -817,6 +848,8 @@ class MainWindow(QMainWindow):
         what = f"{n} files ({clips} clips)" if clips else f"{n} images"
         self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}"
                            + (f" · showing {shown}" if shown != n else ""))
+        if self.frame is not None:
+            self.frame.stats_changed()
 
     def _context_menu(self, pos):
         idx = self.grid.indexAt(pos)
@@ -987,15 +1020,21 @@ class MainWindow(QMainWindow):
         return dict(self.s)
 
     def open_settings(self):
+        if self.frame.open_side("settings"):  # the new look: a side panel
+            return
         dlg = SettingsDialog(self.current_settings(), self)
         if dlg.exec():
-            self.s = dlg.result_settings()
-            self._apply_review_options()
-            if not config.save_settings(self.s):
-                QMessageBox.warning(self, "Settings not saved", f"{config.SETTINGS_FILE} couldn't be saved: it "
-                                    "couldn't be read when the app started, so it isn't overwritten, or "
-                                    "another program has it open or the disk is full. The new settings last "
-                                    "until you close the app.")
+            self.apply_settings(dlg.result_settings())
+
+    def apply_settings(self, s):
+        """Use and save the settings from Settings (the dialog, or the new look's side panel)."""
+        self.s = s
+        self._apply_review_options()
+        if not config.save_settings(self.s):
+            QMessageBox.warning(self, "Settings not saved", f"{config.SETTINGS_FILE} couldn't be saved: it "
+                                "couldn't be read when the app started, so it isn't overwritten, or "
+                                "another program has it open or the disk is full. The new settings last "
+                                "until you close the app.")
 
     def open_folder_settings(self):
         """Captions > Folder settings: a prompt, prefix, suffix or trigger word for one folder of the list."""
@@ -1022,7 +1061,7 @@ class MainWindow(QMainWindow):
         if mode == theme.current():
             return
         theme.apply(QApplication.instance(), mode)
-        self.brand.setPixmap(theme.logo(26))
+        self.frame.retheme()
         self.grid.empty_logo = None
         self.grid.viewport().update()
         self.s["theme"] = mode
@@ -1041,7 +1080,7 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)
         self.statusBar().showMessage("Loading model onto GPU(s)… (see View ▸ Log)")
-        self.log_dock.show()
+        self._show_log()
 
         ticket = self.servers.begin()  # here, so a Stop pressed from now on reaches this start
 
@@ -1498,7 +1537,7 @@ class MainWindow(QMainWindow):
         msg += f" — {', '.join(notes)} (see log)" if notes else ""
         self.statusBar().showMessage(msg, 8000)
         if notes or reason:
-            self.log_dock.show()
+            self._show_log()
         self._post_job_note(reason)  # before the box below: it stays open until you are back at the PC
         if reason:
             self._log(reason.replace("\n\n", " "))
@@ -1570,7 +1609,7 @@ class MainWindow(QMainWindow):
         self.run_managed = False
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)
-        self.log_dock.show()
+        self._show_log()
         paths = [self.model.items[r]["path"] for r in rows]
         self._log(f"Caption on vast.ai: {len(paths)} image(s), {job['offer']['n']}x {job['offer']['gpu']} at "
                   f"${job['offer']['dph']:.3f}/h, {job['model']['repo']}/{job['model']['file']}, after: {job['after']}")
@@ -1648,7 +1687,7 @@ class MainWindow(QMainWindow):
         self._update_undo()
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)
-        self.log_dock.show()
+        self._show_log()
         self.vast_job_run = run["run_id"]
         self.vast.recover(run, key, "destroy" if clicked is destroy else "download")
 
@@ -1728,7 +1767,7 @@ class MainWindow(QMainWindow):
         self._update_undo()
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)
-        self.log_dock.show()
+        self._show_log()
         self.vast_job_run = run["run_id"]
         self.vast.recover(run, key, "download")
 

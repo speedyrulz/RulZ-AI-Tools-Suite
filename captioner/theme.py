@@ -30,13 +30,26 @@ PALETTES = {
 }
 
 _mode = DARK
+NEW = False  # the new look (2.4.0 preview) is in use: colours, sizes and the stylesheet come from ui/new/style.py
 
 
 def current():
     return _mode
 
 
+def set_look(new, page=None):
+    """Use the old look or the new one (at ``page`` percent). Call ``apply`` afterwards to show it."""
+    global NEW
+    NEW = bool(new)
+    if page is not None:
+        from .ui.new import style
+        style.set_page(page)
+
+
 def colors(mode=None):
+    if NEW:  # the old names, in the new look's colours
+        from .ui.new import style
+        return style.legacy(mode or _mode)
     return PALETTES[mode or _mode]
 
 
@@ -56,6 +69,18 @@ def ui_family():
 def display_family():
     """Titles: Segoe UI Variable Display, else Segoe UI."""
     return "Segoe UI Variable Display" if "Segoe UI Variable Display" in QFontDatabase.families() else "Segoe UI"
+
+
+def mark(height):
+    """The R mark (the rail's), scaled for the screen's DPI."""
+    pm = QPixmap(asset("mark-light.png" if _mode == LIGHT else "mark.png"))
+    if pm.isNull():
+        return pm
+    screen = QGuiApplication.primaryScreen()
+    dpr = screen.devicePixelRatio() if screen else 1.0
+    pm = pm.scaledToHeight(round(height * dpr), Qt.SmoothTransformation)
+    pm.setDevicePixelRatio(dpr)
+    return pm
 
 
 def logo(height):
@@ -79,6 +104,10 @@ def apply(app, mode=DARK):
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark if _mode == DARK else Qt.ColorScheme.Light)
     except Exception:
         pass
+    if NEW:
+        from .ui.new import style
+        style.apply(app, _mode)
+        return
     app.setStyle("Fusion")
     f = QFont(ui_family())
     f.setPointSizeF(10.5)
