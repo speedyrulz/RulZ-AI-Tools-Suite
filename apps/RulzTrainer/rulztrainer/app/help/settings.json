@@ -58,6 +58,19 @@
    "ltx-2-3"
   ]
  },
+ "audio_preservation_weight": {
+  "long": "Experimental, MiniMax H3 only. Default `0` (off). H3 has no audio-only layers: a LoRA trained on pictures or silent clips changes layers that also make the sound of its videos, and can wear that sound down. With a weight above 0, each batch without sound (pictures, silent clips, and clips whose sound is left out at an audio loss weight of 0; never sound recordings) gets a second pass: the model is given made-up sound at a random noise level on a short silent clip (56 frames, 2.3 s) with the batch's captions, and its audio prediction is held to the one it makes there with the LoRA off, weighted by this (0.1 is a start). The step line reports it as `audio keep`. It costs one forward with the LoRA off and one forward and backward with it on, on a small input. Not with a full fine-tune or a parallel race. Not tested on the real weights. Ported from AkaneTendo25's musubi-tuner.",
+  "topics": [
+   "minimax-h3",
+   "datasets"
+  ]
+ },
+ "audio_preservation_every": {
+  "long": "How often the audio preservation pass runs: every this many steps (default 1, every step; minimum 1). Only with an [audio preservation weight](setting:audio_preservation_weight) above 0, MiniMax H3 only.",
+  "topics": [
+   "minimax-h3"
+  ]
+ },
  "automagic_clip_threshold": {
   "long": "How large an Automagic update may be before it is trimmed: the update's trust region. Default 1.0. Applies to Automagic 3, Automagic 4 and the Keel family.",
   "topics": [
@@ -629,6 +642,13 @@
   "topics": [
    "likeness-probes",
    "optimizers"
+  ]
+ },
+ "ffn_chunk_rows": {
+  "long": "Experimental, MiniMax H3 models only (MiniMax H3, P-H3-Image and MiniMax-H3-Image). Default `0` (off); otherwise 256 to 65536 tokens, and 2048 is a start. Each main block's feed-forward then runs that many tokens at a time, and each piece is recomputed in the backward. The feed-forward's temporaries are the largest of a block (about 1.2 GB at 10k tokens and 4 GB on a long clip, in bf16), and chunked they are never all alive at once: less VRAM on long clips and large pictures, for one more pass of the feed-forward per step. The result is the same as without it (nvfp4 layers on the FP4 path differ slightly: each piece is scaled by its own largest value). It does nothing inside compiled blocks, in block-swapped blocks, or while Keel's face gain or Hull's region gains are on. Not measured on a GPU: compare the step time and peak VRAM with a run without it. Ported from AkaneTendo25's musubi-tuner.",
+  "topics": [
+   "memory-and-speed",
+   "minimax-h3"
   ]
  },
  "finetune": {
