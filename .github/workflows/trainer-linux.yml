@@ -31,6 +31,12 @@ jobs:
         run: |
           python -m pip install --quiet pytest
           python -m pytest -q -p no:cacheprovider -rs tests/test_vast_template.py
+      - name: The idle watchdog of a rented machine, before psutil is installed (/proc, real symlinks)
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: |
+          python -m pip uninstall --quiet -y psutil
+          python -m pytest -q -p no:cacheprovider -rs tests/test_vast_watchdog.py
       - name: Deleting downloaded models (the Hugging Face cache's links)
         env:
           CUDA_VISIBLE_DEVICES: '-1'
