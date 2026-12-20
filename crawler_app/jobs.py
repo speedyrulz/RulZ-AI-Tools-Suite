@@ -1,0 +1,564 @@
+"""The Image Crawler's job command: the `crawl` step of a workflow, without the page (docs/job-contract.md and
+docs/workflow-steps.md, "Collect", in the suite repository).
+
+    python -m crawler_app.jobs options --kind crawl
+    python -m crawler_app.jobs check   --kind crawl --request REQ.json
+    python -m crawler_app.jobs run     --kind crawl --request REQ.json --out DIR --watch-stdin
+
+It uses the app's own RunManager, RunOptions and DetectionService inside this one program: no web server, no queue.json,
+no history. Everything the search writes lies in DIR\\.work (CRAWLER_OUTPUT, CRAWLER_QUEUE, CRAWLER_CHECKLISTS and
+CRAWLER_EXPORT_SETTINGS point there); the app's own sign-ins (CRAWLER_SESSIONS) and the model's answer cache
+(CACHE_PATH) stay where the app keeps them. llama-server is found as start_llama_server.ps1 finds it
+(LLAMA_SERVER_EXE, then the llama.cpp folder of the app, then LM Studio's). LLAMA_MODEL_DIR names a folder with the
+model files when they are not in image_detection\\LLM (as -ModelDir of that script does).
+
+How a step runs, in DIR\\.work:
+  search/        one folder of the app's own kind for every start of the search, and `_seed`, the list of what is
+                 finished that the next start skips (seen.json.gz of a stopped search also lists pictures that were
+                 only found, so it is not used)
+  judged.jsonl   the hashes of pictures the model said no to (matches.json holds those it said yes to)
+  rule.json      the description turned into a rule once, so a Resume judges by the same one
+  ids.json       the pictures in order with their ids, written before the first copy, so a cut-off copy resumes the same
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+from . import __version__
+from . import rulz_job as rj
+
+APP_DIR = Path(__file__).resolve().parents[1]
+# llama-server as image_detection/scripts/start_llama_server.ps1 starts it (a test compares the two)
+MODEL_NAME = "Qwen3-VL-8B-Instruct-abliterated"
+MODEL_FILE = f"{MODEL_NAME}.Q8_0.gguf"
+MMPROJ_FILE = f"{MODEL_NAME}.mmproj-f16.gguf"
+SERVER_CONTEXT = 8192
+SERVER_PARALLEL = 2  # LLAMA_PARALLEL of the engine stays at its default, the same number
+SERVER_KV_TYPE = "q8_0"
+VRAM_MB = 11800  # about 11.5 GB with these flags
+LOAD_WAIT_S = 900  # the longest wait for the model to load
+
+READABLE = frozenset({".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".webp", ".tif", ".tiff"})  # the Image Preparer's
+MAX_PAGES, MAX_DEPTH = 200, 3
+SEARCH_FACTOR, SEARCH_LIMIT = 20, 10000  # pictures looked at: at most 20 times `most`, never more than 10,000
+DISK_MB_PER_PICTURE = 6  # a kept picture lies twice for a while (search folder and result), and others are looked at
+SEED = "_seed"
+NOTHING_FOUND = "No matching images were found."
+
+
+def server_args(model: Path, mmproj: Path, port: int) -> list[str]:
+    return ["-m", str(model), "--mmproj", str(mmproj), "-ngl", "99", "-fa", "on", "--jinja",
+            "-c", str(SERVER_CONTEXT), "--parallel", str(SERVER_PARALLEL), "-ctk", SERVER_KV_TYPE, "-ctv", SERVER_KV_TYPE,
+            "--host", "127.0.0.1", "--port", str(port)]
+
+
+def find_server() -> tuple[str, list[str]] | None:
+    """(program, folders for the front of PATH) of llama-server, searched as start_llama_server.ps1 does; None if none."""
+    env = os.environ.get("LLAMA_SERVER_EXE")
+    if env:
+        return (env, []) if Path(env).is_file() else None
+    bundled = APP_DIR / "llama.cpp" / "llama-server.exe"
+    if bundled.is_file():
+        return str(bundled), []
+    backends = Path(os.environ.get("USERPROFILE") or "~").expanduser() / ".lmstudio" / "extensions" / "backends"
+    best = None
+    for d in backends.glob("llama.cpp-win-x86_64-nvidia-cuda12-avx2-*"):
+        if (d / "llama-server.exe").is_file():
+            version = tuple(int(x) for x in re.findall(r"\d+", d.name.rsplit("-", 1)[-1]))
+            if best is None or version > best[0]:
+                best = (version, d)
+    if best is None:
+        return None
+    return str(best[1] / "llama-server.exe"), [str(best[1]), str(backends / "vendor" / "win-llama-cuda12-vendor-v2")]
+
+
+def model_files() -> tuple[Path, Path]:
+    d = Path(os.environ.get("LLAMA_MODEL_DIR") or APP_DIR / "image_detection" / "LLM" / f"{MODEL_NAME}.Q8_0")
+    return d / MODEL_FILE, d / MMPROJ_FILE
+
+
+def chromium_ready() -> bool:
+    """Whether the Chromium this Playwright wants for a headless start is installed, found by looking at the
+    folders: no browser and no driver is started."""
+    import playwright
+
+    try:
+        browsers = json.loads((Path(playwright.__file__).parent / "driver" / "package" / "browsers.json")
+                              .read_text(encoding="utf-8"))["browsers"]
+    except (OSError, ValueError, KeyError):
+        return False
+    revisions = {b.get("name"): b.get("revision") for b in browsers if isinstance(b, dict)}
+    name, folder = (("chromium-headless-shell", "chromium_headless_shell") if "chromium-headless-shell" in revisions
+                    else ("chromium", "chromium"))
+    if name not in revisions:
+        return False
+    env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if env == "0":
+        base = Path(playwright.__file__).parent / "driver" / "package" / ".local-browsers"
+    elif env:
+        base = Path(env)
+    elif sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or "~").expanduser() / "ms-playwright"
+    elif sys.platform == "darwin":
+        base = Path("~/Library/Caches/ms-playwright").expanduser()
+    else:
+        base = Path("~/.cache/ms-playwright").expanduser()
+    return (base / f"{folder}-{revisions[name]}" / "INSTALLATION_COMPLETE").is_file()
+
+
+def _write(path: Path, data: bytes) -> None:
+    part = path.with_name(path.name + ".part")
+    with open(part, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(part, path)
+
+
+def _read(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _readable(entry: dict) -> bool:
+    return Path(entry["file"]).suffix.lower() in READABLE
+
+
+class _Everything:
+    """Stands in for the model when `keep` is empty: every picture is a yes. No model, no card."""
+
+    async def classify(self, images, tags, threshold=None):
+        return {i.id: {"status": "ok", "cached": False,
+                       "tags": {t.id: {"match": True, "confidence": 1.0, "evidence": "kept: no description was set"}
+                                for t in tags}} for i in images}
+
+    async def aclose(self) -> None:
+        pass
+
+
+class _Judged:
+    """The model, and a list (judged.jsonl) of the pictures it said no to: a no is final the moment it is given, which
+    is what lets a Resume skip such a picture even when the search was ended by force."""
+
+    def __init__(self, inner, path: Path, threshold: float):
+        self._inner, self._path, self._threshold = inner, path, threshold
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    async def classify(self, images, tags, threshold=None):
+        out = await self._inner.classify(images, tags, threshold)
+        no = []
+        for img in images:
+            r = out.get(img.id) or {}
+            if r.get("status") == "skipped" or (r.get("status") == "ok" and not any(
+                    t.get("match") and t.get("confidence", 0) >= self._threshold for t in (r.get("tags") or {}).values())):
+                no.append(img.id)
+        if no:
+            with open(self._path, "ab") as f:
+                f.write(("\n".join(no) + "\n").encode("ascii", "replace"))
+        return out
+
+
+class _ModelServer:
+    """llama-server on a free port of this PC, started by this command with the flags of the app's own script. It is in
+    the command's job object, so it ends with the command, also when that is ended by force."""
+
+    def __init__(self, program: str, path: list[str]):
+        self.program, self.path = program, path
+        self.port = rj.free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.proc = None
+
+    def start(self) -> None:
+        model, mmproj = model_files()
+        env = dict(os.environ)
+        if self.path:
+            env["PATH"] = os.pathsep.join([*self.path, env.get("PATH", "")])
+        try:
+            self.proc = rj.spawn([self.program, *server_args(model, mmproj, self.port)], env=env)
+        except OSError:
+            raise rj.JobError("missing", "The program that runs the picture model could not be started.") from None
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def healthy(self) -> bool:
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(f"{self.url}/health", timeout=3) as r:
+                return r.status == 200
+        except OSError:
+            return False
+        except ValueError:
+            return False
+
+    def wait_ready(self, job: rj.Job) -> None:
+        job.progress("Loading the picture model")
+        until = time.monotonic() + LOAD_WAIT_S
+        while not self.healthy():
+            if not self.alive():
+                raise rj.JobError("failed", "The picture model stopped while it was loading.", retry=True)
+            if time.monotonic() > until:
+                raise rj.JobError("failed", "The picture model did not load in time.", retry=True)
+            job.wait(0.5)
+
+    def stop(self) -> None:
+        if self.proc is None:
+            return
+        found = rj.program(self.proc.pid) if self.proc.poll() is None else None
+        if found is not None:
+            rj.end_program(found)
+        try:
+            self.proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _attempts(search: Path) -> list[tuple[Path, "object"]]:
+    """The folders of the earlier starts of the search, oldest first, with their matches read back."""
+    from .storage import RunStorage
+
+    found = []
+    if search.is_dir():
+        for d in search.iterdir():
+            if d.is_dir() and d.name != SEED and (d / "matches.json").is_file():
+                try:
+                    found.append((d.stat().st_ctime_ns, d.name, d, RunStorage.load(d)))
+                except (OSError, ValueError):
+                    print(f"crawl: {d.name} has no readable matches.json; its pictures are searched for again",
+                          file=sys.stderr)
+    return [(d, st) for _, _, d, st in sorted(found, key=lambda x: x[:2])]
+
+
+def _kept_by(attempts) -> int:
+    from .storage import is_visible
+
+    seen = set()
+    for _, st in attempts:
+        for e in st.entries_copy():
+            if is_visible(e) and _readable(e):
+                seen.add(e["sha256"])
+    return len(seen)
+
+
+class Crawl(rj.Step):
+    kind = "crawl"
+
+    def needs_card(self, request: dict) -> bool:
+        return bool(request["settings"]["keep"].strip())
+
+    def options(self) -> dict[str, list[dict]]:
+        return {}
+
+    # ---- check ---------------------------------------------------------------------------------------------------
+
+    def _problems(self, request: dict) -> list[tuple[str, str]]:
+        from .folder import list_image_files
+        from .urls import normalize_page_url
+
+        s = request["settings"]
+        src = s["source"]
+        found: list[tuple[str, str]] = []
+        if "website" in src:
+            if not normalize_page_url(src["website"]):
+                found.append(("bad-request", "That website address cannot be used."))
+            elif s["signIn"]:
+                from .config import AppSettings
+                from .signin import has_session
+
+                if not has_session(AppSettings().sessions_dir, normalize_page_url(src["website"])):
+                    found.append(("missing", "There is no saved sign-in for this website: sign in once in the Image Crawler first."))
+            if not chromium_ready():
+                found.append(("missing", "The browser the Image Crawler uses (Chromium) is not installed yet: update the Image Crawler."))
+        else:
+            if s["signIn"]:
+                found.append(("bad-request", "A saved sign-in can only be used with a website."))
+            folder = Path(src["folder"])
+            if not folder.is_dir():
+                found.append(("missing", "The folder to look through was not found."))
+            elif not list_image_files(folder, True, None, 1):
+                found.append(("nothing-left", "That folder has no pictures in it."))
+        if s["keep"].strip():
+            if find_server() is None:
+                found.append(("missing", "The program that runs the picture model (llama-server) was not found."))
+            if not all(p.is_file() for p in model_files()):
+                found.append(("missing", "The picture model is not downloaded yet: get it in the Image Crawler first."))
+        return found
+
+    def check(self, request: dict, source) -> rj.Check:
+        s = request["settings"]
+        return rj.Check(self._problems(request), VRAM_MB if s["keep"].strip() else 0, 50 + s["most"] * DISK_MB_PER_PICTURE)
+
+    # ---- run -----------------------------------------------------------------------------------------------------
+
+    def run(self, job: rj.Job) -> dict:
+        work = job.work
+        plan = _read(work / "ids.json")
+        if not (isinstance(plan, dict) and plan.get("version") == 1):
+            plan = self._search(job)
+        self._copy(job, plan)
+        return {}
+
+    def _search(self, job: rj.Job) -> dict:
+        s = job.settings
+        problems = self._problems(job.request)
+        if problems:
+            raise rj.JobError(*problems[0])
+        out = job.out.resolve()
+        folder = s["source"].get("folder")
+        if folder:
+            there = Path(folder).resolve()
+            if there == out or there in out.parents or out in there.parents:
+                raise rj.JobError("bad-request", "The folder to look through cannot be the result folder of this step.")
+        search = job.work / "search"
+        search.mkdir(exist_ok=True)
+        attempts = _attempts(search)
+        message, stats, kept = "", {}, _kept_by(attempts)
+        if kept < s["most"]:
+            keep = s["keep"].strip()
+            server = None
+            if keep:
+                program, path = find_server()
+                server = _ModelServer(program, path)
+                server.start()
+            try:
+                if server is not None:
+                    server.wait_ready(job)
+                message, stats = asyncio.run(self._attempt(job, search, attempts, kept, server))
+            finally:
+                if server is not None:
+                    server.stop()
+            attempts = _attempts(search)
+        plan = self._plan(attempts, s["most"])
+        if not any(p["state"] == "done" for p in plan["pictures"]):
+            if plan["pictures"]:
+                raise rj.JobError("nothing-left", "The pictures that matched are of types the next steps cannot read.")
+            raise rj.JobError("nothing-left", message or NOTHING_FOUND)
+        self._tell(job, plan, stats, message)
+        _write(job.work / "ids.json", json.dumps(plan).encode("utf-8"))
+        return plan
+
+    async def _attempt(self, job: rj.Job, search: Path, attempts, kept: int, server) -> tuple[str, dict]:
+        from image_detection import DetectionService, ModelError, ModelServerDown, Settings
+        from .config import AppSettings
+        from .runs import DISK_FULL_MESSAGE, ENGINE_DOWN_MESSAGE, RunManager, RunOptions, close_quietly
+        from .server import suggest_threshold
+        from .urls import normalize_page_url
+
+        s, work = job.settings, job.work
+        keep = s["keep"].strip()
+        for name, var in (("search", "CRAWLER_OUTPUT"), ("queue.json", "CRAWLER_QUEUE"),
+                          ("checklists.json", "CRAWLER_CHECKLISTS"), ("export_settings.json", "CRAWLER_EXPORT_SETTINGS")):
+            os.environ[var] = str(work / name)
+        settings = AppSettings(output_dir=search, checklists_path=work / "checklists.json", queue_path=work / "queue.json",
+                               export_settings_path=work / "export_settings.json", headless=True)
+        url = normalize_page_url(s["source"]["website"]) if "website" in s["source"] else ""
+        folder = str(Path(s["source"]["folder"]).resolve()) if "folder" in s["source"] else None
+        svc, pw, browser, run = None, None, None, None
+        try:
+            if keep:
+                real = DetectionService(Settings(llama_urls=[server.url], llama_parallel=SERVER_PARALLEL))
+                rule = _read(work / "rule.json")
+                if not (isinstance(rule, dict) and rule.get("keep") == keep):
+                    try:
+                        made = await real.expand_tag(keep)
+                    except ModelServerDown:
+                        await real.aclose()
+                        raise rj.JobError("failed", "The picture model did not answer.", retry=True) from None
+                    except (ModelError, ValueError):
+                        await real.aclose()
+                        raise rj.JobError("failed", "The picture model could not turn your description into a rule.") from None
+                    rule = {"keep": keep, "id": made["id"], "rubric": made["rubric"],
+                            "threshold": suggest_threshold(keep, made["rubric"])}
+                    _write(work / "rule.json", json.dumps(rule).encode("utf-8"))
+                svc = _Judged(real, work / "judged.jsonl", rule["threshold"])
+                tag = {"id": rule["id"], "rubric": rule["rubric"], "threshold": rule["threshold"], "prompt": keep}
+            else:
+                svc = _Everything()
+                tag = {"id": "all_pictures", "rubric": "Every picture is kept.", "threshold": 0.7, "prompt": ""}
+            if url:
+                from playwright.async_api import async_playwright
+
+                try:
+                    pw = await async_playwright().start()
+                    browser = await pw.chromium.launch(headless=True)
+                except Exception as e:  # noqa: BLE001
+                    print(f"crawl: the browser could not be started: {e}", file=sys.stderr)
+                    raise rj.JobError("missing", "The browser the Image Crawler uses (Chromium) could not be started.") from None
+                job.note("robots.txt is not used, as in the Image Crawler's own default.")
+            seeded = self._seed(search, attempts, work / "judged.jsonl")
+            opts = RunOptions(
+                url=url, folder=folder, recursive=True, tags=[tag], mode="any", near_duplicates="strict",
+                threshold=tag["threshold"], max_pages=MAX_PAGES, max_depth=MAX_DEPTH,
+                max_images=min(SEARCH_FACTOR * s["most"], SEARCH_LIMIT), respect_robots=False, stay_in_path=False,
+                page_delay_s=1.0, prefer_originals=True, min_megapixels=0.0,
+                skip_seen_from=SEED if seeded else None, use_signin=bool(url) and s["signIn"])
+            run = RunManager(settings, svc, browser).create(opts)
+            job.progress("Starting the search")
+            restarts, shown, last = 0, None, 0.0
+            while not run.finished:
+                job.check_stop()
+                await asyncio.sleep(0.2)
+                have = kept + sum(1 for e in (run.storage.entries_copy() if run.storage else [])
+                                  if not e.get("replaced_by") and _readable(e))
+                if have >= s["most"]:
+                    run.cancel()
+                    break
+                if run.status == "paused":
+                    if run.message == DISK_FULL_MESSAGE:
+                        raise rj.JobError("failed", "The drive is full: free some space, then resume this step.", retry=True)
+                    if run.message == ENGINE_DOWN_MESSAGE and server is not None:
+                        restarts = await self._engine_back(job, run, server, restarts)
+                st = run.stats
+                key = (have, st["images_found"], st["pages_crawled"])
+                if key != shown and time.monotonic() - last >= 1.0:
+                    shown, last = key, time.monotonic()
+                    where = f" on {st['pages_crawled']} pages" if url else ""
+                    job.progress(f"Looked at {st['images_found']} pictures{where}, kept {have}",
+                                 done=min(have, s["most"]), total=s["most"])
+            await run.wait()
+            if run.status == "failed":
+                print(f"crawl: the search failed: {run.message}", file=sys.stderr)
+                raise rj.JobError("failed", "The search stopped because of a problem. Its log says more.")
+            return ("" if run.status == "cancelled" else run.message), dict(run.stats)
+        finally:
+            if run is not None and not run.finished:
+                run.cancel()
+                await run.wait()
+            if browser is not None:
+                await close_quietly("browser", browser.close)
+            if pw is not None:
+                await close_quietly("Playwright driver", pw.stop)
+            if svc is not None:
+                await svc.aclose()
+
+    async def _engine_back(self, job: rj.Job, run, server: _ModelServer, restarts: int) -> int:
+        """The run is paused because the model does not answer: wait for it, or start it again once."""
+        if server.alive():
+            until = time.monotonic() + 120
+            while not await asyncio.to_thread(server.healthy):
+                if not server.alive():
+                    return await self._engine_back(job, run, server, restarts)
+                if time.monotonic() > until:
+                    raise rj.JobError("failed", "The picture model stopped answering.", retry=True)
+                job.check_stop()
+                await asyncio.sleep(0.5)
+        else:
+            if restarts >= 1:
+                raise rj.JobError("failed", "The picture model stopped again after it was started once more.", retry=True)
+            job.note("The picture model stopped. Starting it again.", "warning")
+            await asyncio.to_thread(server.start)
+            await asyncio.to_thread(server.wait_ready, job)
+            restarts += 1
+        run.resume()
+        return restarts
+
+    def _seed(self, search: Path, attempts, judged: Path) -> bool:
+        """`_seed`, a folder in the shape of a finished search whose seen list holds exactly what is finished: the
+        pictures the earlier starts saved (address and hash) and those the model said no to (hash)."""
+        from .seen import SeenSet
+
+        seen, any_ = SeenSet(), False
+        for _, st in attempts:
+            for e in st.entries_copy():
+                seen.add_sha(e["sha256"])
+                seen.add_urls([e.get("url", "")])
+                any_ = True
+        try:
+            for line in judged.read_text(encoding="ascii", errors="replace").splitlines():
+                if re.fullmatch(r"[0-9a-f]{64}", line):
+                    seen.add_sha(line)
+                    any_ = True
+        except OSError:
+            pass
+        if not any_:
+            return False
+        folder = search / SEED
+        folder.mkdir(exist_ok=True)
+        seen.write(folder)
+        _write(folder / "matches.json", b'{"format": 2, "matches": []}')
+        return True
+
+    def _plan(self, attempts, most: int) -> dict:
+        """Every picture with its id, in the order the searches saved them (the order of finding is not recorded): the
+        first `most` that the next steps can read, and the unreadable ones among them as left out."""
+        from .dataset_export import select_items
+
+        known, pictures, done, extra = set(), [], 0, 0
+        for folder, st in attempts:
+            by_file = {e["file"]: e for e in st.entries_copy()}
+            for item in select_items(st, 0.0, None):
+                sha = by_file[item.file]["sha256"]
+                if sha in known:
+                    continue
+                known.add(sha)
+                if done >= most:
+                    extra += 1
+                    continue
+                ext = Path(item.file).suffix.lower()
+                p = {"id": f"{len(pictures) + 1:04d}", "attempt": folder.name, "file": item.file, "ext": ext, "sha": sha}
+                if item.path is None:
+                    p.update(state="left-out", reason="The saved copy of this picture is gone.")
+                elif ext not in READABLE:
+                    p.update(state="left-out",
+                             reason=f"Pictures of this type ({ext[1:].upper()}) cannot be read by the next steps.")
+                else:
+                    p["state"] = "done"
+                    done += 1
+                pictures.append(p)
+        return {"version": 1, "pictures": pictures, "extra": extra}
+
+    def _tell(self, job: rj.Job, plan: dict, stats: dict, message: str) -> None:
+        s = job.settings
+        kept = sum(1 for p in plan["pictures"] if p["state"] == "done")
+        website = "website" in s["source"]
+        if message:
+            job.note(message, "warning")
+        if kept < s["most"]:
+            if stats.get("pages_crawled", 0) >= MAX_PAGES:
+                why = f"the search stopped after {MAX_PAGES} pages"
+            elif stats.get("images_found", 0) >= min(SEARCH_FACTOR * s["most"], SEARCH_LIMIT):
+                why = f"the search stopped after looking at {min(SEARCH_FACTOR * s['most'], SEARCH_LIMIT)} pictures"
+            elif website:
+                why = f"the whole website was searched, up to {MAX_DEPTH} links deep"
+            else:
+                why = "the whole folder was looked through"
+            job.note(f"Kept {kept} of the {s['most']} pictures asked for: {why}.", "warning")
+        if plan["extra"]:
+            job.note(f"{plan['extra']} more matching pictures were found and are not kept, as you asked for {s['most']}.")
+        parts = [f"{stats[k]} {text}" for k, text in (
+            ("pages_failed", "pages that did not load"), ("pages_blocked", "pages the website blocked"),
+            ("fetch_errors", "pictures that could not be downloaded"), ("images_blocked", "pictures the website blocked"),
+            ("skipped", "pictures that were too small")) if stats.get(k)]
+        if parts:
+            job.note("Not used: " + ", ".join(parts) + ".", "warning")
+
+    def _copy(self, job: rj.Job, plan: dict) -> None:
+        search = job.work / "search"
+        pictures = plan["pictures"]
+        for n, p in enumerate(pictures):
+            job.check_stop()
+            if p["id"] in job.finished:
+                continue
+            if p["state"] == "left-out":
+                job.leave_out(p["id"], p["reason"])
+            else:
+                name = p["id"] + p["ext"]
+                if job.place(name, search / p["attempt"] / p["file"]) != p["sha"]:
+                    raise rj.JobError("failed", "A picture the search saved has changed on the disk.")
+                job.done(p["id"], name)
+            job.progress("Copying the pictures", done=n + 1, total=len(pictures))
+
+
+if __name__ == "__main__":
+    rj.main([Crawl], __version__)
