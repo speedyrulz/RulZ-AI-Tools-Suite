@@ -446,7 +446,7 @@ def test_module_dropout_goes_to_the_page_and_back():
 
 
 def test_automagic_lr_reset_goes_to_the_page_and_back():
-    loaded = TrainConfig(optimizer="keel", automagic_lr_reset=True, automagic_lr_reset_to=5e-5,
+    loaded = TrainConfig(optimizer="keel5", automagic_lr_reset=True, automagic_lr_reset_to=5e-5,
                          datasets=[{"path": "a"}])
     f = _filled_form(loaded)
     assert (f.w["automagic_lr_reset"].value, f.w["automagic_lr_reset_to"].value) == (True, 5e-5)
@@ -460,7 +460,7 @@ def test_automagic_lr_reset_goes_to_the_page_and_back():
 
 
 def test_keel_lookahead_lr_to_goes_to_the_page_and_back():
-    loaded = TrainConfig(optimizer="keel", keel_lookahead=True, keel_lookahead_lr_to=5e-5,
+    loaded = TrainConfig(optimizer="keel5", keel_lookahead=True, keel_lookahead_lr_to=5e-5,
                          keel_lookahead_lock=True, datasets=[{"path": "a"}])
     f = _filled_form(loaded)
     assert (f.w["keel_lookahead"].value, f.w["keel_lookahead_lr_to"].value,

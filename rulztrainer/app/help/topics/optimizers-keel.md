@@ -40,17 +40,21 @@ replaces:
 dropped:
 - item: Setting keys the pack attached to this section that are only named in passing (face_weight, body_weight, lora_targets, isolation_pair_weight)
   reason: kept only as mentions of the probes' face and body weights
-summary: 'Keel is Automagic 4 with extra machinery for character LoRAs: gauge preconditioner, noise bands, consensus gate, lookahead and face gain. None of it is proven better than adamw8bit yet.'
+summary: 'Keel is Automagic with extra machinery for character LoRAs: gauge preconditioner, noise bands, consensus gate, lookahead and face gain. None of it is proven better than adamw8bit yet.'
 ---
-`keel` is Automagic 4 for character LoRAs, with every [Automagic 4 setting](topic:optimizers-automagic) and extras of its own (details in `docs/keel-optimizer.md`). Use it for a person's likeness and race it against `adamw8bit`: measured on one set with two seeds against `adamw8bit`, it showed a repeated face gain (about 5 to 9 FaceNet points) and no repeated body gain, so race it on your own photos.
+`keel5` is Keel on [Automagic 5](topic:optimizers-automagic) for character LoRAs: Automagic 5's step and rate, plus the extras below (details in `docs/keel-optimizer.md`). Use it for a person's likeness and race it against `adamw8bit`. It has never run on a real model. The first Keel, on Automagic 4, was measured on one set with two seeds against `adamw8bit`: it showed a repeated face gain (about 5 to 9 FaceNet points) and no repeated body gain. RulZ AI Trainer removed it with Automagic 4 in 4.154.0; a config naming `keel` or `keel_fb` loads as `keel5` or `keel5_fb`.
 
 ## The family
 
-- `keel`: Automagic 4 plus the machinery below.
-- `keel_fb`: Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face. See below.
-- `keel3` and `keel3_fb`: the same on Automagic 3's learning-rate controller instead of Automagic 4's. The rate follows Automagic 3's extremes-only vote, with no cap on the most sensitive weights and no Vote, Sensitivity quantile or Max lr change setting. Automagic 3 is the version ostris advises where Automagic 4 is unstable; its step is slower. Never run on a real model: race them against `keel` before relying on them.
+- `keel5`: Automagic 5 plus the machinery below.
+- `keel5_fb`: Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face. See below.
+- `keel3` and `keel3_fb`: the same on Automagic 3's step and learning-rate controller instead of Automagic 5's. The rate follows Automagic 3's extremes-only vote on the update signs.
 
-LoKr, OFT and BOFT have no LoRA pairs, so there Keel is Automagic 4. The same holds for LoHa, GLoRA and HRA. In a combined adapter, the LoRA part gets the pair rules.
+None of the four has run on a real model: race them against `adamw8bit` before relying on them.
+
+On Automagic 5 two of the extras do less: it divides each tensor's gradient by its own size first, so the noise bands' scaling only matters between the micro-batches of one step, and its step is not sign-preserving, so the cautious mask no longer guarantees the final update's sign. The band weights, the consensus gate, the lookahead and the face gain act as on Automagic 3.
+
+LoKr, OFT and BOFT have no LoRA pairs, so there the gauge preconditioner has nothing to do. The same holds for LoHa, GLoRA and HRA. In a combined adapter, the LoRA part gets the pair rules.
 
 ## Gauge preconditioner and cautious mask
 
@@ -70,7 +74,7 @@ LoKr, OFT and BOFT have no LoRA pairs, so there Keel is Automagic 4. The same ho
 
 - empty: 1 everywhere.
 - `identity`: a hump over the face bands, sigma 0.12 to 0.5.
-- `subject`: a plateau over the face's and the body's bands alike, sigma 0.18 to 0.82. For `keel_fb` and `keel3_fb`.
+- `subject`: a plateau over the face's and the body's bands alike, sigma 0.18 to 0.82. For `keel5_fb` and `keel3_fb`.
 - or one number per band, comma-separated.
 
 ## Consensus gate
@@ -83,7 +87,7 @@ LoKr, OFT and BOFT have no LoRA pairs, so there Keel is Automagic 4. The same ho
 
 - `sign`: one vote per micro-batch. Stores 1 byte per weight for the step.
 - `magnitude`: votes weighted by gradient size, so a photo that says little about a weight barely votes. Stores 4 bytes per weight for the step.
-- `auto`: sign for `keel` and `keel3`, magnitude for the `_fb` names.
+- `auto`: sign for `keel5` and `keel3`, magnitude for the `_fb` names.
 
 ## Lookahead
 
@@ -104,16 +108,16 @@ LoKr, OFT and BOFT have no LoRA pairs, so there Keel is Automagic 4. The same ho
 
 The switches act only with a Keel optimizer and Lookahead on; otherwise they are ignored. They are refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. A switch is not undone by a later pull. Only a resume from a training state keeps the stage: a new run started from a LoRA file begins at the first type. On SDXL and LTX a switch target means exactly what it names (logit_normal does not become the family's reference curve). If the held-out sweeps stop working, the lookahead falls back to the probes and says so in the log. Monitor and the run report show the type in use, and since which step. At each switch, after the pull, a LoRA is saved as `<job>_switch1_<type that finished>_<step>.safetensors` (`switch2` for the second): the weights after the pull, the weight average when that is on, so a new run started from it starts from the average. A failed save is a warning and training goes on; Keep checkpoints and trimming never delete these files. The run report names why a type changed ("after its step limit" when the maximum ended it).
 
-## Face gain and keel_fb
+## Face gain and the _fb names
 
 **Face gain** (`keel_face_gain`, default 0 = off; try 0.5) scales each LoRA pair's step by how much of its gradient comes from the face's tokens, against the median pair. The weights that serve the face move more and the background's less. It needs region maps with faces.
 
 - **Face gain limit** (`keel_face_gain_max`, 2.0, range 1 to 10): the gain stays within 1 / limit and the limit.
 - **Face gain EMA** (`keel_face_gain_beta`, 0.9, range 0 to 0.99): how much of the previous gain each step keeps. At 0.9, one batch without a face barely moves it.
 
-In `keel_fb` and `keel3_fb`, the token gain measures the body's tokens too: the person outside the face box, from the person masks. **Body weight** (`keel_body_weight`, default 1.0, range 0 to 4; 0 = face only) sets their weight against the face's, each region against its own median pair. The consensus gate votes by magnitude, because under the sign vote a face crop's tiny, random-signed gradient for a body-serving weight counts as a full vote against it. The `subject` band weights are its plateau over the face's and the body's noise levels.
+In `keel5_fb` and `keel3_fb`, the token gain measures the body's tokens too: the person outside the face box, from the person masks. **Body weight** (`keel_body_weight`, default 1.0, range 0 to 4; 0 = face only) sets their weight against the face's, each region against its own median pair. The consensus gate votes by magnitude, because under the sign vote a face crop's tiny, random-signed gradient for a body-serving weight counts as a full vote against it. The `subject` band weights are its plateau over the face's and the body's noise levels.
 
-The gain is off by default in both, so with the defaults `keel_fb` differs from `keel` by the vote alone. Set Face gain (0.5 or 1) to bring the body share in. Set the probes' face and body weights ([Face weight and Body weight](setting:face_weight), `face_weight` and `body_weight`, 0.7 / 0.3 by default) equal with it, since the lookahead and the best and stop decisions follow their combined score. Race it against `keel` with gradient accumulation of 2 or more: not measured yet.
+The gain is off by default in both, so with the defaults `keel5_fb` differs from `keel5` by the vote alone. Set Face gain (0.5 or 1) to bring the body share in. Set the probes' face and body weights ([Face weight and Body weight](setting:face_weight), `face_weight` and `body_weight`, 0.7 / 0.3 by default) equal with it, since the lookahead and the best and stop decisions follow their combined score. Race it against `keel` with gradient accumulation of 2 or more: not measured yet.
 
 ## What has been tested
 
@@ -121,4 +125,4 @@ On one small body-only set, 8 seeds (`docs/keel-test-results.md`): one rate for 
 
 ## Limits
 
-Face gain is 0 only on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B, with any Keel optimizer: those models have no face-token layout for it. `keel_fb` and `keel3_fb` are refused there too. See [Optimizers](topic:optimizers).
+Face gain is 0 only on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B, with any Keel optimizer: those models have no face-token layout for it. `keel5_fb` and `keel3_fb` are refused there too. See [Optimizers](topic:optimizers).

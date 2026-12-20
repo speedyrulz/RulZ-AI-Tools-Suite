@@ -31,7 +31,7 @@ from rulztrainer import capabilities
 from rulztrainer import combined as _combined
 from rulztrainer import modellink
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
-                                AUTOMAGIC, KEEL, KEEL_FB, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
+                                AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
                                 module_dropout_reason, weight_noise_reason)
@@ -816,11 +816,11 @@ VISIBLE: dict[str, dict] = {
     "hull_regions": _IN("optimizer", "hull"),
     "hull_gain_body": _ALL(_IN("optimizer", "hull"), _IN("hull_regions", "parts")),
     "prodigyplus_args": _IN("optimizer", *SCHEDULE_FREE),
-    **{k: _AUTOMAGIC_ON for k in ("automagic_min_lr", "automagic_max_lr", "automagic_lr_reset", "automagic_groups",
-                                  "automagic_polarity_history", "automagic_clip_threshold")},
+    **{k: _AUTOMAGIC_ON for k in ("automagic_min_lr", "automagic_max_lr", "automagic_lr_reset", "automagic_groups")},
+    # Automagic 3's sign history and trust region (Automagic 5 and Keel 5 have neither)
+    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic3", *KEEL_ON_A3)) for k in (
+        "automagic_polarity_history", "automagic_clip_threshold")},
     "automagic_lr_reset_to": _ALL(_AUTOMAGIC_ON, _T("automagic_lr_reset")),
-    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic4", "keel", "keel_fb")) for k in (
-        "automagic_sensitivity_quantile", "automagic_vote", "automagic_max_lr_change", "automagic_compile_slabs")},
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL)) for k in (
         "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
         "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",

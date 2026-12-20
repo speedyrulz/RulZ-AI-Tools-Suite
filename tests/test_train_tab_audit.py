@@ -15,7 +15,7 @@ def cfg(optimizer, isolation=False, dop_weight=2.0, learning_rate=1e-4):
 
 
 def test_schedule_is_greyed_for_automagic_and_keel_only():
-    for name in ("automagic3", "automagic4", "keel", "keel_fb", "keel3", "keel3_fb"):
+    for name in ("automagic3", "automagic5", "keel5", "keel5_fb", "keel3", "keel3_fb"):
         assert webui.schedule_reason(cfg(name)), name
     for name in ("adamw", "adamw8bit", "adafactor", "muon"):
         assert webui.schedule_reason(cfg(name)) == "", name
@@ -28,8 +28,8 @@ def test_hull_keeps_its_schedule():
 
 def test_isolation_trains_keel_with_adamw_so_the_schedule_acts():
     """effective_optimizer: isolation with a DOP weight trains an Automagic or Keel pick with AdamW."""
-    assert webui.schedule_reason(cfg("keel", isolation=True, dop_weight=2.0)) == ""
-    assert webui.schedule_reason(cfg("keel", isolation=True, dop_weight=0.0))  # no DOP pass: still Keel
+    assert webui.schedule_reason(cfg("keel5", isolation=True, dop_weight=2.0)) == ""
+    assert webui.schedule_reason(cfg("keel5", isolation=True, dop_weight=0.0))  # no DOP pass: still Keel
 
 
 class Box:
@@ -47,7 +47,7 @@ class Box:
 
 def test_sync_schedule_greys_and_explains():
     boxes, why = [Box(), Box()], Box()
-    webui.sync_schedule(cfg("automagic4"), boxes, why)
+    webui.sync_schedule(cfg("automagic5"), boxes, why)
     assert [b.enabled for b in boxes] == [False, False] and why.visible and "own learning rate" in why.text
     webui.sync_schedule(cfg("adamw"), boxes, why)
     assert [b.enabled for b in boxes] == [True, True] and not why.visible and why.text == ""

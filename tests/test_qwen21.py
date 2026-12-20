@@ -341,6 +341,6 @@ def test_wizard_recommends_half_lr_for_oft_on_qwen21(tmp_path):
     assert oft["learning_rate"][0] == 5e-5
     lora = webui.wizard_recommendations(TrainConfig(**base), "character", [{"total": 32000}], data)
     assert lora["learning_rate"][0] == 2e-4
-    self_tuning = webui.wizard_recommendations(TrainConfig(**base, network_type="oft", optimizer="keel"), "character",
+    self_tuning = webui.wizard_recommendations(TrainConfig(**base, network_type="oft", optimizer="keel5"), "character",
                                                [{"total": 32000}], data)
     assert "learning_rate" not in self_tuning

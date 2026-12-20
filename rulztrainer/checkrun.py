@@ -241,7 +241,7 @@ CASES: tuple[Case, ...] = (
               "highest score lead, so the run also finishes unattended; pick one by hand to try the pick itself."),
     Case("h3_image_likeness", "Fizgig's MiniMax-H3-Image likeness recipe (the Train tab's H3 Image likeness button, "
                               "3.15.0)",
-         overrides={"clean_share": "16.67,75,33.33,75,50,75", "optimizer": "automagic4", "learning_rate": 2.5e-4,
+         overrides={"clean_share": "16.67,75,33.33,75,50,75", "optimizer": "automagic5", "learning_rate": 2.5e-4,
                     "automagic_max_lr": 2.5e-4, "resolutions": [0.25], "timestep_sampling": "reference"},
          families=("minimax_h3_image",),
          expect={"log": [r"clean_share on .*: the share is the steps at its last noise level"]},

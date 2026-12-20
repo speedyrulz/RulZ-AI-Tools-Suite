@@ -46,7 +46,7 @@ from . import weightnoise
 from .trainclock import Clock
 from .ema import LoraEMA, ema_placement
 from . import quant as Q
-from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCHEDULE_FREE, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
+from .config import AUTOMAGIC, KEEL, KEEL_FB, ON_A5, REMOVED_OPTIMIZERS, MUON_EDGE_TARGETS, SCHEDULE_FREE, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
     alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
@@ -285,21 +285,15 @@ def free_cuda():
 
 
 def optimizer_carry(opt):
-    """What a fine-tune's next window takes over from the last window's optimizer (Automagic's adapted lr, Automagic
-    4's sensitivity reference: the default domain's as _ref, every domain's as _refs), without the optimizer itself:
-    holding that would keep the old window's weights, gradients and state on the GPU. None for no optimizer."""
+    """What a fine-tune's next window takes over from the last window's optimizer (Automagic's adapted lr), without
+    the optimizer itself: holding that would keep the old window's weights, gradients and state on the GPU. None for
+    no optimizer."""
     if opt is None:
         return None
     carry = SimpleNamespace()
     if hasattr(opt, "get_avg_learning_rate"):
         lr = float(opt.get_avg_learning_rate())
         carry.get_avg_learning_rate = lambda: lr
-    ref = getattr(opt, "_ref", None)
-    if ref is not None:
-        carry._ref = ref
-    refs = getattr(opt, "_refs", None)
-    if isinstance(refs, dict) and refs:
-        carry._refs = {d: t.detach().clone() for d, t in refs.items()}  # (copies: not the live mirrors)
     return carry
 
 
@@ -320,10 +314,9 @@ def release_optimizer(opt) -> None:
     opt.state.clear()     # read) must not hold the old window's fp32 weights through the next window's first step
     if hasattr(opt, "_param_group_index"):  # torch's own parameter -> group map (the Optimizers built on its base)
         opt._param_group_index = {}
-    if hasattr(opt, "_param_domain"):  # Automagic 4's parameter -> reference domain map
-        opt._param_domain = {}
-    if isinstance(getattr(opt, "_refs", None), dict):  # its references (optimizer_carry took its own copy first)
-        opt._refs.clear()
+    if hasattr(opt, "_param_pool_index"):  # Automagic 5's parameter -> vote pool map and its pools
+        opt._param_pool_index = {}
+        opt._pools = []
 
 
 def unload_model(model) -> None:
@@ -702,26 +695,11 @@ def _adam_betas(cfg: TrainConfig) -> tuple[float, float]:
     return (float(cfg.adam_beta1), float(cfg.adam_beta2))
 
 
-_compile_slabs_noted: set = set()
-
-
-def _note_compile_slabs_unused(name: str, finetune: bool) -> None:
-    # once per process and case (build_optimizer runs again for every fine-tune window)
-    key = (name, bool(finetune))
-    if key in _compile_slabs_noted:
-        return
-    _compile_slabs_noted.add(key)
-    log.info("automagic_compile_slabs has no effect here: it compiles a full fine-tune's large-weight update with "
-             "automagic4, keel or keel_fb (%s)", f"{name} is not one of them" if finetune else "this is not a fine-tune")
-
-
 def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales=None):
     """`params` may be a list of tensors or a list of param-group dicts (LoRA+). `pairs`: the (lora_down, lora_up)
     pairs among them (lora.lora_pairs), which Keel preconditions; the other optimizers ignore them. `ref_norms` and
     `scales`: each pair's frozen-weight norm and alpha / rank, for Hull."""
     name, lr, wd = trained_optimizer(cfg)  # (the optimizer effective_optimizer picks, with lr_alpha_scale applied)
-    if cfg.automagic_compile_slabs and name not in AUTOMAGIC:
-        _note_compile_slabs_unused(name, cfg.finetune)
     if name not in ("adamw", "adamw8bit") and (cfg.adam_beta1, cfg.adam_beta2, cfg.adam_eps) != (0.9, 0.99, 1e-8):
         log.info("adam_beta1 / adam_beta2 / adam_eps are ignored with %s (they set adamw and adamw8bit only)", name)
     if name == "adamw":
@@ -797,34 +775,23 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                     log.warning("lora_plus_ratio is ignored with %s (it adapts each group's lr itself)", name)
                 params = [p for g in params for p in g["params"]]
             else:  # automagic_groups: by_type, each layer type adapts its own lr from the shared start (Wan
-                # 2.2 A14B: each expert's groups keep their sensitivity reference domain, pair_param_groups)
-                params = [{"params": g["params"], **({"ref_domain": g["ref_domain"]} if "ref_domain" in g else {})}
-                          for g in params]
+                # 2.2 A14B: each expert's groups of its own, pair_param_groups)
+                params = [{"params": g["params"]} for g in params]
         floor = automagic_floor(cfg)
         if cfg.automagic_lr_reset:
             reset_target = float(cfg.automagic_lr_reset_to) if cfg.automagic_lr_reset_to > 0 else float(cfg.learning_rate)
             if reset_target < floor:
                 log.warning("automagic_lr_reset: reset value %g is below the floor (Min lr %g); the reset will land "
                             "on %g (lower automagic_min_lr to allow a lower reset)", reset_target, floor, floor)
+        on_a5 = name in ON_A5
         kw = dict(lr=cfg.learning_rate, min_lr=floor, max_lr=cfg.automagic_max_lr,
-                  weight_decay=cfg.weight_decay, polarity_history=cfg.automagic_polarity_history,
-                  clip_threshold=cfg.automagic_clip_threshold, fused=False)
-        # Automagic 4 (and Keel on it): a fine-tune's large weights in bigger row slabs (fewer kernel launches), and
-        # with automagic_compile_slabs their update through torch.compile
-        a4_slabs = {}
-        if cfg.finetune:
-            from .optimizers.automagic4 import FINETUNE_BUCKET_ELEMS
-
-            a4_slabs = dict(bucket_elems=FINETUNE_BUCKET_ELEMS)
-            if cfg.automagic_compile_slabs and name not in KEEL_ON_A3 and name != "automagic3":
-                a4_slabs["compile_slabs"] = True
-        if cfg.automagic_compile_slabs and "compile_slabs" not in a4_slabs:
-            _note_compile_slabs_unused(name, cfg.finetune)
+                  weight_decay=cfg.weight_decay, fused=False)
+        if not on_a5:  # Automagic 3's sign history and trust region (Automagic 5 has neither)
+            kw.update(polarity_history=cfg.automagic_polarity_history, clip_threshold=cfg.automagic_clip_threshold)
         if name in KEEL:
-            from .optimizers.keel import Keel, Keel3
+            from .optimizers.keel import Keel3, Keel5
 
             fb = name in KEEL_FB  # the face-and-body version: the body share and the magnitude vote
-            on_a3 = name in KEEL_ON_A3  # Keel on Automagic 3: none of Automagic 4's sensitivity / vote / max-vote settings
             if cfg.keel_lookahead and cfg.keel_lookahead_lr_to > 0 and cfg.keel_lookahead_lr_to < floor:
                 log.warning("keel_lookahead_lr_to: pull value %g is below the floor (Min lr %g); pulls will land "
                             "on %g (lower automagic_min_lr to allow a lower value)",
@@ -834,7 +801,10 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                     log.warning("keel_lookahead_switch%d_lr: pull value %g is below the floor (Min lr %g); that pull "
                                 "will land on %g (lower automagic_min_lr to allow a lower value)", n_sw, sw_lr, floor,
                                 floor)
-            opt = (Keel3 if on_a3 else Keel)(params, pairs=pairs, gauge=cfg.keel_gauge, gauge_eps=cfg.keel_gauge_eps,
+            if on_a5:
+                log.info("%s is Keel on Automagic 5, which ostris marks experimental (expect changes upstream); "
+                         "never run on a real model in RulZ AI Trainer yet", name)
+            opt = (Keel5 if on_a5 else Keel3)(params, pairs=pairs, gauge=cfg.keel_gauge, gauge_eps=cfg.keel_gauge_eps,
                        cautious=cfg.keel_cautious, bands=cfg.keel_bands,
                        band_weights=keel_band_weights(cfg.keel_band_weights, cfg.keel_bands),
                        consensus=cfg.keel_consensus, consensus_power=cfg.keel_consensus_power,
@@ -843,23 +813,18 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                        lookahead_lr=cfg.keel_lookahead_lr, lookahead_lr_to=cfg.keel_lookahead_lr_to,
                        lookahead_lock=cfg.keel_lookahead_lock, lookahead_grace=cfg.keel_lookahead_grace,
                        face_gain=cfg.keel_face_gain, face_gain_max=cfg.keel_face_gain_max,
-                       face_gain_beta=cfg.keel_face_gain_beta, body_weight=cfg.keel_body_weight if fb else 0.0,
-                       **({} if on_a3 else dict(sensitivity_quantile=cfg.automagic_sensitivity_quantile,
-                                                vote=cfg.automagic_vote, max_vote=cfg.automagic_max_lr_change,
-                                                **a4_slabs)), **kw)
+                       face_gain_beta=cfg.keel_face_gain_beta, body_weight=cfg.keel_body_weight if fb else 0.0, **kw)
             if fb and cfg.keel_lookahead and cfg.face_weight != cfg.body_weight:
                 log.info("%s: the lookahead follows the probes' combined score, weighted face %g / body %g "
                          "(face_weight, body_weight); set them equal for an equal focus", name, cfg.face_weight,
                          cfg.body_weight)
             return opt
-        if name == "automagic4":
-            from .optimizers.automagic4 import Automagic4
+        if name == "automagic5":
+            from .optimizers.automagic5 import Automagic5
 
-            log.warning("automagic4 is unstable on some models: ostris (its author) advises automagic3 until a rework "
-                        "(8 Nov 2026), and a P-H3-Image run it ruined trained fine on automagic3")
-
-            return Automagic4(params, sensitivity_quantile=cfg.automagic_sensitivity_quantile, vote=cfg.automagic_vote,
-                              max_vote=cfg.automagic_max_lr_change, **a4_slabs, **kw)
+            log.info("automagic5 is experimental upstream (ostris: \"expect breaking changes and bugs\"); never run on "
+                     "a real model in RulZ AI Trainer yet")
+            return Automagic5(params, **kw)
         from .optimizers.automagic3 import Automagic3
 
         return Automagic3(params, **kw)
@@ -873,10 +838,8 @@ def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, gr
     reset_lr_at_ceiling writes into every parameter of a group) is shared by the expert that trains and the idle one.
     The groups within an expert are the ones a single model gets: one group with Automagic / Keel (by_type: one per
     layer type), LoRA+'s down / up pair, scaled OFT's block sizes otherwise. `name`: the optimizer (trained_optimizer).
-    With any Automagic / Keel optimizer each group also carries "ref_domain": <expert>. Automagic 4 and Keel use it:
-    their sensitivity reference is one per expert, so the idle expert's is not re-measured on, or carried into, the
-    other's steps. Automagic 3 and Keel3 have no sensitivity reference and ignore the key. `oft_ratio` / `lokr_ratio`
-    (default: the config's two lr ratios; _make_optimizer passes 1 for a self-tuning optimizer)."""
+    Automagic 5 splits each group into vote pools of its own, so no pool spans the two experts either. `oft_ratio` /
+    `lokr_ratio` (default: the config's two lr ratios; _make_optimizer passes 1 for a self-tuning optimizer)."""
     from .wan22.pair import split_adapter
 
     oft_ratio = cfg.oftlora_oft_lr_ratio if oft_ratio is None else oft_ratio
@@ -892,8 +855,7 @@ def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, gr
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
             own = lora_mod.lora_param_groups(sub, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled,
                                              oft_ratio=oft_ratio, lokr_ratio=lokr_ratio)
-        domain = {"ref_domain": expert} if name in AUTOMAGIC else {}
-        groups += [{**g, "name": f"{expert}.{g['name']}", **domain} for g in own if g["params"]]
+        groups += [{**g, "name": f"{expert}.{g['name']}"} for g in own if g["params"]]
     return groups
 
 
@@ -903,7 +865,7 @@ def limit_step_mult(cfg: TrainConfig, mult: float) -> float:
 
 
 def automagic_floor(cfg: TrainConfig) -> float:
-    """The adapted lr's floor for automagic3/4 and keel: automagic_min_lr, or a fifth of learning_rate when the
+    """The adapted lr's floor for automagic3/5 and keel: automagic_min_lr, or a fifth of learning_rate when the
     floor is not below it (a start lr under the floor would otherwise be pushed up to it)."""
     floor = float(cfg.automagic_min_lr)
     if floor >= cfg.learning_rate:
@@ -926,22 +888,25 @@ def lr_at_floor(optimizer, lr_now: float) -> bool:
 @torch.no_grad()
 def reset_lr_at_ceiling(optimizer, reset_lr: float, counter: torch.Tensor | None = None,
                         idle: set | None = None) -> torch.Tensor | None:
-    """Automagic 3/4 and Keel: when a param group's adapted lr has reached its ceiling (max_lr), write `reset_lr`
+    """Automagic 3/5 and Keel: when a param group's adapted lr has reached its ceiling (max_lr), write `reset_lr`
     (0 = the group's start lr; clamped to [min_lr, max_lr]) in place into every mirror tensor of that group and add
-    the hit to the on-device integer `counter`. No host sync; each group resets on its own. idle: id() of parameters
-    that did not train this step (Wan 2.2 A14B's idle expert, in groups of its own): a group of them alone is left as
-    it was. (Not read from .grad: these optimizers clear the gradients inside step().)"""
-    for group in optimizer.param_groups:
+    the hit to the on-device integer `counter`. No host sync; each group resets on its own, and with Automagic 5 (one
+    lr per vote pool) each pool. idle: id() of parameters that did not train this step (Wan 2.2 A14B's idle expert, in
+    groups of its own): a group of them alone is left as it was. (Not read from .grad: these optimizers clear the
+    gradients inside step().)"""
+    pools = getattr(optimizer, "_pools", None)
+    units = ([(g, ps) for g, ps, _, _ in pools] if pools else [(g, g["params"]) for g in optimizer.param_groups])
+    for group, params in units:
         max_lr = group.get("max_lr")
         if max_lr is None:
             continue
-        if idle and group["params"] and all(id(p) in idle for p in group["params"]):
+        if idle and params and all(id(p) in idle for p in params):
             continue
         min_lr = float(group.get("min_lr", 0.0))
         by_dev: dict = {}
         rep = None
         locked = False
-        for p in group["params"]:
+        for p in params:
             st = optimizer.state.get(p)
             if st is not None and "locked_max_lr" in st:  # Keel's Pull lowers Max lr has taken this group over
                 locked = True
@@ -995,34 +960,6 @@ class LearningRateReader:
             self.optimizer = optimizer
             self.last_read = step
         return self.value
-
-
-BRAKE_EVERY = 20  # steps between reads of Automagic 4's brake (one GPU sync per param group)
-BRAKE_DETAIL_EVERY = 100  # steps between the log line with each group's working rate and reference
-
-
-def brake_stats(optimizer):
-    """Automagic 4's (and Keel's) working rate and braked share (Automagic4.brake_stats), None for any other
-    optimizer or on a failed read (a log line must not stop a run)."""
-    fn = getattr(optimizer, "brake_stats", None)
-    if fn is None:
-        return None
-    try:
-        return fn()
-    except Exception:
-        return None
-
-
-def brake_detail(stats: dict, names=None) -> str:
-    """"rate 2.50e-04 x mean brake 0.93, 18% of weights braked" plus each param group's working rate and reference."""
-    s = (f"rate {stats['lr']:.2e} x mean brake {stats['mean_balance']:.2f}, "
-         f"{100 * stats['braked_share']:.0f}% of weights braked (working rate {stats['lr_working']:.2e})")
-    parts = []
-    for i, g in enumerate(stats.get("groups", [])):
-        name = names[i] if names and i < len(names) and names[i] else i
-        ref = f", reference {g['reference']:.2e}" if g.get("reference") is not None else ""
-        parts.append(f"{name} {g['lr_working']:.2e}{ref}")
-    return s + ("; groups: " + "; ".join(parts) if len(parts) > 1 else "")
 
 
 def warmup_length(cfg: TrainConfig) -> int:
@@ -2727,7 +2664,7 @@ class Trainer(RaceParallelMixin):
             use_align = bool((cfg.id_align or cfg.body_align) and taps is not None and regions is not None
                              and rmodel is model and self.id_aligner is not None)
             face_sink = getattr(optimizer, "face_energy", None) if rmodel is model else None  # Keel's face gain
-            use_body = bool(face_sink is not None and getattr(optimizer, "body_weight", 0.0) > 0)  # keel_fb
+            use_body = bool(face_sink is not None and getattr(optimizer, "body_weight", 0.0) > 0)  # keel5_fb / keel3_fb
             use_face = bool(face_sink is not None and taps is not None and regions is not None
                             and any(rm.face_cells is not None or (use_body and rm.has_person) for rm in regions.meta))
             hull_arm = self._hull_arm(optimizer, taps, regions) if rmodel is model else None
@@ -3272,13 +3209,6 @@ class Trainer(RaceParallelMixin):
                     log.warning("%s's adapted lr has sat on its floor (%.3g) for %d steps: learning may have "
                                 "stalled. Check the samples; raise automagic_min_lr or switch to adamw if it has",
                                 cfg.optimizer, lr_now, LR_FLOOR_WARN_STEPS)
-            if (step % BRAKE_EVERY == 0 or compute_done == 1 or getattr(self, "_brake", None) is None
-                    or getattr(self, "_brake_of", None) is not optimizer):  # (a race or fine-tune window: new one)
-                self._brake, self._brake_of = brake_stats(optimizer), optimizer  # (the floor check above stays on the raw rate)
-                if self._brake is not None and step % BRAKE_DETAIL_EVERY == 0:
-                    log.info("Automagic 4 brake at step %d: %s", step,
-                             brake_detail(self._brake, [g.get("name") for g in optimizer.param_groups]))
-            brake = self._brake if hasattr(optimizer, "brake_stats") else None  # (a race may switch optimizers)
             id_extra = {}
             if step_id:
                 n_id = sum(r[1] for r in step_id)
@@ -3311,10 +3241,7 @@ class Trainer(RaceParallelMixin):
                 self.align_values["pairs"].clear()
                 last = step_times[-5:]
                 who = f"[{self.race.active.name}] " if self._race_running() else ""
-                if brake is not None:
-                    lr_s = f"{lr_now:.2e} (working {brake['lr_working']:.2e}, {100 * brake['braked_share']:.0f}% braked)"
-                else:
-                    lr_s = f"{lr_now:.2e}"
+                lr_s = f"{lr_now:.2e}"
                 if wn_stats is not None:
                     id_s += (f" | weight norm {wn_stats['weight_norm']:.4g}, noise norm {wn_stats['noise_norm']:.3g}")
                 if self._lr_resets_total > 0:
@@ -3336,12 +3263,6 @@ class Trainer(RaceParallelMixin):
                 id_extra = {**id_extra, **wn_stats}
             if self._lr_resets_total > 0:
                 id_extra = {**id_extra, "lr_resets": self._lr_resets_total}
-            if brake is not None:  # Automagic 4 / Keel: lr is the raw group rate, these are what the weights moved by
-                id_extra = {**id_extra, "lr_working": brake["lr_working"], "braked_share": brake["braked_share"],
-                            "mean_brake": brake["mean_balance"], "brake_reference": brake["reference"]}
-            elif self.status.data.get("lr_working") is not None:  # (status merges: clear an earlier optimizer's)
-                id_extra = {**id_extra, "lr_working": None, "braked_share": None, "mean_brake": None,
-                            "brake_reference": None}
             self.status.update(step=compute_done if self.race is not None else step,
                                total=self.race.estimate["total"] if self.race is not None else cfg.steps,
                                loss=accum_loss, avg_loss=avg, elapsed=elapsed, eta=eta, lr=lr_now,
@@ -3671,8 +3592,6 @@ class Trainer(RaceParallelMixin):
         # the optimizer's weight decay would shrink the model's weights toward zero: off (finetune_anchor instead)
         optimizer = build_optimizer(dataclasses.replace(cfg, weight_decay=0.0, learning_rate=lr),
                                     [{"params": params, "lr": lr, "name": "finetune"}])
-        if prev is not None and hasattr(optimizer, "inherit_reference"):  # Automagic 4: the window's first step trains
-            optimizer.inherit_reference(prev)
         scheduler = build_scheduler(cfg, optimizer, offset=step)
         self.status.update(finetune={"window": i + 1, "windows": len(self.ft.windows), "cycle": self.ft.cycles + 1,
                                      "layers": len(self.ft.windows[i]), "rotate_steps": self.ft_rotate_steps})
@@ -4256,6 +4175,12 @@ class Trainer(RaceParallelMixin):
         # the optimizer the state holds (an isolation run's AdamW, effective_optimizer; older states: the one named)
         saved_opt = str(st.get("effective_optimizer")
                         or (st.get("config") or {}).get("optimizer", "") or "").lower()
+        removed = saved_opt if saved_opt in REMOVED_OPTIMIZERS else None
+        saved_opt = REMOVED_OPTIMIZERS.get(saved_opt, saved_opt)  # automagic4 / keel / keel_fb: their replacements
+        if removed:
+            log.info("Training state was saved with %s, which RulZ AI Trainer no longer has: it loads into %s (the "
+                     "adapted lr carries over as each vote pool's median, the second moments too; the sign history and "
+                     "the sensitivity reference go)", removed, saved_opt)
         now_opt = effective_optimizer(self.cfg)[0]
         if saved_opt in AUTOMAGIC and effective_optimizer(self.cfg)[2]:
             log.warning("Training state was saved with %s before isolation runs trained with AdamW: its LoRA "
@@ -4276,15 +4201,16 @@ class Trainer(RaceParallelMixin):
                              f"param groups); set the same values to resume")
         if saved_opt and saved_opt != now_opt:
             if saved_opt in AUTOMAGIC and now_opt in AUTOMAGIC:
-                log.info("Training state was saved with %s; continuing with %s (the adapted lr and sign history carry "
-                         "over%s)", saved_opt, self.cfg.optimizer,
-                         "; the sensitivity reference is measured on the first step"
-                         if self.cfg.optimizer.lower() in ("automagic4", "keel", "keel_fb")
-                         and saved_opt in ("automagic3", *KEEL_ON_A3) else "")
+                from_a5, to_a5 = saved_opt in ON_A5, now_opt in ON_A5
+                what = ("the adapted lr and the optimizer state carry over" if from_a5 == to_a5 else
+                        "the adapted lr and the second moments carry over; the sign history starts fresh" if from_a5
+                        else "the adapted lr carries over as each vote pool's median, the second moments too; the "
+                             "recent moves start fresh")
+                log.info("Training state was saved with %s; continuing with %s (%s)", saved_opt, self.cfg.optimizer, what)
             else:
                 raise ValueError(f"Training state was saved with optimizer {saved_opt} but the config says "
                                  f"{self.cfg.optimizer}; set optimizer: {saved_opt} to resume it (only Automagic 3, "
-                                 f"4 and Keel states convert into each other)")
+                                 f"5 and Keel states convert into each other)")
         optimizer.load_state_dict(st["optimizer"])
         scheduler.load_state_dict(st["scheduler"])
         if fresh_at is None:

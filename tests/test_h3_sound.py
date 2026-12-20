@@ -578,7 +578,7 @@ def test_race_row_at_weight_zero_gets_a_zero_contribution_without_a_forward(monk
     assert loss > 0 and calls
 
 
-@pytest.mark.parametrize("optimizer", ["adamw", "keel", "automagic4", "came"])
+@pytest.mark.parametrize("optimizer", ["adamw", "keel5", "automagic5", "came"])
 def test_a_step_of_silent_recordings_alone_does_not_stop_the_run(rig, monkeypatch, optimizer):
     """A race row at audio_loss_weight 0 can meet a step whose batches are all recordings: no gradient anywhere."""
     pytest.importorskip("av")

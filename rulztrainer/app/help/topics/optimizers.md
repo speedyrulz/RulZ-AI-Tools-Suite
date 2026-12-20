@@ -33,8 +33,8 @@ The optimizer decides how far each weight moves on every step. Pick it with **Op
 | `adafactor` | A smaller state. The fine-tune choice. |
 | `came` | Adafactor-like, for LoRAs. Never run in a real training here. |
 | `muon`, `normuon` | Orthogonalised momentum. See below. |
-| `automagic3`, `automagic4` | Tune their own learning rate. |
-| `keel`, `keel_fb`, `keel3`, `keel3_fb` | Automagic with extra machinery for a character's identity. |
+| `automagic3`, `automagic5` | Tune their own learning rate. `automagic5` is experimental (ai-toolkit too). |
+| `keel5`, `keel5_fb`, `keel3`, `keel3_fb` | Automagic with extra machinery for a character's identity. |
 | `hull` | Moves each layer by a share of its own weight. Experimental. |
 | `prodigyplus` | Prodigy with Schedule-Free. Finds its own rate. |
 
@@ -84,12 +84,13 @@ The Guided path's Style goal picks `came` on the models it lists under its style
 
 ## What has been measured
 
-- Qwen-Image 2.1, rank 32 at 1e-4, one run each on one set of 62 photos: `keel` led `adamw8bit` and `muon` by 12 to 15 combined points with the best FaceNet score, but had the highest copy score of the three (0.61). `muon` tied `adamw8bit` at about twice the time a step.
-- Krea 2, two seeds on one small set at gradient accumulation 1: `keel` showed a repeated face gain (FaceNet 52.7 and 54.3 against 44 to 49) and no repeated body gain. `keel_fb` tied `keel` on one seed.
+- Qwen-Image 2.1, rank 32 at 1e-4, one run each on one set of 62 photos: the first `keel` (on Automagic 4, since removed) led `adamw8bit` and `muon` by 12 to 15 combined points with the best FaceNet score, but had the highest copy score of the three (0.61). `muon` tied `adamw8bit` at about twice the time a step.
+- Krea 2, two seeds on one small set at gradient accumulation 1: that `keel` showed a repeated face gain (FaceNet 52.7 and 54.3 against 44 to 49) and no repeated body gain. `keel_fb` tied it on one seed.
+- `automagic5`, `keel5`, `keel5_fb`, `keel3` and `keel3_fb` have never run on a real model. RulZ AI Trainer 4.154.0 removed `automagic4`, `keel` and `keel_fb`: a config naming one loads as `automagic5`, `keel5` or `keel5_fb`.
 - Automagic was measured for learning rates and speed only, so `adamw8bit` stays the starting choice.
 - `adafactor` is Fizgig's pick for a full fine-tune. It is not tested for LoRAs.
 
 ## Limits
 
-- `keel_fb`, `keel3_fb` and `hull` are refused on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B. They read the face-token taps and region gains, which those models do not have.
-- Wan 2.2 A14B: `adamw8bit` is the recommended optimizer. Keel and Automagic 4 are allowed and keep a separate sensitivity reference per expert, and each expert's first step only measures. Their effect on likeness is unmeasured.
+- `keel5_fb`, `keel3_fb` and `hull` are refused on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B. They read the face-token taps and region gains, which those models do not have.
+- Wan 2.2 A14B: `adamw8bit` is the recommended optimizer. Automagic and Keel are allowed: each expert's adapter is in groups of its own, so their adapted rates stay apart. Their effect on likeness is unmeasured.

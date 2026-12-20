@@ -34,7 +34,7 @@ from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
+from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN_EXPERTS,
@@ -2276,7 +2276,8 @@ def second_gpu_text(sg: dict | None, running: bool, now: float) -> dict | None:
 
 def working_rate_text(st: dict) -> str:
     """Automagic 4's working rate (the raw rate x its mean brake) for the Monitor's lr tile, e.g. "working 1.2e-04
-    (18% braked)"; "" when the status has none."""
+    (18% braked)"; "" when the status has none (every run since 4.154.0, which removed Automagic 4: a status from an
+    older run can still carry it)."""
     try:
         w = st.get("lr_working")
         if w is None:
@@ -4233,9 +4234,6 @@ class Form:
             automagic_lr_reset_to=num("automagic_lr_reset_to", float),
             automagic_polarity_history=int(v("automagic_polarity_history")), automagic_groups=v("automagic_groups"),
             automagic_clip_threshold=float(v("automagic_clip_threshold")),
-            automagic_sensitivity_quantile=float(v("automagic_sensitivity_quantile")), automagic_vote=v("automagic_vote"),
-            automagic_max_lr_change=float(v("automagic_max_lr_change")),
-            automagic_compile_slabs=bool(v("automagic_compile_slabs")),
             hull_rho=float(v("hull_rho")), hull_regions=v("hull_regions"), hull_gain_body=float(v("hull_gain_body")),
             keel_gauge=bool(v("keel_gauge")), keel_gauge_eps=float(v("keel_gauge_eps")),
             keel_cautious=bool(v("keel_cautious")), keel_pair_sigma=bool(v("keel_pair_sigma")),
@@ -5611,7 +5609,8 @@ CLEAN_SLIDE_FT = "11:4:30:8:2"  # its full fine-tune default, in rotations (rulz
 CLEAN_H3_IMAGE = "40"  # Fizgig's MiniMax-H3-Image presets: 40% of the steps at the last of its 6 levels (0.232)
 CLEAN_H3_LIKENESS = "16.67,75,33.33,75,50,75"  # its Likeness optimization since 9.7.0 (rulztrainer.clean_share.H3_LIKENESS)
 # the rest of Fizgig's MiniMax-H3-Image Standard preset with it (9.7.0): Automagic v4 at 2.5e-4, its ceiling, 0.25 MP
-H3_LIKENESS_RECIPE = {"clean_share": CLEAN_H3_LIKENESS, "optimizer": "automagic4", "learning_rate": 2.5e-4,
+# (Automagic 5 here, its successor: RulZ AI Trainer no longer has Automagic 4)
+H3_LIKENESS_RECIPE = {"clean_share": CLEAN_H3_LIKENESS, "optimizer": "automagic5", "learning_rate": 2.5e-4,
                       "automagic_max_lr": 2.5e-4, "resolutions": [0.25], "timestep_sampling": "reference"}
 
 
@@ -11689,9 +11688,7 @@ RACE_LABELS = {
     "automagic_min_lr": "Automagic min lr", "automagic_max_lr": "Automagic max lr",
     "automagic_lr_reset": "Automagic reset lr at max", "automagic_lr_reset_to": "Automagic reset to",
     "automagic_polarity_history": "Automagic polarity history", "automagic_clip_threshold": "Automagic clip threshold",
-    "automagic_groups": "Automagic lr groups", "automagic_sensitivity_quantile": "Automagic sensitivity quantile",
-    "automagic_vote": "Automagic vote", "automagic_max_lr_change": "Automagic max lr change",
-    "automagic_compile_slabs": "Automagic compiled fine-tune update",
+    "automagic_groups": "Automagic lr groups",
     "hull_rho": "Hull step", "hull_betas": "Hull betas", "hull_state_dtype": "Hull momentum dtype",
     "hull_clip": "Hull channel clip", "hull_factor_cap": "Hull factor cap", "hull_safety_cap": "Hull safety cap",
     "hull_gain_max": "Hull largest gain", "hull_ns_iters": "Hull matrix-root iterations",
@@ -19356,7 +19353,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 .classes("flex-1 min-w-[16rem]")
         cmp_base = ui.input("Baseline folder (the base model, no LoRA)").classes("w-full")
         cmp_runs = ui.textarea("Runs: name = folder, one per line",
-                               placeholder="keel_fb = F:/results/rulz keel_fb\nai-toolkit = F:/results/ai toolkit") \
+                               placeholder="keel5_fb = F:/results/rulz keel5_fb\nai-toolkit = F:/results/ai toolkit") \
             .props("rows=4").classes("w-full")
         with ui.row().classes("items-center gap-3"):
             cmp_fw = ui.number("Face weight %", value=70, min=0, max=100, step=5).props("dense").classes("w-28")
@@ -23749,7 +23746,7 @@ def build_page(local: bool = True):
                             w["optimizer"] = ui.select(list(OPTIMIZERS), value="adamw8bit", label="Optimizer") \
                                 .classes("w-40") \
                                 .tooltip("adamw and adamw8bit (8-bit state, less memory) are the standard; adafactor is "
-                                         "what a fine-tune uses; came is Adafactor-like for LoRAs (untested). automagic3, automagic4 and the keel family tune "
+                                         "what a fine-tune uses; came is Adafactor-like for LoRAs (untested). automagic3, automagic5 and the keel family tune "
                                          "their own learning rate; hull moves each layer by a share of its own weight; "
                                          "prodigyplus (Prodigy + Schedule-Free, untested here) finds its own rate and "
                                          "averages its weights instead of following a schedule.")
@@ -23890,13 +23887,15 @@ def build_page(local: bool = True):
                         with ui.column().classes("w-full gap-2").bind_visibility_from(
                                 w["optimizer"], "value", lambda x: x in AUTOMAGIC):
                             hint("Automagic tunes its own learning rate: the learning rate above is its start, and the "
-                                 "schedule and warm-up are ignored. Automagic 4 also caps the step of the most "
-                                 "sensitive weights. Keel is Automagic 4 plus a LoRA preconditioner, a cautious "
-                                 "mask, noise bands and a consensus gate. keel3 and keel3_fb use Automagic 3's "
-                                 "controller instead (no sensitivity cap, no Vote or Max lr change; never run on a "
-                                 "real model). From real tests: use one lr for every layer; Max lr made no "
-                                 "difference from 3e-4 to 1e-3; 1000 steps was not yet enough. The other Keel "
-                                 "settings below are not measured yet: race them (docs/keel-test-results.md).")
+                                 "schedule and warm-up are ignored. automagic5 is ostris's newest (experimental "
+                                 "upstream): a rotated Adafactor step and one rate per layer pool, steered by how "
+                                 "well each gradient agrees with the recent moves; Polarity history and Clip "
+                                 "threshold are automagic3's. Keel is Automagic plus a LoRA preconditioner, a "
+                                 "cautious mask, noise bands and a consensus gate: keel5 on Automagic 5, keel3 on "
+                                 "Automagic 3 (neither run on a real model yet). From real tests of the first "
+                                 "Keel (on Automagic 4, now removed): use one lr for every layer; Max lr made no "
+                                 "difference from 3e-4 to 1e-3; 1000 steps was not yet enough. Race the Keel "
+                                 "settings below (docs/keel-test-results.md).")
                             with fields():
                                 w["automagic_min_lr"] = ui.number("Min lr", value=d.automagic_min_lr, format="%.1e") \
                                     .classes("w-32") \
@@ -23929,6 +23928,8 @@ def build_page(local: bool = True):
                                 w["automagic_clip_threshold"] = ui.number("Clip threshold",
                                                                           value=d.automagic_clip_threshold,
                                                                           step=0.1).classes("w-32")
+                                for key in ("automagic_polarity_history", "automagic_clip_threshold"):  # Automagic 3's
+                                    w[key].bind_visibility_from(w["optimizer"], "value", lambda x: x not in ON_A5)
                                 w["automagic_groups"] = ui.select({"single": "one lr for every layer",
                                                                    "by_type": "an lr per layer type"},
                                                                   value=d.automagic_groups,
@@ -23938,35 +23939,6 @@ def build_page(local: bool = True):
                                              "group is not outvoted by the large ones. Fizgig trains Krea 2 this way, "
                                              "with a polarity history of 16. With Keel, use one lr: it beat by_type by "
                                              "4.4 body points over 8 seeds on one body-only set (p = 0.03).")
-                            with fields().bind_visibility_from(w["optimizer"], "value",
-                                                               lambda x: x in ("automagic4", "keel", "keel_fb")):
-                                w["automagic_sensitivity_quantile"] = ui.number("Sensitivity quantile",
-                                                                                value=d.automagic_sensitivity_quantile,
-                                                                                min=0.05, max=1, step=0.05) \
-                                    .classes("w-40") \
-                                    .tooltip("Weights whose gradient power is above this share of the LoRA's elements "
-                                             "take a smaller, Newton-like step (0.9: the top 10%, on Krea 2 the "
-                                             "attention values and keys of the early blocks and the timestep path).")
-                                w["automagic_vote"] = ui.select({"graded": "graded (trend minus flips)",
-                                                                 "extremes": "extremes (Automagic 3's rule)"},
-                                                                value=d.automagic_vote, label="Vote").classes("w-56") \
-                                    .tooltip("How the weights vote on the learning rate. graded: the mean update sign "
-                                             "squared minus the sign-flip rate, zero on noise, up on a trend, down on "
-                                             "overshoot (holds the rate on a noisy diffusion loss, climbs while there "
-                                             "is signal, anneals after). extremes: only unanimous windows vote up and "
-                                             "perfectly alternating ones down, as in Automagic 3.")
-                                w["automagic_max_lr_change"] = ui.number("Max lr change / step",
-                                                                         value=d.automagic_max_lr_change, min=0.001,
-                                                                         max=1, step=0.01).classes("w-40") \
-                                    .tooltip("The most the learning rate may move in one step (0.05 = about 5%); the "
-                                             "signs that judge a step only arrive over the next polarity-history "
-                                             "steps, so this bounds how far the rate can overshoot meanwhile.")
-                                w["automagic_compile_slabs"] = ui.switch("Compiled fine-tune update",
-                                                                         value=d.automagic_compile_slabs)                                     .tooltip("Fine-tunes with Automagic 4 or Keel: run the large-weight update "
-                                             "through torch.compile, about twice as fast on that part (measured -49 "
-                                             "to -53% on an RTX 5090), a few seconds of compiling at the start, "
-                                             "about 90 MB more GPU memory. Needs Triton (Linux). The same results; "
-                                             "without Triton or a GPU it runs as before. No effect on a LoRA.")
                             with fields().bind_visibility_from(w["optimizer"], "value", lambda x: x in KEEL):
                                 w["keel_gauge"] = ui.switch("Gauge preconditioner", value=d.keel_gauge) \
                                     .tooltip("Each LoRA pair's gradient is scaled by the other factor's r x r Gram "
@@ -24000,7 +23972,7 @@ def build_page(local: bool = True):
                                     .tooltip("A multiplier on the step's update per band: empty = 1 everywhere, "
                                              "identity = a hump over the face bands (sigma 0.12 to 0.5), subject = "
                                              "a plateau over the face's and the body's bands alike (sigma 0.18 to "
-                                             "0.82, for keel_fb / keel3_fb), or one number per band, comma-separated.")
+                                             "0.82, for keel5_fb / keel3_fb), or one number per band, comma-separated.")
                                 w["keel_consensus"] = ui.number("Consensus gate", value=d.keel_consensus, min=0, max=1,
                                                                 step=0.1, format="%.2f").classes("w-32") \
                                     .tooltip("Scales each weight's update by how many of the step's gradients agree on "
@@ -24154,7 +24126,7 @@ def build_page(local: bool = True):
                                     .tooltip("Scales each LoRA pair's step by how much of its gradient comes from the "
                                              "face's tokens, so the weights serving the face move more and the "
                                              "background's less. Needs region maps with faces. 0 = off; try 0.5. "
-                                             "keel_fb and keel3_fb measure the body's tokens too (Body weight).")
+                                             "keel5_fb and keel3_fb measure the body's tokens too (Body weight).")
                                 w["keel_face_gain_max"] = ui.number("Face gain limit", value=d.keel_face_gain_max,
                                                                     min=1, max=10, step=0.5, format="%.1f") \
                                     .classes("w-32").tooltip("The gain stays within [1 / limit, limit].")
@@ -24166,7 +24138,7 @@ def build_page(local: bool = True):
                             with fields().bind_visibility_from(w["optimizer"], "value", lambda x: x in KEEL_FB):
                                 w["keel_body_weight"] = ui.number("Body weight", value=d.keel_body_weight, min=0, max=4,
                                                                   step=0.25, format="%.2f").classes("w-32") \
-                                    .tooltip("keel_fb and keel3_fb: the body tokens' weight against the face's in the token "
+                                    .tooltip("keel5_fb and keel3_fb: the body tokens' weight against the face's in the token "
                                              "gain. 1 = equal (the default); 0 = face only. Needs Face gain above 0; "
                                              "without it the _fb names differ from their plain versions by the "
                                              "consensus vote alone. Set the probes' face and body weights equal too.")
@@ -24314,7 +24286,8 @@ def build_page(local: bool = True):
                                     for key, value in H3_LIKENESS_RECIPE.items():
                                         w[key].set_value(list(value) if isinstance(value, list) else value)
                                     ui.notify("Fizgig's MiniMax-H3-Image Likeness optimization: the clean-end "
-                                              "schedule, Automagic 4 at 2.5e-4 (also its ceiling) and 0.25 MP. Fizgig "
+                                              "schedule, Automagic 5 at 2.5e-4 (also its ceiling; Fizgig's recipe "
+                                              "has Automagic 4, which RulZ AI Trainer no longer has) and 0.25 MP. Fizgig "
                                               "trains 30 epochs (a run peaked around 15): set the steps to fit",
                                               type="info")
 
@@ -24322,9 +24295,10 @@ def build_page(local: bool = True):
                                     .props("flat dense").tooltip(
                                         "Fizgig's MiniMax-H3-Image Likeness optimization (9.7.0): 16.67, 75, 33.33, "
                                         "75, 50, 75% of the steps at the model's last noise level for epochs 1 to 6, "
-                                        "75% after; with it Automagic 4 at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP "
+                                        "75% after; with it Automagic at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP "
                                         "and the reference timesteps. Fizgig reports its best likeness with it on "
-                                        "three people's sets; not measured here yet") \
+                                        "three people's sets, with Automagic 4, which RulZ AI Trainer no longer has: "
+                                        "this sets Automagic 5, its successor. Not measured here yet") \
                                     .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3_image")
                                 clean_hint = hint("")
 
@@ -28070,16 +28044,16 @@ never during the training step. Set *Sample steps* to match it.
 `adamw8bit` is the Train tab and Wizard starting choice (AdamW with 8-bit state; the Wizard's Style goal picks `came` on
 the models listed under Style and object goals); a config with no optimizer uses
 `adamw`, which keeps full-precision state, and `adafactor` uses a smaller
-one (the fine-tune choice). `automagic3` and `automagic4` tune the learning rate themselves from the weights' update
-directions (the rate you set is the start; schedule, warm-up, LoRA+ and the per-image rate do not apply; *Automagic
-lr groups* `by_type` gives the text-side, attention, feed-forward and other layers their own rate). Automagic 4 also
-takes a smaller step for the most sensitive weights (*Sensitivity quantile*) and its rate holds on a noisy loss
-instead of drifting up: ai-toolkit's v4 raised the rate 1.6% a step on gradient noise (doubling every 44 to 100
-steps) until the LoRA turned to noise, which this port fixes (*Vote* graded, *Max lr change* 5% a step). On a real
-Krea 2 LoRA upstream's rate ran from 1e-4 into the 1e-3 ceiling by step 100 and stayed there; this port's peaked at
-6e-4 and eased back to 3e-4 by step 160. On a rank-16 LoRA its step is as fast as adamw8bit's (about 3x slower at
-rank 64, 6x on a full fine-tune; Automagic 3's is about 10x slower than Automagic 4's) and its state is 1 byte per weight at the default *Polarity history* 8; which optimizer reaches likeness first is not
-measured yet, so race them.
+one (the fine-tune choice). `automagic3` and `automagic5` tune the learning rate themselves (the rate you set is the
+start; schedule, warm-up, LoRA+ and the per-image rate do not apply; *Automagic lr groups* `by_type` gives the
+text-side, attention, feed-forward and other layers their own rate). Automagic 3 votes on its weights' recent update
+signs (*Polarity history*, *Clip threshold*). `automagic5` is ostris's version 5 (ai-toolkit, December 2026, marked
+experimental there): Adafactor's step with each matrix's dominant gradient direction rotated out of the way first, so
+one strong direction cannot swamp the per-element scaling, and every tensor's step normalised to the same size. Its
+rate is one per pool of layers (the vectors, then the matrices in early, middle and late chunks of depth), nudged
+every step by how well the raw gradient agrees with each weight's recent moves; it keeps 1 byte per weight. It
+replaces Automagic 4, which ostris took out of ai-toolkit as not working right: a config naming `automagic4` loads as
+`automagic5`. Neither has run on a real model in RulZ AI Trainer yet; race them.
 
 `muon` steps each weight matrix as a whole: its momentum is replaced by the nearest orthogonal matrix, so every
 direction of the update gets about the same step and fine detail does not wait behind the broad shapes. Its step size
@@ -28090,11 +28064,11 @@ state per weight. With *lora_targets* `embed`, `modulation` or `text_in` it warn
 those layers on AdamW. `normuon` (experimental, never run in a real training here) is Muon with each row's step
 evened out by a running mean of its size (NorMuon, OneTrainer's default Muon): race it before relying on it.
 
-`keel` is Automagic 4 for character LoRAs (`docs/keel-optimizer.md`), with every Automagic 4 setting and two of
-its own: the *Gauge preconditioner* scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian
+`keel5` is Keel on Automagic 5, for character LoRAs (`docs/keel-optimizer.md`), with Automagic 5's step and rate and
+these settings of its own: the *Gauge preconditioner* scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian
 preconditioned LoRA), so the update does not depend on how the delta is split between `lora_down` and `lora_up`
 and neither factor takes it all (*Gauge eps* is its floor); the *Cautious mask* drops a preconditioned gradient
-element that points against the raw gradient. LoKr, OFT and BOFT have no pairs, so there Keel is Automagic 4. *Paired
+element that points against the raw gradient. LoKr, OFT and BOFT have no pairs, so there the step is the base's. *Paired
 sigma* gives all of a step's micro-batches one noise level, and the *Noise bands* keep, per weight tensor, the
 gradient power seen in each band of the noise level, so a step's gradient enters at the tensor's overall scale
 whatever its band and the quiet bands (where the face forms) take steps as large as the loud ones; *Band weights*
@@ -28107,26 +28081,25 @@ each LoRA pair's step by how much of its gradient comes from the face's tokens, 
 weights that serve the face move more and the background's less; it needs region maps with faces. *Consensus vote*
 picks how the step's gradients vote: by sign (one vote each) or by magnitude (each weighted by its size, so a photo
 that says little about a weight barely votes). Whether Keel beats adamw8bit on the likeness probes is not measured
-yet: race them. Tested so far (`docs/keel-test-results.md`, one small body-only set, 8 seeds): one rate for every layer
+yet: race them. Tested so far on the first Keel (on Automagic 4, removed in 4.154.0: a config naming `keel` loads as
+`keel5`; `docs/keel-test-results.md`, one small body-only set, 8 seeds): one rate for every layer
 beat *by_type* by 4.4 body points, *Max lr* at 1e-3, 5e-4 and 3e-4 tied at 1000 steps, and every run was still rising
 at the end. Use one rate and plan on more than 1000 steps.
 
-`keel_fb` (and `keel3_fb`) is Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face: the
+`keel5_fb` (and `keel3_fb`) is Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face: the
 token gain measures the body's tokens too (the person outside the face box, from the person masks; *Body weight*
 sets their weight against the face's, each region against its own median pair) and the consensus gate votes by
 magnitude, since under the sign vote a face crop's tiny, random-signed gradient for a body-serving weight counts as
 a full vote against it; `subject` *Band weights* are its plateau over the face's and the body's noise levels. The gain
-is off by default in both, so with the defaults `keel_fb` differs from `keel` by the vote alone: set *Face gain* (0.5
+is off by default in both, so with the defaults `keel5_fb` differs from `keel5` by the vote alone: set *Face gain* (0.5
 or 1) to bring the body share in. Set the probes' face and body weights (`face_weight`, `body_weight`, 0.7 / 0.3 by
 default) equal with it, since the lookahead and the best / stop decisions follow their combined score. Race it against
-`keel`, with gradient accumulation of 2 or more: not measured yet.
+`keel5`, with gradient accumulation of 2 or more: not measured yet.
 
-`keel3` and `keel3_fb` are `keel` and `keel_fb` on Automagic 3's learning-rate controller instead of Automagic 4's: the
-gauge preconditioner, cautious mask, noise bands, consensus gate, lookahead and token gain are the same, but the rate
-follows Automagic 3's extremes-only vote (only unanimous sign windows vote up and perfectly alternating ones down), with
-no cap on the most sensitive weights and no *Vote*, *Sensitivity quantile* or *Max lr change* setting. Automagic 3 is
-the version ostris advises where Automagic 4 is unstable; its step is slower. Never run on a real model: race them
-against `keel` before relying on them.
+`keel3` and `keel3_fb` are the same two on Automagic 3's learning-rate controller instead of Automagic 5's: the
+gauge preconditioner, cautious mask, noise bands, consensus gate, lookahead and token gain are the same, but the step
+and the rate are Automagic 3's (only unanimous sign windows vote the rate up and perfectly alternating ones down).
+Neither family has run on a real model yet: race `keel5` against `keel3` and `adamw8bit` before relying on them.
 
 ## Adapters: LoRA, LoKr, OFT, BOFT, LoHa, GLoRA, PSOFT, HRA and DoRA
 The *Adapter* field (Train tab, LoRA section) picks what each layer learns. **LoRA**: a rank-r pair. **LoKr**: a
@@ -28833,8 +28806,8 @@ from 20 GB, else nvfp4). A pair at int8 needs about 15 GB of free system RAM bes
 **Switch experts every** / `expert_switch_every` optimizer steps, default 10, so each expert gets about half the run's
 steps); `high` or `low` trains one expert alone. Noise levels are drawn evenly inside each expert's range (ai-toolkit's
 method): **timestep sampling, shift and the sigma bounds are ignored** (the run logs it). The recommended optimizer
-is `adamw8bit` (ai-toolkit's documented choice). Keel and Automagic 4 are allowed: they keep a separate sensitivity
-reference per expert, and each expert's first step only measures. Their effect on likeness is still unmeasured. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
+is `adamw8bit` (ai-toolkit's documented choice). Automagic and Keel are allowed: each expert's adapter is in groups of
+its own, so their adapted rates are kept apart. Their effect on likeness is still unmeasured. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
 and stills train with themselves as the start picture; **Sample start pictures** (`sample_start_images`) sets a start
 picture per sample prompt (empty uses the first frames of the first 3 training clips or pictures). Suggested starting
 points (not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with 33 frames.
@@ -28848,7 +28821,7 @@ one-expert run saves only its file); load each into its own expert model in Comf
 
 Not available for Wan 2.2 A14B: block swap, compile, kept blocks, model split, data parallel, races, remote render,
 async probes, EMA, fine-tune, region weights / watch / steer / sweeps, held-out photos, identity loss and alignment,
-attention localization, training maps, Keel face gain, `keel_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit,
+attention localization, training maps, Keel face gain, `keel5_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit,
 activation offload, self-training, region and identity features, reward steps, text-embedder training, and (not yet
 for A14B LoRAs) Test LoRAs, Seed soup, Post-hoc EMA and Probe noise check.
 
@@ -28884,7 +28857,7 @@ animated `.webp`, and the **Samples** tab plays the MP4 with sound where present
 
 Not available for LTX-2.5 (32 px latent cells, no attention token layout): region weights / region watch / steer /
 sweeps, held-out images, identity loss and alignment, attention localization, training maps, Keel face gain and
-`keel_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training. Image-to-video is not supported.
+`keel5_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training. Image-to-video is not supported.
 
 Licence: **LTX-2.x Community License Agreement** (https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) — a
 different licence from 2.3's. Free under $10M yearly revenue. When you give a 2.5 LoRA to anyone, you must tell them in
@@ -28920,7 +28893,7 @@ LTX-2 workflows (not yet tested in ComfyUI).
 
 Not available for LTX-2.3 (32 px latent cells, no attention token layout): region weights / region watch / steer /
 sweeps, held-out images, identity loss and alignment, attention localization, training maps, Keel face gain and
-`keel_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training.
+`keel5_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training.
 
 Licence: **LTX-2 Community License Agreement** — free under $10M yearly revenue (companies with $10M or more need a
 paid licence). LoRAs are derivatives and must be shared under the same licence with a full copy and its use

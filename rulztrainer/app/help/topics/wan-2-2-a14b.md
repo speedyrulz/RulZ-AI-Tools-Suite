@@ -51,7 +51,7 @@ Only one expert sits on the GPU at a time while the other waits in system RAM. E
 
 Noise levels are drawn evenly inside each expert's range (ai-toolkit's method). **Timestep sampling, shift and the sigma bounds are ignored** (the run logs it).
 
-The recommended optimizer ([optimizer](setting:optimizer)) is `adamw8bit` (ai-toolkit's documented choice). Keel and Automagic 4 are allowed: they keep a separate sensitivity reference per expert, and each expert's first step only measures. Their effect on likeness is still unmeasured.
+The recommended optimizer ([optimizer](setting:optimizer)) is `adamw8bit` (ai-toolkit's documented choice). Automagic and Keel are allowed: each expert's adapter is in groups of its own, so their adapted rates stay apart. Their effect on likeness is still unmeasured.
 
 ## Clips and starting points
 
@@ -74,7 +74,7 @@ Saved LoRAs are written as `<name>_high_noise.safetensors` and `<name>_low_noise
 
 - block swap, compile, kept blocks, model split, data parallel, races, remote render, async probes, EMA, fine-tune
 - region weights / watch / steer / sweeps, held-out photos, identity loss and alignment, attention localization, training maps
-- Keel face gain, `keel_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit, activation offload, self-training
+- Keel face gain, `keel5_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit, activation offload, self-training
 - region and identity features, reward steps, text-embedder training
 - not yet for A14B LoRAs: Test LoRAs, Seed soup, Post-hoc EMA and Probe noise check
 
