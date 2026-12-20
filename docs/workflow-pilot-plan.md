@@ -1,9 +1,10 @@
 # Workflow pilot: plan
 
-Written 2026-12-20. Status: plan, nothing built yet.
+Written 2026-12-20. Status: stage 0 (drawings and contract) is written, the drawings wait for the owner's approval.
+No part of the app is built yet.
 
-The pilot is the first step towards one RulZ app that holds every tool as a module. It builds **one fixed, fully
-automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
+The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
+fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
 once, approve it once, and it runs to the end.
 
 It comes before the single window and before the visual Workflow Creator, because it settles what every module must be
@@ -69,8 +70,13 @@ app: later modules move into it, and the launcher's own pages follow when they a
 | **Review** | A grid of pictures to untick, with **Continue** |
 | **Result** | The winner, its scores, the test grid, **Open in RulZ AI Trainer** |
 
-The guide has no drawing yet for a step path that shows a *running* job, nor for a picture grid to review. Both are
-drawn first, shown to the owner, and then added to the guide.
+The guide has no part yet for five things these screens need: a step path that shows a *running* job, the list of a run's
+steps, the grid of pictures to review, the captions to review, and the grid of test pictures. They were drawn for stage 0
+from the guide's own values. Once the owner approves them they are added to the guide, and the drawings are saved as
+pictures in `docs/workflow-screens/` for stage 3.
+
+Every step that is set to vast.ai shows its own box "What may be rented", because captioning and training rent different
+machines. The highest cost in the summary and in the approval is the sum of all of them.
 
 ## What the pilot leaves out
 
@@ -95,7 +101,11 @@ Stages 2 and 3 can run side by side after stage 1.
 
 ## Decisions
 
-Decided by the owner on 2026-12-20: the eight native apps get web screens; everything new uses the new look.
+Decided by the owner on 2026-12-20:
+
+- The eight native apps get web screens, and everything new uses the new look.
+- The single app is called **RulZ AI Studio**. Today's RulZ Studio is renamed **RulZ Render**, so that the two are not
+  mixed up. Until that rename is done, this document and the contract use the old name for the app as it is today.
 
 Open, each with what happens if nobody changes it:
 
@@ -106,7 +116,6 @@ Open, each with what happens if nobody changes it:
 | 3 | Own window in the new look, while the launcher keeps the old look for now? | Yes |
 | 4 | Which steps may use vast.ai? | Caption, train and test. Collecting and preparing stay on this PC |
 | 5 | May a workflow delete a *stopped* machine that still holds files it could not fetch? | No. It shows the price per day and asks you |
-| 6 | What is the single app called? | "Workflows" names the window until a name is chosen |
 
 ## What this means for the eight native apps
 
@@ -163,21 +172,23 @@ Workflows window  --reads/writes-->  run folder  <--reads/writes--  runner  --st
 
 ## The job contract, version 1
 
-It generalises what RulZ Studio and the Trainer already use (`apps/RulzTrainer/docs/score-contract.md`). The full text
-goes into `docs/job-contract.md` in stage 0, with good and bad cases in `tests/fixtures/job-contract.json` that every app
-runs, as `send-to.json` does today.
+**The full text is [job-contract.md](job-contract.md); where this summary differs, that one counts.** It generalises what
+RulZ Studio and the Trainer already use (`apps/RulzTrainer/docs/score-contract.md`). Good and bad cases are in
+`tests/fixtures/job-contract.json`, which every app runs, as `send-to.json` does today.
 
 ```
-<python> -m <app's job module> check --kind KIND --request REQ.json
-<python> -m <app's job module> run   --kind KIND --request REQ.json --out DIR --watch-stdin
+<python> -m <app's job module> options --kind KIND
+<python> -m <app's job module> check   --kind KIND --request REQ.json
+<python> -m <app's job module> run     --kind KIND --request REQ.json --out DIR --watch-stdin
 ```
 
 | Topic | Rule |
 | --- | --- |
-| Kinds | `crawl`, `prepare`, `caption`, `dataset-check`, `train`, `lora-test` |
+| Kinds | `crawl`, `prepare`, `caption`, `dataset-check`, `train`, `lora-test`, and `rental-end` for a machine that was held |
 | Discovery | A `rulz-jobs.json` in the app's folder, named by the catalog as `rulz-receive.json` is: contract version and kinds. Missing: "Update RulZ Image Preparer first" |
+| `options` | Lists the prompts, training configs and test sets saved in the app, with their whole content. What was approved is copied into the workflow, so a later change in the app does not change it |
 | `check` | Quick, loads no model, uses no GPU. Says what is missing (a model file, a key, a setting) and what the job will need (GPU memory, disk). It runs twice: for every step at the workflow's start, where `"input": "later"` says the pictures do not exist yet, and again right before the step with the real folder |
-| Output | One JSON object per line with the prefix `@rulz-job `: `progress`, `item`, `rental`, `note`, `error`, `done`. Everything else goes to the log |
+| Output | One JSON object per line with the prefix `@rulz-job `: `options`, `check`, `progress`, `item`, `rental`, `note`, `error`, `done`. Everything else goes to the log |
 | Exit code | 0 done, 2 an `error` was printed, 3 stopped or let go, anything else a crash |
 | Stop | The user asked: the runner writes a file named `STOP` into `--out`. The command finishes the item in hand, **ends its long job too**, releases the GPU and ends with 3. After a time limit the runner ends that process tree only |
 | Runner gone | The command's input closes. Short work ends as for a stop. A long job is **only let go**: it carries on and is found again by its start key |
@@ -221,7 +232,8 @@ to be closed. Uses the sign-in only if the user ticked it.
 Whether `robots.txt` is followed is shown in the step's card, with the Crawler's own setting as it is. A run that pauses
 because the model server is gone is restarted once, then fails.
 
-**Review.** The window shows `steps/1-collect`. Unticked pictures are listed in a request file; no file is deleted.
+**Review.** The window shows `steps/1-collect`, and after captioning `steps/4-caption`. Unticked pictures and corrected
+captions are written into the next step's request; no earlier folder is changed.
 
 **Prepare** (`prepare`, in `rulz`). Move the loops of `SaveAll` and `CropAll` into `rulz/batch.py` without Qt; the
 window's threads call it too, so both give the same files. Pictures in which the crop prompt finds nothing are left out
@@ -232,7 +244,7 @@ widgets. The command takes over what the window does today: writing captions, an
 (nothing may be destroyed before that). Captions flagged by `captioner/check.py` are written again once.
 
 **Check** (`dataset-check`, in `rulztrainer`). `datacheck.run_check` on the CPU for duplicates, sizes and faces, together
-with the caption flags. Results are `ok`, `look` (waits for you) or `stop`. Starting values, to be tuned in stage 4:
+with the caption flags. It writes the dataset as it will be trained, with the corrected captions, and checks that. Results are `ok`, `look` (waits for you) or `stop`. Starting values, to be tuned in stage 4:
 fewer than 15 pictures is `stop`; more than 5% flagged captions is `look`.
 
 **Train** (`train`, in `rulztrainer`). Takes the saved config, replaces only the dataset folder, the job name and the
