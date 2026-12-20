@@ -13,21 +13,22 @@ through the suite's launcher. Guide: [the wiki](https://github.com/speedyrulz/Ru
 
 ## Quick start
 
-The app runs inside WSL, next to your ComfyUI, and you use it in your browser on Windows.
+The app runs on Windows and you use it in your browser. It needs Python 3.10 or newer
+([python.org](https://www.python.org/downloads/), tick "Add python.exe to PATH").
 
 ### With the RulZ AI Tools Suite launcher
 
-Open *RulZ Workflow to Bucket Helper* in the launcher and click **Install**. Setup creates a Python environment inside
-your default WSL distro (`~/.venvs/comfy-wf2bucket`) and installs the requirements. Then click **Launch**: a console
-window starts the app in WSL and your browser opens <http://localhost:7865> once it answers. Close the console window to
-stop the app.
+Open *RulZ Workflow to Bucket Helper* in the launcher and click **Install**. Setup creates a Python environment in the
+app folder (`.venv`) and installs the requirements. Then click **Launch**: a console window starts the app and your
+browser opens <http://localhost:7865> once it answers. Close the console window to stop the app.
 
 ### Windows
 
-Double-click **`start-windows.bat`**. It does the same as Launch above. To use a WSL distro other than the default one,
-set `WF2BUCKET_DISTRO` (for example `Ubuntu-24.04`) first.
+Double-click **`start-windows.bat`**. It does the same as Launch above: on the first start, and whenever
+`requirements.txt` changes, it runs `setup.bat` first. `WF2BUCKET_PORT` changes the port. When a coding agent starts
+the app to test it, it sets `RULZ_BACKGROUND=1`, and then no browser tab opens by itself.
 
-### Inside WSL or Linux
+### Linux
 
 ```
 bash run.sh
@@ -35,15 +36,31 @@ bash run.sh
 
 Then open <http://localhost:7865>. The first run creates `~/.venvs/comfy-wf2bucket` (on Ubuntu it needs
 `sudo apt install python3-venv`), installs `requirements.txt` (latest `huggingface_hub`: the bucket APIs are new) and
-starts uvicorn on 127.0.0.1:7865. `WF2BUCKET_PORT` changes the port.
+starts uvicorn on 127.0.0.1:7865. `WF2BUCKET_PORT` changes the port. This also works inside WSL, if you prefer it there.
+
+### Moving from the WSL version (0.1.0)
+
+Up to 0.1.0 the app ran inside WSL. Now it runs on Windows, so:
+
+- log in to Hugging Face once on Windows (below): the login made inside WSL is not seen from Windows;
+- a ComfyUI inside WSL still works: **Find** on the page lists the ComfyUI folders of the RulZ ComfyUI Launcher as
+  `\\wsl.localhost\<distro>\home\<you>\ComfyUI`, or type that path. Reading and uploading through WSL is slower than
+  from a Windows drive;
+- the old Python environment inside WSL is no longer used. Remove it in WSL with `rm -rf ~/.venvs/comfy-wf2bucket`.
 
 ## Settings
 
-- **ComfyUI folder**: `~/ComfyUI` in WSL by default (`COMFYUI_DIR`, or the field on the page). It is only read, never
-  changed.
-- **Hugging Face login**: the token from `hf auth login` (run inside WSL) is used by default. A token pasted into the
-  page is sent in an `X-HF-Token` header per request, kept only in the browser (localStorage, if "remember" is ticked)
-  and never written to disk or logged by the backend.
+- **ComfyUI folder**: `C:\ai\ComfyUI` on Windows by default, else `ComfyUI` in your home folder (`~/ComfyUI` on Linux).
+  `COMFYUI_DIR` or the field on the page sets another one; a `ComfyUI_windows_portable` folder is read from its
+  `ComfyUI` subfolder. **Find** lists the ComfyUI folders found on this PC, including those of the RulZ ComfyUI Launcher
+  inside WSL (this can start WSL, a few seconds). The folder is only read, never changed.
+- **Hugging Face login**: the token from `hf auth login` is used by default. On Windows run
+  `.venv\Scripts\hf.exe auth login` in the app folder once (any Hugging Face login on Windows works, and so does the
+  `HF_TOKEN` environment variable). A token pasted into the page is sent in an `X-HF-Token` header per request, kept
+  only in the browser (localStorage, if "remember" is ticked) and never written to disk or logged by the backend.
+- **Custom node versions**: read with Git from each pack's folder, so install [Git for Windows](https://git-scm.com/)
+  for the pin. Without Git, packs are still found through the workflow, the Comfy registry and ComfyUI-Manager's
+  list, and pinned only when the workflow names the commit.
 
 ## How it works
 
@@ -75,9 +92,12 @@ Prints the plan as JSON (with real Hub lookups unless `--offline`). It never wri
 
 ## Tests
 
+On Windows, in the app folder:
+
 ```
-~/.venvs/comfy-wf2bucket/bin/pip install -r requirements-dev.txt
-~/.venvs/comfy-wf2bucket/bin/python -m pytest
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest
 ```
 
-Tests use fakes and fixtures; they do not touch the network or the Hub.
+On Linux use `~/.venvs/comfy-wf2bucket/bin/pip` and `~/.venvs/comfy-wf2bucket/bin/python` instead. Tests use fakes and
+fixtures; they do not touch the network or the Hub.

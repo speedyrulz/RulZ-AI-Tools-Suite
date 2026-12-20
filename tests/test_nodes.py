@@ -1,4 +1,8 @@
+import os
 import subprocess
+from pathlib import Path
+
+import pytest
 
 from wf2bucket import nodes as N
 from wf2bucket.parser import parse_nodes
@@ -12,7 +16,7 @@ def fake_fetch(table):
 
 
 def fake_git(info):
-    return lambda path: info.get(path.rsplit("/", 1)[-1], {"remote": None, "head": None})
+    return lambda path: info.get(Path(path).name, {"remote": None, "head": None})
 
 
 def resolve(comfy, fetch=None, git=None, wf=None):
@@ -87,3 +91,18 @@ def test_git_info_ignores_enclosing_repo(comfy):
     subprocess.run(["git", "-C", str(comfy), "init", "-q"], check=True)
     subprocess.run(["git", "-C", str(comfy), "remote", "add", "origin", "https://github.com/me/ComfyUI.git"], check=True)
     assert N.git_info(str(comfy / "custom_nodes" / "LonelyPack")) == {"remote": None, "head": None}
+
+
+def test_git_info_reads_its_own_repo(comfy):
+    pack = comfy / "custom_nodes" / "ComfyUI-GitPack"
+    subprocess.run(["git", "-C", str(pack), "remote", "add", "origin", "git@github.com:me/ComfyUI-GitPack.git"], check=True)
+    assert N.git_info(str(pack))["remote"] == "https://github.com/me/ComfyUI-GitPack"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows paths")
+def test_git_info_matches_a_windows_path_in_any_case_and_slash(comfy):
+    # git answers C:/Users/..., the pack folder may be typed as c:\USERS\...: the same folder either way
+    pack = comfy / "custom_nodes" / "ComfyUI-GitPack"
+    subprocess.run(["git", "-C", str(pack), "remote", "add", "origin", "https://github.com/me/ComfyUI-GitPack"], check=True)
+    assert N.git_info(str(pack).upper())["remote"] == "https://github.com/me/ComfyUI-GitPack"
+    assert N.same_dir(str(pack).replace("\\", "/"), str(pack).lower())

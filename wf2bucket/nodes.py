@@ -122,16 +122,25 @@ def scan_local_packs(comfy: str) -> dict[str, str]:
     return out
 
 
+def same_dir(a: str, b: str) -> bool:
+    """True when both name the same folder (on Windows: any case, either slash, C:/ or C:\\, \\\\wsl.localhost)."""
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
 def git_info(pack_dir: str) -> dict:
     """{'remote': normalised url|None, 'head': sha|None} - only if pack_dir is itself a git repo root."""
     def run(*args):
         try:
-            r = subprocess.run(["git", "-C", pack_dir, *args], capture_output=True, text=True, timeout=15)
+            # Only reads (no hooks run). safe.directory=* lets Git for Windows read a pack it would otherwise refuse as
+            # "dubious ownership": one inside WSL (\\wsl.localhost\...) or on a drive made by another user.
+            r = subprocess.run(["git", "-c", "safe.directory=*", "-C", pack_dir, *args], capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=15,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return r.stdout.strip() if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             return None
     top = run("rev-parse", "--show-toplevel")
-    if not top or os.path.realpath(top) != os.path.realpath(pack_dir):
+    if not top or not same_dir(top, pack_dir):
         return {"remote": None, "head": None}  # inside someone else's repo (e.g. ComfyUI itself)
     return {"remote": norm_repo(run("remote", "get-url", "origin")), "head": run("rev-parse", "HEAD")}
 
