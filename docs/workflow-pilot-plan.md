@@ -1,7 +1,9 @@
 # Workflow pilot: plan
 
 Written 2026-12-20. Status: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
-runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Only pretend steps have run on it so far.
+runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Stage 2, the apps' step commands, is built
+(launcher 1.52.0) and described in `workflow-steps.md`; they have run through the runner with pretend models only, no
+real model, GPU or rental yet.
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
@@ -90,7 +92,7 @@ Each stage is shipped by itself and useful by itself.
 | --- | --- | --- |
 | 0. Drawings and contract | Pictures of every screen; the written rules the apps follow | Approve the drawings |
 | 1. Runner | A background program that runs steps, survives a closed window and resumes. Tested with pretend steps | Nothing |
-| 2. The apps' new commands | Crawler, Preparer, Captioner and Trainer can each do their step without a window, on this PC only | Nothing |
+| 2. The apps' new commands | Crawler, Preparer, Captioner and Trainer can each do their step without a window, on this PC only. **Done 2026-12-20**: tested with pretend models, also all six steps through the runner | Nothing |
 | 3. The window | All screens, in the new look | A look at it |
 | 4. First real run on this PC | A small set from start to finish | **A yes to use the GPU**: which card, how long |
 | 5. vast.ai | Everything that rents, stops or deletes a machine; then captioning, training and testing on a rental | **A yes to rent**, with a limit |
